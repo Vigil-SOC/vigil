@@ -7,6 +7,7 @@ import type {
   ReviewPayload,
   TerminalPayload,
 } from "../contracts/events.js";
+import { firstTerminal } from "../ledger/terminal.js";
 import { factsPayloadOf } from "../contracts/facts.js";
 import { hasRecall, recalledNotesOf } from "../contracts/memory.js";
 import { maskedMessage, renderFacts, renderRecall, type FoldPolicy } from "./context.js";
@@ -225,7 +226,7 @@ export function trajectoryOf(runId: string, events: readonly Envelope[]): Trajec
   let faithful = true;
   let conclusion: ConclusionPayload | null = null;
   let review: ReviewPayload | null = null;
-  let terminal: TerminalPayload | null = null;
+  const terminal = (firstTerminal(events)?.payload as TerminalPayload | undefined) ?? null;
   const children: ChildPayload[] = [];
 
   // A call's actions are the calls journaled after its frame and before the next
@@ -253,7 +254,6 @@ export function trajectoryOf(runId: string, events: readonly Envelope[]): Trajec
       const last = open.get("agent");
       if (last !== undefined && last.actions.length === 0) last.answer = conclusion.value;
     } else if (event.kind === "review") review = event.payload as ReviewPayload;
-    else if (event.kind === "terminal") terminal = event.payload as TerminalPayload;
     else if (event.kind === "child") children.push(event.payload as ChildPayload);
   }
   return { run_id: runId, steps, conclusion, review, terminal, children, faithful };

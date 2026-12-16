@@ -518,26 +518,26 @@ export default function Chat({
       setMentionFor(null)
       return
     }
-    let live = true
+    const controller = new AbortController()
     const timer = setTimeout(() => {
       // A bare @ offers the open cases, first those that need you; a token searches every case.
       const read = token.trim()
-        ? api.get('/cases/search/full-text', { params: { query: token } })
-        : casesApi.getAll({ limit: 5 })
+        ? api.get('/cases/search/full-text', { params: { query: token }, signal: controller.signal })
+        : casesApi.getAll({ limit: 5 }, controller.signal)
       read
         .then((res) => {
-          if (!live) return
+          if (controller.signal.aborted) return
           setMentionHits(caseHits(res.data))
           setMentionFor(token)
         })
         .catch(() => {
-          if (!live) return
+          if (controller.signal.aborted) return
           setMentionHits([])
           setMentionFor(token)
         })
     }, 150)
     return () => {
-      live = false
+      controller.abort()
       clearTimeout(timer)
     }
   }, [token])

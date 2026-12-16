@@ -12,8 +12,10 @@ from weakref import WeakKeyDictionary
 
 from bullmq import Queue
 
-from core.redis_client import effective_redis_url
+from core.redis_client import effective_redis_url, open_async_redis
+from core.shared_facts import RUN_KIND_PROPS
 from core.telemetry import get_meter, inject_traceparent
+from core.workflows.hypothesis_subjects import check_subjects
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +25,8 @@ RUN_QUEUE = "agent-runs"
 
 JOB_SCHEMA_VERSION = 1
 
-RUN_KINDS = ("hunt", "root_cause", "adjudicate", "investigate", "compose", "chat")
+# The kinds a run may be enqueued as: tally and subagent are never queued (facts.json).
+RUN_KINDS = tuple(kind for kind, props in RUN_KIND_PROPS.items() if props["queueable"])
 
 # BullMQ defaults to one attempt, so a job that throws is permanently failed and
 # nothing rescues it: the watchdog sweeps lapsed lease rows, and a job that died on
@@ -57,6 +60,10 @@ def build_start_job(
     origin: Optional[str] = None,
     case_id: Optional[str] = None,
 ) -> Dict[str, Any]:
+    # Every start passes here, so a caller that skipped its own early refusal still
+    # cannot queue a subject that would stop the hunt at huntSpec. Raises
+    # SubjectsRefused: the caller finalises the row it already made.
+    check_subjects(request.get("hypothesis_subjects"))
     job = {
         "schema_version": JOB_SCHEMA_VERSION,
         "run_id": run_id,
@@ -161,6 +168,34 @@ async def enqueue_run(job: Dict[str, Any], job_id: Optional[str] = None) -> str:
         # rather than inheriting a connection that may already be gone.
         await close_run_queue()
         raise
+
+
+# Each worker's sweeper tick sets vigil:agent-workers:<name> with a TTL of about a
+# lease (services/agent/worker.ts), so a key is a worker that ticked recently. Read
+# with SCAN, which never blocks Redis. None is "could not read", which is not "no
+# workers": the caller must not act on it.
+WORKER_KEY_PREFIX = "vigil:agent-workers:"
+WORKERS_READ_TIMEOUT_S = 5
+
+
+async def workers_running() -> Optional[int]:
+    client = open_async_redis(_redis_url())
+    try:
+
+        async def count() -> int:
+            return sum(
+                [1 async for _ in client.scan_iter(f"{WORKER_KEY_PREFIX}*", count=100)]
+            )
+
+        return await asyncio.wait_for(count(), WORKERS_READ_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001 - an unreadable count is unknown
+        logger.warning("could not count running workers: %s", exc)
+        return None
+    finally:
+        try:
+            await client.aclose()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _default_job_id(job: Dict[str, Any]) -> str:

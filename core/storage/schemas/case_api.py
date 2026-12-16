@@ -108,6 +108,8 @@ class CaseQueueStrip(BaseModel):
     waiting: int
     # Open cases with an assigned or executing run that do not need you.
     working: int = 0
+    # The other open cases that do not need you.
+    idle: int = 0
 
 
 class CaseListResponse(BaseModel):

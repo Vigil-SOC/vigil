@@ -276,6 +276,16 @@ def note_terminal(run_id: str, outcome: str, summary: str) -> None:
         start = _start_payload(session, run_id)
         if start is None:
             return
+        # Once per run: a retried delivery finds the pair already on the trail.
+        # (Both are written in one commit, so the outcome says the conclusion is there.)
+        if session.execute(
+            text(
+                "SELECT 1 FROM audit_trail WHERE payload->>'action' = 'agent.outcome' "
+                "AND payload->>'run_id' = :run_id LIMIT 1"
+            ),
+            {"run_id": run_id},
+        ).first():
+            return
         actor = start.get("actor") or SYSTEM_PRINCIPAL_ID
         trail.append(
             session,

@@ -11,6 +11,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import string
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional, Tuple
 
 # One sentence per code, so the case trail and the MCP error word a code alike.
@@ -30,6 +31,11 @@ REASON_SENTENCES = {
     "target_not_a_user": "the target is not an account",
     "target_not_an_agent": "the target is not an agent's Entity Key (agent:<name>)",
     "target_is_a_pattern": "the target holds *, so it names no one agent",
+    "until_refused": "its end time is not a time ahead, or the act has no undo",
+    "target_not_a_tool": (
+        "the target is not a tool's key (tool:<server>/<tool> or tool:<server>/*,"
+        " optionally followed by @agent:<name>)"
+    ),
 }
 
 # How each kind reads in "The run asked to ..." on the case.
@@ -41,6 +47,8 @@ ACTION_PHRASES = {
     "disable_user": "disable an account",
     "revoke_session": "end an account's sessions",
     "block_agent": "block an agent",
+    "slow_agent": "slow an agent",
+    "block_tool": "block a tool",
     "custom": "take an action",
 }
 
@@ -136,6 +144,38 @@ def _agent(t: str) -> Optional[str]:
     return "target_is_a_pattern" if "*" in value else None
 
 
+_TOOL_PART = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+
+def tool_target(t: str) -> Optional[Tuple[str, str, Optional[str]]]:
+    """``tool:<server>/<tool>[@agent:<name>]`` as (server, tool, agent key or
+    None), or None when it is not one (#6229). Neither part holds ``@``, so the
+    first one starts the scope; ``*`` is only ever the whole tool part."""
+    head, at, scope = t.partition("@")
+    prefix, _, key = head.partition(":")
+    server, slash, tool = key.partition("/")
+    if prefix != "tool" or not slash or not _TOOL_PART.fullmatch(server):
+        return None
+    if tool != "*" and not _TOOL_PART.fullmatch(tool):
+        return None
+    if at and _agent(scope):
+        return None
+    return server, tool, (scope if at else None)
+
+
+def _tool(t: str) -> Optional[str]:
+    head, at, scope = t.partition("@")
+    if tool_target(head) is None:
+        return "target_not_a_tool"
+    return _agent(scope) if at else None
+
+
+def tool_scope(value: Any) -> Optional[str]:
+    """The agent key a scoped ``block_tool`` target names, or None."""
+    found = tool_target(value.strip()) if isinstance(value, str) else None
+    return found[2] if found else None
+
+
 def _custom(t: str) -> Optional[str]:
     return None
 
@@ -149,6 +189,8 @@ TARGET_RULES: Dict[str, Tuple[int, Callable[[str], Optional[str]]]] = {
     "disable_user": (256, _user),
     "revoke_session": (256, _user),
     "block_agent": (256, _agent),
+    "slow_agent": (256, _agent),
+    "block_tool": (520, _tool),
     "custom": (1000, _custom),
 }
 
@@ -191,6 +233,8 @@ def target_kind(target: Any) -> str:
         return "placeholder"
     if t.partition(":")[0].strip().lower() == "agent":
         return "agent"
+    if t.partition(":")[0] == "tool":
+        return "tool"
     if _URL.match(t):
         return "url"
     if _is_ip(t):
@@ -236,6 +280,7 @@ TARGET_KIND_NOUNS = {
     "not_an_address": "a malformed address",
     "token": "a bare token",
     "agent": "an agent's key",
+    "tool": "a tool's key",
 }
 
 
@@ -252,6 +297,8 @@ DONE_STATE = {
     "revoke_session": "revoked",
     "quarantine_file": "quarantined",
     "block_agent": "blocked",
+    "slow_agent": "slowed",
+    "block_tool": "blocked",
 }
 # The way back (#5060): what a row carrying ``undoes`` records once the vendor
 # reports it, and the lookup's word (a carrier's ``state``) for that state when
@@ -263,6 +310,8 @@ UNDONE_STATE = {
     "block_domain": "unblocked",
     "quarantine_file": "restored",
     "block_agent": "unblocked",
+    "slow_agent": "restored",
+    "block_tool": "unblocked",
 }
 UNDONE_LOOKUP = {"isolate_host": "not_contained", "disable_user": "enabled"}
 # The undo's verb on the case and in its row's title.
@@ -273,6 +322,8 @@ UNDO_VERBS = {
     "block_domain": "Unblock",
     "quarantine_file": "Restore",
     "block_agent": "Unblock",
+    "slow_agent": "Unblock",
+    "block_tool": "Unblock",
 }
 
 
@@ -284,3 +335,19 @@ def undone(action_type: str, execution_result: Optional[Dict[str, Any]]) -> bool
     return bool(result.get("undone_by")) or (
         state is not None and result.get("state") == state
     )
+
+
+def check_until(action_type: str, value: Any) -> Tuple[Optional[str], Optional[str]]:
+    """(``value`` as a UTC ``...Z`` time, None), or (None, why it is refused): an
+    act's end time (#6359) needs a kind with an undo and a time still ahead."""
+    if action_type not in UNDO_VERBS:
+        return None, f"{action_type} has no undo, so it takes no end time"
+    try:
+        at = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None, f"until {value!r} is not an ISO 8601 time"
+    # A time with no offset is read as UTC.
+    at = at.astimezone(timezone.utc) if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    if at <= datetime.now(timezone.utc):
+        return None, f"until {value!r} has already passed"
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ"), None

@@ -215,6 +215,7 @@ class CaseSearchService:
         self,
         ioc_value: str,
         ioc_type: Optional[str] = None,
+        limit: int = 100,
         session: Optional[Session] = None,
     ) -> List[Dict]:
         """
@@ -223,6 +224,7 @@ class CaseSearchService:
         Args:
             ioc_value: IOC value to search for
             ioc_type: Optional IOC type filter
+            limit: Maximum cases returned, most recently updated first
             session: Database session (optional)
 
         Returns:
@@ -258,6 +260,8 @@ class CaseSearchService:
             cases = (
                 session.query(Case)
                 .filter(Case.case_id.in_(case_ids), case_read_clause())
+                .order_by(Case.updated_at.desc(), Case.case_id)
+                .limit(limit)
                 .all()
             )
 

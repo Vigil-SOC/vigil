@@ -50,7 +50,7 @@ TRANSIENT = re.compile(
 
 
 # Typed causes that pass. provider_auth_refused, gateway_budget_refused,
-# output_truncated and unknown do not, whatever their message says.
+# output_truncated, nothing_left_to_hunt and unknown do not, whatever their message says.
 PASSING_STOP_CAUSES = frozenset({"rate_limited", "model_unavailable"})
 
 
@@ -75,7 +75,7 @@ def retries_due(session, after: timedelta, attempts: int) -> List[Dict[str, Any]
     from sqlalchemy import select
 
     from core.storage.models import Case, Investigation, WorkflowRun
-    from core.workflows.workflow_run_service import IN_FLIGHT_STATUSES
+    from core.workflows.run_status import LIVE_RUN_STATUSES
 
     if attempts <= 0:
         return []
@@ -114,7 +114,7 @@ def retries_due(session, after: timedelta, attempts: int) -> List[Dict[str, Any]
         ).all()
         # Anything live, or anything newer than this failure, means the case has
         # moved on without it.
-        if any(status in IN_FLIGHT_STATUSES for status, _ in runs):
+        if any(status in LIVE_RUN_STATUSES for status, _ in runs):
             continue
         if runs and runs[0][1] > run.started_at:
             continue

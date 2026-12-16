@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 
 from core.auth import principals
+from core.call_view_frozen import rows_in
+from core.shared_facts import GAP_PROVENANCES, HYPOTHESIS_STATUSES
 from core.storage.models import CaseAuditLog
 from core.workflows.handoff_cases import filed_case
 
@@ -190,9 +192,13 @@ _STATUS_WORD = {
     "active": "back in play",
 }
 
-_STANCE_WORD = {"supports": "Supports", "weakens": "Goes against"}
+# A status added to facts.json needs its word here: caught at import, not in a case page.
+if set(_STATUS_WORD) != set(HYPOTHESIS_STATUSES):
+    raise RuntimeError(
+        "every hypothesis status in facts.json needs a word in _STATUS_WORD"
+    )
 
-_GAP_PROVENANCES = frozenset({"tool_failure", "deployment_gap", "operator_gap"})
+_STANCE_WORD = {"supports": "Supports", "weakens": "Goes against"}
 
 
 # Ids the hunt mints (newId in services/agent/plugins/hunt/ids.ts) and may quote in
@@ -319,32 +325,6 @@ def _quoted(text: str, limit: int = 120) -> str:
     return f"“{flat if len(flat) <= limit else flat[: limit - 3] + '...'}”"
 
 
-# "N row(s) from <source>" opens every rendered tool result.
-_ROWS = re.compile(r"^(?:<vigil:tool_result[^>]*>\s*)?(\d+) rows?\b")
-_BODY = re.compile(r"^<vigil:tool_result[^>]*>\n?(.*?)\n?</vigil:tool_result>$", re.S)
-
-
-def _rows_in(result: str) -> Optional[int]:
-    """Rows a call got back. A tool that wraps its answer ({success, query,
-    results: [...]}, as the Splunk tools do) says one row, the wrapper."""
-    said = _ROWS.match(result)
-    if not said:
-        return None
-    count = int(said.group(1))
-    if count != 1:
-        return count
-    found = _BODY.match(result)
-    body = found.group(1) if found else result
-    try:
-        parsed = json.loads(body.split("\n", 1)[1])
-    except (IndexError, ValueError):
-        return count
-    only = parsed[0] if isinstance(parsed, list) and len(parsed) == 1 else None
-    if isinstance(only, Mapping) and isinstance(only.get("results"), list):
-        return len(only["results"])
-    return count
-
-
 def _verb(tool: str) -> str:
     if tool in _ASKED:
         return _ASKED[tool]
@@ -382,7 +362,8 @@ def _call_text(body: Mapping[str, Any], context: RecordContext) -> Optional[str]
     text = f"{verb}: {_listed(subject)}" if subject else verb
     if not ok:
         return _join(f"Refused — {text}", _failure(body.get("failure")))
-    count = _rows_in(str(body.get("result") or ""))
+    # The call's own count; only a run recorded before it was journaled is read back out of the text.
+    count = body["count"] if "count" in body else rows_in(str(body.get("result") or ""))
     if count is not None and subject:
         return f"{text} → {count:,} {'row' if count == 1 else 'rows'}"
     return text
@@ -487,7 +468,7 @@ def _event_text(kind: str, payload: Any, known: RecordContext) -> Optional[str]:
         return _patch_text(body, known)
     if kind == "evidence":
         summary = body.get("summary") or body.get("evidence_id")
-        if body.get("provenance") in _GAP_PROVENANCES:
+        if body.get("provenance") in GAP_PROVENANCES:
             return _join("Blind spot", summary)
         return str(summary or kind)
     if kind == "hypothesis":
@@ -750,8 +731,12 @@ def merge_record(
         principal = entry.get("actor")
         # An unset caller is recorded as ``agent`` with no principal. A copied
         # case-audit row nobody could be linked to stays a person's, as it read.
+        # A person outside Vigil (a Jira user) has no principal but is a person.
+        outside = (
+            payload.get("source") == "jira" or payload.get("closed_as") == "person"
+        )
         kind = (principal or {}).get("kind") or (
-            principals.PERSON if legacy is not None else "agent"
+            principals.PERSON if legacy is not None or outside else "agent"
         )
         index = _journaled(entry, activities)
         if index is None:

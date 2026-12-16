@@ -216,6 +216,8 @@ def _kept(body: dict[str, Any]) -> dict[str, Any]:
         ],
         "elapsed_ms": body.get("elapsed_ms"),
         "cost_usd": body.get("cost_usd"),
+        # What the harness showed the model each call, held against what it promises.
+        "harness": [h for h in body.get("harness") or [] if isinstance(h, dict)],
         "calls": len(calls),
         # A call the ledger could not price leaves cost_usd short of the spend.
         "unpriced": any(
@@ -233,7 +235,11 @@ async def _one(
     effort: Optional[str] = None,
 ) -> dict[str, Any]:
     """One scenario on the named model. No effort sends none: the model's own."""
-    request: dict[str, Any] = {"provider": provider_type, "model": model}
+    request: dict[str, Any] = {
+        "provider": provider_type,
+        "model": model,
+        "profile": target.route_profile(provider_type, model),
+    }
     if effort:
         request["effort"] = effort
     try:

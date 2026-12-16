@@ -16,14 +16,11 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
 import httpx
-import mcp.server.stdio
 import mcp.types as types
-from mcp.server import NotificationOptions, Server
-from mcp.server.models import InitializationOptions
 
 from core.integrations._base.aad_token import TokenError, fetch_client_credentials_token
 from core.integrations._base.config import resolve
-from core.integrations._base.tool_result import run_tool
+from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.azure_ad.descriptor import AZURE_AD
 
 logger = logging.getLogger(__name__)
@@ -304,7 +301,7 @@ async def handle_list_tools():
         types.Tool(
             name="aad_get_user",
             description="Get Azure AD user: profile, manager, groups, directory "
-            "roles, and the parts Graph refused",
+            "roles, last successful sign-in, and the parts Graph refused",
             inputSchema={
                 "type": "object",
                 "properties": {"user": {"type": "string"}},
@@ -406,8 +403,17 @@ async def handle_call_tool(name: str, arguments: dict | None):
                     f"{GRAPH}{p}", headers=headers, params=params, timeout=30
                 )
 
-            # Groups and directory roles together, to fit the fact read's budget.
-            with ThreadPoolExecutor(2) as pool:
+            def sign_in_read():
+                # signInActivity needs AuditLog.Read.All and Entra ID P1/P2: any
+                # refusal or failure is None. No retry, so a 429 costs no wait.
+                try:
+                    r = fetch(f"/users/{path}", {"$select": "signInActivity"})
+                    return r.json() if r.status_code == 200 else None
+                except Exception:
+                    return None
+
+            # Groups, directory roles and sign-in together, to fit the fact read's budget.
+            with ThreadPoolExecutor(3) as pool:
                 groups = pool.submit(
                     fetch,
                     f"/users/{path}/memberOf",
@@ -418,8 +424,10 @@ async def handle_call_tool(name: str, arguments: dict | None):
                     if data.get("id")
                     else None
                 )
+                sign_in = pool.submit(sign_in_read)
                 groups = groups.result()
                 roles = roles.result() if roles else None
+                sign_in = sign_in.result()
             # Group names and roles are extra: a tenant that denies them still answers.
             names = (
                 [
@@ -450,7 +458,17 @@ async def handle_call_tool(name: str, arguments: dict | None):
                     ),
                     "groups": names,
                     "directoryRoles": roles,
-                    "unread": _unread({"groups": names, "directory roles": roles}),
+                    # A 200 without signInActivity (never signed in) is absent, not unread.
+                    "lastSignIn": ((sign_in or {}).get("signInActivity") or {}).get(
+                        "lastSuccessfulSignInDateTime"
+                    ),
+                    "unread": _unread(
+                        {
+                            "groups": names,
+                            "directory roles": roles,
+                            "last sign-in": sign_in,
+                        }
+                    ),
                 }
             )
 
@@ -518,35 +536,11 @@ async def handle_call_tool(name: str, arguments: dict | None):
         return result({"error": str(e)})
 
 
-async def _on_list_tools(_ctx, _params):
-    return types.ListToolsResult(tools=await handle_list_tools())
-
-
-async def _on_call_tool(_ctx, params):
-    return await run_tool(handle_call_tool, params)
-
-
-server = Server(
-    "azure-ad",
-    on_list_tools=_on_list_tools,
-    on_call_tool=_on_call_tool,
-)
+server = tool_server("azure-ad", handle_list_tools, handle_call_tool)
 
 
 async def main():
-    async with mcp.server.stdio.stdio_server() as (read, write):
-        await server.run(
-            read,
-            write,
-            InitializationOptions(
-                server_name="azure-ad",
-                server_version="0.1.0",
-                capabilities=server.get_capabilities(
-                    notification_options=NotificationOptions(),
-                    experimental_capabilities={},
-                ),
-            ),
-        )
+    await serve_stdio(server)
 
 
 if __name__ == "__main__":

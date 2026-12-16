@@ -1,6 +1,7 @@
 import type { AgentEvent, CallPayload, TerminalPayload } from "../../../contracts/events.js";
 import { SKILL_TOOL } from "../../../core/agent.js";
-import { rowsIn } from "../../../core/call-view.js";
+import { firstTerminal } from "../../../ledger/terminal.js";
+import { rowsIn } from "../../../core/call-view-frozen.js";
 import type { SpendPayload } from "../../../core/seams.js";
 import type { RootCauseProjection, SearchView } from "../projection.js";
 import { withModels, type RootCauseReplay, type RootCauseReplayStep } from "../replay.js";
@@ -88,7 +89,7 @@ function queryOf(raw: string): string {
 export function rootCauseV3Projection(runId: string, events: readonly AgentEvent<Record<never, never>>[]): V3Projection {
   const ledger = events as readonly AgentEvent<V3Kinds>[];
   const folded = fold(ledger);
-  let terminal: TerminalPayload | null = null;
+  const terminal = (firstTerminal(events)?.payload as TerminalPayload | undefined) ?? null;
   let cost: number | null = null;
   let ceiling: number | null = null;
   const searches: SearchView[] = [];
@@ -104,12 +105,10 @@ export function rootCauseV3Projection(runId: string, events: readonly AgentEvent
       const call = event.payload as CallPayload;
       // Only the model's searches that ran: not the code's own, and not a call refused before it ran.
       if (call.role === "code") codeSearches += 1;
-      else if (call.tool !== SKILL_TOOL && !neverRan(call)) {
-        const rows = call.ok ? rowsIn(call.result) : undefined;
+      else if (call.tool !== SKILL_TOOL && neverRan(call) === false) {
+        const rows = !call.ok ? undefined : call.count !== undefined ? (call.count ?? undefined) : rowsIn(call.result);
         searches.push({ tool: call.tool, args: queryOf(call.arguments).slice(0, 500), ...(rows === undefined ? {} : { rows }), failed: !call.ok });
       }
-    } else if (event.kind === "terminal") {
-      terminal = event.payload as TerminalPayload;
     }
   }
   const g = folded.graph === null ? null : forReport(folded.graph);
@@ -127,6 +126,7 @@ export function rootCauseV3Projection(runId: string, events: readonly AgentEvent
     run_kind: "root_cause",
     status: terminal !== null ? "terminal" : "running",
     outcome: terminal?.outcome ?? null,
+    ...(terminal?.stop_cause === undefined ? {} : { stop_cause: terminal.stop_cause }),
     reason: terminal?.reason ?? "",
     cost_usd: cost,
     max_cost_usd: ceiling,

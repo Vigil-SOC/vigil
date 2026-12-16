@@ -193,7 +193,7 @@ def build_directive(
 # the queue never carries one.
 def _checked_grant(grant: Any) -> Dict[str, float]:
     if not isinstance(grant, dict):
-        raise InvalidDirective("a grant names how many iterations, dollars or minutes")
+        raise InvalidDirective("a grant names how many turns, dollars or minutes")
     asked = {}
     for arm in GRANT_ARMS:
         value = grant.get(arm, 0)
@@ -208,7 +208,7 @@ def _checked_grant(grant: Any) -> Dict[str, float]:
     if not any(asked.values()):
         raise InvalidDirective(
             "an extend that grants nothing leaves the hunt parked where it was; "
-            "say how many iterations, dollars or minutes"
+            "say how many turns, dollars or minutes"
         )
     return asked
 

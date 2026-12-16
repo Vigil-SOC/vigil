@@ -1,0 +1,79 @@
+{
+  "v": 1,
+  "id": "integration_health:01JA8Z3K4M:19",
+  "kind": "sample",
+  "signal": "integration_health",
+  "sensor": {
+    "id": "integration_health",
+    "run": "01JA8Z3K4M",
+    "seq": 19
+  },
+  "target": {
+    "service": "backend",
+    "instance": "metrics-endpoint-nodes",
+    "shape": "compose"
+  },
+  "t": "2026-10-07T10:01:00Z",
+  "observed_at": "2026-10-07T10:01:00Z",
+  "source_ts": null,
+  "outcome": "ok",
+  "redaction": {
+    "version": "k2-0",
+    "hits": 0
+  },
+  "values": [
+    {
+      "key": "metrics_endpoint.collected_at",
+      "type": "timestamp",
+      "state": "present",
+      "value": "2026-10-07T10:00:41.5Z",
+      "trust": "trusted",
+      "labels": {
+        "endpoint": "metrics-endpoint-nodes"
+      }
+    },
+    {
+      "key": "metrics_endpoint.consecutive_failures",
+      "type": "gauge",
+      "state": "present",
+      "value": 0,
+      "trust": "trusted",
+      "labels": {
+        "endpoint": "metrics-endpoint-nodes"
+      }
+    },
+    {
+      "key": "metric.node_filesystem_avail_bytes",
+      "type": "gauge",
+      "state": "present",
+      "value": 52428800,
+      "trust": "trusted",
+      "labels": {
+        "device": "sda1",
+        "mountpoint": "/var",
+        "endpoint": "metrics-endpoint-nodes"
+      }
+    },
+    {
+      "key": "metric.node_load1",
+      "type": "gauge",
+      "state": "absent",
+      "value": null,
+      "trust": "trusted",
+      "labels": {
+        "endpoint": "metrics-endpoint-nodes"
+      }
+    },
+    {
+      "key": "metric.backup_last_success_timestamp_seconds",
+      "type": "timestamp",
+      "state": "present",
+      "value": "2026-10-07T02:00:00Z",
+      "trust": "trusted",
+      "labels": {
+        "job": "nightly",
+        "endpoint": "metrics-endpoint-nodes"
+      }
+    }
+  ]
+}

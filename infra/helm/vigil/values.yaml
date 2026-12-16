@@ -402,6 +402,13 @@ postgresql:
     repository: library/postgres
     # Pinned by digest, the same reference as both docker-compose files (CI
     # checks). A tag you set replaces the pin; image.digest, if set, wins.
+    tag: "19-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89"
+    pullPolicy: IfNotPresent
+  # The major before image's, pinned the same way. From an 18+ image.tag, an init
+  # container on it exports the old <pvc>/pgdata cluster (left in place) for the
+  # new server to load on first start. Unused below 18.
+  previousImage:
+    repository: library/postgres
     tag: "16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
     pullPolicy: IfNotPresent
   auth:

@@ -3,6 +3,8 @@
 // model makes, and this registry for one the code makes, and both are journaled as `call` events.
 import { CALL_REF } from "../../../../core/agent.js";
 import type { CallPayload } from "../../../../contracts/events.js";
+import { FAILURE_KIND_PROPS, isFailureKind, type FailureKind } from "../../../../contracts/sharedFacts.generated.js";
+import { neverRanIn } from "../../../../core/call-view-frozen.js";
 import { conform, refusalOf } from "../../../../core/stream.js";
 import type { Domain } from "../types.js";
 
@@ -15,7 +17,11 @@ export interface ToolContext {
   beforeMs?: number; // how far back the default window reaches from focusTime
   minCount?: number; // mapping mode: only stats rows seen at least this often come back
 }
-export interface ToolResult { ok: boolean; data?: string; error?: string }
+// count: how many results a search found, stated by the tool so no reader parses it back out of data.
+// kind: how a failed call failed: "refused" for a search the tool's own guard turned away before running it,
+// "backend_error" for a throw or an unknown tool. A tool may leave it unset on a failed search; that is read as
+// backend_error.
+export interface ToolResult { ok: boolean; data?: string; error?: string; count?: number; kind?: FailureKind }
 
 export interface EvidenceTool<I = any> {
   name: string;
@@ -39,10 +45,15 @@ export interface ToolRegistry {
 
 const REF = new RegExp(`^${CALL_REF}(\\d+)$`);
 
-// A call that never ran: the kernel refused it (a tool never granted), or the tool did before running (the SPL guard).
-// Both are on the ledger as failed calls; this is the one reading of them, live, on resume and in the projection.
-export function neverRan(call: Pick<CallPayload, "failure" | "result">): boolean {
-  return call.failure === "refused" || /^<vigil:tool_result[^>]*>\nfailed: \w+ -- refused:/.test(call.result);
+// Whether a call never ran: the kernel refused it (a tool never granted), or the tool did before running (the SPL
+// guard). Both are on the ledger as failed calls; this is the one reading of them, live, on resume and in the
+// projection. null: undetermined, a failed call whose kind is missing or unrecognised; it is neither evidence nor
+// coverage, so callers count a call as having run only on `=== false`.
+export function neverRan(call: Pick<CallPayload, "ok" | "failure" | "result">): boolean | null {
+  if (call.ok) return false;
+  if (!isFailureKind(call.failure)) return null;
+  // Before a refusal was journaled as its own kind, the guard's refusals were backend_error, said only in the text.
+  return call.failure === "backend_error" ? neverRanIn(call.result) : FAILURE_KIND_PROPS[call.failure].never_ran;
 }
 
 // A ref is citable when the run has issued it (positions 1..callCount) and the call ran.
@@ -93,20 +104,25 @@ export class Registry implements ToolRegistry {
     for (const st of searchedSourcetypes(input)) this.coverage[st] = (this.coverage[st] ?? 0) + 1;
   }
 
-  // Runs one search: validated, guarded by the tool's timeout. Takes no ref; whoever journaled the call has it.
-  async run(name: string, input: unknown, ctx: ToolContext): Promise<ToolResult> {
+  // Runs one search, guarded by the tool's timeout. Takes no ref; whoever journaled the call has it.
+  // conformed: the kernel's dispatch already held the input to the schema (a model's call), so it is not checked twice.
+  async run(name: string, input: unknown, ctx: ToolContext, conformed = false): Promise<ToolResult> {
     const t = this.tools.get(name);
-    if (!t) return { ok: false, error: `unknown tool ${name}` };
-    const held = conform(t.inputSchema, input);
-    if (held.problems.length > 0) return { ok: false, error: `bad input: ${refusalOf(held)}` };
+    if (!t) return { ok: false, error: `unknown tool ${name}`, kind: "backend_error" };
+    let value = input;
+    if (!conformed) {
+      const held = conform(t.inputSchema, input);
+      if (held.problems.length > 0) return { ok: false, error: `bad input: ${refusalOf(held)}`, kind: "invalid_args" };
+      value = held.value;
+    }
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        t.run(held.value, ctx),
-        new Promise<ToolResult>((r) => { timer = setTimeout(() => r({ ok: false, error: `timed out after ${ctx.timeoutMs / 1000}s` }), ctx.timeoutMs + 30_000); }),
+        t.run(value, ctx),
+        new Promise<ToolResult>((r) => { timer = setTimeout(() => r({ ok: false, error: `timed out after ${ctx.timeoutMs / 1000}s`, kind: "timeout" }), ctx.timeoutMs + 30_000); }),
       ]);
     } catch (e: any) {
-      return { ok: false, error: String(e?.message ?? e) };
+      return { ok: false, error: String(e?.message ?? e), kind: "backend_error" };
     } finally {
       clearTimeout(timer);
     }
@@ -123,9 +139,9 @@ export class Registry implements ToolRegistry {
     const toolCallId = `${CALL_REF}${this.reserved}`;
     const started = Date.now();
     // A throw is a failed call, still journaled at its ref, so no ref is left unused.
-    const ran = this.run(name, input, ctx).catch((e: any): ToolResult => ({ ok: false, error: String(e?.message ?? e) })).then((result) => ({ result, ms: Date.now() - started }));
+    const ran = this.run(name, input, ctx).catch((e: any): ToolResult => ({ ok: false, error: String(e?.message ?? e), kind: "backend_error" })).then((result) => ({ result, ms: Date.now() - started }));
     const done = this.published.then(() => ran).then(async ({ result, ms }) => {
-      this.note(toolCallId, input, result.ok ? result.data ?? "" : "");
+      this.note(toolCallId, input, result.ok ? result.data ?? "" : "", result.kind !== "refused");
       const record = { toolCallId, tool: name, input, result };
       await this.journal?.({ ...record, ms });
       return record;

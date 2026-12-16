@@ -191,6 +191,9 @@ async def create_case_from_template(
     """
     if data.assignee:
         deny_unless(current_user.user_id, "cases.assign", session)
+    # Linking a finding puts its summary on the case page.
+    if data.finding_ids:
+        deny_unless(current_user.user_id, "findings.read", session)
     # Before the call: it swallows errors, so a refusal inside would read as
     # "Failed to create case from template". Refused whole, as on every create.
     assignee = resolve_assignee(session, data.assignee)

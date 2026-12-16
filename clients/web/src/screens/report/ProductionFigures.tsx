@@ -1,6 +1,7 @@
 import type { Schema } from '../../services/apiTypes'
 import { InfoTip } from '../../shared/InfoTip'
 import { reportStamp, windowLength } from './stamp'
+import { kindWord, pct } from './format'
 
 type ProductionReport = Schema<'ProductionReport'>
 type Kind = 'measured' | 'estimated'
@@ -32,25 +33,6 @@ const AGREEMENT_TIP = {
     'Under 20, a share is k of n, and a zero adds its upper bound. At 20 or above it is that count with a range. A close by Vigil alone is its own count.',
   limit:
     "A case that names its readers is left out and counted. A person's view of a triage verdict is not recorded.",
-}
-
-function kindWord(kind: Kind): string {
-  switch (kind) {
-    case 'measured':
-      return 'Measured'
-    case 'estimated':
-      return 'Estimated'
-    default: {
-      const never: never = kind
-      return never
-    }
-  }
-}
-
-function pct(value: number): string {
-  const shown = value * 100
-  const rounded = Math.round(shown)
-  return Math.abs(shown - rounded) < 0.05 ? `${rounded}%` : `${shown.toFixed(1)}%`
 }
 
 export function share(figure: Figure): string {

@@ -40,21 +40,59 @@ x-agent-env: &agent-env
   - BIFROST_URL=http://bifrost:8080
 
 services:
-  postgres:
+  # Carries a Postgres 16 cluster in postgres_data to the new major before
+  # postgres starts (see postgres-export in infra/docker/docker-compose.yml).
+  # Its scripts are the Helm chart's, staged here by scripts/prepare-standalone.js.
+  postgres-export:
     image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    entrypoint: ["/bin/sh", "/pg-export.sh"]
+    environment:
+      PG_ROOT: /var/lib/postgresql
+      OLD_PGDATA: /var/lib/postgresql/data
+      NEW_PGDATA: /var/lib/postgresql/19/docker
+      DUMP_FILE: /var/lib/postgresql/migrate/pg_dumpall.sql
+      OLD_HOST: postgres
+      POSTGRES_USER: deeptempo
+    volumes:
+      # At the image's own path, so a new postgres_db takes its postgres
+      # ownership (a postgres run as user 70 can then use it). postgres_data,
+      # inside it, is read only by this service from now on, never removed.
+      - postgres_db:/var/lib/postgresql
+      - postgres_data:/var/lib/postgresql/data
+      - ./pg-export.sh:/pg-export.sh:ro
+    restart: "no"
+    networks:
+      - vigil
+
+  postgres:
+    image: postgres:19-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
     environment:
       POSTGRES_DB: deeptempo_soc
       POSTGRES_USER: deeptempo
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set by the desktop app}
       POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set by the desktop app}
       POSTGRES_INITDB_ARGS: "-E UTF8"
+      DUMP_FILE: /var/lib/postgresql/migrate/pg_dumpall.sql
+    # A first start killed mid-load is loaded again, not served (see postgres in
+    # infra/docker/docker-compose.yml).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '[ -e "$$DUMP_FILE" ] && find "$$PGDATA" -mindepth 1 -delete 2>/dev/null; exec docker-entrypoint.sh postgres'
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_db:/var/lib/postgresql
+      - ./pg-load.sh:/docker-entrypoint-initdb.d/pg-load.sh:ro
+    depends_on:
+      postgres-export:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U deeptempo -d deeptempo_soc"]
+      # Over TCP, so the socket-only init server that loads a migrated database
+      # is not taken for ready; a large load can take a while.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U deeptempo -d deeptempo_soc"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 1h
     restart: unless-stopped
     networks:
       - vigil
@@ -353,7 +391,9 @@ services:
       - vigil
 
 volumes:
+  # Postgres 16's data, read only by postgres-export; kept for rolling back.
   postgres_data:
+  postgres_db:
   redis_data:
   vigil_home:
   detection_rules:

@@ -16,14 +16,11 @@ import secrets
 from datetime import datetime, timezone
 
 import httpx
-import mcp.server.stdio
 import mcp.types as types
-from mcp.server import NotificationOptions, Server
-from mcp.server.models import InitializationOptions
 
 from core.integrations._base.config import missing, resolve
+from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations._base.tls import tls_verify
-from core.integrations._base.tool_result import run_tool
 from core.integrations.agentgateway.descriptor import AGENTGATEWAY
 
 logger = logging.getLogger(__name__)
@@ -31,11 +28,24 @@ logger = logging.getLogger(__name__)
 # Pinned: the facts in docs/agentgateway.md were measured on this release.
 VERSION = "v1.8.1"
 API = "/apis/agentgateway.dev/v1alpha1"
-# The holds Vigil keeps on its own policy: {hold id: {identity, claim, note, at}}.
+# The holds Vigil keeps on its own policy: {hold id: {identity, claim, note, at}};
+# a tool hold adds {server, tool} and its identity and claim are optional; a
+# slow hold adds {slow: true} and lives in delay/directResponse, never the Deny.
 HOLDS = "vigil.deeptempo.ai/holds"
 # Matches nothing; the CRD refuses an empty matchExpressions list.
 PLACEHOLDER = "false"
 REQUIRED = ("server_url", "token", "namespace", "policy_name")
+# Slow, measured on v1.8.1 (docs/agentgateway.md): a delay spread of 0.5-3 s,
+# kept under the shortest route timeout we expect since the delay counts against
+# it, and 1 call in 4 answered as the gateway answers its own request timeout.
+# Header values are CEL there, hence the quotes.
+DELAY_MS = (500, 3000)
+FAIL_FRACTION = 0.25
+TIMEOUT_ANSWER = {
+    "status": 504,
+    "body": "request timeout",
+    "headers": [{"name": "content-type", "value": "'text/plain'"}],
+}
 
 _CLAIM = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # CEL reserved words: jwt.<word> does not parse, and an invalid expression
@@ -45,10 +55,15 @@ _CEL_RESERVED = frozenset(
     "namespace null package return true var void while".split()
 )
 _NAME = re.compile(r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?")
-# The one expression shape this server writes: a lower-case literal without ' " \.
-_OURS = re.compile(
-    r"has\(jwt\.([A-Za-z_][A-Za-z0-9_]*)\) && jwt\.\1\.lowerAscii\(\) == '([ !#-&(-@\[\]-~]+)'"
+# MCP tool-name characters, safe inside a CEL string; case kept.
+_PART = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+# Loose readers of the shapes this server writes; entry_of() keeps only what
+# expr_of() rebuilds byte for byte, so the two never drift.
+_TOOL = re.compile(
+    r"has\(mcp\.tool\) && mcp\.tool\.target == '([^']*)'"
+    r"(?: && mcp\.tool\.name == '([^']*)')?(?: && (.*))?"
 )
+_IDENT = re.compile(r"has\(jwt\.(\w+)\) && jwt\.\1\.lowerAscii\(\) == '([^']*)'")
 
 
 def result(data):
@@ -84,17 +99,112 @@ def claim_of(config) -> tuple[str | None, str | None]:
     return claim, None
 
 
-def held(entry) -> tuple[str, str] | None:
-    """A hold's (literal, claim), checked as a block checks them; None if not."""
-    if not isinstance(entry, dict):
+def tool_of(value) -> tuple[tuple[str, str] | None, str | None]:
+    """``((server, tool), None)`` for ``<server>/<tool>`` or ``<server>/*``,
+    else ``(None, why)``. Refused, never escaped."""
+    text = str(value or "").strip()
+    if text.count("/") != 1:
+        return None, f"tool {text!r} is not <server>/<tool> with exactly one '/'"
+    server, tool = text.split("/")
+    for label, part in (("server", server), ("tool", tool)):
+        if label == "tool" and part == "*":
+            continue
+        if not _PART.fullmatch(part):
+            return None, (
+                f"{label} {part!r} is not 1-128 of A-Z a-z 0-9 _ . - "
+                "('*' only as the whole tool part)"
+            )
+    return (server, tool), None
+
+
+def tool_expression(server: str, tool: str, scope: str | None = None) -> str:
+    expr = f"has(mcp.tool) && mcp.tool.target == '{server}'"
+    if tool != "*":
+        expr += f" && mcp.tool.name == '{tool}'"
+    return f"{expr} && {scope}" if scope else expr
+
+
+def expr_of(entry) -> str | None:
+    """The expression a hold entry stands for, checked as a block checks it;
+    None when it is not a shape this server builds."""
+    if not isinstance(entry, dict) or "slow" in entry:
         return None
-    literal, _ = literal_of(entry.get("identity"))
-    claim = entry.get("claim")
-    if literal != entry.get("identity") or not isinstance(claim, str):
+    tool_hold = "server" in entry or "tool" in entry
+    scope = None
+    if not tool_hold or entry.get("identity") is not None:
+        literal, _ = literal_of(entry.get("identity"))
+        claim = entry.get("claim")
+        if literal is None or literal != entry.get("identity"):
+            return None
+        if not isinstance(claim, str) or not _CLAIM.fullmatch(claim):
+            return None
+        if claim in _CEL_RESERVED:
+            return None
+        scope = expression(claim, literal)
+    if not tool_hold:
+        return scope
+    server, tool = entry.get("server"), entry.get("tool")
+    if not isinstance(server, str) or not isinstance(tool, str):
         return None
-    if not _CLAIM.fullmatch(claim) or claim in _CEL_RESERVED:
+    parts, _ = tool_of(f"{server}/{tool}")
+    return tool_expression(server, tool, scope) if parts == (server, tool) else None
+
+
+def entry_of(expr) -> dict | None:
+    """The hold entry (without note or time) an expression of ours stands
+    for, else None."""
+    text, entry = str(expr), {}
+    tail = text
+    if m := _TOOL.fullmatch(text):
+        entry, tail = {"server": m[1], "tool": m[2] or "*"}, m[3]
+    if tail is not None:
+        if not (m := _IDENT.fullmatch(tail)):
+            return None
+        entry.update(claim=m[1], identity=m[2])
+    return entry if expr_of(entry) == text else None
+
+
+def clause_of(entry) -> str | None:
+    """The identity clause a slow hold stands for; None for any other entry."""
+    if not isinstance(entry, dict) or entry.get("slow") is not True:
         return None
-    return literal, claim
+    rest = {k: v for k, v in entry.items() if k not in ("slow", "note", "at")}
+    return expr_of(rest) if set(rest) == {"identity", "claim"} else None
+
+
+def slow_fields(holds: dict) -> tuple[dict | None, dict | None]:
+    """The delay and directResponse this server builds from its slow holds,
+    identities ORed; (None, None) with none open."""
+    clauses = sorted({c for h in holds.values() if (c := clause_of(h))})
+    if not clauses:
+        return None, None
+    who = " || ".join(f"({c})" for c in clauses)
+    lo, hi = DELAY_MS
+    # CEL has no int*double: random() * 2500 never evaluates and delays nothing.
+    delay = {"duration": f"{who} ? {lo} + int(random() * {float(hi - lo)}) : 0"}
+    fail = {
+        "conditional": [
+            {
+                "condition": f"({who}) && random() < {FAIL_FRACTION}",
+                "policy": TIMEOUT_ANSWER,
+            }
+        ]
+    }
+    return delay, fail
+
+
+def slow_written(policy: dict, holds: dict) -> bool:
+    """Whether delay and directResponse are exactly what the holds build."""
+    traffic = (policy.get("spec") or {}).get("traffic") or {}
+    delay, fail = slow_fields(holds)
+    return traffic.get("delay") == delay and traffic.get("directResponse") == fail
+
+
+def label_of(entry: dict) -> str:
+    if "server" not in entry:
+        return entry["identity"]
+    what = f"{entry['server']}/{entry['tool']}"
+    return f"{what} for {entry['identity']}" if entry.get("identity") else what
 
 
 def policy_url(config) -> tuple[str, object]:
@@ -152,9 +262,13 @@ def get_policy(
     return policy, None, 200
 
 
-def write_policy(config, policy: dict, exprs: list, holds: dict) -> str | None:
-    """Merge-patch the expressions and the holds annotation only, on the
-    resourceVersion read. A 409 is returned as the answer, never retried."""
+def write_policy(
+    config, policy: dict, exprs: list, holds: dict, slow: bool = False
+) -> str | None:
+    """Merge-patch the expressions and the holds annotation only (and with
+    ``slow``, delay and directResponse rebuilt from the slow holds, null when
+    none), on the resourceVersion read. A 409 is returned as the answer, never
+    retried."""
     url, verify = policy_url(config)
     patch = {
         "metadata": {
@@ -171,6 +285,9 @@ def write_policy(config, policy: dict, exprs: list, holds: dict) -> str | None:
             }
         },
     }
+    if slow:
+        traffic = patch["spec"]["traffic"]
+        traffic["delay"], traffic["directResponse"] = slow_fields(holds)
     resp = httpx.patch(
         url,
         content=json.dumps(patch),
@@ -205,8 +322,9 @@ def holds_of(policy: dict) -> tuple[dict | None, str | None]:
 
 
 def denied(exprs: list) -> list:
-    """The identities Vigil's own expressions deny, in policy order."""
-    return [m.group(2) for e in exprs if (m := _OURS.fullmatch(str(e)))]
+    """What Vigil's own expressions deny, in policy order: an identity, or
+    ``<server>/<tool>`` with `` for <identity>`` when scoped."""
+    return [label_of(ent) for e in exprs if (ent := entry_of(e))]
 
 
 def setup_problem(policy: dict) -> str | None:
@@ -220,14 +338,23 @@ def setup_problem(policy: dict) -> str | None:
     if action != "Deny":
         return f"policy {name!r} has authorization action {action or 'unset'!r}, not 'Deny'"
     foreign = [
-        e
-        for e in expressions(policy)
-        if e != PLACEHOLDER and not _OURS.fullmatch(str(e))
+        e for e in expressions(policy) if e != PLACEHOLDER and entry_of(e) is None
     ]
     if foreign:
         return f"policy {name!r} holds expressions Vigil did not write: " + "; ".join(
             repr(e)[:120] for e in foreign
         )
+    holds, bad = holds_of(policy)
+    if bad:
+        return bad
+    delay, fail = slow_fields(holds)
+    for field, ours in (("delay", delay), ("directResponse", fail)):
+        if traffic.get(field) is None and ours is not None:
+            return (
+                f"policy {name!r} lacks the spec.traffic.{field} its slow holds build"
+            )
+        if traffic.get(field) != ours:
+            return f"policy {name!r} holds a spec.traffic.{field} Vigil did not write"
     return None
 
 
@@ -285,13 +412,13 @@ def conditions_line(policy: dict) -> str:
     return ", ".join(parts) or f"no conditions at generation {gen}"
 
 
-def block(config, args) -> dict:
-    literal, why = literal_of(args.get("identity"))
-    if literal is None:
-        return {"error": why, "state": "failed"}
-    claim, why = claim_of(config)
-    if claim is None:
-        return {"error": why, "state": "failed"}
+def _slowed(holds: dict) -> list:
+    return sorted({h["identity"] for h in holds.values() if clause_of(h)})
+
+
+def _add(config, entry: dict, note) -> dict:
+    """Write one hold and its expression (or, for a slow hold, the delay and
+    directResponse rebuilt); the answer, or an error."""
     policy, why, _ = get_policy(config)
     if policy is None:
         return {"error": why, "state": "failed"}
@@ -299,30 +426,70 @@ def block(config, args) -> dict:
     problem = setup_problem(policy) or bad
     if problem:
         return {"error": f"refused: {problem}", "state": "failed"}
-    expr = expression(claim, literal)
+    slow = entry.get("slow") is True
+    expr = expr_of(entry)
     exprs = [e for e in expressions(policy) if e != PLACEHOLDER]
-    if expr not in exprs:
-        exprs.append(expr)
+    if slow:
+        others = {"also_slowed": [i for i in _slowed(holds) if i != entry["identity"]]}
+    else:
+        others = {"also_denied": denied([e for e in exprs if e != expr])}
+        if expr not in exprs:
+            exprs.append(expr)
     hold = secrets.token_hex(6)
     holds[hold] = {
-        "identity": literal,
-        "claim": claim,
-        "note": str(args.get("note") or "")[:200],
+        **entry,
+        "note": str(note or "")[:200],
         "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    why = write_policy(config, policy, exprs, holds)
+    why = write_policy(config, policy, exprs, holds, slow=slow)
     if why:
-        return {"error": why, "state": "failed", "identity": literal}
+        return {"error": why, "state": "failed", **entry}
     return {
         "success": True,
         "state": "requested",
         "hold": hold,
-        "identity": literal,
-        "claim": claim,
-        "also_denied": [i for i in denied(exprs) if i != literal],
-        "message": f"Deny for {claim}={literal!r} written to policy "
-        f"{config['namespace']}/{config['policy_name']}; read it with hold {hold}",
+        **entry,
+        **others,
+        "message": f"{'Slow' if slow else 'Deny'} for {label_of(entry)!r} written to "
+        f"policy {config['namespace']}/{config['policy_name']}; read it with hold {hold}",
     }
+
+
+def block(config, args) -> dict:
+    literal, why = literal_of(args.get("identity"))
+    if literal is None:
+        return {"error": why, "state": "failed"}
+    claim, why = claim_of(config)
+    if claim is None:
+        return {"error": why, "state": "failed"}
+    return _add(config, {"identity": literal, "claim": claim}, args.get("note"))
+
+
+def slow_identity(config, args) -> dict:
+    literal, why = literal_of(args.get("identity"))
+    if literal is None:
+        return {"error": why, "state": "failed"}
+    claim, why = claim_of(config)
+    if claim is None:
+        return {"error": why, "state": "failed"}
+    entry = {"identity": literal, "claim": claim, "slow": True}
+    return _add(config, entry, args.get("note"))
+
+
+def block_tool(config, args) -> dict:
+    parts, why = tool_of(args.get("tool"))
+    if parts is None:
+        return {"error": why, "state": "failed"}
+    entry = {"server": parts[0], "tool": parts[1]}
+    if str(args.get("identity") or "").strip():
+        literal, why = literal_of(args.get("identity"))
+        if literal is None:
+            return {"error": why, "state": "failed"}
+        claim, why = claim_of(config)
+        if claim is None:
+            return {"error": why, "state": "failed"}
+        entry.update(identity=literal, claim=claim)
+    return _add(config, entry, args.get("note"))
 
 
 def unblock(config, args) -> dict:
@@ -343,33 +510,66 @@ def unblock(config, args) -> dict:
             "entry_present": False,
             "message": f"hold {hold} was not on the policy; nothing to remove",
         }
-    entry = held(holds.pop(hold))
-    if entry is None:
+    entry = holds.pop(hold)
+    if clause_of(entry):
+        return _unslow(config, policy, hold, entry, holds)
+    expr = expr_of(entry)
+    if expr is None:
         return {
             "error": f"hold {hold} on the policy is not one Vigil wrote; nothing changed",
             "state": "failed",
             "hold": hold,
         }
-    literal, claim = entry
-    expr = expression(claim, literal)
     exprs = expressions(policy)
     present = expr in exprs
-    # Another open hold on the same identity keeps its Deny.
-    kept = any(held(h) == entry for h in holds.values())
+    # Another open hold on the same expression keeps its Deny.
+    kept = any(expr_of(h) == expr for h in holds.values())
     if not kept:
         exprs = [e for e in exprs if e != expr]
     why = write_policy(config, policy, [e for e in exprs if e != PLACEHOLDER], holds)
     if why:
         return {"error": why, "state": "failed", "hold": hold, "entry_present": present}
+    what = entry_of(expr)
     return {
         "success": True,
         "state": "unblocked",
         "hold": hold,
-        "identity": literal,
+        **{k: v for k, v in what.items() if k != "claim"},
         "entry_present": present,
         "still_denied": kept,
-        "message": f"hold {hold} removed; {claim}={literal!r} "
+        "message": f"hold {hold} removed; {label_of(what)!r} "
         + ("is still denied by another hold" if kept else "is no longer denied"),
+    }
+
+
+def _unslow(config, policy: dict, hold: str, entry: dict, holds: dict) -> dict:
+    """Lift one slow hold: rebuild delay and directResponse from the rest, or
+    drop only the hold when those fields are not what this server wrote."""
+    present = slow_written(policy, {**holds, hold: entry})
+    kept = any(clause_of(h) == clause_of(entry) for h in holds.values())
+    exprs = [e for e in expressions(policy) if e != PLACEHOLDER]
+    why = write_policy(config, policy, exprs, holds, slow=present)
+    if why:
+        return {"error": why, "state": "failed", "hold": hold, "entry_present": present}
+    who = entry["identity"]
+    return {
+        "success": True,
+        "state": "unblocked",
+        "hold": hold,
+        "identity": who,
+        "slow": True,
+        "entry_present": present,
+        "still_slowed": kept and present,
+        "message": f"hold {hold} removed; {who!r} "
+        + (
+            "is still slowed by another hold"
+            if kept and present
+            else (
+                "is no longer slowed"
+                if present
+                else "was not slowed by fields Vigil wrote; they were left as they are"
+            )
+        ),
     }
 
 
@@ -383,18 +583,29 @@ def read(config, args) -> dict:
     holds, bad = holds_of(policy)
     if bad:
         return {"error": bad, "state": "failed", "hold": hold}
-    entry = held(holds.get(hold))
-    present = entry is not None and expression(entry[1], entry[0]) in expressions(
-        policy
-    )
+    entry = holds.get(hold)
+    slow = clause_of(entry) is not None
+    expr = expr_of(entry)
+    what = entry_of(expr) if expr else {}
+    if slow:
+        # Slowed only when both fields are exactly what the open holds build.
+        what, present = {"identity": entry["identity"]}, slow_written(policy, holds)
+    else:
+        present = expr is not None and expr in expressions(policy)
     state = enforcement(policy)
     if state == "blocked" and not present:
         state = "requested"
+    if state == "blocked" and slow:
+        state = "slowed"
     return {
         "success": True,
         "state": state,
         "hold": hold,
-        "identity": entry[0] if entry else None,
+        "identity": what.get("identity"),
+        **(
+            {"server": what["server"], "tool": what["tool"]} if "server" in what else {}
+        ),
+        **({"slow": True} if slow else {}),
         "entry_present": present,
         "generation": policy["metadata"].get("generation"),
         "conditions": conditions_line(policy),
@@ -435,19 +646,67 @@ async def handle_list_tools():
             },
         ),
         types.Tool(
+            name="agw_block_tool",
+            description=(
+                f"Add a Deny for one MCP tool, or every tool on one MCP target, to "
+                f"{target}: for every caller, or for one JWT identity (the "
+                "configured claim, compared lower-cased). Same refusals and answer "
+                "as agw_block_identity; lift it with agw_unblock_identity."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "tool": {
+                        "type": "string",
+                        "description": "<server>/<tool> or <server>/*: the "
+                        "AgentgatewayBackend target name and the upstream tool's "
+                        "bare name, each A-Z a-z 0-9 _ . - (case kept)",
+                    },
+                    "identity": {
+                        "type": "string",
+                        "description": "Optional: deny only this literal claim value",
+                    },
+                    "note": {"type": "string"},
+                },
+                "required": ["tool", "note"],
+            },
+        ),
+        types.Tool(
+            name="agw_slow_identity",
+            description=(
+                f"Slow one JWT identity (the configured claim, compared lower-cased) "
+                f"at {target}: each of its calls is delayed 0.5-3 s and about 1 in 4 "
+                "is answered as the gateway's own request timeout (504). Same "
+                "refusals as agw_block_identity; never touches the Deny. Answers "
+                "'requested' with a hold id; lift it with agw_unblock_identity."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "identity": {
+                        "type": "string",
+                        "description": "The literal claim value, printable ASCII without quotes or backslash",
+                    },
+                    "note": {"type": "string"},
+                },
+                "required": ["identity", "note"],
+            },
+        ),
+        types.Tool(
             name="agw_unblock_identity",
             description=(
-                f"Remove one hold from {target}. The identity's Deny goes only "
-                "when no other hold remains."
+                f"Remove one hold (identity, tool or slow) from {target}. Its Deny "
+                "or slow goes only when no other hold builds the same one."
             ),
             inputSchema=hold,
         ),
         types.Tool(
             name="agw_read_block",
             description=(
-                "Read a hold: 'blocked' when its Deny is present and the controller "
-                "reports Accepted (Valid) and Attached at the current generation, "
-                "'failed' when it rejects the policy, 'requested' otherwise."
+                "Read a hold: 'blocked' (or 'slowed' for a slow hold) when what it "
+                "wrote is present and the controller reports Accepted (Valid) and "
+                "Attached at the current generation, 'failed' when it rejects the "
+                "policy, 'requested' otherwise."
             ),
             inputSchema=hold,
         ),
@@ -456,6 +715,8 @@ async def handle_list_tools():
 
 _TOOLS = {
     "agw_block_identity": block,
+    "agw_block_tool": block_tool,
+    "agw_slow_identity": slow_identity,
     "agw_unblock_identity": unblock,
     "agw_read_block": read,
 }
@@ -480,35 +741,11 @@ async def handle_call_tool(name: str, arguments: dict | None):
         return result({"error": f"{type(e).__name__}: {e}", "state": "failed"})
 
 
-async def _on_list_tools(_ctx, _params):
-    return types.ListToolsResult(tools=await handle_list_tools())
-
-
-async def _on_call_tool(_ctx, params):
-    return await run_tool(handle_call_tool, params)
-
-
-server = Server(
-    "agentgateway",
-    on_list_tools=_on_list_tools,
-    on_call_tool=_on_call_tool,
-)
+server = tool_server("agentgateway", handle_list_tools, handle_call_tool)
 
 
 async def main():
-    async with mcp.server.stdio.stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream,
-            write_stream,
-            InitializationOptions(
-                server_name="agentgateway",
-                server_version="0.1.0",
-                capabilities=server.get_capabilities(
-                    notification_options=NotificationOptions(),
-                    experimental_capabilities={},
-                ),
-            ),
-        )
+    await serve_stdio(server)
 
 
 if __name__ == "__main__":

@@ -281,6 +281,9 @@ KEV = ReportModule("kev", "integrations.read")
 # Switch for KEV follow-through, and home of its frozen totals (#6002): counts only,
 # no CVE, host, user or hunt result. The body is evidence["kev.follow_through"].
 KEV_FOLLOW = ReportModule("kev.follow_through", "integrations.read")
+# Each identity provider's admins without MFA and stale enabled accounts (#6168):
+# counts only, no user, ID or name.
+IDENTITY = ReportModule("identity", "integrations.read")
 # The declared site against what a sensor lists. Counts and item states only.
 SITE = ReportModule("site", "platform.read")
 # Report Sections: figures and lists, no checks. Stored under evidence.
@@ -964,6 +967,62 @@ CHECKS: tuple[ReportCheck, ...] = (
         "Microsoft Defender's last complete advanced-hunting read, matched against Vigil's KEV copy. Fail when an onboarded device carries an entry CISA marks Known for ransomware use; pass when the read finds none. Devices not onboarded are not counted. A read that failed, has not run, or is over 7 days old is not checked.",
     ),
     ReportCheck(
+        "identity.setup",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "An identity provider is set up: Entra or Okta. With none, not checked.",
+    ),
+    ReportCheck(
+        "identity.entra.admins_mfa",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "Enabled Entra admins (active and PIM-eligible assignments of privileged roles, groups expanded) with no MFA method registered, from Entra's registration report. Fail when any; not checked when any has no registration record yet; pass when each admin read has one. Guest admins are counted apart. Registered, not enforced.",
+        (
+            _cited(
+                _EVERY,
+                direction="level",
+                bound="privileged",
+                above="everyone",
+                cited_value=_PRIVILEGED,
+                source_id="CIS Controls v8.1",
+                clause="Safeguard 6.5",
+                link=_CIS_6,
+                date_checked="2026-11-19",
+            ),
+        ),
+    ),
+    ReportCheck(
+        "identity.entra.stale",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "Enabled Entra accounts with no successful sign-in (or, with none ever, created) within the period settings.dormancy cites for the selection. Members and guests are counted apart. Needs a person when any; pass when none. A read that stopped or is over 7 days old is not checked, never a partial count.",
+    ),
+    ReportCheck(
+        "identity.okta.admins_mfa",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "Enabled Okta admins (every admin role, standard or custom, held directly or through a group) with no active MFA factor registered other than a security question or email, read from each admin's factors. Fail when any; pass when each admin read has one. A token that can't read admin roles, a read that stopped part way, or one over 7 days old is not checked. Registered, not enforced.",
+        (
+            _cited(
+                _EVERY,
+                direction="level",
+                bound="privileged",
+                above="everyone",
+                cited_value=_PRIVILEGED,
+                source_id="CIS Controls v8.1",
+                clause="Safeguard 6.5",
+                link=_CIS_6,
+                date_checked="2026-11-19",
+            ),
+        ),
+    ),
+    ReportCheck(
+        "identity.okta.stale",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "Enabled Okta accounts (ACTIVE, PASSWORD_EXPIRED, LOCKED_OUT, RECOVERY) with no last login (an empty one is read as never, then the account's creation) within the period settings.dormancy cites for the selection. Needs a person when any; pass when none. A read that stopped or is over 7 days old is not checked, never a partial count.",
+    ),
+    ReportCheck(
         "site.crown_jewel_seen",
         SITE.id,
         SITE.permission,
@@ -992,6 +1051,18 @@ CHECKS: tuple[ReportCheck, ...] = (
         SITE.id,
         SITE.permission,
         "Where a system of record states a role for a host with a declared role, the two agree: the role's name or one of its also names, ignoring case. A fail gives counts per source and against the run before, never a host.",
+    ),
+    ReportCheck(
+        "site.decoy_coverage",
+        SITE.id,
+        SITE.permission,
+        "Every crown jewel has a confirmed decoy on at least one path: its zone, what it depends on, or who administers it. A crown jewel with no declared path counts as uncovered. Not checked when no decoys are declared. A fail gives counts only, never a name.",
+    ),
+    ReportCheck(
+        "site.decoy_confirmed",
+        SITE.id,
+        SITE.permission,
+        "Every declared decoy is confirmed: a read tied to it within 90 days, and its reporter on the decoy lead list. Not checked when no decoys are declared. A fail gives counts only, never a name.",
     ),
     ReportCheck(
         "deployment.environment",
@@ -1214,6 +1285,7 @@ MODULES = {
     SECURITY_HUB.id: SECURITY_HUB,
     KEV.id: KEV,
     KEV_FOLLOW.id: KEV_FOLLOW,
+    IDENTITY.id: IDENTITY,
     SITE.id: SITE,
     HISTORY_BEFORE.id: HISTORY_BEFORE,
     HISTORY_RECHECK.id: HISTORY_RECHECK,

@@ -24,7 +24,7 @@ from services.medic.contracts.pack_check import _ts
 from services.medic.store import StoreError, open_reader
 from services.medic.store.writer import StoreUsage
 
-API_VERSION = "2.2"
+API_VERSION = "2.3"
 
 # The writer's usage().states are StoreHealth.states (medic-api.openapi.yaml).
 _NOT_RECORDING = {"recording_stopped", "migration_blocked"}
@@ -99,6 +99,26 @@ def _sensors(scheduler: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def _brief(facts: dict[str, Any] | None, now: float) -> dict[str, Any] | None:
+    """PackFacts as a PackBrief."""
+    if facts is None:
+        return None
+    p = facts["pack"]  # the manifest's pack_identity
+    try:  # a refused add-on's raw manifest may lack a usable expires_at
+        stale = _ts(p["expires_at"]).timestamp() <= now
+    except (KeyError, TypeError, ValueError):
+        return None
+    return {
+        "id": p["id"],
+        "version": p["version"],
+        "channel": p["channel"],
+        "expires_at": p["expires_at"],
+        # Derived each cycle, expired as the verifier sees it (pack_check P-EXPIRED).
+        "stale": stale,
+        "in_vigil_range": facts["in_vigil_range"],
+    }
+
+
 def build_status(
     *,
     instance_id: str,
@@ -115,25 +135,20 @@ def build_status(
     dev_mode: bool,
     pack: dict[str, Any] | None,
     upgrade_hold_until: float | None = None,
+    addon: dict[str, Any] | None = None,
+    addon_loaded: bool = False,
 ) -> dict[str, Any]:
     """`scheduler` is `Scheduler.status()`; `usage` is the writer's `usage()`;
     `trace` is `TraceCapture.status()`; `pack` is the active pack's PackFacts,
-    emitted as a PackBrief (None: no usable pack, always so in dev mode)."""
+    emitted as a PackBrief (None: no usable pack, always so in dev mode); `addon`
+    the stored add-on's, emitted as an AddonBrief with `loaded`."""
     uptime_s = max(0, int(now - started_at))
     sensors = _sensors(scheduler)
     store = _store(usage, decisions_lost, chain)
-    brief = None
-    if pack is not None:
-        p = pack["pack"]  # the manifest's pack_identity
-        brief = {
-            "id": p["id"],
-            "version": p["version"],
-            "channel": p["channel"],
-            "expires_at": p["expires_at"],
-            # Derived each cycle, expired as the verifier sees it (pack_check P-EXPIRED).
-            "stale": _ts(p["expires_at"]).timestamp() <= now,
-            "in_vigil_range": pack["in_vigil_range"],
-        }
+    brief = _brief(pack, now)
+    addon_brief = _brief(addon, now)
+    if addon_brief is not None:
+        addon_brief["loaded"] = addon_loaded
     return {
         "api_version": API_VERSION,
         "instance_id": instance_id,
@@ -158,6 +173,7 @@ def build_status(
         "store": store,
         "sensors": sensors,
         "pack": brief,
+        "addon": addon_brief,
         "chain_head": chain["head"],
         "trace": {"id": trace["id"], "state": trace["state"]},
     }

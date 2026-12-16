@@ -10,6 +10,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { loadCases, type DispatchLike, type EvalCase } from "../core/estate.js";
 import { shellDispatch } from "./case-shell.js";
 import { grade, keywordGrade, type Graded, type GraderClient } from "./grade.js";
+import { firstTerminal } from "../ledger/terminal.js";
 
 // Runs the labelled cases through one engine, a result line per case:
 // npx tsx eval/run.ts --engine <repo root> --label kernel --model <provider/model>
@@ -294,7 +295,7 @@ async function runCase(engine: Engine, one: EvalCase, config: string, grader: Gr
   mkdirSync(ledgers, { recursive: true });
   writeFileSync(join(ledgers, `${one.id}.jsonl`), events.map((event) => JSON.stringify(event)).join("\n") + "\n");
 
-  const terminal = events.findLast((event) => event.kind === "terminal")?.payload as { outcome?: string; reason?: string; summary?: string } | undefined;
+  const terminal = firstTerminal(events)?.payload as { outcome?: string; reason?: string; summary?: string } | undefined;
   const conclusion = events.findLast((event) => event.kind === "conclusion")?.payload as { value?: Record<string, unknown> } | undefined;
   const review = events.findLast((event) => event.kind === "review")?.payload as { guarded?: { asked: string; final: string } } | undefined;
   const spends = events

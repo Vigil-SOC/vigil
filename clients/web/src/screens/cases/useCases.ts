@@ -78,6 +78,8 @@ export interface CaseFilters {
   needsYou: boolean
   // open cases that do not need you
   working: boolean
+  // the other open cases that do not need you
+  idle: boolean
   // with state 'closed': who closed it. `draw` is a sampled dismissal still on the agent channel.
   closedBy: '' | ClosedByFilter
   // cases holding an alert created in that span
@@ -101,6 +103,7 @@ export const INITIAL_CASE_FILTERS: CaseFilters = {
   state: '',
   needsYou: false,
   working: false,
+  idle: false,
   closedBy: '',
   alertsFrom: '',
   alertsOrNewFrom: '',
@@ -123,6 +126,7 @@ interface CaseStrip {
   needs_you: number
   waiting: number
   working: number
+  idle: number
 }
 
 export const EMPTY_STRIP: CaseStrip = {
@@ -133,6 +137,7 @@ export const EMPTY_STRIP: CaseStrip = {
   needs_you: 0,
   waiting: 0,
   working: 0,
+  idle: 0,
 }
 
 function toParams(f: CaseFilters, teamIds: string[]) {
@@ -144,6 +149,7 @@ function toParams(f: CaseFilters, teamIds: string[]) {
   else if (f.state) params.state = f.state
   if (f.needsYou) params.needs_you = true
   if (f.working) params.working = true
+  if (f.idle) params.idle = true
   if (f.closedBy) params.closed_by = f.closedBy
   if (f.alertsFrom) params.alerts_from = f.alertsFrom
   if (f.alertsOrNewFrom) params.alerts_or_new_from = f.alertsOrNewFrom
@@ -183,13 +189,13 @@ export function useCases(filters: CaseFilters, teamIds: string[] | null) {
 
   useEffect(() => {
     if (teamIds === null) return
-    let cancelled = false
+    const controller = new AbortController()
     setPhase('loading')
     setError(null)
     casesApi
-      .getAll(toParams(filters, teamIds))
+      .getAll(toParams(filters, teamIds), controller.signal)
       .then((res) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         const data = res.data as typeof res.data & {
           strip?: CaseStrip
           total?: number
@@ -203,13 +209,11 @@ export function useCases(filters: CaseFilters, teamIds: string[] | null) {
         setPhase('ready')
       })
       .catch((e) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         setError((e as { message?: string })?.message || 'Failed to load cases')
         setPhase('error')
       })
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [filters, teamIds, reloadKey])
 
   return { rows, total, hidden, strip, phase, error, reload }
@@ -312,8 +316,7 @@ export function useCaseDetail(id: string | null) {
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
-  const ticket = useRef(0) // one per load; a refresh made before it is stale
-  const quiet = useRef(0)
+  const active = useRef<{ id: string; refresh?: AbortController } | null>(null)
 
   const apply = useCallback((data: CaseDetailBody) => {
     setRow(mapApiCase(data))
@@ -329,7 +332,8 @@ export function useCaseDetail(id: string | null) {
 
   useEffect(() => {
     if (!id) return
-    const mine = ++ticket.current
+    const controller = new AbortController()
+    const current: NonNullable<typeof active.current> = { id }
     setPhase('loading')
     setError(null)
     setRow(null)
@@ -341,28 +345,36 @@ export function useCaseDetail(id: string | null) {
     setRecheck(null)
     setReviewersDiffer(false)
     casesApi
-      .getById(id)
+      .getById(id, controller.signal)
       .then((res) => {
-        if (mine !== ticket.current) return
+        if (controller.signal.aborted) return
         apply(res.data as CaseDetailBody)
+        active.current = current
         setPhase('ready')
       })
       .catch((e) => {
-        if (mine !== ticket.current) return
+        if (controller.signal.aborted) return
         setError((e as { message?: string })?.message || 'Failed to load case')
         setPhase('error')
       })
+    return () => {
+      controller.abort()
+      current.refresh?.abort()
+      active.current = null
+    }
   }, [id, reloadKey, apply])
 
   /** Re-read the case in place: the old data stays until the new arrives, and a failed read changes nothing. */
   const refresh = useCallback(() => {
-    if (!id) return
-    const base = ticket.current
-    const mine = ++quiet.current
+    const current = active.current
+    if (!current || current.id !== id) return
+    current.refresh?.abort()
+    const controller = new AbortController()
+    current.refresh = controller
     casesApi
-      .getById(id)
+      .getById(id, controller.signal)
       .then((res) => {
-        if (base === ticket.current && mine === quiet.current) apply(res.data as CaseDetailBody)
+        if (!controller.signal.aborted) apply(res.data as CaseDetailBody)
       })
       .catch(() => undefined)
   }, [id, apply])

@@ -3,13 +3,14 @@ import { DECLARED, isFactsRead, type FactsPayload } from "../../contracts/facts.
 import type { State } from "../../core/seams.js";
 import { unboundCapabilities } from "../../core/spec.js";
 import { AUTO_ACTOR, DEFAULT_CHECKPOINTS, raiseCheckpoint, resolveCheckpoint } from "./checkpoints.js";
-import type { HuntSpec } from "./config.js";
+import { huntedStatements, type HuntSpec } from "./config.js";
 import { newId } from "./ids.js";
 import { Journal, type HuntKinds } from "./journal.js";
 import type { DirectiveQueue } from "./ports.js";
 import { narrativeOf, operatorLine } from "./render.js";
-import { DEPLOYMENT_GAP_PROVENANCE, OPERATOR_GAP_PROVENANCE, unboundInWords } from "./strength.js";
-import type { HuntState } from "./types.js";
+import { GAP_PROVENANCE } from "../../contracts/sharedFacts.generated.js";
+import { unboundInWords } from "./strength.js";
+import type { HuntState, Hypothesis } from "./types.js";
 
 // How a hunt opens and is picked back up, and the names its record is written in, so
 // the ledger a hunt opens on is the one every fold over it was written against.
@@ -57,11 +58,21 @@ export const DEPLOYMENT_SOURCE = "deployment";
 // Both are contenders the null must beat; only the provenance tells them apart.
 export const OPERATOR_HYPOTHESIS_PROVENANCE = "operator";
 
-export class HuntAlreadyTerminal extends Error {}
+// A claim whose every subject was refused: still active on the board, with its refusals,
+// but never taken up. Told apart from a claim with no subjects key, which is about nobody
+// and is hunted.
+export function unhunted(hypothesis: Hypothesis): boolean {
+  return (hypothesis.refused_subjects?.length ?? 0) > 0 && hypothesis.subjects?.length === 0;
+}
 
-// Named because two places have to agree: the record is written in one and its
-// entities are refused in the other.
-export const TOOL_FAILURE = "tool_failure";
+// Nothing to hunt: claims were refused and no other claim stands -- the definition's own,
+// or one the agent put up. The null alone is nothing to hunt.
+export function nothingLeftToHunt(hypotheses: Iterable<Hypothesis>): boolean {
+  const claims = [...hypotheses].filter((one) => one.provenance !== BASE_RATE_PROVENANCE);
+  return claims.some(unhunted) && claims.every(unhunted);
+}
+
+export class HuntAlreadyTerminal extends Error {}
 
 // Which arm of the budget stopped the run, or null while both have room. Named, so
 // "budget exhausted" is never reported beside a cost ceiling with room left in it.
@@ -206,6 +217,7 @@ export async function startHunt(
   // the same as a claim about nobody.
   for (const statement of spec.operator_hypotheses) {
     const subjects = spec.operator_hypothesis_subjects[statement];
+    const refused = spec.refused_subjects?.[statement];
     ledger.append({
       kind: "hypothesis",
       payload: {
@@ -217,6 +229,7 @@ export async function startHunt(
         resolution_reason: null,
         evidence_strength: null,
         ...(subjects === undefined ? {} : { subjects }),
+        ...(refused === undefined ? {} : { refused_subjects: refused }),
       },
     });
   }
@@ -228,7 +241,7 @@ export async function startHunt(
       kind: "hypothesis",
       payload: {
         hypothesis_id: newId("h", 4),
-        statement: nullHypothesisFor([...spec.operator_hypotheses, ...spec.hypotheses]),
+        statement: nullHypothesisFor([...huntedStatements(spec), ...spec.hypotheses]),
         status: "active",
         attack_technique: null,
         provenance: BASE_RATE_PROVENANCE,
@@ -242,6 +255,7 @@ export async function startHunt(
   // spot the verdicts count. resumeHunt seeds nothing, so a handover cannot re-declare.
   const unbound = unboundCapabilities(needs, spec.tools);
   for (const capability of unbound) {
+    const source = spec.unbound_sources[capability];
     ledger.append({
       kind: "evidence",
       payload: {
@@ -249,11 +263,12 @@ export async function startHunt(
         dispatch_id: null,
         iteration: 0,
         source_system: DEPLOYMENT_SOURCE,
-        summary: unboundInWords(capability),
-        payload: { capability, hypothesis_id: null },
+        summary: unboundInWords(capability, source),
+        // The enabled source it should have come from, when there was one (#6212).
+        payload: { capability, hypothesis_id: null, ...(source === undefined ? {} : { source }) },
         salience: "notable",
         why_notable: "the roles that need it run without it, so no query can close this",
-        provenance: DEPLOYMENT_GAP_PROVENANCE,
+        provenance: GAP_PROVENANCE.deployment_gap,
         attacker_influenceable: false,
         instruction_like: false,
         entities: [],
@@ -281,7 +296,7 @@ export async function startHunt(
         payload: { hypothesis_id: null, what: spot.what, selectors: [...spot.selectors], file: spot.file, line: spot.line, revision: spot.revision },
         salience: "notable",
         why_notable: "the operator declares Vigil blind here, and no query will tell the hunt so",
-        provenance: OPERATOR_GAP_PROVENANCE,
+        provenance: GAP_PROVENANCE.operator_gap,
         attacker_influenceable: false,
         instruction_like: false,
         entities: [],

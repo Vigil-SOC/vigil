@@ -9,13 +9,13 @@ import { actsByDefault, agreementText, falseCloseText, uncheckedText, workflowTi
 import { AUTONOMY_CHANGED, notifyAutonomyChanged } from '../settings/useSettings'
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
+import { RecordOutageBanner } from '../../shared/AutoOpsOffBanner'
 import { IN_FLIGHT, extendRun, useRunDetail, type Grant, type WfRunDetail } from '../workflows/runRead'
-import { KeepGoing, provenanceTag } from '../workflows/huntParts'
+import { KeepGoing, RefusedSubjects, provenanceTag } from '../workflows/huntParts'
 import { LevelBadge, slaLevel, type Level } from '../../shared/LevelBadge'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { LATER_RELEASE } from '../../shared/later'
 import { SeverityMark } from '../../shared/SeverityMark'
-import { STOP_CAUSES } from '../../shared/stopCause'
 import { StopAction } from '../../shared/StopLine'
 import { StatePill, statePill } from '../../shared/StatePill'
 import { TabStrip } from '../../shared/TabStrip'
@@ -89,6 +89,7 @@ import {
   type RunFold,
   type RunMeta,
   type StoppedRun,
+  integrationsHref,
 } from './caseFold'
 import './cases.css'
 import { CLOSURE_CATEGORIES, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
@@ -201,7 +202,8 @@ function NoteCites({ ids, open, cites, onCite }: { ids: string[]; open: boolean;
 /** One explanation: the title stops at a line and the justification at two; the full text is on hover and when the row is opened. */
 function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: HypothesisRow; rootCauseRunId: string | null; cites: ReadonlyMap<string, Citation>; onCite: (cite: Citation) => void; tag?: string }) {
   const [open, setOpen] = useState(false)
-  const word = explanationWord(row.status, row.supports, row.weakens)
+  const unhunted = row.unhunted === true
+  const word = explanationWord(row.status, row.supports, row.weakens, unhunted)
   const by = addedBy(row.provenance)
   const title = row.statement || row.hypothesis_id
   const note = row.resolution_reason ? evidenceInNote(row.resolution_reason) : null
@@ -215,6 +217,7 @@ function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: Hypo
           <span className={`case-expl-text${word === 'ruled out' ? ' struck' : ''}`} title={title}>{title}</span>
         </div>
         {tag && <div className="case-expl-run"><RunTag label={tag} /></div>}
+        {row.refused && <div className="case-expl-note"><RefusedSubjects subjects={row.refused} unhunted={unhunted} /></div>}
         {note && (
           <div className="case-expl-note" title={note.text}>
             {note.text}
@@ -223,9 +226,11 @@ function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: Hypo
         )}
       </div>
       <div className="case-expl-side">
-        <div>
-          <span className="for">{row.supports} for</span> · <span className="against">{row.weakens} against</span>
-        </div>
+        {!unhunted && (
+          <div>
+            <span className="for">{row.supports} for</span> · <span className="against">{row.weakens} against</span>
+          </div>
+        )}
         {by && <div className="case-expl-by">Added by {by}</div>}
         {/* what happened after it was proven, never a status of its own */}
         {row.status === 'handed_off' && (
@@ -604,9 +609,9 @@ function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) 
           <dt>Could not see</dt>
           <dd>
             <ul className="parked-gaps">
-              {unconnected.map((text, i) => (
+              {unconnected.map(({ text, source }, i) => (
                 <li key={i}>
-                  {text} · <Link className="parked-link" to="/settings?section=integrations">Integrations</Link>
+                  {text} · <Link className="parked-link" to={integrationsHref(source)}>Integrations</Link>
                 </li>
               ))}
               {groups.map((group) => (
@@ -614,6 +619,7 @@ function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) 
                   {group.source} {group.why}
                   {group.calls.length > 0 && ` (${plural(group.calls.length, 'query', 'queries')})`} ·{' '}
                   <button type="button" className="parked-link" onClick={() => onTab('Memory and blind spots')}>Memory and blind spots</button>
+                  {group.note && <p className="parked-note" title={group.note}>{group.note}</p>}
                 </li>
               ))}
             </ul>
@@ -628,11 +634,15 @@ function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) 
 function KeepGoingRow({ runId }: { runId: string }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
-  // Read once off the run: a run whose calls are not billed gets no dollar grant.
-  const [unbilled, setUnbilled] = useState(false)
+  // Read once off the run: a run whose calls are not billed gets no dollar grant. Until it answers (null)
+  // no grant is offered; a failed read offers turns and time only.
+  const [unbilled, setUnbilled] = useState<boolean | null>(null)
   useEffect(() => {
     let live = true
-    workflowApi.getRun(runId).then((res) => live && setUnbilled((res.data as WfRunDetail)?.hunt?.unbilled === true)).catch(() => {})
+    setUnbilled(null)
+    workflowApi.getRun(runId)
+      .then((res) => live && setUnbilled((res.data as WfRunDetail)?.hunt?.unbilled === true))
+      .catch(() => live && setUnbilled(true))
     return () => { live = false }
   }, [runId])
   const [stopping, setStopping] = useState(false)
@@ -659,7 +669,7 @@ function KeepGoingRow({ runId }: { runId: string }) {
   return (
     <>
       <div className="needs-actions needs-keep-going">
-        <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />
+        {unbilled !== null && <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />}
         <button type="button" className="btn neutral" aria-expanded={stopping} disabled={busy} onClick={() => setStopping((open) => !open)}>
           Stop here
         </button>
@@ -820,7 +830,7 @@ function doorLines(folds: (RunFold | null)[], foldPhase: Phase, hasRun: boolean,
   const record = records.length ? records[0] : null
   for (const kept of records) {
     for (const row of kept.hypotheses) {
-      const word = explanationWord(row.status, row.supports, row.weakens)
+      const word = explanationWord(row.status, row.supports, row.weakens, row.unhunted === true)
       tally.set(word, (tally.get(word) ?? 0) + 1)
     }
   }
@@ -1071,8 +1081,9 @@ function StoppedCard({ stopped, runId, fold, watch, onRunAgain, onTab }: { stopp
   return (
     <section className="case-stopped" aria-label="Run state">
       <div className="stopped-line">
-        <b>{wordDisplay(stopped.state)}</b>
+        <b>{stopped.word}</b>
         <span className="clamp2" title={stopped.raw || stopped.line}>{stopped.line}</span>
+        {stopped.note && <span className="clamp2">{stopped.note}</span>}
         {stopped.raw && <InfoTip label="What the run reported" text={stopped.raw} align="start" />}
         {watch}
       </div>
@@ -1117,11 +1128,12 @@ function OutcomeCard({ ended, watch, onAsk }: { ended: EndedRun; watch: ReactNod
         <div className="stopped-line">
           <b>Ended</b>
           <span className="clamp2" title={ended.line}>{ended.line}</span>
+          {ended.note && <span className="clamp2">{ended.note}</span>}
           {watch}
         </div>
         {ended.cause && (
           <>
-            <span className="clamp2">{STOP_CAUSES[ended.cause].sentence}</span>
+            <span className="clamp2">{ended.cause.sentence}</span>
             <div className="needs-actions needs-keep-going">
               <StopAction cause={ended.cause} className="btn neutral" />
             </div>
@@ -2058,6 +2070,7 @@ export function CasePage({
                 {canWrite && !closed && <button type="button" className="btn primary" onClick={() => setClosing(true)}>Close case</button>}
               </div>
             </div>
+            <RecordOutageBanner />
             {recheck && (
               <p className="case-recheck">
                 Opened from a re-check of a ticket closed on {utcDay(recheck.closed_at) || recheck.closed_at} in {recheck.source}.{' '}
@@ -2067,7 +2080,7 @@ export function CasePage({
             )}
             <div className="case-state-line">
               <SeverityMark level={c.prio} />
-              <StatePill state={pillState} needs={needsShown > 0} />
+              <StatePill state={pillState} needs={needsShown > 0} label={stopped?.word} />
               {reason && <span className="case-reason clamp2" title={reason}>{reason}</span>}
               {c.ownerCannotRead && <span className="owner-note">{OWNER_CANNOT_READ_NOTE}</span>}
               {c.restricted && <RestrictedMark names={readerNames(c.readers, c.readerTeams)} />}
@@ -2477,7 +2490,7 @@ function RunExplanations({ runs, labels, primaryId, rootCauseRunId, cites, onCit
     .sort((a, b) => (b.ref.created_at ?? '').localeCompare(a.ref.created_at ?? ''))
     .flatMap((one) => foldRecord(one.fold)?.hypotheses.map((row) => ({ run: one, row })) ?? [])
   const keeps = read.some((one) => foldRecord(one.fold))
-  const rows = kept.sort((a, b) => doorRank(explanationWord(a.row.status, a.row.supports, a.row.weakens)) - doorRank(explanationWord(b.row.status, b.row.supports, b.row.weakens)))
+  const rows = kept.sort((a, b) => doorRank(explanationWord(a.row.status, a.row.supports, a.row.weakens, a.row.unhunted === true)) - doorRank(explanationWord(b.row.status, b.row.supports, b.row.weakens, b.row.unhunted === true)))
   return (
     <>
       {keeps && (
@@ -2546,9 +2559,15 @@ function MergedChecked({ runs, labels }: { runs: CaseRun[]; labels: Record<strin
   )
 }
 
+/** Calls the run could not read, or an operator or policy stopped: what the BlindSpots panel lists. */
+const hasBlindSpots = (fold: RunFold | null) => {
+  const { groups, stopped } = blindSpotsOf(fold)
+  return groups.length > 0 || stopped.length > 0
+}
+
 /** Nothing for the Memory tab to show of this run. */
 const memoryEmpty = (fold: RunFold | null) =>
-  !fold?.recall && recallEntityCalls(fold).length === 0 && visibilityGaps(fold).length === 0 && leftOpen(fold).length === 0 && blindSpotsOf(fold).groups.length === 0
+  !fold?.recall && recallEntityCalls(fold).length === 0 && visibilityGaps(fold).length === 0 && leftOpen(fold).length === 0 && !hasBlindSpots(fold)
 
 /** One run's recall and blind spots. */
 function Memory({ fold, phase, runId }: { fold: RunFold | null; phase: Phase; runId: string | null }) {
@@ -2600,7 +2619,7 @@ function MemoryCards({ parts }: { parts: MemoryPart[] }) {
     const recall = part.fold?.recall
     return { ...part, recall, opened: recall && !recall.unavailable ? recall : null, recalled: recallEntityCalls(part.fold), gaps: visibilityGaps(part.fold), open: leftOpen(part.fold) }
   })
-  const none = each.every((part) => part.gaps.length === 0 && !part.recall?.gaps.length && part.open.length === 0)
+  const none = each.every((part) => part.gaps.length === 0 && !part.recall?.gaps.length && part.open.length === 0 && !hasBlindSpots(part.fold))
   return (
     <>
       <section className="case-mem-card" aria-label="Recalled">
@@ -2674,14 +2693,13 @@ function MemoryCards({ parts }: { parts: MemoryPart[] }) {
                 {open.map((q) => <MemoryRow key={q.question_id} tone="poor" run={tag} tag="Open question" text={q.question} />)}
               </div>
             ) : null}
-            {blindSpotsOf(fold).groups.length > 0 ? (
-              <BlindSpots fold={fold} runId={runId} tag={tag} />
-            ) : gaps.length > 0 && (
+            {blindSpotsOf(fold).groups.length === 0 && gaps.length > 0 && (
               // A run whose calls do not say which failed: its gaps as it wrote them.
               <div className="case-mem-rows">
                 {gaps.map((gap) => <MemoryRow key={gap.id} tone="poor" run={tag} tag="Visibility" text={gap.text} />)}
               </div>
             )}
+            {hasBlindSpots(fold) && <BlindSpots fold={fold} runId={runId} tag={tag} />}
           </Fragment>
         ))}
       </section>
@@ -2786,7 +2804,7 @@ function FindingList({ fold }: { fold: RunFold | null }) {
       </ShowAll>
       <ShowAll total={ranked.length}>
         {(shown) => ranked.slice(0, shown).map((row) => {
-          const word = explanationWord(row.status, row.supports, row.weakens)
+          const word = explanationWord(row.status, row.supports, row.weakens, row.unhunted === true)
           return (
             <FindingRow key={row.hypothesis_id}
               lead={<span className={`case-expl-pill ${EXPLANATION_TONE[word] ?? 'neutral'}`}>{wordDisplay(word)}</span>}

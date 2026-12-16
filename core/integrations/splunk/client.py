@@ -178,9 +178,12 @@ def _quoted(value: str) -> str:
 class SplunkSearchError(Exception):
     """A search failed; the message is Splunk's reason where it gave one.
 
-    Only a poll-deadline expiry says "timed out": mcp_tools._failure_kind reads
-    that wording as a visibility gap, so no other message may contain it.
+    A poll-deadline expiry is SplunkSearchTimeout, which the tool types as a timeout.
     """
+
+
+class SplunkSearchTimeout(SplunkSearchError):
+    """The search job outlived its poll deadline: no answer in time."""
 
 
 @dataclass
@@ -498,7 +501,7 @@ class SplunkService:
         # Try to cancel the job. Status is ignored, same as a successful
         # search's cleanup.
         session.delete(job_url)
-        raise SplunkSearchError(
+        raise SplunkSearchTimeout(
             f"Splunk search timed out after {SEARCH_DEADLINE_S:.0f}s"
         )
 

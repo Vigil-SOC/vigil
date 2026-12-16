@@ -1,17 +1,19 @@
 import { SpanKind } from "@opentelemetry/api";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { hostname } from "node:os";
 import pg from "pg";
 import { archFor, isHuntLike, registeredKinds } from "./plugins/kinds.js";
 import { bindHost, cachedReady, handleHealth, type Ready } from "./core/health.js";
 import { LedgerRepository } from "./ledger/repository.js";
 import { verifyLedger, type VerifyResult } from "./ledger/verify.js";
 import { poolConfig } from "./core/db.js";
+import { setStepDownStore } from "./core/wire.js";
 import { errorFields, logger } from "./core/log.js";
 import { failed, initTracing, shutdownTracing, traced } from "./core/tracing.js";
 import type { ToolPrincipal } from "./contracts/tool.js";
 import { spendOf } from "./contracts/budget.js";
-import { FRESH } from "./core/budget.js";
+import { FRESH, wallUsedMs } from "./core/budget.js";
 import { nullMemory, recalling } from "./core/memory.js";
 import type { Memory, State } from "./core/seams.js";
 import { assembleSpec, loadArch, parseConfig, parsePlaybook, SpecError, type Playbook, type RunSpec } from "./core/spec.js";
@@ -311,7 +313,22 @@ async function foldedBy(state: State, runId: string, view: "projection" | "disti
   const project = archFor(opened.run_kind)[view];
   if (project === undefined) return null;
   // A judge's or subagent's frames are on its own ledger; only a kernel run has any.
-  return project(runId, events, view === "projection" && isAgentRun(events) ? { ...options, children: await childLedgers(state, runId, events) } : options);
+  try {
+    const folded = await project(runId, events, view === "projection" && isAgentRun(events) ? { ...options, children: await childLedgers(state, runId, events) } : options);
+    // The supervisor's runtime backstop reads the wall the worker counts, off the record,
+    // for every kind: a fold that already carries it (a hunt's) keeps its own.
+    if (view !== "projection" || folded === null || typeof folded !== "object" || "wall_used_ms" in folded) return folded;
+    const wall = wallUsedMs(events, (folded as { status?: unknown }).status === "terminal");
+    return wall === null ? folded : { ...folded, wall_used_ms: wall };
+  } catch (error) {
+    // A run ended before any worker opened it (a stop, or no worker took it) holds only
+    // its terminal, which a hunt's fold cannot open. Its reader needs the ending, and
+    // there is nothing of it to distil; any other ledger that will not fold still throws.
+    if (opened.kind !== "terminal") throw error;
+    if (view === "distil") return null;
+    const { outcome, reason } = opened.payload as { outcome: string; reason?: string };
+    return { run_id: runId, run_kind: opened.run_kind, status: "terminal", outcome, reason: reason ?? "", iterations: 0, cost_usd: null, open_checkpoint: null };
+  }
 }
 
 async function readFold(state: State, runId: string, view: "projection" | "distil", res: ServerResponse, options?: ProjectionOptions): Promise<void> {
@@ -682,6 +699,8 @@ export function serveReady(pool: pg.Pool): Ready {
 if (process.argv[1] !== undefined && import.meta.url.endsWith(process.argv[1].split("/").pop() ?? "")) {
   initTracing("vigil-agent-serve");
   const pool = new pg.Pool(poolConfig());
+  // Chat surfaces learn a route's refused shapes into the table the workers share.
+  setStepDownStore(pool, `${hostname()}:${process.pid}`);
   // Cached: unauthenticated probes would otherwise take a connection each out of
   // the pool this process serves chat from.
   const serving = chatServer(new LedgerRepository(pool), cachedReady(serveReady(pool)), harnessFor, (runId) =>

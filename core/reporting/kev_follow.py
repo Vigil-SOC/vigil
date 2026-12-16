@@ -31,6 +31,7 @@ from core.reporting.kev_hunts import (
     NO_HOST_NAME,
     QUEUED,
     RULE_NAMES,
+    daemon_wait,
     hunt_states,
 )
 from core.storage.models import DetectionProposal
@@ -49,9 +50,17 @@ WAITING = "waiting for the gaps run"
 class Follow:
     """One view's reader. Entries repeat on each source's row, so each CVE is read once."""
 
-    def __init__(self, session: Session, user_id: Optional[str]) -> None:
-        """``user_id`` None is a machine (the build's totals): no reader's permission."""
+    def __init__(
+        self, session: Session, user_id: Optional[str], daemon: Optional[str] = None
+    ) -> None:
+        """``user_id`` None is a machine (the build's totals): no reader's permission.
+        ``daemon`` is the background service's state when the view read it; None makes
+        no claim about it (the totals, /mcp)."""
         self.session = session
+        self.user_id = user_id
+        self.daemon = daemon
+        self.wait = daemon_wait(daemon)
+        self._gaps_off: Optional[bool] = None
         self.desktop = get_settings().vigil_desktop_app
         self.drafts_ok = (
             user_id is None
@@ -69,15 +78,19 @@ class Follow:
     def attach(self, entries: List[dict]) -> None:
         """Set each entry's ``follow`` and ``hunt``, and each host's ``hunt``, in place.
         A host's ``hunt`` is the pass's own ``Held`` (it carries its ``reason``) or "due".
+        A host's ``result`` and ``case_link`` are its newest hunt's outcome, for a signed-in
+        reader only (a machine's totals have none).
         """
         self._read([e["cve"] for e in entries])
         hunts: Dict[Tuple[str, str], Optional[str]] = {}
+        found: Dict[Tuple[str, str], dict] = {}
         if not self.desktop:
-            hunts = hunt_states(
+            hunts, found = hunt_states(
                 self.session,
                 [(e["cve"], h["host"]) for e in entries for h in e["hosts"]],
                 utcnow(),
                 self.covered,
+                self.user_id,
             )
         for entry in entries:
             entry["follow"] = self._entries[entry["cve"]]
@@ -85,8 +98,12 @@ class Follow:
                 host["hunt"] = (
                     DESKTOP_LINE
                     if self.desktop
-                    else hunts[entry["cve"], host["host"]] or DUE
+                    else hunts[entry["cve"], host["host"]]
+                    or (f"waiting: {self.wait}" if self.wait else DUE)
                 )
+                if result := found.get((entry["cve"], host["host"])):
+                    host["result"] = result["outcome"]
+                    host["case_link"] = result["link"]
             entry["hunt"] = DESKTOP_LINE if self.desktop else _summary(entry["hosts"])
 
     def _read(self, cves: List[str]) -> None:
@@ -152,8 +169,24 @@ class Follow:
                 "state": f"not drafted: blind spot {detail}",
             }
         if kind == "gap":
+            if self.wait:
+                # An unread service is not a draft that will never come.
+                words = (
+                    f"{WAITING}: {self.wait}"
+                    if self.daemon == "unknown"
+                    else f"not drafted: {self.wait}"
+                )
+                return {"stage": words, "state": words}
+            if self.daemon == "running" and self._gaps_run_off():
+                words = "not drafted: gaps run switched off"
+                return {"stage": words, "state": words}
             return {"stage": WAITING, "state": WAITING}
         return None
+
+    def _gaps_run_off(self) -> bool:
+        if self._gaps_off is None:
+            self._gaps_off = gap_run.gaps_run_off()
+        return self._gaps_off
 
     def _proposals(self) -> Dict[Tuple[str, Optional[str]], dict]:
         """The gaps run's KEV drafts by (technique, CVE); a technique that is not an

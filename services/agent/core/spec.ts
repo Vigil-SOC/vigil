@@ -7,6 +7,25 @@ export class SpecError extends Error {}
 export const EFFORTS = ["low", "medium", "high"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
+// One kind of request shape in a route's effective profile: its value and the layer
+// (shipped or default) it came from. Only Python matches routes; the agent reads values.
+export interface ProfileShape {
+  value: unknown;
+  layer: string;
+  claim?: string;
+}
+export type Profile = Readonly<Record<string, ProfileShape>>;
+
+export function parseProfile(raw: unknown): Profile | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const kinds = asRecord(raw, "profile");
+  for (const [kind, shape] of Object.entries(kinds)) {
+    const held = asRecord(shape, `profile.${kind}`);
+    if (!("value" in held) || typeof held["layer"] !== "string") throw new SpecError(`profile.${kind} needs a value and a layer`);
+  }
+  return kinds as Profile;
+}
+
 // What a run that counts iterations may spend on each: agent turns, and model calls
 // as a backstop on a turn running away. Scaled by however many iterations a run asks for.
 export interface Allowance {
@@ -113,6 +132,9 @@ export interface Config {
   // Reasoning effort for `model`, from the model assignment's settings. Absent
   // leaves the model's own default.
   effort?: Effort;
+  // The route's request shapes, resolved by the API (core/llm/target.py). Absent, from an
+  // older API, runs on the default and is journaled as not recorded.
+  profile?: Profile;
   // The model's context window in tokens, when the gateway catalogue knows it.
   // Absent means unknown; it only ever lowers how much history a request carries.
   context_window?: number;
@@ -169,7 +191,7 @@ const LAYERS = {
     "phases",
     "narrative",
   ],
-  config: ["model", "provider", "effort", "context_window", "instructions", "budgets", "runtime", "tools", "approvals", "thresholds"],
+  config: ["model", "provider", "effort", "profile", "context_window", "instructions", "budgets", "runtime", "tools", "approvals", "thresholds"],
 } as const;
 
 export type Layer = keyof typeof LAYERS;
@@ -452,6 +474,8 @@ export function parseConfig(text: string, owned: Owned = NONE): Config {
     throw new SpecError(`effort must be one of ${EFFORTS.join(", ")}`);
   }
 
+  const profile = parseProfile(front["profile"]);
+
   const window = front["context_window"];
   if (window !== undefined && (typeof window !== "number" || !Number.isInteger(window) || window < 0)) {
     throw new SpecError("context_window must be a non-negative integer");
@@ -474,6 +498,7 @@ export function parseConfig(text: string, owned: Owned = NONE): Config {
     model,
     ...(provider === undefined ? {} : { provider }),
     ...(effort === undefined ? {} : { effort: effort as Effort }),
+    ...(profile === undefined ? {} : { profile }),
     ...(window === undefined ? {} : { context_window: window }),
     ...(instructions === "" ? {} : { instructions }),
     budgets: positive(merge(front["budgets"], DEFAULT_BUDGETS, "budgets"), "budgets"),

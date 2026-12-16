@@ -1,5 +1,6 @@
 import { DEFAULT_PARK_MS, type BudgetLimits, type Refusal } from "../../contracts/budget.js";
 import type { HypothesisStatus } from "../../contracts/events.js";
+import { ENTITY_TYPES, type EntityType } from "../../contracts/sharedFacts.generated.js";
 import type { Allowance } from "../../core/spec.js";
 // Type-only, so the cycle with the spec loader is erased at compile time.
 import type { HuntSpec } from "./config.js";
@@ -89,23 +90,9 @@ export const DEFAULT_BUDGETS: Budgets = {
   max_park_ms: DEFAULT_PARK_MS,
 };
 
-// Closed, so a typo in an extraction key pattern cannot invent a type, and a
-// seed entity lands in the same namespace as everything the graph extracts.
-export const ENTITY_TYPES = [
-  "ip",
-  "domain",
-  "host",
-  "url",
-  "email",
-  "hash",
-  "arn",
-  "aws_key",
-  "user",
-  "process",
-  "agent",
-] as const;
-
-export type EntityType = (typeof ENTITY_TYPES)[number];
+// Closed, so a typo in an extraction key pattern cannot invent a type, and a seed entity
+// lands in the same namespace as everything the graph extracts. Defined in facts.json.
+export { ENTITY_TYPES, type EntityType };
 
 export interface Entity {
   type: EntityType;
@@ -191,6 +178,11 @@ export interface HuntState {
   termination_reason: string | null;
 }
 
+export interface RefusedSubject {
+  key: string;
+  reason: string;
+}
+
 export interface Hypothesis {
   hypothesis_id: string;
   statement: string;
@@ -205,6 +197,10 @@ export interface Hypothesis {
   // it is absent, never guessed. Absent on a playbook's own hypotheses and on
   // the null, which name nobody by design.
   subjects?: Entity[];
+  // The subjects the caller named that no entity could be read from, with why (epic #6271).
+  // Only when some were refused. With `subjects` empty beside it the claim is about nobody
+  // it can look at: it stays active and the hunt never takes it up.
+  refused_subjects?: RefusedSubject[];
   // What the numbers were at verdict time. Absent while the hypothesis is
   // active; a verdict that cannot be re-read is not auditable.
   evidence_strength?: EvidenceStrength | null;

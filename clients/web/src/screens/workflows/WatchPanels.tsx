@@ -4,9 +4,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { workflowApi, type ReplayDigest } from '../../services/api'
 import { Cost, fmtCost, fmtOver } from '../../shared/cost'
+import { kindWords } from '../../shared/failureWords'
+import { isFailureKind } from '../../shared/sharedFacts.generated'
 import { Markdown } from '../../shared/Markdown'
 import { explanationColor, explanationWord, wordDisplay } from '../cases/caseFold'
-import { OpenCheckpoint, bearings, liveGap, provenanceTag } from './huntParts'
+import { OpenCheckpoint, RefusedSubjects, bearings, liveGap, provenanceTag } from './huntParts'
 import type { HuntEvidence, HuntStanding, HuntView, RootCauseBudgets, RootCauseEntry, WfRunDetail } from './runRead'
 
 export function Heading({ children }: { children: ReactNode }) {
@@ -170,7 +172,8 @@ export function HuntExplanations({ hunt, iteration, at, last, recorded }: { hunt
         const forN = last && h.row?.supports !== undefined ? h.row.supports : (seen?.supports ?? 0)
         const against = last && h.row?.weakens !== undefined ? h.row.weakens : (seen?.weakens ?? 0)
         // the case page's words and colours, so a belief reads the same here and there
-        const word = explanationWord(h.status, forN, against)
+        const unhunted = h.row?.unhunted === true
+        const word = explanationWord(h.status, forN, against, unhunted)
         const color = explanationColor(word)
         const tag = provenanceTag(h.row?.provenance)
         return (
@@ -182,9 +185,10 @@ export function HuntExplanations({ hunt, iteration, at, last, recorded }: { hunt
               >
                 {h.statement}
               </span>
-              <span className="text-[12px] font-bold whitespace-nowrap" style={{ color }}>{wordDisplay(word)}{h.status === 'handed_off' && <span className="font-normal text-[var(--tx2)]"> · handed off</span>}{blind > 0 && <span className="font-normal text-[var(--tx2)]"> · {blind} blind spot{blind === 1 ? '' : 's'}</span>}</span>
+              <span className="text-[12px] font-bold whitespace-nowrap" style={{ color }}>{wordDisplay(word)}{h.status === 'handed_off' && <span className="font-normal text-[var(--tx2)]"> · handed off</span>}{blind > 0 && !unhunted && <span className="font-normal text-[var(--tx2)]"> · {blind} blind spot{blind === 1 ? '' : 's'}</span>}</span>
             </span>
-            <Bar pct={forN + against === 0 ? 0 : Math.max(4, share(forN, forN + against))} color={color} size={6} />
+            {!unhunted && <Bar pct={forN + against === 0 ? 0 : Math.max(4, share(forN, forN + against))} color={color} size={6} />}
+            <RefusedSubjects subjects={h.row?.refused_subjects} unhunted={unhunted} />
             <span className="flex justify-between gap-2 text-[11px] text-[var(--tx2)]">
               <span className="whitespace-nowrap">{forN} for · {against} against</span>
               {tag && <span className="font-bold text-[var(--vio)] text-right" title={tag.title}>{tag.text}</span>}
@@ -239,7 +243,9 @@ export function huntRows(hunt: HuntView, iteration: number, last: boolean, recor
   const used = last ? Math.max(hunt.iteration, iteration) : iteration
   const unread = recorded === undefined ? '…' : 'Not recorded for this step.'
 
-  const budget: LimitRow = spent !== undefined && grant
+  // A run whose every call was free has no dollars to meter, on any step.
+  const budget: LimitRow = hunt.unbilled === true ? { label: 'Budget', value: 'not billed' }
+    : spent !== undefined && grant
     ? {
       label: 'Budget',
       // only the newest step reads the run's spend, so only it can show an overshoot
@@ -372,7 +378,8 @@ export function InvestigatePanels({ d, costs, at }: { d: WfRunDetail; costs: num
   const gaps = (Array.isArray(view.gaps) ? view.gaps : []) as { agent_id?: string; failure_reason?: string | null; query_intent?: string }[]
   const lines = [
     ...unboundLines(view.unbound),
-    ...gaps.map((g) => ({ main: g.query_intent || g.agent_id || 'A dispatch failed', sub: [g.failure_reason].filter((s): s is string => !!s) })),
+    // a call's kind in words; an older run's free-text reason as written
+    ...gaps.map((g) => ({ main: g.query_intent || g.agent_id || 'A dispatch failed', sub: [isFailureKind(g.failure_reason) ? kindWords(g.failure_reason) : g.failure_reason].filter((s): s is string => !!s) })),
   ]
   return (
     <Columns

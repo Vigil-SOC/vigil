@@ -12,8 +12,10 @@ name: Use case check nightly
 # token, with tonight appended. No secret, so a fork can run it.
 #
 # Red only for a harness failure: the bring-up, the model not answering, a refused
-# start (503/409), a check that ends with no record or never ends, or a scenario the
-# install could not run (not_configured). A failed `must` or a stopped scenario is
+# start (503/409), a check that ends with no record or never ends, a scenario the
+# install could not run (not_configured), or a harness check not held (what the model
+# was shown each call, from the run's own frames, or the route refused a shape the harness
+# asked for and the call went through on a lower one). A failed `must` or a stopped scenario is
 # reported and leaves it green.
 
 on:
@@ -284,6 +286,11 @@ jobs:
           unrun = [s["scenario"] for s in tonight["scenarios"] if s["outcome"] == "not_configured"]
           if unrun:
               print(f"::error::the install could not run: {', '.join(unrun)}")
+              sys.exit(1)
+          unheld = [(s["scenario"], h) for s in tonight["scenarios"] for h in s.get("harness", []) if not h["held"]]
+          for name, h in unheld:
+              print(f"::error::harness check {h['check']} not held in {name}: {h['detail']}")
+          if unheld:
               sys.exit(1)
           PY
 

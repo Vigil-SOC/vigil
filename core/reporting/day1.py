@@ -53,6 +53,7 @@ from core.reporting.checks import (
     FORECAST,
     HISTORY,
     HISTORY_CAPPED,
+    IDENTITY,
     KEV,
     KEV_FOLLOW,
     LEGACY_CITATIONS,
@@ -79,6 +80,7 @@ from core.reporting.forecast import failed as forecast_failed
 from core.reporting.forecast import produce as produce_forecast
 from core.reporting.history_sections import present as present_history
 from core.reporting.history_sections import produce as produce_history
+from core.reporting.identity_counts import produce as produce_identity
 from core.reporting.kev_follow import totals as kev_follow_totals
 from core.reporting.kev_hosts import present as present_kev
 from core.reporting.kev_hosts import produce as produce_kev
@@ -314,7 +316,14 @@ def build(
     modules: list[str] = []
     sources: Optional[list] = None
     health_failed = False
-    if {VISIBILITY.id, ESTATE.id, SECURITY_HUB.id, KEV.id, SITE.id} - disabled:
+    if {
+        VISIBILITY.id,
+        ESTATE.id,
+        SECURITY_HUB.id,
+        KEV.id,
+        IDENTITY.id,
+        SITE.id,
+    } - disabled:
         try:
             sources = health.collect()
         except Exception as exc:  # noqa: BLE001 - the report still completes
@@ -349,6 +358,9 @@ def build(
         modules.append(KEV.id)
         checks.extend(produce_kev(sources, health_failed))
         _append_kev_follow(modules, evidence, disabled)
+    if IDENTITY.id not in disabled:
+        modules.append(IDENTITY.id)
+        checks.extend(produce_identity(sources, health_failed, view))
     if SITE.id not in disabled:
         modules.append(SITE.id)
         checks.extend(_site(sources, health_failed, evidence, listings))
@@ -990,8 +1002,11 @@ def status() -> dict[str, Any]:
         }
 
 
-def read_record(user_id: str, record_id: Optional[str]) -> Optional[dict[str, Any]]:
-    """One record, or the latest. Sections the caller cannot read are left out."""
+def read_record(
+    user_id: str, record_id: Optional[str], daemon: Optional[str] = None
+) -> Optional[dict[str, Any]]:
+    """One record, or the latest. Sections the caller cannot read are left out.
+    ``daemon`` is the background service's state, for the KEV list's wording on view."""
     with unit_of_work() as session:
         if record_id:
             record = session.get(ReportRecord, record_id)
@@ -1008,11 +1023,15 @@ def read_record(user_id: str, record_id: Optional[str]) -> Optional[dict[str, An
             return None
         run = session.get(ReportRun, record.run_id)
         started = run.started_at if run is not None else record.recorded_at
-        return _present(session, record, started, user_id)
+        return _present(session, record, started, user_id, daemon)
 
 
 def _present(
-    session: Session, record: ReportRecord, started: datetime, user_id: str
+    session: Session,
+    record: ReportRecord,
+    started: datetime,
+    user_id: str,
+    daemon: Optional[str] = None,
 ) -> dict[str, Any]:
     # A module id this release doesn't have (a newer release stored it, or it
     # was removed) has no known permission. Its content is left out for every
@@ -1152,7 +1171,9 @@ def _present(
         ),
         "coverage_comparison": coverage_comparison,
         # Read from the store for this reader; never on the record.
-        "kev_list": present_kev(session, list(record.modules or []), hidden, user_id),
+        "kev_list": present_kev(
+            session, list(record.modules or []), hidden, user_id, daemon
+        ),
         # Counts frozen at the build; the module's permission is the gate.
         "kev_follow_totals": (
             follow_totals

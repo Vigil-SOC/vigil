@@ -1,9 +1,11 @@
 """The site module (#5213): the declared site against what Wazuh, CrowdStrike
 and Defender list.
 
-Five checks: crown jewels and their declared dependencies heard from, crown
+Seven checks: crown jewels and their declared dependencies heard from, crown
 jewels in their zone, owners that resolve to a team, how many listed hosts no
-zone covers, and declared roles against what systems of record state. Each declared
+zone covers, declared roles against what systems of record state, and (#6355)
+crown jewels with no confirmed decoy and declared decoys not confirmed, both
+counts only from ``core.decoys.coverage``. Each declared
 item is stored with its state (matched, declared but not observed, not
 evaluated), its file and line, and the source and time behind it. No agent
 name, address or id is stored, logged or put in a reason: hosts are turned
@@ -59,7 +61,9 @@ PLACE = "site.crown_jewel_place"
 OWNER = "site.owner"
 UNDECLARED = "site.undeclared"
 ROLE = "site.role"
-CHECK_IDS = (SEEN, PLACE, OWNER, UNDECLARED, ROLE)
+DECOY_COVERAGE = "site.decoy_coverage"
+DECOY_CONFIRMED = "site.decoy_confirmed"
+CHECK_IDS = (SEEN, PLACE, OWNER, UNDECLARED, ROLE, DECOY_COVERAGE, DECOY_CONFIRMED)
 
 PASS = "pass"
 FAIL = "fail"
@@ -81,6 +85,7 @@ _CSF = (
 )
 _SP53 = "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final"
 _CHECKED = "2026-11-26"
+_DECOYS_CHECKED = "2026-12-16"
 _CSF_NAME = "NIST CSF 2.0"
 _SP53_NAME = "NIST SP 800-53 Rev. 5"
 
@@ -105,6 +110,15 @@ CITATIONS = {
     OWNER: _cite((_SP53_NAME, "CM-8(4)", _SP53)),
     UNDECLARED: _cite((_CSF_NAME, "ID.AM-01", _CSF), (_SP53_NAME, "CM-8(3)", _SP53)),
     ROLE: _cite((_CSF_NAME, "ID.AM-05", _CSF), (_SP53_NAME, "CM-8", _SP53)),
+    # SC-26 (Decoys) is the control a decoy implements.
+    DECOY_COVERAGE: {
+        **_cite((_CSF_NAME, "DE.CM-01", _CSF), (_SP53_NAME, "SC-26", _SP53)),
+        "date_checked": _DECOYS_CHECKED,
+    },
+    DECOY_CONFIRMED: {
+        **_cite((_SP53_NAME, "SC-26", _SP53)),
+        "date_checked": _DECOYS_CHECKED,
+    },
 }
 
 # (source id, name, the noun its estate checks use for a host), in read order.
@@ -143,7 +157,7 @@ def _check(
 def produce(
     sources: Optional[list], health_failed: bool, listings: Optional[list] = None
 ) -> tuple[list, dict]:
-    """The module's five checks and its evidence body. ``listings`` is
+    """The module's seven checks and its evidence body. ``listings`` is
     :func:`read_listings`' answer, read on the event loop."""
     stamp = _stamp(utcnow())
     row = site.applied_site(fresh=True)
@@ -595,6 +609,7 @@ def _evaluate(
         _owner_check(view),
         _undeclared_check(read_sources, why, stamp, records),
         _role_check(row, listings, stamp),
+        *_decoy_checks(jewels, stamp),
     ]
     evidence = {
         "revision": row.get("revision"),
@@ -603,6 +618,93 @@ def _evaluate(
         "items": listed,
     }
     return checks, evidence
+
+
+_NO_DECOYS = "not checked: no decoys declared"
+_PANEL = (
+    " A decoy reader sees which in Decoy coverage under Workflows, Threat Hunt,"
+    " Decoy leads."
+)
+
+
+def _decoy_checks(jewels: list, stamp: str) -> list[dict]:
+    """Counts only, read from ``core.decoys.coverage`` (#6355): report readers
+    are a wider group than decoy readers, so no decoy or crown jewel is named.
+    Its ``counts`` are the same whoever runs the report."""
+    from core.decoys import coverage
+
+    try:
+        cov = coverage()
+    except Exception as exc:  # noqa: BLE001 - the rest of the module completes
+        logger.error("day1 site decoy coverage: %s", type(exc).__name__)
+        why = "not checked: could not read decoy coverage"
+        return [
+            _check(DECOY_COVERAGE, NOT_CHECKED, why, {}),
+            _check(DECOY_CONFIRMED, NOT_CHECKED, why, {}),
+        ]
+    if not cov.get("site_declared"):
+        return [
+            _check(DECOY_COVERAGE, NOT_CHECKED, _NOT_DECLARED, {}),
+            _check(DECOY_CONFIRMED, NOT_CHECKED, _NOT_DECLARED, {}),
+        ]
+    if not cov.get("decoys_declared"):
+        return [
+            _check(DECOY_COVERAGE, NOT_CHECKED, _NO_DECOYS, {"checked_at": stamp}),
+            _check(DECOY_CONFIRMED, NOT_CHECKED, _NO_DECOYS, {"checked_at": stamp}),
+        ]
+    counts = cov["counts"]
+    total, confirmed = counts["decoys"], counts["confirmed"]
+    unconfirmed = total - confirmed
+    days = cov.get("confirm_days")
+    checks = []
+    if not jewels:
+        checks.append(
+            _check(
+                DECOY_COVERAGE,
+                NOT_CHECKED,
+                "not checked: no crown jewel is declared",
+                {"checked_at": stamp},
+            )
+        )
+    else:
+        bare = counts["uncovered_crown_jewels"]
+        evidence = {"checked": len(jewels), "no_decoy": bare, "checked_at": stamp}
+        checks.append(
+            _check(
+                DECOY_COVERAGE,
+                FAIL,
+                f"Crown jewels with no confirmed decoy on any path: {bare} of "
+                f"{len(jewels)}.{_PANEL}",
+                evidence,
+            )
+            if bare
+            else _check(
+                DECOY_COVERAGE,
+                PASS,
+                f"Crown jewels with a confirmed decoy on a path: {len(jewels)} of "
+                f"{len(jewels)}.",
+                evidence,
+            )
+        )
+    evidence = {"decoys": total, "unconfirmed": unconfirmed, "checked_at": stamp}
+    checks.append(
+        _check(
+            DECOY_CONFIRMED,
+            FAIL,
+            f"Declared decoys with no read tied to them within {days} days, or "
+            f"whose reporter is not on the decoy lead list: {unconfirmed} of "
+            f"{total}.{_PANEL}",
+            evidence,
+        )
+        if unconfirmed
+        else _check(
+            DECOY_CONFIRMED,
+            PASS,
+            f"Declared decoys confirmed within {days} days: {total} of {total}.",
+            evidence,
+        )
+    )
+    return checks
 
 
 def _place(

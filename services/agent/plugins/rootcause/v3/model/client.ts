@@ -55,7 +55,7 @@ export async function runTool(d: ClientDeps, req: TurnRequest, tool: string, inp
   const rec = await d.tools.call(tool, input, { allowedDomains: req.allowedDomains, allDomains: d.domains, timeoutMs: d.cfg.toolTimeoutMs, range: d.range, focusTime: req.focusTime, beforeMs: req.beforeMs, minCount: req.minCount });
   req.trace.write("query", { toolCallId: rec.toolCallId, tool, input });
   const text = rec.result.ok ? rec.result.data : rec.result.error;
-  const traceId = req.trace.write("tool-output", { toolCallId: rec.toolCallId, ok: rec.result.ok, output: text });
+  const traceId = req.trace.write("tool-output", { toolCallId: rec.toolCallId, ok: rec.result.ok, output: text, ...(rec.result.count === undefined ? {} : { count: rec.result.count }) });
   return { id: rec.toolCallId, tool, input, ok: rec.result.ok, traceId, text };
 }
 
@@ -279,7 +279,8 @@ export class KernelModelClient implements ModelClient {
     this.system.push(text);
   }
 
-  // The evidence tool as the kernel holds it: its handler is the registry's run, scoped to the move in hand.
+  // The evidence tool as the kernel holds it: its handler is the registry's run, scoped to the move in hand. The
+  // kernel's dispatch conformed the args before handing them here, so the registry does not check them again.
   private localTool(t: EvidenceTool): RegisteredTool {
     const { cfg, domains, range } = this.d;
     return defineTool(
@@ -290,15 +291,15 @@ export class KernelModelClient implements ModelClient {
         execute: async (args): Promise<ToolResult> => {
           const req = this.cur;
           if (req === undefined) return { ok: false, failure: { kind: "refused", detail: "no move is running" } };
-          const r = await this.d.tools.run(t.name, args, { allowedDomains: req.allowedDomains, allDomains: domains, timeoutMs: cfg.toolTimeoutMs, range, focusTime: req.focusTime, beforeMs: req.beforeMs, minCount: req.minCount });
+          const r = await this.d.tools.run(t.name, args, { allowedDomains: req.allowedDomains, allDomains: domains, timeoutMs: cfg.toolTimeoutMs, range, focusTime: req.focusTime, beforeMs: req.beforeMs, minCount: req.minCount }, true);
           this.answered.push({ key: JSON.stringify(args), ok: r.ok, output: r.ok ? r.data ?? "" : r.error ?? "" });
           if (!r.ok) {
             const detail = r.error ?? "";
-            return { ok: false, failure: /^timed out/.test(detail) ? { kind: "timeout", timeoutMs: cfg.toolTimeoutMs } : /^bad input/.test(detail) ? { kind: "invalid_args", detail } : { kind: "backend_error", detail } };
+            return { ok: false, failure: r.kind === "timeout" ? { kind: "timeout", timeoutMs: cfg.toolTimeoutMs } : { kind: r.kind ?? "backend_error", detail } };
           }
           const max = cfg.rawOutputMaxChars;
           const data = r.data ?? "";
-          return { ok: true, rows: [{ output: data.length > max ? `${data.slice(0, max)}\n…[cut at ${max} chars: aggregate or narrow the search]` : data }], rowCount: 1, capped: false, sourceSystem: t.name };
+          return { ok: true, rows: [{ output: data.length > max ? `${data.slice(0, max)}\n…[cut at ${max} chars: aggregate or narrow the search]` : data }], rowCount: 1, capped: false, sourceSystem: t.name, count: r.count ?? null };
         },
       },
       { maxRows: 1, timeoutMs: cfg.toolTimeoutMs + 60_000 },
@@ -380,9 +381,9 @@ export class KernelModelClient implements ModelClient {
       // The kernel journals a search it refused before the tool ran too, which the tool never answered.
       const mine = this.answered[at]?.key === JSON.stringify(input) ? this.answered[at++] : undefined;
       const text = mine?.output ?? call.result;
-      this.d.tools.note(call.ref, input, mine?.ok ? mine.output : "", !neverRan(call));
+      this.d.tools.note(call.ref, input, mine?.ok ? mine.output : "", neverRan(call) === false);
       req.trace.write("query", { toolCallId: call.ref, tool: call.tool, input });
-      const traceId = req.trace.write("tool-output", { toolCallId: call.ref, ok: call.ok, output: text });
+      const traceId = req.trace.write("tool-output", { toolCallId: call.ref, ok: call.ok, output: text, ...(typeof call.count === "number" ? { count: call.count } : {}) });
       out.push({ id: call.ref, tool: call.tool, input, ok: call.ok, traceId, text });
     }
     return out;

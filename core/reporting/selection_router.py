@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.auth.permissions import require_permission
+from core.reporting import identity_counts
 from core.reporting.selection import (
     SelectionError,
     SelectionRejected,
@@ -70,10 +71,17 @@ def put_selection(
     user: User = Depends(require_permission("platform.write")),
 ) -> SelectionView:
     """Store a closed set of offered ids. Anything else is refused, unchanged."""
+    before = identity_counts.period_days()
     try:
         write_selection(str(user.user_id), body.jurisdictions, body.kinds)
     except SelectionRejected as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     except SelectionWriteFailed:
         raise HTTPException(status_code=500, detail=SAVE_FAILED) from None
+    try:
+        # The identity module's stale period follows the selection (#6168): recount when it moved.
+        if identity_counts.period_days() != before:
+            identity_counts.request()
+    except Exception:  # noqa: BLE001 - the daily pass recounts anyway
+        logger.exception("Identity refresh could not be requested")
     return _view()

@@ -6,6 +6,7 @@ saves; blocks are named by the offer pass, not refused here.
 
 from __future__ import annotations
 
+import asyncio
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,8 +14,10 @@ from pydantic import BaseModel, Field
 
 from core.auth.permissions import missing_permission, require_permission
 from core.config import get_settings
+from core.deps import provide_process_health
 from core.integrations.readiness import DESKTOP_LINE
-from core.reporting.kev_hunts import per_day, set_per_day
+from core.platform.process_health import ProcessHealth
+from core.reporting.kev_hunts import daemon_wait, per_day, set_per_day
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from core.storage.unit_of_work import unit_of_work
@@ -83,24 +86,33 @@ class KevHuntsPanel(BaseModel):
     launched_last_day: int
     last_pass: Optional[PanelPass] = None
     pairs: Optional[PanelPairs] = None
+    # Why nothing is hunted now: the background service isn't running (or could not be
+    # read). Set, the last pass is stale and the pairs are not due yet.
+    waiting: Optional[str] = None
 
 
 @router.get("/panel", response_model=KevHuntsPanel)
-def read_panel(
+async def read_panel(
     user: User = Depends(require_permission("platform.read")),
+    processes: ProcessHealth = Depends(provide_process_health),
 ) -> KevHuntsPanel:
     """The Day 1 Report's hunt panel: the setting, who set it and when, the
     per-investigation limits and the worst day, the last pass's block, and the
-    pairs due now in offer order."""
+    pairs due now in offer order. The background service's state is read now."""
     from services.daemon.kev_hunts import panel
 
-    with unit_of_work() as session:
-        sees_hosts = (
-            missing_permission(str(user.user_id), "findings.read", session) is None
-        )
-    body = panel(sees_hosts)
+    def sees() -> bool:
+        with unit_of_work() as session:
+            return (
+                missing_permission(str(user.user_id), "findings.read", session) is None
+            )
+
+    daemon = (await processes.read())["daemon"]
+    body = await asyncio.to_thread(lambda: panel(sees()))
     if get_settings().vigil_desktop_app:
         body["unavailable"] = DESKTOP_LINE
+    else:
+        body["waiting"] = daemon_wait(daemon)
     return KevHuntsPanel.model_validate(body)
 
 

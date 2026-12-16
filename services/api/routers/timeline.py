@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from core.auth.permissions import permission_gate
 from core.routing import Auth, RouterMeta
 from core.storage.database_data_service import get_database_data_service
+from core.threat_intel.mitre_lookup import TECHNIQUE_ID, iter_techniques, top_technique
 
 router = APIRouter()
 router.dependencies.append(permission_gate("findings.read"))
@@ -139,6 +140,11 @@ def get_timeline_range(
         if data_source and finding.get("data_source") != data_source:
             continue
 
+        top = top_technique(iter_techniques(finding)) or {}
+        technique = top.get("technique_id") or top.get("id")
+        if not isinstance(technique, str) or not TECHNIQUE_ID.fullmatch(technique):
+            technique = None
+
         events.append(
             TimelineEvent(
                 id=f"finding-{finding['finding_id']}",
@@ -150,6 +156,7 @@ def get_timeline_range(
                     "finding_id": finding["finding_id"],
                     "data_source": finding.get("data_source"),
                     "anomaly_score": finding.get("anomaly_score"),
+                    "technique": technique,
                 },
             )
         )

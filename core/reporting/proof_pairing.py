@@ -30,9 +30,10 @@ from typing import Any, Callable, Iterable, Optional
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from core.agents.run_record import FIRST_TERMINAL
 from core.audit import trail
 from core.auth.permissions import case_reader_for, may_read_case, missing_permission
-from core.cases.case_record import _BODY
+from core.call_view_frozen import BODY
 from core.cases.close_time import closed_at
 from core.cases.closure import closed_by_person, closure_says_real
 from core.detections.inventory.accurate import MIN_JUDGED
@@ -143,7 +144,7 @@ _INVESTIGATION = text(f"""
           ON e.run_id = CAST(substring(r.run_id FROM {_UUID}) AS uuid)
         WHERE r.trigger_context->>'case_id' = c.case_id
           AND r.deleted_at IS NULL
-          AND e.kind = 'terminal'
+          AND {FIRST_TERMINAL}
           AND e.run_kind = 'investigate'
           AND coalesce(e.payload->>'disposition', '') <> ''
           AND e.ts <= (CAST(:bound AS timestamp) AT TIME ZONE 'UTC')
@@ -684,7 +685,7 @@ def _sighting(source: str, ref: str, results: list[Optional[str]]) -> Optional[s
     for result in results:
         if not result or raw not in result:
             continue
-        held = _BODY.match(result)
+        held = BODY.match(result)
         body = held.group(1) if held else result
         head, _, rows = body.partition("\n")
         if not _ROWS_HEAD.match(head):

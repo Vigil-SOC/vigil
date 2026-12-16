@@ -24,6 +24,11 @@ DETECTION_GAPS_INTERVAL = 86400
 SITE_REFRESH_INTERVAL = 86400
 # Often enough that a comparison stops within a minute of its window's end.
 SCHEDULED_COMPARISON_INTERVAL = 60
+# Jira read-back (#6223): fixed, never faster than once a minute.
+JIRA_READBACK_INTERVAL = 120
+# An act with an end time is undone within this long of it (#6359).
+END_ACTS_INTERVAL = 60
+SLACK_READBACK_INTERVAL = 120
 
 
 def _sandbox_poll_enabled() -> bool:
@@ -140,6 +145,16 @@ class TaskScheduler:
             )
         )
 
+        # Beside cleanup's expiry of unanswered asks: acts past their end time,
+        # or whose case closed, are undone as the system (#6359).
+        self._tasks.append(
+            ScheduledTask(
+                name="end_acts",
+                func=self._run_end_acts,
+                interval=END_ACTS_INTERVAL,
+            )
+        )
+
         # Hourly tick; the day-scoped finding_id makes the injection once a day.
         if self.config.probes_enabled:
             self._tasks.append(
@@ -202,6 +217,24 @@ class TaskScheduler:
                 name="detection_rules_sync",
                 func=self._run_detection_rules_sync,
                 interval=DETECTION_RULES_SYNC_INTERVAL,
+            )
+        )
+
+        # Fixed, no setting (#6223): each tick returns at once with Jira unset.
+        self._tasks.append(
+            ScheduledTask(
+                name="jira_readback",
+                func=self._run_jira_readback,
+                interval=JIRA_READBACK_INTERVAL,
+            )
+        )
+
+        # Fixed, no setting (#6224): each tick returns at once with Slack disabled.
+        self._tasks.append(
+            ScheduledTask(
+                name="slack_readback",
+                func=self._run_slack_readback,
+                interval=SLACK_READBACK_INTERVAL,
             )
         )
 
@@ -480,6 +513,14 @@ class TaskScheduler:
             "call_bodies_cleared": bodies,
         }
 
+    async def _run_end_acts(self):
+        """Undo the acts whose end time passed or whose case closed (#6359)."""
+        from core.response.containment import end_due
+
+        ended = await end_due()
+        if ended:
+            logger.info("Ended %d acts at their end time or case close", ended)
+
     async def _run_supervisory_check(self):
         """The supervisory model's check: hold and release, then run each check."""
         from core.supervisory import worker
@@ -502,6 +543,22 @@ class TaskScheduler:
 
         if await asyncio.to_thread(record_daily):
             logger.info("Recorded today's count of people without MFA")
+
+    async def _run_jira_readback(self):
+        """Read back the Jira issues exported cases have (#6223)."""
+        from core.cases.jira_readback import poll
+
+        read = await asyncio.to_thread(poll)
+        if read:
+            logger.info("Read back %d Jira issue(s)", read)
+
+    async def _run_slack_readback(self):
+        """Turn replies in cases' Slack threads into case comments (#6224)."""
+        from core.cases.slack_thread import poll
+
+        written = await poll()
+        if written:
+            logger.info("Read back %d Slack repl(ies) as case comments", written)
 
     async def _run_breached_list(self):
         """Record, once per stale period, that the breached-password list is over 90 days old."""

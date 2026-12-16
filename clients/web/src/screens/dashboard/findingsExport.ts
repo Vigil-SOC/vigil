@@ -114,9 +114,10 @@ const FIXED_HEADERS = [
   'timestamp',
   'anomaly_score',
   'status',
+  'mitre_predictions',
 ]
 
-function csvCell(value: string | number | null): string {
+export function csvCell(value: string | number | null): string {
   // CSV escaping does not stop spreadsheet formula execution. Finding fields
   // can originate in attacker-controlled telemetry, so make formula-looking
   // strings literal before they reach Excel or similar tools.
@@ -135,10 +136,30 @@ function timestamp(finding: Finding): string {
   return ''
 }
 
+// Reserve the fixed columns and existing entity names before assigning aliases.
+// Compare serialized cells because formula protection can make two names identical.
+function extraHeaders(keys: string[]): string[] {
+  const used = new Set(FIXED_HEADERS.map(csvCell))
+  const reserved = new Set(keys.map(csvCell))
+  return keys.map((key) => {
+    let name = key
+    if (!key.trim() || used.has(csvCell(key))) {
+      const base = key.trim() ? `entity.${key}` : 'entity.unnamed'
+      name = base
+      let suffix = 2
+      while (reserved.has(csvCell(name)) || used.has(csvCell(name))) {
+        name = `${base}.${suffix++}`
+      }
+    }
+    used.add(csvCell(name))
+    return name
+  })
+}
+
 export function buildFindingsCsv(findings: Finding[]): string {
   const extraKeys = [...new Set(findings.flatMap((finding) => Object.keys(finding.extra ?? {})))].sort()
   const rows: (string | number | null)[][] = [
-    [...FIXED_HEADERS, ...extraKeys],
+    [...FIXED_HEADERS, ...extraHeaders(extraKeys)],
     ...findings.map((finding) => [
       finding.id,
       finding.sev,
@@ -151,6 +172,7 @@ export function buildFindingsCsv(findings: Finding[]): string {
       timestamp(finding),
       finding.score,
       finding.status ? stateWord(finding.status, finding.caseId, finding.caseRestricted) : '',
+      finding.mitrePredictions && Object.keys(finding.mitrePredictions).length ? JSON.stringify(finding.mitrePredictions) : '',
       ...extraKeys.map((key) => finding.extra?.[key] ?? ''),
     ]),
   ]

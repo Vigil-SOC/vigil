@@ -25,7 +25,8 @@ The same poll applies ``<dir>/site/*.md`` (:mod:`core.site`) to its own
 ``site.applied`` row, in its own ``try``, with or without INTENT.md, and
 ``<dir>/sources/*.md`` (:mod:`core.sources`) to ``sources.applied`` in a third,
 and ``<dir>/integrations/*.md`` (:mod:`core.integrations.declared`) to
-``integrations.applied`` in a fourth.
+``integrations.applied`` in a fourth, and ``<dir>/decoys/*.md``
+(:mod:`core.decoys`) to ``decoys.applied`` in a fifth, after ``site/``.
 """
 
 from __future__ import annotations
@@ -39,6 +40,12 @@ from types import MappingProxyType
 from typing import Any, Dict, List, Optional, Set
 
 from core.daemon_config import DaemonConfig
+from core.decoys import (
+    DECOYS_APPLIED_KEY,
+    DECOYS_DIR_NAME,
+)
+from core.decoys import NOTHING_DECLARED as DECOYS_NOTHING
+from core.decoys import DecoyRejected, applied_decoys, check_places, parse_decoys
 from core.integrations import declared as declared_integrations
 from core.integrations.bindings import InvalidBinding, catalogue_name, refuse_clashes
 from core.integrations.declared import (
@@ -860,6 +867,105 @@ def clear_site() -> None:
         )
 
 
+def _write_decoys(row: Dict[str, Any], reason: str) -> None:
+    ok = get_config_service(ACTOR).set_system_config(
+        key=DECOYS_APPLIED_KEY,
+        value=row,
+        description="Declared decoys/ revision applied by the daemon",
+        config_type="intent",
+        change_reason=reason,
+    )
+    if not ok:
+        raise StoreWriteFailed(DECOYS_APPLIED_KEY)
+    applied_decoys(fresh=True)
+
+
+def decoys_apply_once(directory: Path) -> None:
+    """One poll of ``decoys/`` (#6353), to ``decoys.applied`` alone, after ``site/``.
+
+    The hash folds in the applied site's revision, so a site change re-checks
+    the places decoys name. A refused revision keeps the last good decoys.
+    """
+    row: Dict[str, Any] = (
+        get_config_service(ACTOR).read_system_config(DECOYS_APPLIED_KEY) or {}
+    )
+    base = {**row, "directory": str(directory)}
+    try:
+        digest, revision, files = _site_snapshot(directory, DECOYS_DIR_NAME)
+    except OSError as exc:
+        reason = f"{directory} not readable ({exc.strerror or exc}); kept decoys revision {row.get('revision') or 'none'}"
+        if row.get("state") != "degraded" or row.get("reason") != reason:
+            logger.warning("decoys: %s", reason)
+            _write_decoys({**base, "state": "degraded", "reason": reason}, reason)
+        return
+    site = applied_site(fresh=True)
+    digest = hashlib.sha256(
+        f"{digest}\0{site.get('revision')}\0{site.get('hash')}".encode()
+    ).hexdigest()
+    if digest == row.get("hash") and row.get("directory") == str(directory):
+        if row.get("state") == "degraded":
+            rejected = row.get("rejected")
+            reason = (
+                rejected["reason"]
+                if rejected
+                else f"decoys revision {row.get('revision')} applied"
+            )
+            _write_decoys(
+                {**base, "state": "rejected" if rejected else "ok", "reason": reason},
+                reason,
+            )
+        return
+    try:
+        decoys = parse_decoys(files)
+        check_places(decoys, site)
+    except DecoyRejected as exc:
+        reason = f"decoys revision {revision} rejected: {exc}"
+        logger.warning("decoys: %s", reason)
+        rejected = {
+            "revision": revision,
+            "file": exc.file,
+            "line": exc.line,
+            "reason": reason,
+        }
+        _write_decoys(
+            {
+                **base,
+                "hash": digest,
+                "state": "rejected",
+                "reason": reason,
+                "rejected": rejected,
+            },
+            reason,
+        )
+        return
+    reason = f"decoys revision {revision} applied ({len(decoys)} decoy(s) from {len(files)} file(s))"
+    logger.info("decoys: %s", reason)
+    _write_decoys(
+        {
+            "directory": str(directory),
+            "revision": revision,
+            "hash": digest,
+            "state": "ok",
+            "reason": reason,
+            "applied_at": utcnow().isoformat(),
+            "decoys": decoys,
+            "rejected": None,
+        },
+        reason,
+    )
+
+
+def clear_decoys() -> None:
+    """With no declared directory: clear ``decoys.applied`` once, at daemon start."""
+    row = get_config_service(ACTOR).read_system_config(DECOYS_APPLIED_KEY)
+    if row and row.get("directory"):
+        logger.info("decoys: VIGIL_INTENT_DIR is unset; clearing declared decoys")
+        _write_decoys(
+            {"directory": None, "state": "none", "reason": DECOYS_NOTHING},
+            DECOYS_NOTHING,
+        )
+
+
 def sources_apply_once(directory: Path) -> None:
     """One poll of ``sources/`` (#5302), to ``sources.applied`` alone.
 
@@ -1232,6 +1338,10 @@ async def run_applier(directory: Path, shutdown_event: asyncio.Event) -> None:
             await asyncio.to_thread(site_apply_once, directory)
         except Exception:  # noqa: BLE001 - never stops the daemon
             logger.exception("site: poll of %s failed; retrying", directory)
+        try:  # decoys/ in its own, after site/: its places are the site's names
+            await asyncio.to_thread(decoys_apply_once, directory)
+        except Exception:  # noqa: BLE001 - never stops the daemon
+            logger.exception("decoys: poll of %s failed; retrying", directory)
         try:  # and sources/ in a third, after site/
             await asyncio.to_thread(sources_apply_once, directory)
         except Exception:  # noqa: BLE001 - never stops the daemon

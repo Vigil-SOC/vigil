@@ -1923,6 +1923,254 @@ V["v40-suppression-parent-off-shape"] = {
     },
 }
 
+# v41–v43 · metrics endpoints (#5656). The integration_health sensor emits one
+# reading per endpoint; each value is labelled with its endpoint, and a rule
+# guarded on metrics_endpoint.collected_at groups by endpoint alone.
+EP_A = {"endpoint": "metrics-endpoint-a"}
+EP_B = {"endpoint": "metrics-endpoint-b"}
+COLLECTED = "metrics_endpoint.collected_at"
+AVAIL = "metric.node_filesystem_avail_bytes"
+GUARD = {"fn": "age", "signal": "collected", "op": "<", "value": 300}
+
+
+def guarded(rid: str, metric: dict, cond: dict, group_by: list) -> dict:
+    return rule(
+        rid,
+        "ingest",
+        "I-7",
+        ["I-7.a"],
+        {
+            "collected": {
+                "sample": {
+                    "signal": "integration_health",
+                    "key": COLLECTED,
+                    "by": ["endpoint"],
+                }
+            },
+            "metric": {"sample": {"signal": "integration_health", **metric}},
+        },
+        {"all": [GUARD, cond]},
+        group_by=group_by,
+        **{"for": "0s", "keep_firing_for": "0s"},
+    )
+
+
+DISK = guarded(
+    "ingest.vector-disk-low",
+    {"key": AVAIL, "labels": {"mountpoint": "/var"}, "by": ["endpoint"]},
+    {"fn": "latest", "signal": "metric", "op": "<", "value": 1000000000},
+    ["endpoint"],
+)
+DISK_BY_MOUNT = guarded(
+    "ingest.vector-disk-low-by-mount",
+    {"key": AVAIL, "by": ["endpoint", "mountpoint"]},
+    {"fn": "latest", "signal": "metric", "op": "<", "value": 1000000000},
+    ["endpoint", "mountpoint"],
+)
+VAR, ROOT = {"mountpoint": "/var"}, {"mountpoint": "/"}
+
+
+def _avail_a(m: int) -> int:
+    return 500_000_000 if 10 <= m < 20 or m >= 30 else 5_000_000_000
+
+
+V["v41-metric-threshold-per-endpoint"] = {
+    "title": "A metric selected by key and label fires and clears per endpoint; once its endpoint stops answering the guard turns it false, and the other endpoint's group is untouched",
+    "covers": ["§2 age", "§2 latest", "§3 groups", "§3 filtering"],
+    "end": "+60m",
+    "rules": [{"inline": DISK}, {"inline": DISK_BY_MOUNT}],
+    "sensors": [HEALTH],
+    "types": {"integration_health": {COLLECTED: "timestamp", AVAIL: "gauge"}},
+    "series": [
+        {
+            "signal": "integration_health",
+            "key": COLLECTED,
+            "labels": EP_A,
+            "steps": every(1, 60, lambda m: ts(min(m, 40))),
+        },
+        {
+            "signal": "integration_health",
+            "key": COLLECTED,
+            "labels": EP_B,
+            "steps": every(1, 60, ts),
+        },
+        {
+            "signal": "integration_health",
+            "key": AVAIL,
+            "labels": {**VAR, **EP_A},
+            "steps": every(1, 60, _avail_a),
+        },
+        {
+            "signal": "integration_health",
+            "key": AVAIL,
+            "labels": {**ROOT, **EP_A},
+            "steps": [["+0s", 100_000_000]],
+        },
+        {
+            "signal": "integration_health",
+            "key": AVAIL,
+            "labels": {**VAR, **EP_B},
+            "steps": [["+0s", 5_000_000_000]],
+        },
+    ],
+    "expect": [
+        e("+5m", DISK["id"], False, "inactive", group=EP_A, note="/ is filtered out"),
+        e("+10m", DISK["id"], True, "firing", "A", group=EP_A),
+        e("+10m", DISK["id"], False, "inactive", group=EP_B),
+        e("+20m", DISK["id"], False, "inactive", group=EP_A, note="back above"),
+        e("+30m", DISK["id"], True, "firing", "C", group=EP_A),
+        e(
+            "+44m45s",
+            DISK["id"],
+            True,
+            "firing",
+            "C",
+            group=EP_A,
+            note="last read 4 min 45 s ago",
+        ),
+        e(
+            "+45m",
+            DISK["id"],
+            False,
+            "inactive",
+            group=EP_A,
+            note="stale: the guard is false, the stored value still low",
+        ),
+        e("+60m", DISK["id"], False, "inactive", group=EP_B, note="B still fresh"),
+        e(
+            "+10m",
+            DISK_BY_MOUNT["id"],
+            "unknown",
+            "inactive",
+            group={**EP_A, **VAR},
+            note="collected_at doesn't carry mountpoint: shared, two series",
+        ),
+    ],
+    "incidents": {
+        "A": inc(
+            DISK["id"], "+10m", "+10m", "+20m", "+20m", group=EP_A, routed_at="+10m"
+        ),
+        "C": inc(
+            DISK["id"], "+30m", "+30m", "+45m", "+45m", group=EP_A, routed_at="+30m"
+        ),
+    },
+}
+
+# v42 · age on a _timestamp_seconds metric: fires past the limit, clears when the
+# metric moves forward, and never fires while the endpoint is stale.
+BACKUP_AT = "metric.backup_last_success_timestamp_seconds"
+BACKUP_OLD = guarded(
+    "ingest.vector-backup-old",
+    {"key": BACKUP_AT, "labels": {"job": "nightly"}, "by": ["endpoint"]},
+    {"fn": "age", "signal": "metric", "op": ">", "value": 3600},
+    ["endpoint"],
+)
+V["v42-metric-timestamp-age"] = {
+    "title": "Age on a _timestamp_seconds metric fires past its limit and clears when it moves forward; a stale endpoint's frozen timestamp never fires",
+    "covers": ["§2 age", "§3 groups"],
+    "end": "+120m",
+    "rules": [{"inline": BACKUP_OLD}],
+    "sensors": [HEALTH],
+    "types": {"integration_health": {COLLECTED: "timestamp", BACKUP_AT: "timestamp"}},
+    "series": [
+        {
+            "signal": "integration_health",
+            "key": COLLECTED,
+            "labels": EP_A,
+            "steps": every(1, 120, lambda m: ts(min(m, 50))),
+        },
+        {
+            "signal": "integration_health",
+            "key": BACKUP_AT,
+            "labels": {"job": "nightly", **EP_A},
+            "steps": [["+0s", "2026-10-07T09:30:00Z"], ["+45m", ts(44)]],
+        },
+    ],
+    "expect": [
+        e(
+            "+30m",
+            BACKUP_OLD["id"],
+            False,
+            "inactive",
+            group=EP_A,
+            note="exactly 3600 s",
+        ),
+        e("+30m15s", BACKUP_OLD["id"], True, "firing", "A", group=EP_A),
+        e(
+            "+45m",
+            BACKUP_OLD["id"],
+            False,
+            "inactive",
+            group=EP_A,
+            note="moved forward",
+        ),
+        e(
+            "+110m",
+            BACKUP_OLD["id"],
+            False,
+            "inactive",
+            group=EP_A,
+            note="past the limit, but collected 60 min ago",
+        ),
+    ],
+    "incidents": {
+        "A": inc(
+            BACKUP_OLD["id"],
+            "+30m15s",
+            "+30m15s",
+            "+45m",
+            "+45m",
+            group=EP_A,
+            routed_at="+30m15s",
+        )
+    },
+}
+
+# v43 · ingest.metrics-endpoint-failing: three failed reads in a row open an
+# incident for that endpoint only; a successful read clears it.
+FAILING = "ingest.metrics-endpoint-failing"
+FAILURES = "metrics_endpoint.consecutive_failures"
+
+
+def _failures(m: int) -> int:
+    return m - 9 if 10 <= m < 30 else 0
+
+
+V["v43-metrics-endpoint-failing"] = {
+    "title": "An endpoint with three failed reads in a row opens metrics-endpoint-failing for that endpoint only; a successful read clears it",
+    "covers": ["§2 latest", "§3 groups", "§4 keep_firing_for"],
+    "end": "+40m",
+    "rules": [{"ref": "ingest-metrics-endpoint-failing.yaml"}],
+    "sensors": [HEALTH],
+    "types": {"integration_health": {FAILURES: "gauge"}},
+    "series": [
+        {
+            "signal": "integration_health",
+            "key": FAILURES,
+            "labels": EP_A,
+            "steps": every(1, 40, _failures),
+        },
+        {
+            "signal": "integration_health",
+            "key": FAILURES,
+            "labels": EP_B,
+            "steps": [["+0s", 0], ["+20m", None]],
+        },
+    ],
+    "expect": [
+        e("+11m", FAILING, False, "inactive", group=EP_A, note="2 failures"),
+        e("+12m", FAILING, True, "pending", group=EP_A),
+        e("+14m", FAILING, True, "firing", "A", group=EP_A),
+        e("+14m", FAILING, False, "inactive", group=EP_B),
+        e("+25m", FAILING, False, "inactive", group=EP_B, note="switched off: absent"),
+        e("+30m", FAILING, False, "resolving", "A", group=EP_A),
+        e("+35m", FAILING, False, "inactive", group=EP_A),
+    ],
+    "incidents": {
+        "A": inc(FAILING, "+12m", "+14m", "+30m", "+35m", group=EP_A, routed_at="+14m")
+    },
+}
+
 for vid, body in V.items():
     doc = {
         "id": vid,

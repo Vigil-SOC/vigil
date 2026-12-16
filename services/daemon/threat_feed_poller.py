@@ -212,8 +212,14 @@ class ThreatFeedPoller:
             if proposal.get("reopen"):
                 reopens.append(_reopen_entry(key, proposal["reopen"], now))
 
+        refused = result.get("refused", 0)  # indicators the subject rule left out
         if not keys:
-            return {"inserted": 0, "keys": 0, "skipped_recent": skipped}
+            return {
+                "inserted": 0,
+                "keys": 0,
+                "skipped_recent": skipped,
+                "refused": refused,
+            }
 
         # One statement for the whole row, minted where the coverage proposal
         # mints its own: `kept_subjects` drops subjects whose statement text is
@@ -247,6 +253,7 @@ class ThreatFeedPoller:
             "keys": len(keys),
             "reopened": len(reopens),
             "skipped_recent": skipped,
+            "refused": refused,
         }
         logger.info("Uncovered feed indicators offered to intake: %s", offered)
         return offered

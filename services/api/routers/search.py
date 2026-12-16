@@ -83,7 +83,7 @@ def _cases(q: str) -> tuple[List[SearchHit], int]:
     text = case_search.search_full_text(q, limit=LIMIT)
     rows = text["cases"] + text["comments"] + text["evidence"]
     hits, seen = [], set()
-    for row in rows + case_search.search_by_ioc(q):
+    for row in rows + case_search.search_by_ioc(q, limit=LIMIT):
         if row["case_id"] in seen:
             continue
         seen.add(row["case_id"])

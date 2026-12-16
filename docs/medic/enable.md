@@ -54,6 +54,15 @@ The hang clear has no level on either shape: it is always one click, never runs 
 
 **No observe-only switch.** While Medic is on, no switch keeps it fully observe-only. On Compose an admin can set the dead-daemon fix type to L0, but the hang clear stays one click. On Helm there is no level to lower. What limits who can restart soc-daemon is who holds `medic.admin`.
 
+## Rule packs: base and add-on
+
+Medic runs the base pack (medic-core, bundled with Vigil) and at most one **add-on pack** beside it. An add-on holds rules only, for a particular system's metrics or logs; a suppression file, catalog or runbook in it is refused (`P-SLOT`). Its rules run in the same engine as the base pack's, under the base pack's suppression, and their incidents name the add-on's own pack.
+
+- **Import:** `POST /v1/pack/import` with the file's sha256, as for the base pack; the manifest's `slot: addon` puts it in the add-on slot. No override is needed beside medic-core. A rule id medic-core also has, or medic-core's own pack id, is refused (`P-RULE-CLASH`).
+- **Upgrades:** the two upgrade apart. A Vigil upgrade with a newer medic-core upgrades the base pack at start and leaves the add-on running; a newer add-on is imported over the old one. If a new medic-core brings a rule id the add-on also has, medic-core's rule runs and the add-on's is skipped, with a `rule_skipped` event saying so.
+- **Rollback:** there is no add-on revert. Remove it (`POST /v1/pack/remove-addon`; its open incidents resolve), then import the older file.
+- **At start** the add-on is checked again. If it fails, medic-core runs alone and `/v1/status` shows the add-on as not loaded.
+
 ## Docker Compose
 
 Medic's overlay needs **Docker Engine 28.0 or later** (tested on 28.0.4 and 29.9.3) with Compose v2. Its two networks are internal bridges that the host takes no address on (`com.docker.network.bridge.inhibit_ipv4`), so nothing on the host listening on every interface, such as sshd or a published port, can be reached from Medic or the agents. A network created by an older overlay gets the option when Compose recreates it on the next `up`.

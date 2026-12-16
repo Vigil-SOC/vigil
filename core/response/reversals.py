@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from typing import Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from sqlalchemy import or_, select
 
-from core.integrations.bindings import ever_carries
+from core.integrations.bindings import ever_carries, merged, shipped
 from core.response.containment import CEILING_APPROVER
 from core.response.proposal_targets import (
     _UPN,
@@ -27,7 +27,9 @@ from core.response.proposal_targets import (
     _host,
     _ip,
     _is_ip,
+    _tool,
     _user,
+    tool_scope,
 )
 from core.storage.models import ApprovalAction as ApprovalActionRow
 from core.time import utcnow
@@ -65,6 +67,11 @@ def note_key(kind: str, target: Optional[str]) -> Optional[str]:
         return None
     if shape is _agent:
         key = t  # already the agent's key, prefix included (#5815)
+    elif shape is _tool:
+        # A tool has no key of its own: the scope's agent, or no note (#6229).
+        key = tool_scope(t)
+        if key is None:
+            return None
     elif _is_ip(t) and shape in (_host, _ip):
         key = f"ip:{t}"
     elif shape is _host:
@@ -184,13 +191,29 @@ def _held_on(rows: list, kind: str) -> Optional[str]:
     )
 
 
-def reversal_held(tool: str, values: Iterable[str]) -> Optional[str]:
+def _tool_vendor_id(tool: str, args: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """The vendor ID a ``block_tool`` call records, ``<server>/<tool>`` with
+    ``@<identity>`` when scoped, read from its own arguments (#6229)."""
+    found = merged().get(tool) or shipped().get(tool)
+    entry = found.carrier if found else None
+    if not entry or not args or not isinstance(args.get(entry["id_arg"]), str):
+        return None
+    scope = args.get(entry["scope_arg"]) if entry.get("scope_arg") else None
+    key = args[entry["id_arg"]]
+    return f"{key}@{scope}" if isinstance(scope, str) and scope else key or None
+
+
+def reversal_held(
+    tool: str, values: Iterable[str], args: Optional[Mapping[str, Any]] = None
+) -> Optional[str]:
     """Why an act a person reversed on this target is left for a person, or None.
 
     ``tool`` must be a containment act; ``values`` are the call's exact string
-    arguments. Rows that can't be read hold the act. A ``block_agent`` row also
-    counts on the identity it denied (its vendor ID), so another agent key
-    that resolves to the same identity is held too (#5815).
+    arguments. Rows that can't be read hold the act. A ``block_agent`` or
+    ``slow_agent`` row also counts on the identity it acted on (its vendor ID),
+    so another agent key that resolves to the same identity is held too
+    (#5815). A ``block_tool`` row counts on its vendor ID when ``args`` name the
+    same tool and identity, so a direct call with no target is held too (#6229).
     """
     kind = _kind_of_act(tool)
     if kind is None:
@@ -200,7 +223,12 @@ def reversal_held(tool: str, values: Iterable[str]) -> Optional[str]:
         return None
     from core.storage.unit_of_work import unit_of_work
 
-    by_identity = kind == "block_agent"
+    if kind in ("block_agent", "slow_agent"):
+        by_vendor = set(targets)
+    elif kind == "block_tool":
+        by_vendor = {_tool_vendor_id(tool, args)} - {None}
+    else:
+        by_vendor = set()
     vendor_id = ApprovalActionRow.execution_result["vendor_id"].astext
     matched = ApprovalActionRow.target.in_(targets)
     try:
@@ -211,8 +239,8 @@ def reversal_held(tool: str, values: Iterable[str]) -> Optional[str]:
                     .where(
                         ApprovalActionRow.action_type == kind,
                         (
-                            or_(matched, vendor_id.in_(targets))
-                            if by_identity
+                            or_(matched, vendor_id.in_(by_vendor))
+                            if by_vendor
                             else matched
                         ),
                         ApprovalActionRow.approved_at >= utcnow() - HOLD,
@@ -224,12 +252,13 @@ def reversal_held(tool: str, values: Iterable[str]) -> Optional[str]:
             )
             by_target: dict[str, list] = {}
             for row in rows:
-                keys = {row.target}
-                if by_identity:
-                    keys.add(str((row.execution_result or {}).get("vendor_id") or ""))
-                for key in keys & set(targets):
+                keys = {row.target} & set(targets)
+                vid = str((row.execution_result or {}).get("vendor_id") or "")
+                if vid in by_vendor:
+                    keys.add(vid)
+                for key in keys:
                     by_target.setdefault(key, []).append(row)
-            for target in targets:
+            for target in sorted(set(targets) | by_vendor):
                 if held := _held_on(by_target.get(target, []), kind):
                     return held
     except Exception as exc:  # noqa: BLE001 — no answer is not permission

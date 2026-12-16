@@ -11,45 +11,63 @@ export type { Phase } from '../cases/useCases'
  *  analyst-excluded IP are hidden unless the view asks for them. */
 export function useFindings(exclusions: ExclusionView = 'hide') {
   const [rows, setRows] = useState<Finding[]>([])
+  const [total, setTotal] = useState(0)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [staleAsOf, setStaleAsOf] = useState<Date | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    let pending = false
+    let lastSuccess: Date | null = null
 
     // silent = background poll, so the loading state doesn't flash
     const fetchFindings = (silent: boolean) => {
+      // A slow poll must not race a visibility change or the next interval.
+      if (pending) return
+      pending = true
       if (!silent) {
+        setStaleAsOf(null)
         setPhase('loading')
         setError(null)
       }
       findingsApi
-        .getAll({ limit: 1000, exclusions })
+        .getAll({ limit: 1000, exclusions }, controller.signal)
         .then((res) => {
-          if (cancelled) return
+          if (controller.signal.aborted) return
           const list = (res.data?.findings || []) as ApiFinding[]
+          const count = res.data?.total ?? list.length
+          if (count > 0 && !list.length) throw new Error('Findings were counted but no rows loaded. Try refreshing.')
           setRows(list.map(mapApiFinding))
+          setTotal(count)
+          lastSuccess = new Date()
+          setStaleAsOf(null)
+          setError(null)
           setPhase('ready')
         })
         .catch((e) => {
-          if (cancelled) return
-          if (silent) return // a background blip shouldn't blank the table
+          if (controller.signal.aborted) return
+          if (lastSuccess) {
+            setStaleAsOf(lastSuccess)
+            return
+          }
           setError((e as { message?: string })?.message || 'Failed to load findings')
           setPhase('error')
         })
+        .finally(() => { pending = false })
     }
 
     fetchFindings(false)
     const stop = pollWhileVisible(() => fetchFindings(true), 10_000)
     return () => {
-      cancelled = true
+      controller.abort()
       stop()
     }
   }, [reloadKey, exclusions])
 
-  return { rows, phase, error, reload }
+  return { rows, total, phase, error, reload, staleAsOf }
 }
 
 interface DashKpis {
@@ -76,14 +94,17 @@ export function useDashboardKpis() {
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
   useEffect(() => {
-    let cancelled = false
+    let pending: AbortController | null = null
 
-    const fetchKpis = (silent: boolean) => {
-      if (!silent) setPhase('loading')
+    const fetchKpis = () => {
+      if (pending) return
+      const controller = new AbortController()
+      pending = controller
+      const { signal } = controller
       // excluded findings are not counted: the KPIs describe the queue
-      Promise.all([findingsApi.getSummary({ exclusions: 'hide' }), casesApi.getSummary()])
+      Promise.all([findingsApi.getSummary({ exclusions: 'hide' }, signal), casesApi.getSummary(signal)])
         .then(([fRes, cRes]) => {
-          if (cancelled) return
+          if (signal.aborted) return
           const f = (fRes.data || {}) as FindingsSummary
           const c = cRes.data
           setKpis({
@@ -98,15 +119,17 @@ export function useDashboardKpis() {
           setPhase('ready')
         })
         .catch(() => {
-          if (cancelled || silent) return
+          if (signal.aborted) return
+          controller.abort() // stop the other summary request if it is still running
           setPhase('error')
         })
+        .finally(() => { pending = null })
     }
 
-    fetchKpis(false)
-    const stop = pollWhileVisible(() => fetchKpis(true), 10_000)
+    fetchKpis()
+    const stop = pollWhileVisible(fetchKpis, 10_000)
     return () => {
-      cancelled = true
+      pending?.abort()
       stop()
     }
   }, [reloadKey])

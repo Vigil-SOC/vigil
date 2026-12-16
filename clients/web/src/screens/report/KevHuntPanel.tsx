@@ -31,10 +31,10 @@ const plural = (n: number, one: string, many: string) =>
   `${n} ${n === 1 ? one : many}`;
 const money = (n: number) => `$${n.toFixed(2)}`;
 
-function Due({ pairs }: { pairs: Pairs }) {
+function Due({ pairs, waiting }: { pairs: Pairs; waiting?: string | null }) {
   return (
     <>
-      <p className="d1-sub">Due now</p>
+      <p className="d1-sub">{waiting ? "Due once it runs" : "Due now"}</p>
       <p className="d1-facts">
         CVEs with a served host that no rule covers and no hunt holds, in the
         order the pass offers them. It offers the first only, one hunt per pass,
@@ -48,7 +48,8 @@ function Due({ pairs }: { pairs: Pairs }) {
                 <span className="d1-kev-id">
                   {c.place}. {c.cve}
                 </span>{" "}
-                · {plural(c.host_count, "host", "hosts")} due
+                · {plural(c.host_count, "host", "hosts")}{" "}
+                {waiting ? `· waiting: ${waiting}` : "due"}
               </p>
               <details className="d1-facts d1-kev-more">
                 <summary>
@@ -232,6 +233,12 @@ export function KevHuntPanel() {
             paused one does not. The orchestrator's limits on agents at once and
             hourly spend apply too.
           </p>
+          {panel.waiting && (
+            <p className="d1-facts" role="status">
+              <strong>waiting: {panel.waiting}</strong>. No hunt is offered
+              until it runs, so the last pass below may be out of date.
+            </p>
+          )}
           <p className="d1-facts">
             {last
               ? `Last pass ${reportStamp(last.at)}: ${
@@ -242,7 +249,7 @@ export function KevHuntPanel() {
               : "No pass has run yet."}
           </p>
           {pairs ? (
-            <Due pairs={pairs} />
+            <Due pairs={pairs} waiting={panel.waiting} />
           ) : (
             <p className="d1-withheld">
               The CVEs and hosts due now are not included. They need

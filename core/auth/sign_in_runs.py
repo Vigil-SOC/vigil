@@ -15,7 +15,7 @@ from typing import Iterable, Optional
 from sqlalchemy import text
 
 from core.auth import sign_ins
-from core.workflows.workflow_run_service import IN_FLIGHT_STATUSES
+from core.workflows.run_status import LIVE_RUN_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ def _tree(seed: str, params: dict) -> dict[str, str]:
                 ") SELECT t.run_id, w.workflow_name FROM tree t"
                 " LEFT JOIN workflow_runs w ON w.run_id = t.run_id"
             ),
-            {**params, "live": list(IN_FLIGHT_STATUSES)},
+            {**params, "live": list(LIVE_RUN_STATUSES)},
         ).all()
     return {run_id: name or "child run" for run_id, name in rows}
 
@@ -98,18 +98,36 @@ def _stop(runs: dict[str, str]) -> dict[str, str]:
     stopped: dict[str, str] = {}
     for run_id, label in runs.items():
         try:
-            asked = stop_run(run_id, STOP_REASON, _ACTOR)["abort_queued"]
+            answer = stop_run(run_id, STOP_REASON, _ACTOR)
             _reject_pending(run_id)
-            # Reads "stopped: sign-in ended" whether or not the worker got to it.
-            finalized = service.finalize_run(
+            # The row finishes when the run's ending is delivered; only a run with no
+            # record to follow is finished here.
+            finalized = not answer["recorded"] and service.finalize_run(
                 run_id, status="cancelled", error=STOP_REASON
             )
         except Exception:  # noqa: BLE001 - one run must not keep the rest running
             logger.exception("could not stop run %s of an ended sign-in", run_id)
             continue
-        if asked or finalized:
+        if answer["abort_queued"] or answer["ended_now"] or finalized:
             stopped[run_id] = label
     return stopped
+
+
+def contain(runs: dict[str, str], reason: str) -> dict[str, str]:
+    """End each run now, without asking it (a key-ring emergency, a restore): the
+    caller has no workers and may have no orchestrator. The ones ended, with their
+    labels."""
+    from core.workflows.run_cancel import contain_run
+
+    ended: dict[str, str] = {}
+    for run_id, label in runs.items():
+        try:
+            _reject_pending(run_id)
+            if contain_run(run_id, reason):
+                ended[run_id] = label
+        except Exception:  # noqa: BLE001 - one run must not keep the rest running
+            logger.exception("could not contain run %s", run_id)
+    return ended
 
 
 def _tell(

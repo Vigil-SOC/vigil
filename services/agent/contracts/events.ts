@@ -4,11 +4,9 @@
 import type { BudgetLimits, SpendPayload } from "./budget.js";
 import type { FactsPayload } from "./facts.js";
 import type { RecallPayload } from "./memory.js";
+import { HYPOTHESIS_STATUSES, RUN_KINDS, type CallClass, type FailureOwner, type HypothesisStatus, type RunKind, type RunOutcome, type StopCause } from "./sharedFacts.generated.js";
 
-// Adding a kind is never a migration: kind is text in the table and validated here
-// against a closed union. Changing an existing kind's payload bumps this.
-export const EVENT_SCHEMA_VERSION = 1;
-
+// The kinds and statuses are defined once in facts.json; importers keep reading them here.
 // tally is the conformance workflow, not a product surface: it keeps the harness
 // boundary exercised by something that is not a real domain.
 // root-cause reuses the hunt loop (its arch entry declares workflow: "hunt"): a
@@ -16,11 +14,13 @@ export const EVENT_SCHEMA_VERSION = 1;
 // one to how it got there. Same machinery, its own kind so it is never mislabelled.
 // adjudicate is the same loop again, framed as a shadow second opinion on a finding
 // intake already admitted: it proposes a workflow and executes nothing.
-
 // subagent is a child run: a judge or helper a run started under its own prompt,
 // journaled on a ledger of its own and linked to its parent. Never enqueued.
-export const RUN_KINDS = ["hunt", "root_cause", "adjudicate", "investigate", "compose", "chat", "tally", "subagent"] as const;
-export type RunKind = (typeof RUN_KINDS)[number];
+export { HYPOTHESIS_STATUSES, RUN_KINDS, type HypothesisStatus, type RunKind };
+
+// Adding a kind is never a migration: kind is text in the table and validated here
+// against a closed union. Changing an existing kind's payload bumps this.
+export const EVENT_SCHEMA_VERSION = 1;
 
 // Domain-free, so the harness never imports a workflow's vocabulary.
 // A workflow declares its own kinds and the ledger repository is generic over them.
@@ -58,16 +58,14 @@ export const RUN_EVENT_KINDS = [
 ] as const;
 export type RunEventKind = (typeof RUN_EVENT_KINDS)[number];
 
-// abandoned is not aborted: aborted means a human stopped the run, and a run
-// nobody answered before its park TTL is the opposite -- nobody decided anything.
-// data_starved is a run that answered without being able to look (core/record.ts starved).
-export const RUN_OUTCOMES = ["completed", "failed", "aborted", "budget_exhausted", "abandoned", "data_starved"] as const;
-export type RunOutcome = (typeof RUN_OUTCOMES)[number];
+// How a run ended. The set, and the status each store reads it as, are generated from
+// contracts/facts.json (run_outcomes): abandoned is not aborted, and data_starved answered
+// without being able to look.
+export { RUN_OUTCOMES, type RunOutcome } from "./sharedFacts.generated.js";
 
 // Why the model path stopped a run, beside the outcome and never instead of it. Named once,
-// where the call failed. Restated in the console's stopCause.ts, which must match.
-export const STOP_CAUSES = ["rate_limited", "provider_auth_refused", "model_unavailable", "gateway_budget_refused", "output_truncated", "unknown"] as const;
-export type StopCause = (typeof STOP_CAUSES)[number];
+// where the call failed. The set is generated from contracts/facts.json.
+export { STOP_CAUSES, type StopCause } from "./sharedFacts.generated.js";
 
 // seq 0. Carries the resolved spec so resume needs no configuration file and
 // editing an arch mid-run cannot change a run already in flight.
@@ -261,10 +259,8 @@ export interface ProposedAction {
   reason: string;
 }
 
-// What a tool result was: served (an answer, empty or not), visibility_gap (the estate did
-// not answer: a blind spot) or defect (the call was wrong: never recorded as a gap).
-export const CALL_CLASSES = ["served", "visibility_gap", "defect"] as const;
-export type CallClass = (typeof CALL_CLASSES)[number];
+// What a tool result was: served, visibility_gap or defect. Generated from contracts/facts.json.
+export { CALL_CLASSES, type CallClass } from "./sharedFacts.generated.js";
 
 // One tool call, journaled the moment its result is in: what a resume rebuilds the
 // transcript from and what a reader cites. ref is the id the model was shown.
@@ -279,6 +275,12 @@ export interface CallPayload {
   result: string;
   ok: boolean;
   failure: string | null;
+  // What the structured result said, never the wrapped text. Absent means not recorded (a run from
+  // before these were written); null means not applicable. exit_code: a shell tool's command, null for
+  // any other tool or a shell that reported none. count: rows the call returned (a single wrapper's own
+  // results, or the count the tool stated), null on a failed call or a tool with none to state.
+  exit_code?: number | null;
+  count?: number | null;
   // Absent only on ledgers written before calls were classified; classOf reads those.
   class?: CallClass;
   // What the model said before asking, on the first call of its turn only.
@@ -301,10 +303,14 @@ export interface CallPayload {
   // In a conversation, the question it was made for, counted from 1. Each question
   // restarts turn, so this is what files a call under the answer it grounded.
   exchange?: number;
-  // An MCP-served call only: the server that answered and the hash of the tool
-  // definition it ran against, which joins the call to the class row's pin.
+  // An MCP-served call: the server that answered and the hash of the tool definition
+  // it ran against, which joins the call to the class row's pin. A failed call: the
+  // source it was tried against, when it resolved to one, and no hash.
   source_system?: string;
   definition_hash?: string;
+  // A failed call only: whose it is, where its kind's default owner (facts.json) is wrong.
+  // Absent otherwise, as on every call journaled before owners were.
+  owner?: FailureOwner;
 }
 
 // The answer the run ends on, in the shape its plugin declared.
@@ -411,12 +417,6 @@ export interface ChildPayload {
   cost_usd: number;
 }
 
-// handed_off is terminal for a hunt's belief but not an ending of it: the claim now
-// belongs to incident response. Restated in core/cases/case_record.py and the console's
-// caseFold.ts, which must match this.
-export const HYPOTHESIS_STATUSES = ["active", "proven", "disproven", "inconclusive", "parked", "handed_off"] as const;
-export type HypothesisStatus = (typeof HYPOTHESIS_STATUSES)[number];
-
 // The hypothesis record's kernel shape. A plugin may write a richer one under the
 // same kind (the hunt's carries its verdict machinery); every field here is in it.
 export interface HypothesisPayload {
@@ -425,6 +425,8 @@ export interface HypothesisPayload {
   status: HypothesisStatus;
   provenance: string;
   resolution_reason: string | null;
+  // The subjects a start named that could not be read, with the reason for each.
+  refused_subjects?: { key: string; reason: string }[];
 }
 
 // Evidence bearing on a hypothesis. evidence_id is a call ref in a plain run and

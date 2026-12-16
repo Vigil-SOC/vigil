@@ -1,14 +1,7 @@
-/* Why the model path stopped a run, and the one thing to do next. The agent layer names the
-   cause where the call failed; every surface reads the words and the action from this table. */
+/* Why a run stopped, and the one thing to do next. The agent layer names the cause where a model
+   call failed, a hunt had nothing left to hunt or a run was stopped; every surface reads the words and the action from this table. */
 
-/** Restates STOP_CAUSES in services/agent/contracts/events.ts, which must match. */
-export type StopCause =
-  | 'rate_limited'
-  | 'provider_auth_refused'
-  | 'model_unavailable'
-  | 'gateway_budget_refused'
-  | 'output_truncated'
-  | 'unknown'
+import { isStopCause, type StopCause } from './sharedFacts.generated'
 
 const NEW_RUN = { label: 'Start a new run', to: '/workflows' }
 
@@ -19,7 +12,8 @@ interface StopEntry {
   action: { label: string; to: string }
 }
 
-export const STOP_CAUSES: Record<StopCause, StopEntry> = {
+/** One entry per cause in services/agent/contracts/facts.json: a cause added there fails the typecheck until it has one. */
+const STOP_CAUSES: Record<StopCause, StopEntry> = {
   rate_limited: {
     badge: 'rate limited',
     sentence: 'The model provider rate limited this run, so it stopped.',
@@ -45,6 +39,31 @@ export const STOP_CAUSES: Record<StopCause, StopEntry> = {
     sentence: 'The model reached its output limit before it finished answering.',
     action: { label: 'Review the model for this agent', to: '/settings?section=ai-config&tab=assignment' },
   },
+  nothing_left_to_hunt: {
+    badge: 'nothing to hunt',
+    sentence: 'Every subject this hunt was given was refused, and it had no hypotheses of its own, so it did no hunting.',
+    action: { label: 'Fix or remove the subjects', to: '/workflows' },
+  },
+  operator_stop: {
+    badge: 'operator stop',
+    sentence: 'A person or the system stopped this run before it finished.',
+    action: NEW_RUN,
+  },
+  containment: {
+    badge: 'contained',
+    sentence: 'This run was ended at once because keys were rotated in an emergency or a backup was restored.',
+    action: NEW_RUN,
+  },
+  no_worker: {
+    badge: 'no worker',
+    sentence: 'No worker took this run in time, though workers were running, so it was ended.',
+    action: { label: 'Check the agent service', to: '/health' },
+  },
+  runtime_backstop: {
+    badge: 'runtime limit',
+    sentence: 'This run kept going past its runtime limit and its worker did not stop it, so it was ended.',
+    action: { label: 'Check the agent service', to: '/health' },
+  },
   unknown: {
     badge: 'model error',
     sentence: 'A model call failed and Vigil could not tell why.',
@@ -52,9 +71,29 @@ export const STOP_CAUSES: Record<StopCause, StopEntry> = {
   },
 }
 
+/** A raw word from the record, cut at 40 for display. */
+export const shortRaw = (raw: string) => (raw.length > 40 ? `${raw.slice(0, 40)}…` : raw)
+
+/** A stop cause as read: the table's entry, or an unrecognised one carrying its raw word. */
+export interface StopRead extends StopEntry {
+  /** What the record said. */
+  raw: string
+  /** False for a word this build has no entry for, from a newer agent. */
+  known: boolean
+}
+
 /** Null reads as today: a run a model call did not stop, or one that ended before causes were recorded.
- *  A word this build has no entry for, from a newer agent, is still a model stop. */
-export function stopCauseOf(raw: unknown): StopCause | null {
+ *  A word this build has no entry for is shown as unrecognised with its raw value, never as a model
+ *  error: `unknown` is a cause the agent named, and this is not that. */
+export function stopCauseOf(raw: unknown): StopRead | null {
   if (typeof raw !== 'string' || raw === '') return null
-  return Object.keys(STOP_CAUSES).includes(raw) ? (raw as StopCause) : 'unknown'
+  if (isStopCause(raw)) return { ...STOP_CAUSES[raw], raw, known: true }
+  const shown = shortRaw(raw)
+  return {
+    badge: 'unrecognised',
+    sentence: `“${shown}” is a stop cause this version of Vigil does not recognise.`,
+    action: NEW_RUN,
+    raw,
+    known: false,
+  }
 }

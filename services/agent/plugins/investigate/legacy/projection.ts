@@ -1,7 +1,8 @@
 import type { BudgetLimits, SpendPayload } from "../../../contracts/budget.js";
-import { openCheckpoint, type AgentEvent, type CheckpointPayload, type DispatchPayload, type OpenCheckpoint, type ResolutionPayload, type RunPayload, type TerminalPayload, type UnboundPayload } from "../../../contracts/events.js";
+import { openCheckpoint, type AgentEvent, type CheckpointPayload, type DispatchPayload, type OpenCheckpoint, type ResolutionPayload, type RunPayload, type StopCause, type TerminalPayload, type UnboundPayload } from "../../../contracts/events.js";
 import { recalledPayloadOf, type RecallPayload } from "../../../contracts/memory.js";
 import { callViews, type CallView } from "../../../core/call-view.js";
+import { firstTerminal } from "../../../ledger/terminal.js";
 import { toolWords } from "../../hunt/words.js";
 import type { DecisionPayload, FindingPayload, LeadKinds } from "./vocabulary.js";
 
@@ -19,6 +20,8 @@ export interface LeadProjection {
   budgets: BudgetLimits | null;
   status: "running" | "waiting_approval" | "parked" | "terminal";
   outcome: TerminalPayload["outcome"] | null;
+  // What stopped the run, from its first terminal; absent when no model call did (or the ledger predates causes).
+  stop_cause?: StopCause;
   reason: string;
   iterations: number;
   dispatched: number;
@@ -53,7 +56,7 @@ export function leadProjection(runId: string, events: readonly AgentEvent<LeadKi
   const raised: CheckpointPayload[] = [];
   const answered = new Set<string>();
   let dispatched = 0;
-  let terminal: TerminalPayload | null = null;
+  const terminal = (firstTerminal(events)?.payload as TerminalPayload | undefined) ?? null;
   // Null until a gateway prices something. A run that has spent nothing yet and
   // one whose provider reports no cost are different claims.
   let cost: number | null = null;
@@ -98,9 +101,6 @@ export function leadProjection(runId: string, events: readonly AgentEvent<LeadKi
         if (spent !== null) cost = (cost ?? 0) + spent;
         break;
       }
-      case "terminal":
-        terminal = event.payload as TerminalPayload;
-        break;
     }
   }
 
@@ -113,6 +113,7 @@ export function leadProjection(runId: string, events: readonly AgentEvent<LeadKi
     budgets,
     status: terminal !== null ? "terminal" : open !== null ? "waiting_approval" : "running",
     outcome: terminal?.outcome ?? null,
+    ...(terminal?.stop_cause === undefined ? {} : { stop_cause: terminal.stop_cause }),
     reason: terminal?.reason ?? "",
     iterations: decisions.length,
     dispatched,

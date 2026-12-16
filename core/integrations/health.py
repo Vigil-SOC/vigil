@@ -294,6 +294,29 @@ def switched_on(integration_id: str) -> bool:
     )
 
 
+def _on(
+    integration_id: str, enabled: bool, switches: Optional[Dict[str, bool]]
+) -> bool:
+    """``collect``'s rule: saved enabled, and unless the integration is pulled
+    (collection runs without its server), not every MCP server switched off."""
+    return enabled and (
+        bool(polled_federation_id(integration_id))
+        or not _servers_switched_off(integration_id, switches)
+    )
+
+
+def pulled_switched_on(integration_id: str) -> bool:
+    """``switched_on`` by ``collect``'s rule: a pulled source's server switch does
+    not count, so saved enabled is enough."""
+    row = next(
+        (r for r in _integration_rows() if r["integration_id"] == integration_id),
+        None,
+    )
+    return bool(
+        row and _on(integration_id, bool(row.get("enabled")), _server_switches())
+    )
+
+
 def _integration_rows() -> List[Dict[str, Any]]:
     """``{integration_id, enabled}`` per saved integration; a store error raises
     (the config service's list reads an error as no integrations)."""
@@ -386,9 +409,7 @@ def collect(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
         fed_row = fed_rows.get(fed_id) if fed_id else None
         scheduled = bool(fed_on and fed_row and fed_row.get("enabled"))
         # A pulled source is judged on collection, which runs without its server.
-        on = bool(row.get("enabled")) and (
-            bool(fed_id) or not _servers_switched_off(iid, switches)
-        )
+        on = _on(iid, bool(row.get("enabled")), switches)
         add(
             iid,
             "pulled" if fed_id else "integration",

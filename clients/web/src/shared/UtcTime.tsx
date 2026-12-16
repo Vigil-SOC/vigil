@@ -15,7 +15,7 @@ export function UtcTime({ at, refAt, utc = false, className, fallback = '—' }:
   const t = parseUtc(at)
   const text = utcWhen(at, refAt)
   if (!t || !text) return <span className={className}>{fallback}</span>
-  const local = `Your time: ${localWhen(at)}`
+  const local = `Your time: ${localWhen(at, refAt)}`
   return (
     <time className={className} dateTime={t.toISOString()} title={local} aria-describedby={id}>
       {text}{utc && ' UTC'}

@@ -26,6 +26,8 @@ import {
   readSetupHidden,
 } from './setupHidden'
 import { errorText } from '../../shared/errorText'
+import { spanText } from '../../shared/duration'
+import { parseUtc } from '../../shared/utc'
 import { useAuth } from '../../contexts/AuthContext'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { reportStamp } from '../report/stamp'
@@ -319,15 +321,12 @@ function headline(count: number, autoOpsOff: boolean): string {
   return `${count} decisions wait on you. ${rest}`
 }
 
+// Same form as the parked-runs banner above it (spanText)
 function waited(createdAt: string): string {
-  const then = Date.parse(createdAt)
-  if (Number.isNaN(then)) return ''
-  const minutes = Math.max(0, Math.floor((Date.now() - then) / 60_000))
-  if (minutes < 1) return 'Waited under a minute'
-  if (minutes < 60) return `Waited ${minutes}m`
-  const hours = Math.floor(minutes / 60)
-  const rem = minutes % 60
-  return rem ? `Waited ${hours}h ${rem}m` : `Waited ${hours}h`
+  const then = parseUtc(createdAt)?.getTime()
+  if (then === undefined) return ''
+  const seconds = Math.floor((Date.now() - then) / 1000)
+  return seconds < 60 ? 'Waited under a minute' : `Waited ${spanText(seconds)}`
 }
 
 const decisionFailText = (err: unknown) => errorText(err, 'Could not update that decision')
@@ -1059,9 +1058,12 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                       onClick={openDeclare}
                       disabled={declaring}
                     >
-                      Declare
+                      {production.started_at ? 'Change production start' : 'Set production start'}
                     </button>
                   )}
+                </p>
+                <p className="home-report-line">
+                  The Production Start Report, and the report sections that need a start, count from this time.
                 </p>
                 {declareOpen && canRunReport && (
                   <form
@@ -1081,7 +1083,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                       onChange={(event) => setDeclareAt(event.target.value)}
                     />
                     <button type="submit" className="btn ghost" disabled={declaring || !declareAt}>
-                      {declaring ? 'Saving…' : 'Declare'}
+                      {declaring ? 'Saving…' : 'Save production start'}
                     </button>
                     {production.started_at && (
                       <button
@@ -1131,20 +1133,12 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                           {runningProduction ? 'Running…' : 'Run'}
                         </button>
                       )}
+                      {/* plain text, not a disabled button: name the action and why it is unavailable */}
                       {canRunReport && !production.started_at && (
-                        <button type="button" className="btn ghost" disabled>
-                          Not in production yet
-                        </button>
+                        <span>Run is unavailable: no Production Start is declared.</span>
                       )}
                     </p>
                   )}
-                {canRunReport && !production.started_at && !productionReport?.latest_id && (
-                  <p className="home-report-line">
-                    <button type="button" className="btn ghost" disabled>
-                      Not in production yet
-                    </button>
-                  </p>
-                )}
                 {productionReport?.latest_id && (
                   <Link to={`/report?record=${encodeURIComponent(productionReport.latest_id)}`}>
                     Latest production report

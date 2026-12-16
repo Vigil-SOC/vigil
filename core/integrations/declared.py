@@ -268,6 +268,13 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
 
                 if why := field_refusal(field, value):
                     raise IntegrationRejected(name, where, f"{field} {why}")
+            if owner == "jira":
+                from core.integrations.jira.resolution_map import (
+                    field_refusal as jira_refusal,
+                )
+
+                if why := jira_refusal(field, value):
+                    raise IntegrationRejected(name, where, f"{field} {why}")
             fields[field] = value
             lines[f"fields.{field}"] = where
 

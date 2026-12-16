@@ -115,13 +115,46 @@ x-logging: &logging
     max-file: "${VIGIL_LOG_MAX_FILE:-5}"
 
 services:
+  # One-shot, before postgres: carries a Postgres 16 cluster in postgres_data to
+  # the new major (docs/upgrading.md). Always the pinned 16 image, whatever
+  # VIGIL_POSTGRES_IMAGE says (the Helm chart's postgresql.previousImage). It does
+  # nothing once postgres_db holds the new cluster, or on a fresh install. `up`
+  # stops the old postgres container (recreating it) before this starts.
+  # The scripts are the chart's (infra/helm/vigil/files/postgres), not copies.
+  postgres-export:
+    logging: *logging
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    container_name: deeptempo-postgres-export
+    entrypoint: ["/bin/sh", "/pg-export.sh"]
+    environment:
+      PG_ROOT: /var/lib/postgresql
+      OLD_PGDATA: /var/lib/postgresql/data
+      # The 19 image's own data directory on postgres_db.
+      NEW_PGDATA: /var/lib/postgresql/19/docker
+      DUMP_FILE: /var/lib/postgresql/migrate/pg_dumpall.sql
+      OLD_HOST: postgres
+      POSTGRES_USER: deeptempo
+    volumes:
+      # At the image's own path, so a new postgres_db takes its postgres
+      # ownership (a postgres run as user 70 can then use it). postgres_data,
+      # inside it, is read only by this service from now on, never removed.
+      - postgres_db:/var/lib/postgresql
+      - postgres_data:/var/lib/postgresql/data
+      - ../helm/vigil/files/postgres/pg-export.sh:/pg-export.sh:ro
+    healthcheck:
+      disable: true
+    restart: "no"
+    networks:
+      - deeptempo-network
+
   postgres:
     logging: *logging
     # Stock Postgres, matching the desktop stack. The schema only
     # needs uuid-ossp and pg_trgm; the pgvector store was LogLM's and is gone.
     # The upgrade one-shot creates the extensions, the role and the tables.
     # First boot must not apply infra/database/init.
-    image: ${VIGIL_POSTGRES_IMAGE:-postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d}
+    # An override must be a 19 image: the data lives in its 19/docker directory.
+    image: ${VIGIL_POSTGRES_IMAGE:-postgres:19-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89}
     container_name: deeptempo-postgres
     environment:
       POSTGRES_DB: deeptempo_soc
@@ -129,6 +162,15 @@ services:
       # A file, never also POSTGRES_PASSWORD; read only at first initialisation.
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_owner_password
       POSTGRES_INITDB_ARGS: "-E UTF8"
+      # Left by postgres-export; pg-load.sh loads it on first start, then removes it.
+      DUMP_FILE: /var/lib/postgresql/migrate/pg_dumpall.sql
+    # The dump still there means a first start was killed mid-load (pg-load.sh
+    # removes it last): empty the partial cluster so this start loads it again,
+    # rather than serve it. A restart policy start skips postgres-export.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - '[ -e "$$DUMP_FILE" ] && find "$$PGDATA" -mindepth 1 -delete 2>/dev/null; exec docker-entrypoint.sh postgres'
     secrets:
       - postgres_owner_password
     ports:
@@ -139,12 +181,22 @@ services:
       # loopback. Widening this is a deployment decision, not a default.
       - "127.0.0.1:5432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # The image's own layout: the cluster is in 19/docker.
+      - postgres_db:/var/lib/postgresql
+      # The only init file: nothing else may run beside the dump.
+      - ../helm/vigil/files/postgres/pg-load.sh:/docker-entrypoint-initdb.d/pg-load.sh:ro
+    depends_on:
+      postgres-export:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U deeptempo -d deeptempo_soc"]
+      # Over TCP: the first start's init server, which loads a migrated
+      # database, is socket-only and must not count as ready. A large load
+      # can take a while, so the start period is long.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U deeptempo -d deeptempo_soc"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 1h
     restart: unless-stopped
     networks:
       - deeptempo-network
@@ -1221,8 +1273,9 @@ services:
   # the daemon's listeners and to Bifrost (host.docker.internal on Docker
   # Desktop). So the runner filters its servers' egress (services/mcp_runner/
   # egress.py): loopback (DNS) and public addresses only, plus what
-  # MCP_RUNNER_EGRESS_ALLOW names, and the proxy and AWS credential endpoint set
-  # below. It refuses to start when it cannot apply the rules.
+  # MCP_RUNNER_EGRESS_ALLOW names, and the proxy set below; the AWS credential
+  # endpoint set below only from the Security Lake server's uids, on its port.
+  # It refuses to start when it cannot apply the rules.
   mcp-runner:
     logging: *logging
     # Built by mcp-runner-token; never pulled (see backend).
@@ -1774,7 +1827,12 @@ services:
       - misp
 
 volumes:
+  # Postgres 16's data. Only postgres-export reads it; kept for rolling back to
+  # the previous release. Removing it is the operator's call (docs/upgrading.md).
   postgres_data:
+    driver: local
+  # Postgres 19 onwards, at /var/lib/postgresql/<major>/docker.
+  postgres_db:
     driver: local
   redis_data:
     driver: local

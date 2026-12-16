@@ -1,0 +1,139 @@
+{
+  "failure_kinds": {
+    "singular": "failure_kind",
+    "doc": "How a tool call failed. owner: whose it is by default (failure_owners); null where none can be said (undetermined: no handler typed the failure, so it counts as a possible gap). not_found: an ID Vigil issued (finding, case, approval, run, skill) that the store answered it has no record of. never_ran: the call was refused before the tool ran (denied and invalid_args are not marked: rootcause counts them as ran today, and its reader keeps that). visibility_gap: the estate did not answer, so the failure is a gap and never a defect in the call.",
+    "values": {
+      "invalid_args": { "never_ran": false, "visibility_gap": false, "owner": "model" },
+      "refused": { "never_ran": true, "visibility_gap": false, "owner": "model" },
+      "denied": { "never_ran": false, "visibility_gap": false, "owner": "operator" },
+      "timeout": { "never_ran": false, "visibility_gap": true, "owner": "source" },
+      "unavailable": { "never_ran": false, "visibility_gap": true, "owner": "source" },
+      "backend_error": { "never_ran": false, "visibility_gap": true, "owner": "source" },
+      "not_found": { "never_ran": false, "visibility_gap": false, "owner": "model" },
+      "undetermined": { "never_ran": false, "visibility_gap": true, "owner": null }
+    }
+  },
+  "failure_owners": {
+    "singular": "failure_owner",
+    "doc": "Whose a tool call's failure is: the model's argument, the source it was sent to, Vigil's own code, or an operator act or policy. Each failure kind names its default owner; a failure states one only where its kind's default is wrong. A call journaled with none shows no attribution.",
+    "values": {
+      "model": {},
+      "source": {},
+      "vigil": {},
+      "operator": {}
+    }
+  },
+  "call_classes": {
+    "singular": "call_class",
+    "doc": "What a tool result was: served (an answer, empty or not), visibility_gap (the estate did not answer: a blind spot) or defect (the call was wrong: never recorded as a gap).",
+    "values": {
+      "served": {},
+      "visibility_gap": {},
+      "defect": {}
+    }
+  },
+  "stop_causes": {
+    "singular": "stop_cause",
+    "doc": "Why a run stopped, a model call, the hunt's own subjects or a person's or the system's stop, beside the outcome and never instead of it. own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.",
+    "values": {
+      "rate_limited": { "own_reason": true },
+      "provider_auth_refused": { "own_reason": true },
+      "model_unavailable": { "own_reason": true },
+      "gateway_budget_refused": { "own_reason": false },
+      "output_truncated": { "own_reason": true },
+      "nothing_left_to_hunt": { "own_reason": true },
+      "operator_stop": { "own_reason": true },
+      "containment": { "own_reason": true },
+      "no_worker": { "own_reason": true },
+      "runtime_backstop": { "own_reason": true },
+      "unknown": { "own_reason": false }
+    }
+  },
+  "run_kinds": {
+    "singular": "run_kind",
+    "doc": "What a run is. queueable: a kind the agent-runs API may start; tally (the conformance workflow) and subagent (a child run a parent starts under its own ledger) are never enqueued.",
+    "values": {
+      "hunt": { "queueable": true },
+      "root_cause": { "queueable": true },
+      "adjudicate": { "queueable": true },
+      "investigate": { "queueable": true },
+      "compose": { "queueable": true },
+      "chat": { "queueable": true },
+      "tally": { "queueable": false },
+      "subagent": { "queueable": false }
+    }
+  },
+  "hypothesis_statuses": {
+    "singular": "hypothesis_status",
+    "doc": "Where a hypothesis stands. handed_off is terminal for a hunt's belief but not an ending of it: the claim now belongs to incident response.",
+    "values": {
+      "active": {},
+      "proven": {},
+      "disproven": {},
+      "inconclusive": {},
+      "parked": {},
+      "handed_off": {}
+    }
+  },
+  "gap_provenances": {
+    "singular": "gap_provenance",
+    "doc": "The provenances of an evidence row that records a blind spot rather than an observation: a tool that failed, a capability this deployment binds no tool to, or a gap an operator declared. Other provenances (hunt_spec, operator, base_rate, null_check) are not gaps.",
+    "values": {
+      "tool_failure": {},
+      "deployment_gap": {},
+      "operator_gap": {}
+    }
+  },
+  "entity_types": {
+    "singular": "entity_type",
+    "doc": "The kinds an Entity Key can carry: what the hunt extracts and so what a Sighting can hold. Closed, so a typo in an extraction pattern or a Case IOC typed `mutex` cannot mint a key no reader will query.",
+    "values": {
+      "ip": {},
+      "domain": {},
+      "host": {},
+      "url": {},
+      "email": {},
+      "hash": {},
+      "arn": {},
+      "aws_key": {},
+      "user": {},
+      "process": {},
+      "agent": {}
+    }
+  },
+  "run_statuses": {
+    "singular": "run_status",
+    "doc": "The status of a workflow_runs row. live: not finished. case_state: the word the case reads a live run as (a finished run has none). to: the statuses a write may move the row to; a finished status moves nowhere, and the same status again is a repeat, not a move. The database check holds the finished three (completed, failed, cancelled).",
+    "values": {
+      "running": { "live": true, "case_state": "executing", "to": ["paused", "completed", "failed", "cancelled"] },
+      "paused": { "live": true, "case_state": "paused", "to": ["running", "completed", "failed", "cancelled"] },
+      "completed": { "live": false, "case_state": null, "to": [] },
+      "failed": { "live": false, "case_state": null, "to": [] },
+      "cancelled": { "live": false, "case_state": null, "to": [] }
+    }
+  },
+  "investigation_statuses": {
+    "singular": "investigation_status",
+    "doc": "The status of an investigations row, declared beside the run statuses so one owner can govern both. live: not finished. to: the statuses a write may move the row to.",
+    "values": {
+      "assigned": { "live": true, "to": ["executing", "failed"] },
+      "executing": { "live": true, "to": ["waiting_approval", "paused", "completed", "failed"] },
+      "waiting_approval": { "live": true, "to": ["executing", "paused", "completed", "failed"] },
+      "paused": { "live": true, "to": ["executing", "waiting_approval", "completed", "failed"] },
+      "completed": { "live": false, "to": [] },
+      "failed": { "live": false, "to": [] }
+    }
+  },
+  "run_outcomes": {
+    "singular": "run_outcome",
+    "doc": "How a run ended, as the agent layer's terminal says it. run_status and investigation_status: what each store's status becomes. A run nobody stopped and nothing broke reads completed (budget_exhausted is a hunt that stopped at the ceiling its operator set; data_starved answered but could not look, and its outcome says so); aborted and abandoned read cancelled, not as crashes. An investigation completes only on completed. An outcome not listed here ends the run failed.",
+    "values": {
+      "completed": { "run_status": "completed", "investigation_status": "completed" },
+      "failed": { "run_status": "failed", "investigation_status": "failed" },
+      "aborted": { "run_status": "cancelled", "investigation_status": "failed" },
+      "budget_exhausted": { "run_status": "completed", "investigation_status": "failed" },
+      "abandoned": { "run_status": "cancelled", "investigation_status": "failed" },
+      "data_starved": { "run_status": "completed", "investigation_status": "failed" }
+    }
+  }
+}

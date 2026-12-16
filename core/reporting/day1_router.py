@@ -18,8 +18,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core.auth.permissions import require_permission
-from core.reporting import kev_hosts
-from core.reporting.checks import KEV, MODULES
+from core.deps import provide_process_health
+from core.platform.process_health import ProcessHealth
+from core.reporting import identity_counts, kev_hosts
+from core.reporting.checks import IDENTITY, KEV, MODULES
 from core.reporting.day1 import read_record, run_on_demand, status
 from core.reporting.enablement import (
     RECURRING_MAX_DAYS,
@@ -137,6 +139,23 @@ class Day1Evidence(BaseModel):
     stale: Optional[str] = None
     removed: Optional[int] = None
     refreshed_at: Optional[str] = None
+    # Identity counts (#6168): enabled admins read, those with no MFA method
+    # registered or no registration record, guest admins (apart), accounts read
+    # of the tenant's total, and the stale period counted. Members and guests
+    # of the stale count are `members` and `guests`. Counts only.
+    admins: Optional[int] = None
+    unregistered: Optional[int] = None
+    no_record: Optional[int] = None
+    guests: Optional[int] = None
+    eligible_unread: Optional[bool] = None
+    period_days: Optional[int] = None
+    read: Optional[int] = None
+    total: Optional[int] = None
+    # Decoy checks (#6355): crown jewels with no confirmed decoy on any path,
+    # and declared decoys with how many are not confirmed. Counts only.
+    no_decoy: Optional[int] = None
+    decoys: Optional[int] = None
+    unconfirmed: Optional[int] = None
 
 
 class Day1Comparison(BaseModel):
@@ -428,6 +447,10 @@ class KevHost(BaseModel):
     # Whether the offer pass would hunt it ("due") or what holds it, read live. Set
     # only on a detected entry's host.
     hunt: Optional[str] = None
+    # Its newest hunt's outcome and Case link, read live for this reader; "hunt on a Case
+    # you can't read" (no link) for a Case they may not read. Never stored.
+    result: Optional[str] = None
+    case_link: Optional[str] = None
 
 
 class KevDraft(BaseModel):
@@ -637,8 +660,10 @@ def presented(user_id: str, record_id: Optional[str]) -> Optional[dict[str, Any]
     )
 
 
-def _report(user_id: str, record_id: Optional[str]) -> Day1Report:
-    body = read_record(user_id, record_id)
+def _report(
+    user_id: str, record_id: Optional[str], daemon: Optional[str] = None
+) -> Day1Report:
+    body = read_record(user_id, record_id, daemon)
     if body is None:
         raise HTTPException(status_code=404, detail=NO_REPORT)
     return Day1Report.model_validate(body)
@@ -675,6 +700,11 @@ def set_day1_module(
             kev_hosts.request()
         except Exception:  # noqa: BLE001 - the daily pass reads it anyway
             logger.exception("KEV refresh could not be requested")
+    if switched_on and module_id == IDENTITY.id:
+        try:
+            identity_counts.request()
+        except Exception:  # noqa: BLE001 - the daily pass reads it anyway
+            logger.exception("Identity refresh could not be requested")
     return Day1Module(id=module_id, enabled=body.enabled)
 
 
@@ -706,12 +736,15 @@ def day1_status(
 
 
 @router.get("", response_model=Day1Report)
-def day1_report(
+async def day1_report(
     record: Optional[str] = Query(None),
     user: User = Depends(require_permission("platform.read")),
+    processes: ProcessHealth = Depends(provide_process_health),
 ) -> Day1Report:
-    """The latest Day 1 Report, or the one named by ``record``."""
-    return _report(user.user_id, record)
+    """The latest Day 1 Report, or the one named by ``record``. The KEV list's hunt and
+    draft words read the background service's state now; nothing is stored."""
+    daemon = (await processes.read())["daemon"]
+    return await asyncio.to_thread(_report, user.user_id, record, daemon)
 
 
 @router.post("", response_model=Day1Report)
@@ -727,4 +760,5 @@ async def run_day1_report(
     except Exception:  # noqa: BLE001 - the start stays, Home shows it did not complete
         logger.exception("on-demand day 1 report did not complete")
         raise HTTPException(status_code=500, detail="Internal server error") from None
-    return await asyncio.to_thread(_report, user.user_id, record_id)
+    daemon = (await request.app.state.process_health.read())["daemon"]
+    return await asyncio.to_thread(_report, user.user_id, record_id, daemon)

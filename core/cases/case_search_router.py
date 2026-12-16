@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from core.auth.permissions import permission_gate
 from core.cases.case_search_service import CaseSearchService
@@ -26,7 +26,7 @@ def full_text_search(
     query: str,
     search_comments: bool = True,
     search_evidence: bool = True,
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=1000),
 ):
     """
     Full-text search across cases and related entities.
@@ -47,19 +47,26 @@ def full_text_search(
 
 
 @router.get("/by-ioc")
-def search_by_ioc(ioc_value: str, ioc_type: Optional[str] = None):
+def search_by_ioc(
+    ioc_value: str,
+    ioc_type: Optional[str] = None,
+    limit: int = Query(100, ge=1, le=1000),
+):
     """
     Find cases containing a specific IOC.
 
     Args:
         ioc_value: IOC value to search
         ioc_type: Optional IOC type filter
+        limit: Maximum cases
 
     Returns:
         Cases containing the IOC, and how many restricted cases were hidden
     """
     with unit_of_work() as session:
-        cases = search_service.search_by_ioc(ioc_value, ioc_type, session=session)
+        cases = search_service.search_by_ioc(
+            ioc_value, ioc_type, limit, session=session
+        )
         return {
             "cases": cases,
             "restricted_not_counted": CaseRepository(session).hidden_count(),

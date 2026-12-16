@@ -5,7 +5,7 @@ import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import { GatewayExhausted } from "./limiter.js";
 import { ModelSilent, OutputCapReached, UnparsedCall } from "./wire.js";
 import { ZERO_TOKENS, type Refusal, type SpendPayload, type TokenCounts } from "../contracts/budget.js";
-import type { CheckpointPayload, DispatchPayload, FramePayload, NewEvent, ResolutionPayload, TerminalPayload } from "../contracts/events.js";
+import type { CallPayload, CheckpointPayload, DispatchPayload, FramePayload, NewEvent, ResolutionPayload, TerminalPayload } from "../contracts/events.js";
 import { factsPayloadOf, type FactsPayload } from "../contracts/facts.js";
 import { hasRecall, isRecalled, recalledNotesOf, recalledNotes, type RecallPayload } from "../contracts/memory.js";
 import { ToolBoundsViolation, type RegisteredTool, type ToolResult } from "../contracts/tool.js";
@@ -21,9 +21,12 @@ import {
 } from "./loop.js";
 import { ProviderError, stopCauseOf, type Message, type ToolCall, type ToolSchema, type Turn, type TurnRequest } from "./provider.js";
 import { assemble, canonical, DEFAULT_FOLD, maskedMessage, prefixOf, renderFacts, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
+import { failuresOf, renderBrief, type Failed, type Phase, type Recorded } from "./brief.js";
 import { createHash } from "node:crypto";
 import { reasoned, redactCredentials, scannerFor, scrub, wrap } from "./security.js";
 import type { State } from "./seams.js";
+import { errorFields, logger } from "./log.js";
+import { firstTerminal } from "../ledger/terminal.js";
 
 // Journaled from record without a checkpoint. An approvals entry would park
 // the run before the check runs; the dispatch id is the call's, not an approval id.
@@ -323,10 +326,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
 
       const said = closing && prose ? LOOKUPS_SPENT : this.nudge;
       this.nudge = null;
-      // One tail message: the record board, then whatever this call is asked.
-      const board = (await this.cfg.board?.()) ?? "";
-      const joined = [board, closing ? "" : this.turnsLeft(submit, prose), said ?? ""].filter((part) => part !== "").join("\n\n");
-      const tail = joined === "" ? null : mask(joined);
+      const tail = await this.tailed(closing ? "answering" : "searching", said ?? "", submit || (prose && this.cfg.max_turns > 0));
       const messages = this.assembled(tail ?? "");
       if (this.lastFold > 0) yield { type: "folded", folded: this.lastFold, remaining: messages.length };
 
@@ -364,18 +364,15 @@ class Run<T, Kinds extends Record<string, unknown>> {
       if (asked.length === 0) {
         if (this.stoppedEarly()) {
           this.nudged = true;
-          this.nudge = persistAsk(turn.content, this.gathered(), this.searches - this.turns, submitted && SUBMIT_TOOL);
+          this.nudge = stopped(turn.content);
           continue;
         }
-        // The plugin's own word on whether the work is settled: asked once, and only
-        // with turns left. A plugin with nothing open says nothing and the loop stops.
-        if (!this.nudged && this.cfg.unsettled !== undefined && this.turns < this.searches) {
-          const ask = await this.cfg.unsettled();
-          if (ask !== null) {
-            this.nudged = true;
-            this.nudge = ask;
-            continue;
-          }
+        // The plugin's own word on whether the work is settled, once, and only with turns left: the
+        // run is shown the brief again, which states what is open. Nothing open and the loop stops.
+        if (!this.nudged && this.turns < this.searches && (await this.cfg.blockers?.(this.searches - this.turns - 1))?.some((one) => one.kind === "unsettled") === true) {
+          this.nudged = true;
+          this.nudge = stopped(turn.content);
+          continue;
         }
         return submitted === undefined ? null : this.accepted(submitted);
       }
@@ -390,7 +387,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
         const gate = this.gate(tool, call.args, fold);
         if (gate.kind === "park") return await this.park(gate.checkpoint_id, tool.id, call.args, turn.reasoning);
         if (gate.kind === "rejected") {
-          yield* this.record(call, refused("a reviewer rejected this call"));
+          yield* this.record(call, { ok: false, failure: { kind: "refused", detail: "a reviewer rejected this call", owner: "operator" } });
           continue;
         }
         // Served from the ledger rather than run again: a resume replays the turn
@@ -415,14 +412,51 @@ class Run<T, Kinds extends Record<string, unknown>> {
     return null;
   }
 
-  // The budget, stated: a model that cannot see its turns cannot pace itself to them. Counted
-  // in the cap's own terms, this call included; the last ones are told to settle the record.
-  private turnsLeft(submit: boolean, prose: boolean): string {
-    const left = this.searches - this.turns;
-    const answered = submit || (prose && this.cfg.max_turns > 0);
-    const line = `Turn budget: ${left} ${answered ? "search " : ""}turn${left === 1 ? "" : "s"} left, this one included${answered ? ", then one turn for the final answer" : ""}.`;
-    if (left > 3) return line;
-    return `${line} Put what you need on the record now; ${answered ? "after the last of them" : "your last turn must be"} your final answer.`;
+  // The one door a tail goes through (scripts/check_tail.py): the brief the renderer builds from the
+  // run's facts, then what this call is asked, masked whole. The tail is never persisted; frames keep its hash.
+  private async tailed(phase: Phase | null, ask: string, answered = false): Promise<string | null> {
+    // A step that cannot search has nothing to pace: its cap is zero and the run's limits are not its to watch.
+    const silent = phase === null || (this.cfg.own_cap === true && this.cfg.max_turns === 0);
+    const brief = silent
+      ? ""
+      : renderBrief({
+          phase,
+          turns: { left: this.searches - this.turns, answer: answered },
+          own_cap: this.cfg.own_cap === true,
+          parks: this.cfg.parks === true,
+          budget: this.cfg.brief === "turns" ? null : this.harness.budget.read(),
+          record: await this.recordRead(),
+          // Tool turns of a run told its full brief: not Ask, compose, a subturn or a child with its own cap.
+          failed: phase === "searching" && this.cfg.brief !== "turns" && this.cfg.own_cap !== true ? await this.failedRead() : null,
+          // Only a call that can still call conclude is told what blocks it.
+          blockers: phase === "searching" ? ((await this.cfg.blockers?.(this.searches - this.turns - 1)) ?? []) : [],
+        });
+    const joined = [brief, ask].filter((part) => part !== "").join("\n\n");
+    return joined === "" ? null : mask(joined);
+  }
+
+  // A record that cannot be read is a fact the model is told, not a run that fails: the record is its
+  // aid, and saying "unknown" is the one thing that keeps it from reading the gap as an empty one.
+  private async recordRead(): Promise<Recorded | null> {
+    if (this.cfg.record === undefined) return null;
+    try {
+      return { text: await this.cfg.record() };
+    } catch (error) {
+      if (this.cfg.signal?.aborted === true || hardStop(error)) throw error;
+      return { unknown: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  // The run's failed calls off its ledger, read as callsIn reads them. Like the record, a ledger that
+  // cannot be read is told as unknown and the run goes on.
+  private async failedRead(): Promise<Failed> {
+    try {
+      const calls = (await this.harness.state.read(this.cfg.run_id)).filter((one) => one.kind === "call").map((one) => one.payload as CallPayload);
+      return failuresOf(calls, this.cfg.run_kind === "hunt");
+    } catch (error) {
+      if (this.cfg.signal?.aborted === true || hardStop(error)) throw error;
+      return { unknown: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   // The submit call as the answer when it holds to the schema. When it does not, the
@@ -500,19 +534,21 @@ class Run<T, Kinds extends Record<string, unknown>> {
     if (parsed === null) {
       return finish({ ok: false, failure: { kind: "invalid_args", detail: "arguments were not valid JSON" } });
     }
-    // A local tool's arguments are held to the schema it declares, with whatever else the
-    // tool checks before it writes, in one refusal. A server owns its own schema, so an
-    // MCP tool's go as sent.
+    // Every tool's arguments are held to the schema the model was shown, before anything
+    // runs, and a local tool's with whatever else it checks before it writes, in one refusal.
+    // A schema that will not compile leaves its tool's calls unchecked rather than refused.
     let args = parsed;
     let dropped: string[] = [];
-    if (tool.local) {
-      const held = conform(tool.parameters, parsed);
-      let more: string[];
-      try {
-        more = (await tool.check?.(held.value)) ?? [];
-      } catch (error) {
-        // The tool's own reads failing is the estate not answering, as it would be inside the call.
-        return finish({ ok: false, failure: { kind: "backend_error", detail: error instanceof Error ? error.message : String(error) } });
+    const held = checkable(tool) ? conform(tool.parameters, parsed) : null;
+    if (held !== null) {
+      let more: string[] = [];
+      if (tool.local) {
+        try {
+          more = (await tool.check?.(held.value)) ?? [];
+        } catch (error) {
+          // The tool's own reads failing is the estate not answering, as it would be inside the call.
+          return finish({ ok: false, failure: { kind: "backend_error", detail: error instanceof Error ? error.message : String(error) } });
+        }
       }
       if (held.problems.length + more.length > 0) {
         const kind = more.length > 0 ? "refused" : "invalid_args";
@@ -602,8 +638,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // The ask and any correction are the transient tail: they belong to this
     // attempt, so they are re-rendered rather than written into the transcript.
     const refused = this.refusedSubmit;
-    // A run the cap stopped answers over its open record, and says what the cap left open.
-    const lead = this.capped && this.cfg.board !== undefined ? [(await this.cfg.board()), CAPPED_ASK].join("\n\n") : "";
+    // A run the cap stopped answers over its open record, told what it spent and that searching is over.
     let tail = refused === null ? EMIT_ASK : corrected(refused.content, refused.reason, refused.parsed === undefined && cutOff(refused.content));
     // The schema is shown masked; the answer is still held to the schema as written.
     const shown = mask(schema);
@@ -618,10 +653,11 @@ class Run<T, Kinds extends Record<string, unknown>> {
 
       // A write-up that died has still gathered everything behind it, so the only thing
       // worth changing before asking again is how much it is asked over.
+      // A rejected emission is quoted back in the tail, so the tail is masked each time it is shown.
+      // Built outside the try: a read that must end the run is not a call to ask again over less.
+      const masked = (await this.tailed(this.capped ? "over" : null, tail)) ?? "";
       let turn;
       try {
-        // A rejected emission is quoted back in the tail, so the tail is masked each time it is shown.
-        const masked = mask(lead === "" ? tail : `${lead}\n\n${tail}`);
         turn = yield* this.burn({ messages: this.assembled(masked), tools: [], emit: shown }, masked);
       } catch (error) {
         // A silent model is a gateway fault, not a transcript too big to answer: asking
@@ -874,7 +910,6 @@ class Run<T, Kinds extends Record<string, unknown>> {
 }
 
 const EMIT_ASK = "Emit your answer now as JSON matching the schema.";
-const CAPPED_ASK = "You ran out of turns. In the answer's gaps, name any hypothesis still active and any open question on your record above: they were not settled.";
 
 // What an emission is told when it follows a failed one. The rejected body goes back as the
 // assistant turn it was, or the model is asked to correct something it cannot see. A cut-off
@@ -945,7 +980,9 @@ class Folder<Kinds extends Record<string, unknown>> {
   constructor(private readonly state: State<Kinds>, private readonly runId: string) {}
 
   async advance(): Promise<Fold> {
-    for (const event of await this.state.read(this.runId, { since: this.next })) {
+    const batch = await this.state.read(this.runId, { since: this.next });
+    this.terminal ??= (firstTerminal(batch)?.payload as TerminalPayload | undefined) ?? null;
+    for (const event of batch) {
       this.next = Math.max(this.next, event.seq + 1);
       if (event.kind === "resolution") {
         const payload = event.payload as ResolutionPayload;
@@ -964,7 +1001,6 @@ class Folder<Kinds extends Record<string, unknown>> {
         const payload = event.payload as DispatchPayload;
         if (payload.result !== undefined) this.executed.set(payload.dispatch_id, payload.result as ToolResult);
       }
-      if (event.kind === "terminal") this.terminal = event.payload as TerminalPayload;
     }
 
     return {
@@ -992,16 +1028,9 @@ const FOLD_LADDER: readonly FoldPolicy[] = [
 const LOOKUPS_SPENT =
   "You have used all your lookups and may not call another tool. Answer now, from what you gathered, without calling a tool, and say what you could not check.";
 
-// What a run that stopped early is asked, quoting its own words; its next answer stands.
-// When the answer comes by tool (`by`), the ask is that tool's refusal instead.
-export function persistAsk(said: string, gathered: number, left: number | null, by?: string): string {
-  return [
-    said.trim() === "" ? "You stopped without saying anything." : `You stopped here, saying:\n\n${said.trim()}`,
-    `You have ${gathered} tool result(s)${left === null ? "" : ` and ${left} turn(s) left`}. Your answer will be final and acted on.`,
-    by === undefined
-      ? "If a question you raised is still open and a tool you hold could answer it, keep investigating. Otherwise reply without calling a tool, and your answer will be asked for."
-      : `If a question you raised is still open and a tool you hold could answer it, keep investigating. Otherwise call ${by} again with your answer, and it stands.`,
-  ].join("\n\n");
+// The re-prompt of a run that stopped with turns left: its own words, quoted, beside the brief that states what is open.
+function stopped(said: string): string {
+  return said.trim() === "" ? "You stopped without saying anything." : `You stopped here, saying:\n\n${said.trim()}`;
 }
 
 // A model call's input rebuilt from its parts, as assembled() built it: what a
@@ -1139,6 +1168,24 @@ function fenceless(content: string): string {
 // verbose: a required field's own schema is read off the error, to list what it may be.
 const ajv = new Ajv({ allErrors: true, strict: false, verbose: true });
 const compiled = new Map<string, ValidateFunction>();
+
+// Whether a tool's schema compiles, so conform can hold its calls. One that does not
+// (a server's unresolvable $ref) is said once per tool, and its calls go unchecked:
+// the model and the ledger are not told, and the tool is not broken by it.
+// A missing schema is no such case: nothing to hold the call to, and nothing to say.
+const uncompilable = new Set<string>();
+const schemaLog = logger("agent.stream");
+function checkable(tool: RegisteredTool): boolean {
+  if (typeof tool.parameters !== "object" || tool.parameters === null || uncompilable.has(tool.id)) return false;
+  try {
+    compile(tool.parameters);
+    return true;
+  } catch (error) {
+    uncompilable.add(tool.id);
+    schemaLog.warn("tool schema does not compile; its calls go unchecked", { tool: tool.id, ...errorFields(error) });
+    return false;
+  }
+}
 
 function compile(schema: Record<string, unknown>): ValidateFunction {
   const key = JSON.stringify(schema);

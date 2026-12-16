@@ -1,6 +1,9 @@
+import { Link } from 'react-router-dom'
 import { InfoTip } from '../../shared/InfoTip'
+import { callerLabel } from '../workflows/runSteps'
 import { reportStamp } from './stamp'
 import { spanText } from '../../shared/duration'
+import { kindWord, pct } from './format'
 
 type Kind = 'investigation' | 'hunt' | 'chat'
 type RateKind = 'measured' | 'estimated'
@@ -32,6 +35,29 @@ type SpendRun = {
   wall_ms: number | null
 }
 
+type CallerLine = {
+  caller: string
+  calls: number
+  input: number
+  output: number
+  cache_read: number
+  cache_write: number
+  cost_usd: number
+  priced_calls: number
+  unpriced_calls: number
+  unreported_calls: number
+  failed_calls: number
+  stopped_calls: number
+}
+
+type Outside = {
+  callers: CallerLine[]
+  leftOut: { unpriced: number; unreported: number; failed: number }
+  kindsNotRead: { kind: string; calls: number }[]
+  replay: boolean
+  scanner: string | null
+}
+
 type ForecastSource = { source: string; week: number }
 
 type ForecastBeside = {
@@ -53,11 +79,11 @@ type ForecastBeside = {
 
 const SPEND_TIP = {
   source:
-    'Spend events on investigations, hunts and chat created in the window, and the latest Day 1 forecast',
+    'Spend events on investigations, hunts and chat created in the window, the calls recorded outside agent runs, and the latest Day 1 forecast',
   calculation:
     'Wholly priced means at least one call and no unpriced call. Dollars are the sum of those runs. Under 20, a share is k of n. At 20 or above it is a range.',
   limit:
-    'Triage and insight are not recorded. A run created before Production Start is left out, because the spend read returns the whole run. Chat stores no conversation.',
+    'A run created before Production Start is left out, because the spend read returns the whole run. Chat stores no conversation.',
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -84,25 +110,6 @@ function noun(value: number, singular: string, plural: string): string {
 function money(value: number): string {
   const shown = value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')
   return `$${shown}`
-}
-
-function pct(value: number): string {
-  const shown = value * 100
-  const rounded = Math.round(shown)
-  return Math.abs(shown - rounded) < 0.05 ? `${rounded}%` : `${shown.toFixed(1)}%`
-}
-
-function kindWord(kind: RateKind): string {
-  switch (kind) {
-    case 'measured':
-      return 'Measured'
-    case 'estimated':
-      return 'Estimated'
-    default: {
-      const never: never = kind
-      return never
-    }
-  }
 }
 
 
@@ -208,6 +215,103 @@ function shareOf(value: unknown): Share | null {
   }
 }
 
+function callerOf(value: unknown): CallerLine[] {
+  if (!isRecord(value) || typeof value.caller !== 'string') return []
+  const n = (key: string) => num(value[key])
+  const [calls, input, output, cacheRead, cacheWrite, cost, priced, unpriced, unreported, failed, stopped] = [
+    'calls', 'input', 'output', 'cache_read', 'cache_write', 'cost_usd', 'priced_calls',
+    'unpriced_calls', 'unreported_calls', 'failed_calls', 'stopped_calls',
+  ].map(n)
+  if (calls === null || input === null || output === null || cacheRead === null || cacheWrite === null || cost === null) return []
+  return [{
+    caller: value.caller, calls, input, output, cache_read: cacheRead, cache_write: cacheWrite, cost_usd: cost,
+    priced_calls: priced ?? 0, unpriced_calls: unpriced ?? 0, unreported_calls: unreported ?? 0,
+    failed_calls: failed ?? 0, stopped_calls: stopped ?? 0,
+  }]
+}
+
+/** The calls outside runs. A body stored before they were read has none, and shows nothing new. */
+function outsideOf(value: unknown): Outside | null {
+  if (!isRecord(value) || !Array.isArray(value.callers)) return null
+  const left = isRecord(value.left_out) ? value.left_out : {}
+  const counted = isRecord(value.not_counted) ? value.not_counted : {}
+  return {
+    callers: value.callers.flatMap(callerOf),
+    leftOut: { unpriced: num(left.unpriced_calls) ?? 0, unreported: num(left.unreported_calls) ?? 0, failed: num(left.uncosted_failed_calls) ?? 0 },
+    kindsNotRead: Array.isArray(value.kinds_not_read)
+      ? value.kinds_not_read.flatMap((row) => (isRecord(row) && typeof row.kind === 'string' ? [{ kind: row.kind, calls: num(row.calls) ?? 0 }] : []))
+      : [],
+    replay: counted.replay === true,
+    scanner: text(counted.skill_scanner_model),
+  }
+}
+
+function CallerRow({ line }: { line: CallerLine }) {
+  const name = callerLabel(line.caller) === line.caller ? line.caller : `${callerLabel(line.caller)} (${line.caller})`
+  const classes = [
+    line.unpriced_calls > 0 && `${noun(line.unpriced_calls, 'call', 'calls')} unpriced`,
+    line.unreported_calls > 0 && `${noun(line.unreported_calls, 'call', 'calls')} with no reported usage`,
+    line.failed_calls > 0 && `${noun(line.failed_calls, 'call', 'calls')} failed`,
+    line.stopped_calls > 0 && `${noun(line.stopped_calls, 'call', 'calls')} stopped`,
+  ].filter(Boolean)
+  return (
+    <div className="d1-row">
+      <p>
+        {name}: {noun(line.calls, 'call', 'calls')},{' '}
+        {line.priced_calls > 0 ? money(line.cost_usd) : 'no dollar figure'}. Measured.
+      </p>
+      <p className="d1-facts">
+        input {line.input}, output {line.output}, cache read {line.cache_read}, cache write {line.cache_write}.
+        {classes.length > 0 ? ` ${classes.join(', ')}.` : ''}
+      </p>
+    </div>
+  )
+}
+
+function OutsideBlock({ outside, start, end }: { outside: Outside; start: string; end: string }) {
+  const left = outside.leftOut
+  const leftTotal = left.unpriced + left.unreported + left.failed
+  const link = start && end
+    ? `/settings?section=ai-config&tab=spend&from=${encodeURIComponent(start)}&to=${encodeURIComponent(end)}`
+    : null
+  const skipped = [
+    ...(outside.replay ? ['a replayed case that did not answer'] : []),
+    ...(outside.scanner ? [`the skill scanner model (${outside.scanner}), which calls the gateway from its own process`] : []),
+  ]
+  const kinds = outside.kindsNotRead.map((row) => `${callerLabel(row.kind)} (${noun(row.calls, 'call', 'calls')})`)
+  return (
+    <>
+      <p className="d1-sub">Calls recorded outside agent runs</p>
+      {outside.callers.length === 0 && <p className="d1-quiet">No call outside a run in this window.</p>}
+      {outside.callers.length > 0 && (
+        <div className="d1-rows">
+          {outside.callers.map((line) => (
+            <CallerRow key={line.caller} line={line} />
+          ))}
+        </div>
+      )}
+      {leftTotal > 0 && (
+        <p className="d1-facts">
+          Left out of the totals, with no dollar figure: {noun(left.unpriced, 'unpriced call', 'unpriced calls')},{' '}
+          {noun(left.unreported, 'call', 'calls')} with no reported usage, {noun(left.failed, 'failed or stopped call', 'failed or stopped calls')} with no cost.
+        </p>
+      )}
+      <p className="d1-facts">
+        Agent runs of any kind besides investigations, hunts and chat are not read here
+        {kinds.length > 0 ? `; in this window: ${kinds.join(', ')}` : ''}.
+      </p>
+      {skipped.length > 0 && (
+        <p className="d1-facts">Also not counted, as in the Settings spend panel: {skipped.join('; ')}.</p>
+      )}
+      {link && (
+        <p className="d1-facts">
+          <Link to={link}>Open the Settings spend panel on this window</Link> to compare each caller line with its row.
+        </p>
+      )}
+    </>
+  )
+}
+
 function forecastOf(value: unknown): ForecastBeside | null {
   if (!isRecord(value)) return null
   const sources = Array.isArray(value.sources)
@@ -294,6 +398,9 @@ function Figures({ body }: { body: Record<string, unknown> }) {
   const zeroPrice = body.priced_at_zero === true
     ? body.local_model === true ? 'Priced at $0. Local model.' : 'Priced at $0.'
     : null
+  const outside = outsideOf(body.outside_runs)
+  const outsideCalls = outside ? outside.callers.reduce((sum, line) => sum + line.priced_calls, 0) : 0
+  const counted = priced.length > 0 || outsideCalls > 0
   const wallMs = totals ? num(totals.wall_ms) : null
   const wallRecorded = totals ? num(totals.wall_recorded) : null
   const wallMissing = totals ? num(totals.wall_unrecorded) : null
@@ -311,12 +418,12 @@ function Figures({ body }: { body: Record<string, unknown> }) {
           Dollars: {money(cost)}. {zeroPrice ? `${zeroPrice} ` : ''}Measured. {definition(body, 'dollars', 'sum of wholly priced runs')}. Window {window}.
         </p>
       )}
-      {priced.length > 0 && calls != null && (
+      {counted && calls != null && (
         <p>
           Calls: {noun(calls, 'call', 'calls')}. Measured. {definition(body, 'calls', 'calls on wholly priced runs')}. Window {window}.
         </p>
       )}
-      {priced.length > 0 && totals && (
+      {counted && totals && (
         <p>
           Tokens: input {num(totals.input) ?? 0}, output {num(totals.output) ?? 0}, cache read {num(totals.cache_read) ?? 0}, cache write {num(totals.cache_write) ?? 0}. Measured. {definition(body, 'tokens', 'token totals on wholly priced runs')}. Window {window}.
         </p>
@@ -348,6 +455,7 @@ function Figures({ body }: { body: Record<string, unknown> }) {
       {unread != null && unread > 0 && (
         <p className="d1-facts">{noun(unread, 'run', 'runs')} could not be read, not counted.</p>
       )}
+      {outside && <OutsideBlock outside={outside} start={text(body.window_start) ?? share?.window_start ?? ''} end={text(body.window_end) ?? share?.window_end ?? ''} />}
       {left && num(left.investigations) != null && num(left.hunts) != null && num(left.chat) != null && (
         <p className="d1-facts">
           Left out: {noun(num(left.investigations) ?? 0, 'investigation', 'investigations')}, {noun(num(left.hunts) ?? 0, 'hunt', 'hunts')} and {noun(num(left.chat) ?? 0, 'chat', 'chats')} created before Production Start. The spend read returns the whole run.
@@ -417,6 +525,7 @@ export function SpendSection({ evidence, title = 'Spend since Production Start' 
       {!body && <p className="d1-quiet">Nothing to report in this section.</p>}
       {body && typeof body.not_checked === 'string' && <p>{body.not_checked}</p>}
       {body && typeof body.not_checked !== 'string' && <Figures body={body} />}
+      {/* A report stored before the calls outside runs were read keeps the line it stored. */}
       {body && typeof body.triage_insight === 'string' && <p>{body.triage_insight}</p>}
       {forecast && <ForecastBlock forecast={forecast} />}
     </section>

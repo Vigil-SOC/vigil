@@ -73,6 +73,11 @@ from core.integrations.integration_secrets import (
     split_secrets,
     unstorable_secret_fields,
 )
+from core.integrations.jira.descriptor import JIRA
+from core.integrations.jira.resolution_map import FIELD as RESOLUTION_MAP
+from core.integrations.jira.resolution_map import (
+    field_refusal as resolution_map_refusal,
+)
 from core.integrations.metrics_endpoint import client as metrics_client
 from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.readiness import evaluate, sources_settled
@@ -858,16 +863,26 @@ def build_setup_steps(
     else:
         model_line = "Agents use more than one model"
     integrations_href = "/settings?section=integrations"
-    # None keeps the old "a row exists" check: the desktop app does not judge sources.
+    # The tick is sources_settled on the web stack, so the detail says what it measured.
     if tools_done is None:
+        # Desktop app: it does not judge sources, so done is "a row exists".
         tools_done = connected >= 1
+        # saved configs, not Settings' Connected (which also counts tool servers and LogLM): say so
+        tools_line = (
+            f"{connected} of {descriptor_count} integrations "
+            f"{'has' if connected == 1 else 'have'} saved settings"
+        )
+    elif tools_done:
+        tools_line = (
+            "An alert source is on, and every switched-on source healthy and collecting"
+        )
+    else:
+        tools_line = "Needs an alert source on, and every switched-on source healthy and collecting"
     steps = [
         _step(
             "connect_tools",
-            "Connect more tools",
-            # saved configs, not Settings' Connected (which also counts tool servers and LogLM): say so
-            f"{connected} of {descriptor_count} integrations "
-            f"{'has' if connected == 1 else 'have'} saved settings",
+            "Connect your sources",
+            tools_line,
             tools_done,
             integrations_href,
         ),
@@ -1536,6 +1551,13 @@ def set_integrations_config(
                     raise HTTPException(
                         status_code=400, detail=f"HTTP Push: {field} {why}."
                     )
+        if JIRA.id in (integration_id, base_of(integration_id)):
+            if why := resolution_map_refusal(
+                RESOLUTION_MAP, (raw_config or {}).get(RESOLUTION_MAP)
+            ):
+                raise HTTPException(
+                    status_code=400, detail=f"Jira: {RESOLUTION_MAP} {why}."
+                )
         missing = credentials_to_resupply(
             integration_id, stored.get("config") or {}, raw_config or {}
         )
@@ -1562,7 +1584,8 @@ def set_integrations_config(
     sanitized_integrations: dict = {}
     not_stored: list[str] = []
     kev_changed: list[str] = []
-    from core.reporting import kev_hosts
+    identity_changed: list[str] = []
+    from core.reporting import identity_counts, kev_hosts
 
     for integration_id, raw_config in config.integrations.items():
         if integration_id == AUDIT_FEED_INTEGRATION_ID:
@@ -1602,6 +1625,16 @@ def set_integrations_config(
                 or (before.get("config") or {}) != non_secrets
             ):
                 kev_changed.append(integration_id)
+        for provider, source in identity_counts.SOURCE.items():
+            if integration_id == source and enabled:
+                # Same rule as above: a changed save of Entra or Okta starts that provider's identity refresh (#6168, #6169).
+                before = config_service.get_integration_config(integration_id) or {}
+                if (
+                    credential_changed
+                    or not before.get("enabled")
+                    or (before.get("config") or {}) != non_secrets
+                ):
+                    identity_changed.append(provider)
         success = config_service.set_integration_config(
             integration_id=integration_id,
             config=non_secrets,
@@ -1643,6 +1676,11 @@ def set_integrations_config(
             kev_hosts.request(kev_changed)  # starts the pass in its own thread
         except Exception:  # noqa: BLE001 - the daily pass reads it anyway
             logger.exception("KEV refresh could not be requested")
+    if identity_changed:
+        try:
+            identity_counts.request(identity_changed)  # only with the module on
+        except Exception:  # noqa: BLE001 - the daily pass reads it anyway
+            logger.exception("Identity refresh could not be requested")
 
     result: Dict[str, Any] = {
         "success": True,

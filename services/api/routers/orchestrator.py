@@ -9,6 +9,7 @@ import asyncio
 import io
 import json
 import logging
+import uuid
 from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
@@ -19,7 +20,7 @@ from sqlalchemy import exists, func, select
 
 from core.auth import tool_principal
 from core.auth.current_user import get_current_user
-from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
+from core.auth.permissions import RUN_CONTENT_GATES, deny_unless, permission_gate
 from core.response.ceiling import stop_ceiling
 from core.routing import Auth, RouterMeta
 from core.storage.call_bodies import BODY_RETENTION_DAYS
@@ -56,6 +57,9 @@ _PLATFORM_WRITE = [permission_gate("platform.write"), *_AREA_READ]
 _RUN_AGENTS = [permission_gate("ai_chat.use"), *_AREA_READ]
 # Stopping one investigation is a decision, like resuming or cancelling a run.
 _KILL = [permission_gate("ai_decisions.approve"), *_AREA_READ]
+# A run started on findings reads them, so naming or scanning findings takes their read.
+_FINDINGS_READ = "findings.read"
+KILL_REASON = "Manually killed by user"
 _STOP = [permission_gate("ai_autonomy.stop")]
 
 
@@ -84,6 +88,70 @@ def _readable_investigations(status: Optional[str] = None) -> List[Dict]:
         return InvestigationSchema.dump_many(
             query.order_by(Investigation.created_at.desc()).all()
         )
+
+
+def _with_endings(investigations: List[Dict]) -> List[Dict]:
+    """Say how each run ended, from the run's record: its first terminal. With no
+    record, from the investigation's workflow row, and ``outcome_source`` says so.
+    The row's own status is never rewritten; ``status_disagrees`` marks a finished
+    one that the outcome would not have ended that way."""
+    from sqlalchemy import String, bindparam, text
+    from sqlalchemy.dialects.postgresql import ARRAY
+
+    from core.agents.projections import run_id_for
+    from core.agents.run_record import FIRST_TERMINAL
+    from core.shared_facts import RUN_OUTCOME_PROPS
+    from core.storage.connection import get_db_manager
+
+    ids = [i["investigation_id"] for i in investigations]
+    if not ids:
+        return investigations
+    run_ids = {run_id_for(i): i for i in ids}
+    ids_param = bindparam("ids", type_=ARRAY(String()))
+    with get_db_manager().session_scope() as session:
+        record = {
+            run_ids[r]: (o, c)
+            for r, o, c in session.execute(
+                text(
+                    "SELECT e.run_id::text, e.payload->>'outcome', "
+                    f"e.payload->>'stop_cause' FROM agent_events e WHERE {FIRST_TERMINAL} "
+                    "AND e.run_id::text = ANY(:ids)"
+                ).bindparams(ids_param),
+                {"ids": list(run_ids)},
+            )
+        }
+        # The latest run row of each investigation with no record of its ending.
+        rows = {
+            i: (o, c)
+            for i, o, c in session.execute(
+                text(
+                    "SELECT DISTINCT ON (trigger_context->>'investigation_id') "
+                    "trigger_context->>'investigation_id', outcome, stop_cause "
+                    "FROM workflow_runs WHERE trigger_context->>'investigation_id' = ANY(:ids) "
+                    "ORDER BY trigger_context->>'investigation_id', started_at DESC"
+                ).bindparams(ids_param),
+                {"ids": [i for i in ids if i not in record]},
+            )
+        }
+    for inv in investigations:
+        iid = inv["investigation_id"]
+        source, (outcome, cause) = (
+            ("record", record[iid])
+            if iid in record
+            else ("row", rows[iid]) if iid in rows else (None, (None, None))
+        )
+        props = RUN_OUTCOME_PROPS.get(outcome)
+        inv["outcome"] = outcome
+        inv["stop_cause"] = cause
+        inv["outcome_source"] = source if outcome else None
+        # An outcome this version does not list: shown as unrecognised, never mapped.
+        inv["outcome_recognised"] = None if outcome is None else props is not None
+        inv["status_disagrees"] = bool(
+            props
+            and inv.get("status") in FINISHED_INVESTIGATION_STATUSES
+            and inv["status"] != props["investigation_status"]
+        )
+    return investigations
 
 
 def _require_readable(investigation_id: str) -> None:
@@ -140,6 +208,19 @@ class InvestigationCreateRequest(BaseModel):
 
 
 # ---- Status & Control ----
+
+
+async def _fleet_state() -> tuple[Optional[int], bool]:
+    """Workers running, and whether the record can be read. A read of a run that
+    does not exist is an answer (404) when the service is up, so it tests the same
+    path the orchestrator reads by and keeps _read_failing current."""
+    from core.agents import projections
+    from core.agents.queue import workers_running
+
+    workers, _ = await asyncio.gather(
+        workers_running(), projections.read_projection(str(uuid.uuid4()))
+    )
+    return workers, projections._read_failing is True
 
 
 @router.get("/status", dependencies=_AREA_READ)
@@ -200,8 +281,15 @@ def get_orchestrator_status():
             .scalar()
         )
 
+    workers, unreadable = asyncio.run(_fleet_state())
+
     return {
         "enabled": enabled,
+        # How many workers ticked lately; null when Redis could not be asked, which
+        # says nothing about workers. 0 is the degraded state: runs wait.
+        "workers_running": workers,
+        # The agent service's record could not be read: no run changes status until it can.
+        "record_unreadable": unreadable,
         "active_agents": len(active),
         "max_concurrent_agents": max_agents,
         "queued": queued,
@@ -283,14 +371,15 @@ def disable_orchestrator(
 async def kill_orchestrator(
     current_user: User = Depends(get_current_active_user),
 ):
-    """Stop: set the autonomy ceiling stopped, disable the orchestrator, and
-    fail in-flight investigation records.
+    """Emergency stop: set the autonomy ceiling stopped, disable the orchestrator,
+    and ask every live run to stop.
 
     Effective act flags are off while stopped. The stored act flags stay so
     resume can restore them. The daemon learns of the orchestrator switch
     through the persisted ``enabled`` flag, written the same way ``/disable``
-    writes it. A run already executing on the agent worker is not cancelled;
-    it stops at its own ceiling (#633).
+    writes it. A run stops itself and writes its report; one still running
+    30 seconds later is ended for it. Each run's row finishes when its ending
+    is recorded.
     """
     try:
         await asyncio.to_thread(
@@ -302,14 +391,14 @@ async def kill_orchestrator(
         await asyncio.to_thread(stop_ceiling, str(current_user.user_id))
         orch = _get_orchestrator()
         if orch:
-            await orch.kill()
+            await orch.kill(current_user.username)
         return {
             "success": True,
             "enabled": False,
             "stopped": True,
             "message": (
-                "Orchestrator disabled and in-flight investigations marked failed; "
-                "runs already executing stop at their own ceiling"
+                "Orchestrator disabled and every live run asked to stop; a run "
+                "that has not stopped after 30 seconds is ended for it"
             ),
         }
     except Exception as e:
@@ -359,7 +448,7 @@ def list_investigations(status: Optional[str] = Query(None)):
     if not orch:
         return {"investigations": [], "count": 0}
 
-    investigations = _readable_investigations(status)
+    investigations = _with_endings(_readable_investigations(status))
     return {
         "investigations": investigations,
         "count": len(investigations),
@@ -384,7 +473,7 @@ def get_investigation(investigation_id: str):
     log = orch.workdir.get_log(investigation_id, tail=20)
 
     return {
-        **inv,
+        **_with_endings([inv])[0],
         "files": files,
         "recent_log": log,
     }
@@ -466,11 +555,14 @@ def wake_investigation(
     from core.storage.intake_queue import insert_intake_trigger
     from services.daemon.orchestrator import caseless_run_of
 
+    finding_ids = inv.get("trigger_ids") or []
+    if finding_ids:
+        deny_unless(user.user_id, _FINDINGS_READ)
     case_id = inv.get("case_id")
     payload = {
         "workflow_id": inv["workflow_id"],
         "case_id": case_id,
-        "finding_ids": inv.get("trigger_ids") or [],
+        "finding_ids": finding_ids,
         "hypothesis": orch.workdir.read_file(investigation_id, "hypotheses.txt")
         or None,
         **_person(user, tool_principal.sid_of(http_request)),
@@ -503,58 +595,53 @@ def wake_investigation(
 
 
 @router.post("/investigations/{investigation_id}/kill", dependencies=_KILL)
-def kill_investigation(investigation_id: str):
-    """Fail one live investigation; a finished or unknown one is left as it is."""
-    from core.storage.connection import get_db_manager
-    from core.storage.models import Investigation
+def kill_investigation(investigation_id: str, user: User = Depends(get_current_user)):
+    """Ask one live investigation's run to stop; a finished or unknown one is left as it is.
+
+    The run stops itself (its report included) or is ended for it after
+    ``ESCALATE_AFTER_S``; the row finishes when that ending is delivered.
+    """
+    from core.agents.projections import run_id_for
+    from core.workflows.run_cancel import stop_run
+    from core.workflows.run_status import write_investigation_status
 
     _require_readable(investigation_id)
     orch = _get_orchestrator()
     if not orch:
         raise HTTPException(status_code=404, detail="Orchestrator not available")
 
-    with get_db_manager().session_scope() as session:
-        killed = (
-            session.query(Investigation)
-            .filter(
-                Investigation.investigation_id == investigation_id,
-                Investigation.status.in_(LIVE_INVESTIGATION_STATUSES),
-            )
-            .update(
-                {
-                    "status": "failed",
-                    "current_activity": None,
-                    "master_review_notes": "Manually killed by user",
-                    "completed_at": utcnow(),
-                },
-                synchronize_session=False,
-            )
-        )
-        status = (
-            None
-            if killed
-            else session.query(Investigation.status)
-            .filter_by(investigation_id=investigation_id)
-            .scalar()
-        )
-
-    if not killed:
-        if status is None:
-            raise HTTPException(
-                status_code=404, detail=f"Investigation not found: {investigation_id}"
-            )
+    inv = orch.get_investigation(investigation_id)
+    if not inv:
         raise HTTPException(
-            status_code=409, detail=f"Cannot kill investigation in status '{status}'"
+            status_code=404, detail=f"Investigation not found: {investigation_id}"
+        )
+    status = inv.get("status")
+    if status not in LIVE_INVESTIGATION_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot kill investigation in status '{status}': it has already finished",
         )
 
-    # The run belongs to the agent worker, so this marks the record and the
-    # run stops at its own ceiling. Reaping one mid-flight is #633.
-    state = orch.workdir.read_state(investigation_id)
-    state["status"] = "failed"
-    state["failure_reason"] = "Manually killed by user"
-    orch.workdir.write_state(investigation_id, state)
-
-    return {"success": True, "message": f"Investigation {investigation_id} killed"}
+    stopped = stop_run(run_id_for(investigation_id), KILL_REASON, user.username)
+    if stopped["already_ended"]:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Investigation {investigation_id} has already finished",
+        )
+    if not stopped["recorded"]:
+        # No record of a run to follow: nothing else will finish the row.
+        write_investigation_status(
+            investigation_id,
+            "failed",
+            LIVE_INVESTIGATION_STATUSES,
+            notes=KILL_REASON,
+            record_error=False,
+        )
+    return {
+        "success": True,
+        "message": f"Investigation {investigation_id} is being stopped",
+        **stopped,
+    }
 
 
 @router.post("/investigations", dependencies=_RUN_AGENTS)
@@ -565,14 +652,34 @@ def create_investigation(
 ):
     """Manually create a new investigation."""
     from core.storage.intake_queue import insert_intake_trigger
+    from core.workflows.hypothesis_subjects import (
+        SubjectsRefused,
+        check_subjects,
+        kept_subjects,
+        statements_of,
+    )
     from core.workflows.start_case import StartRefused, check_named
 
+    if request.finding_ids:
+        deny_unless(user.user_id, _FINDINGS_READ)
     if request.case_id:
         # A case the caller can't read is not found, as for any other start.
         try:
             check_named(request.case_id, False)
         except StartRefused as exc:
             raise HTTPException(status_code=exc.status, detail=exc.detail)
+
+    # Before the intake row: the daemon would only fail the run later, where the
+    # caller no longer hears why. Read as the daemon will, a subject for a statement
+    # no longer asked is dropped rather than read.
+    try:
+        check_subjects(
+            kept_subjects(
+                request.hypothesis_subjects, statements_of(request.hypothesis)
+            )
+        )
+    except SubjectsRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
     payload = {
         "workflow_id": request.workflow_id,
@@ -620,7 +727,9 @@ class ScanFindingsRequest(BaseModel):
     severities: list = ["critical", "high"]
 
 
-@router.post("/scan-findings", dependencies=_RUN_AGENTS)
+@router.post(
+    "/scan-findings", dependencies=[*_RUN_AGENTS, permission_gate(_FINDINGS_READ)]
+)
 def scan_existing_findings(request: ScanFindingsRequest):
     """Insert detection trigger rows for matching findings not already investigated.
 

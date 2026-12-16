@@ -1,7 +1,7 @@
 import { AGENT_ROLE } from "../../core/agent.js";
 import { agentProjection, agentReplay, dispositionOf, endedTrailing, heldOf, modelCallsByTurn, modelMs, modelRows, trailingKey, type AgentProjection, type AgentReplay, type ChildLedger, type Held, type ModelCall, type ModelRow } from "../../core/agent-view.js";
 import { RECORD_TOOLS } from "../../core/record.js";
-import { callViews } from "../../core/call-view.js";
+import { callViews, recordedOf } from "../../core/call-view.js";
 import { HUNT_TOOLS, operatorOf } from "./hooks.js";
 import { recalledNotesOf } from "../../contracts/memory.js";
 import { replayFrames } from "../../core/replay.js";
@@ -12,7 +12,7 @@ import type { CallPayload } from "../../contracts/events.js";
 import type { HuntEvent } from "./ledger.js";
 import { huntProjection, MOVES_SHOWN, type HuntProjection, type MoveView, type ProjectionOptions } from "./projection.js";
 import { HUNT_AGENT, parsedArgs, toolWords, turnWords } from "./words.js";
-import { seedFrom } from "../../core/budget.js";
+import { wallUsedMs } from "../../core/budget.js";
 
 // A kernel hunt writes the controller's record, so the projection folds it unchanged. It
 // has no decision events, so its moves are read off the agent's calls: one move per model
@@ -58,6 +58,7 @@ export function huntView(
               result: call.result,
               ref: call.ref,
               arguments: call.arguments,
+              ...recordedOf(call),
               ...(call.class === undefined ? {} : { class: call.class }),
               ...(turn.thought ? { thought: turn.thought } : {}),
               // The Checked tab's alone: never a move's rationale (#5664).
@@ -71,7 +72,7 @@ export function huntView(
   );
   const kernel = agentProjection(runId, events);
   // The word the conclusion said, held as the reviewer guard left it, and what it was held from.
-  const wall = wallUsed(events, base.status === "terminal", options.now ?? Date.now());
+  const wall = wallUsedMs(events, base.status === "terminal", options.now ?? Date.now());
   return {
     ...base,
     // Denied at the door: the ledger's own status stays active, the run waits all the same.
@@ -84,16 +85,6 @@ export function huntView(
     kernel,
     ...(wall === null ? {} : { wall_used_ms: wall }),
   };
-}
-
-// Wall time used as the budget counts it against max_wall_ms: waits on a person excused. A
-// finished run reads to its last event, so the figure stops when the run did. Null before
-// the ledger has a run event to count from.
-function wallUsed(events: readonly Envelope[], terminal: boolean, now: number): number | null {
-  const last = Date.parse(events.at(-1)?.ts ?? "");
-  const end = terminal && Number.isFinite(last) ? last : now;
-  const { started } = seedFrom(events, end);
-  return started === 0 ? null : Math.max(0, end - started);
 }
 
 // A kernel hunt's replay in the controller's shape, one decision per model turn, each

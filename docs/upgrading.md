@@ -31,7 +31,7 @@ The chart runs the command as Jobs of the backend image, logged in as the databa
 
 - **What is in it.** The database, the erasure list and the State Directory, verified before the snapshot counts. Bifrost's data and `.env` are not in it. Each snapshot is followed by a second one tagged `wrapping-key`, holding only `JWT_SECRET_KEY` (see above). The upgrade Jobs do not hold that key, so a restore point logs `JWT_SECRET_KEY is not set here; no wrapping-key snapshot`. That is a warning and the restore point still counts; the scheduler pod does hold the key and takes the pair.
 - **Durable State Directory.** `stateDirectory.volume` must be a ReadWriteMany claim. The chart refuses to render backups on the default emptyDir, which belongs to one pod: the erasure list and the backup status would reach no other pod, and a restore could not replace what a pod-local directory holds. On the default emptyDir there is no scheduled backup and no restore point, so use the acknowledgement below.
-- **Postgres client.** The backend image's `pg_dump` is version 16 and refuses a server of a newer major version (`pg_dump 16 is older than the server (17)`). On such a server the restore point fails, and so does the upgrade, with the scales put back. Move the backend image to a newer client first.
+- **Postgres client.** The backend image carries `pg_dump`/`pg_restore` 16 and 19 and uses the lowest one at least the server's major, so restore points and backups work against servers 16 through 19. A newer server refuses (`no Postgres client fits the server (20): the newest installed is 19`); on it the restore point fails, and so does the upgrade, with the scales put back.
 - **Retention.** `backups.destination.keepLast` prunes a local repository only. On `s3:` and other remote repositories retention is yours, set by bucket rules; Vigil never deletes there.
 
 **Backups off.** Helm takes no Vigil backup. Instead, set both acknowledgement values on `helm install` and on every `helm upgrade`:
@@ -224,6 +224,29 @@ Afterwards the old release serves the database as it was at the restore point. E
 - **Size the timeout.** The hooks run inside the tool's timeout: Helm's `--timeout`, a Flux HelmRelease's `spec.timeout`. With backups on, the worst case adds up as the stop wait (`upgrade.stopTimeoutSeconds`, 600), the restore point (`backups.restorePointTimeoutSeconds`, 1800), the time the revisions take on your data, and the rollout until the pods are Ready. With the defaults, that is 40 minutes before the first revision starts. Set `--timeout 60m` or more for a large database, and lower the two values if you want the upgrade to give up sooner. Once the timeout passes, Helm marks the release failed while the Job may still be running; do not start a second upgrade until it has ended.
 - **Argo CD.** It runs the chart's pre-install and pre-upgrade hooks as `PreSync` on every sync, not only on a new version. Each sync scales the release to 0 and takes a restore point, and a retried sync does both again. Turn automated sync and self-heal off for this release, or accept the stop on every sync.
 - **Flux.** A HelmRelease runs the hooks as Helm does, on each upgrade it performs.
+
+## Postgres 19: the bundled database migrates on upgrade (1.4.0)
+
+From 1.4.0 the bundled Postgres is `postgres:19-alpine` (Compose, the desktop app, `start.sh`/systemd, and the chart's in-chart StatefulSet). A 19 server cannot open 16's data, so the first start of the new release carries the database across. It runs automatically; there is nothing to run by hand.
+
+**What happens.** The pinned 16 image exports the old cluster with `pg_dumpall`, and the 19 server loads that dump on its first start, before it takes connections. Roles, their passwords, and every row come across. Then the upgrade one-shot (or the Helm Jobs) runs as usual. The old data is never changed or removed:
+
+- **Compose, desktop, `start.sh`.** The 16 data stays in the `postgres_data` volume; 19 uses a new `postgres_db` volume. The export is the `postgres-export` one-shot (`deeptempo-postgres-export`), which `postgres` waits on. `docker compose up` (and so `./start.sh`, `vigil-upgrade.sh` and the desktop app) stops the 16 container before the export starts; the export refuses if a server on the old data still answers.
+- **Helm, in-chart Postgres.** The same PVC; 19 lives in `<pvc>/19/docker` and the old `<pvc>/pgdata` stays. The `pg-export` init container runs before the server. `helm upgrade --reuse-values` keeps your previous `postgresql.image.tag`, and with it 16: set the tag or use `--reset-then-reuse-values` to move.
+
+**Disk space.** The export needs free space about the size of the database on the volume (Compose: where Docker keeps its volumes; Helm: the PVC). With less it refuses, logs both numbers, and changes nothing: the stack (or the pod, in `Init`) stays down until you free space and start again.
+
+**Time.** The maintenance window grows with the database: a dump and a load of the whole of it. Postgres reports healthy only once the load is done, and `./start.sh` waits for that. Under systemd, a large database can outlast the unit's start timeout (300 s by default; `vigil-upgrade.sh` raises it to `HEALTH_WAIT`, 900 s): raise `HEALTH_WAIT`, or run the first start of the new release by hand. A start that is cut off mid-load loads again on the next one.
+
+**Rolling back** is running the previous release. It reads the untouched 16 data, which is exactly the pre-upgrade state, so no restore is needed. Anything written on 19 is not in it. Upgrading again later carries the 16 data across again: the 19 directory from the earlier attempt is moved aside as `19/docker.stale-<UTC time>` (the log says so), never deleted.
+
+**Removing the old data** is yours to do, once you are satisfied; Vigil never does it. Compose and `start.sh`: `docker volume rm docker_postgres_data` (the desktop app's is `vigil_postgres_data`), after which rolling back to a 16 release starts an empty database, and upgrading from that again would carry the empty database across (your 19 data is then the `19/docker.stale-*` directory). Helm: `kubectl exec` into the postgres pod and remove `/var/lib/postgresql/pgdata`. Remove any `19/docker.stale-*` directories the same way (on Compose they are in the `postgres_db` volume).
+
+**`VIGIL_POSTGRES_IMAGE`** must now name a 19 image (a mirror of the pinned one). The export always runs the pinned 16 image, `postgres:16-alpine@sha256:f2f98726…`, so air-gapped installs load or mirror both.
+
+**External and managed databases** are unaffected: nothing is exported, and they keep whatever server they run. Backups work against servers 16 through 19.
+
+**The Bitnami subchart** (`postgresql.bitnami.enabled=true`) reads `postgresql.image.tag` too, so this release would move it to 19 with nothing to migrate its data. Before upgrading, pin `postgresql.image.tag` to the major it runs now (for example `16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d`).
 
 ## Adopting a 0.7.0 or 0.8.0 database
 
@@ -536,6 +559,14 @@ This release adds `act.auto_model_changes` (#6062). With it on, the supervisory 
 
 This release adds `confidence.rule_guide` (#5782). On a dismissal or blocked attempt whose case has a finding carrying a rule investigation guide, it scores the share of the guide's questions the run answered with a result it holds. It ships off, and a stored ceiling without the key reads it off, so a step score is unchanged until someone turns it on; turning it on follows the same rule as the three above. Every score now records `rule_version` 4 and stores the factor's counts (`guide_present`, `questions`, `answered`) whether it is on or not.
 
+## Steps a rule proposes are scored without the run factors
+
+A step a rule proposes before any run reports, such as a decoy lead's first step, is scored with `proposed_by: "rule"` (#6371). On such a step `blind_spots` and `run_quality` read as not applicable, with the reason "a rule proposed this step before any run reported", instead of unknown; their inputs are still stored. So its score is the lowest of the other factors in force, and under a workflow bar it can be released once people's precedent for its kind is high enough. A hunt's own proposals score as before. Every score now records `rule_version` 5. The lead list's yield shows, for each counted entry, people's precedent for each kind among its leads' earliest findings and the bound of "real" a step on it would score.
+
+## Proven detection for a step on a decoy lead reads the decoy's test read
+
+When a case's earliest finding is tied to a decoy (#6422) — the decoy named on the case's `lead` activity for that finding, or on its intake row — `proven_detection` no longer reads Caught or the Day 1 by-layer result. It reads the decoy's newest concluded test read (open tests are skipped): 1 when it passed inside the proof age (`caught_max_days`, Settings › Limits & autonomy), else 0, with `via: "decoy_test"`, the decoy's name, the test's state and when it passed. A decoy reader raises it by scheduling a test read (Declared decoys in the console, or `schedule_decoy_test` over /mcp), and the raise line says so. This applies whatever reported the decoy: **a decoy reported by a SIEM rule whose rule had a Caught pass now reads 0 until a test read of that decoy passes**, so under a workflow bar its steps are held for a person until then. Cases not tied to a decoy score as before. Every score now records `rule_version` 6.
+
 ## Defender alerts come from Microsoft Graph
 
 From this release the Microsoft Defender integration reads alerts from Microsoft Graph `/security/alerts_v2` instead of the Defender for Endpoint `/api/alerts` (#5446). That covers polling and federation, the closed-alert history import, a re-decision's re-read of one alert, the `mde_get_alerts` tool and Settings › Integrations › Test.
@@ -563,14 +594,14 @@ From this release `global.imageRegistry` moves every image the chart renders, no
 
 **An install that sets `global.imageRegistry` must mirror the third-party images first**, at these paths, with Docker Hub's implied `library/` written out:
 
-- `<registry>/library/postgres:16-alpine` and `<registry>/library/redis:7-alpine`
+- `<registry>/library/postgres:19-alpine`, `<registry>/library/postgres:16-alpine` (the one-time export, `postgresql.previousImage`) and `<registry>/library/redis:7-alpine`
 - `<registry>/maximhq/bifrost:v2.2.1`
 - `<registry>/dpage/pgadmin4` and `<registry>/splunk/splunk`, if enabled
 - `<registry>/otel/opentelemetry-collector-contrib`, if `otelCollector.enabled`
 
 Or set that component's `image.repository` to a full reference; it is used as written (the Bitnami and OpenTelemetry subcharts still put the registry in front of theirs). Until then those pods cannot pull.
 
-Postgres, Redis and Bifrost are pinned by digest, the same references as both Compose files, so the upgrade restarts their StatefulSets on the pinned image. Nodes that can't reach Docker Hub need it loaded or mirrored first. The digest is part of the default tag (`16-alpine@sha256:…`), so a mirror must keep it: copy the multi-arch index (`docker buildx imagetools create` or `crane copy`), not one platform. A tag you set replaces the pin, and `image.digest`, if set, replaces the tag.
+Postgres, Redis and Bifrost are pinned by digest, the same references as both Compose files, so the upgrade restarts their StatefulSets on the pinned image. Nodes that can't reach Docker Hub need it loaded or mirrored first. The digest is part of the default tag (`19-alpine@sha256:…`), so a mirror must keep it: copy the multi-arch index (`docker buildx imagetools create` or `crane copy`), not one platform. A tag you set replaces the pin, and `image.digest`, if set, replaces the tag.
 
 `helm test` now runs from the backend image, which ships curl. `tests.image` is gone and `curlimages/curl` is no longer pulled; remove `tests:` from your values.
 

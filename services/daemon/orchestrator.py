@@ -17,20 +17,19 @@ import time
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-import httpx
 from sqlalchemy import func, select
 
 from core.agents.builtins import ORCHESTRATOR_ACTOR
+from core.agents.lost_reports import deliver_lost_reports
 from core.agents.lost_runs import Cursor, end_lost_start_jobs
 from core.agents.manager import CUSTOM_AGENT_ID_PREFIX
 from core.auth import sign_ins
+from core.cases import slack_thread
 from core.cases.case_sla_service import case_title, open_case_holding
 from core.config import get_settings, is_integration_enabled
 from core.daemon_config import OrchestratorConfig
-from core.integrations._base.config import resolve
-from core.integrations.slack.descriptor import SLACK
 from core.storage.case_insert import insert_case
 from core.storage.intake_queue import SEVERITY_BANDS, intake_severity_band
 from core.time import utcnow
@@ -95,15 +94,17 @@ from core.agents.projections import (
     read_projection,
     run_id_for,
 )
-from core.agents.queue import RUN_KINDS, build_start_job, enqueue_run
+from core.agents.queue import RUN_KINDS, build_start_job, enqueue_run, workers_running
 from core.findings.exclusions import cached_active_ips, excluded_ips_of
-from core.memory.entity_keys import finding_entity_keys, normalise_keys, well_formed
+from core.memory.entity_keys import finding_entity_keys, normalise_keys
+from core.orchestrator_settings import STALE_THRESHOLD_FLOOR
 from core.reporting.kev_hunts import TRIGGER as KEV_TRIGGER
 from core.response.checkpoints import raise_for_checkpoint
 from core.storage.connection import get_db_manager
 from core.storage.models import (
     FINISHED_INVESTIGATION_STATUSES,
     IN_FLIGHT_INVESTIGATION_STATUSES,
+    LIVE_INVESTIGATION_STATUSES,
     IntakeTrigger,
     Investigation,
 )
@@ -123,12 +124,19 @@ from core.threat_intel.mitre_lookup import (
     top_technique,
 )
 from core.workflows.enablement import is_enabled
-from core.workflows.hypothesis_subjects import kept_subjects
+from core.workflows.hypothesis_subjects import kept_subjects, subject_refusal
 from core.workflows.routing import (
     EMULATE_WORKFLOW,
     FALLBACK_WORKFLOW,
     SHADOW_WORKFLOW_ID,
 )
+from core.workflows.run_cancel import (
+    NO_WORKER,
+    RUNTIME_BACKSTOP,
+    escalate_overdue,
+    force_terminal,
+)
+from core.workflows.run_status import StatusWrite, write_investigation_status
 from core.workflows.workflow_run_service import WorkflowRunService
 from core.workflows.workflows_service import AGENT_RUN_PREFIX, WorkflowsService
 from services.daemon.plan_generator import (
@@ -190,6 +198,14 @@ def _count_investigations_in_flight() -> int:
 # stop new alerts being looked at. An answer resumes the run whatever this count
 # says: a step a person approved does not queue behind unrelated alerts.
 RUNNING_INVESTIGATION_STATUSES = ("executing",)
+ASSIGNED_INVESTIGATION_STATUSES = ("assigned",)
+# The reasons an operator's stop gives the runs it ends.
+EMERGENCY_STOP_REASON = "Emergency stop"
+PURGE_STOP_REASON = "Investigations purged"
+# What the supervision loop reconciles: every live row but one not yet claimed.
+SUPERVISED_INVESTIGATION_STATUSES = tuple(
+    s for s in LIVE_INVESTIGATION_STATUSES if s != "assigned"
+)
 
 
 def _count_investigations_running() -> int:
@@ -655,6 +671,9 @@ ON_OPEN_CASE = "already on an open Case"
 NO_READER = "no reader left"
 CHECK_FAILED = "check failed"
 NO_KEY = "no usable key"
+NO_DECOY_KEY = "no usable agent, account or source address"
+# The intake state a decoy test read is decided with (#6354): it starts nothing.
+TEST_READ_STATE = "test_read"
 
 
 @dataclass(frozen=True)
@@ -742,9 +761,10 @@ def _lead_note(payload: Optional[Dict], reason: Optional[str]) -> Optional[str]:
 def _note_lead(
     trigger_id: Optional[int], entry: Dict[str, str], not_started: Optional[str]
 ) -> None:
-    """Merge ``{lead: {kind, by, value, not_started}}`` into a queued row's payload.
-    Written only when it changes, so a row held queued is noted once. A start
-    clears a note left by an earlier tick. Never raises."""
+    """Merge ``{lead: {kind, by, value, decoy, not_started}}`` into a queued row's
+    payload; ``decoy`` only when the read is tied to one (#6353). Written only
+    when it changes, so a row held queued is noted once. A start clears a note
+    left by an earlier tick. Never raises."""
     if trigger_id is None:
         return
     try:
@@ -754,7 +774,8 @@ def _note_lead(
                 return
             payload = dict(row.payload or {})
             old = payload.get("lead")
-            new = {k: entry[k] for k in ("kind", "by", "value")}
+            keep = ("kind", "by", "value", "decoy")
+            new: Dict[str, str] = {k: entry[k] for k in keep if k in entry}
             if not_started:
                 new["not_started"] = not_started
             if old == new or (old is None and not not_started):
@@ -762,6 +783,18 @@ def _note_lead(
             row.payload = {**payload, "lead": new}
     except Exception as e:
         logger.error("Failed to note the lead on intake row %s: %s", trigger_id, e)
+
+
+def _arrived(trigger_id: Optional[int]) -> Optional[str]:
+    """When an intake row reached Vigil, as a decoy test window is stamped;
+    None for no row. Raises on a failed read."""
+    if trigger_id is None:
+        return None
+    from core.decoys import stamp
+
+    with get_db_manager().session_scope() as session:
+        row = session.get(IntakeTrigger, trigger_id)
+        return stamp(row.created_at) if row is not None else None
 
 
 def _new_case_id() -> str:
@@ -1392,19 +1425,29 @@ class Orchestrator:
         }
         self._intake_surge_active = False
         self._storm_rows: Dict[Detection, List[Dict]] = {}
+        # Decoy reads that opened or joined a hunt, each proposed a step once its
+        # row is decided (#6421): (case, run or None, finding, entry, keys, joined).
+        self._steps_due: List[tuple] = []
         # Where the last look for lost start jobs stopped, and when it ran.
         self._lost_cursor: Optional[Cursor] = None
         self._lost_checked_at = 0.0
+        self._reports_checked_at = 0.0
+        # When workers were last seen running, continuously (monotonic): a run is
+        # unheld only after workers have run, and not taken it, for a full bound.
+        self._workers_live_since: Optional[float] = None
 
     @property
     def enabled(self) -> bool:
         return self._enabled
 
-    async def kill(self):
-        """Emergency stop: cancel all running agents immediately."""
+    async def kill(self, actor: str = "operator"):
+        """Emergency stop: ask every live run to stop, whoever started it. A run that
+        does not stop itself is ended for it after ``ESCALATE_AFTER_S``."""
         self._enabled = False
-        self._abandon_in_flight()
-        logger.warning("Orchestrator KILLED - all agents stopped")
+        stopped = await asyncio.to_thread(
+            self._stop_in_flight, EMERGENCY_STOP_REASON, actor, True
+        )
+        logger.warning("Orchestrator KILLED - %d runs asked to stop", stopped)
 
     async def run(self, shutdown_event: asyncio.Event):
         """Main orchestrator entry point, called by SOCDaemon."""
@@ -1444,7 +1487,8 @@ class Orchestrator:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-        self._abandon_in_flight()
+        # A run belongs to the worker: shutdown writes nothing to any row, and the
+        # next supervision pass reads the records.
         logger.info("Orchestrator shutdown complete")
 
     async def _on_enabled(self) -> None:
@@ -1504,7 +1548,7 @@ class Orchestrator:
             except Exception as e:
                 logger.error(f"Intake loop error: {e}", exc_info=True)
 
-            await self._sleep(shutdown_event, self.config.loop_interval)
+            await self._sleep(shutdown_event, self._loop_interval())
 
     async def _drain_intake(self, shutdown_event: asyncio.Event):
         """Merge and expire every queued row, then, with AutoOps on, launch in rank order while a slot is free."""
@@ -1517,6 +1561,7 @@ class Orchestrator:
             kept = self._resolve_intake_row(row, now)
             if kept is not None:
                 launchable.append(kept)
+        await self._propose_steps()
 
         launchable.sort(
             key=lambda r: rank_intake_row(
@@ -1721,6 +1766,12 @@ class Orchestrator:
             if entry is None:
                 return False, None
             kind = entry["kind"]
+            if kind == "decoy":
+                # Tied before any return, so every path carries the decoy it hit.
+                from core.decoys import tie
+
+                if decoy := tie(finding, entry):
+                    entry = {**entry, "decoy": decoy}
 
             def not_started(why: str) -> tuple[bool, None]:
                 logger.info(
@@ -1732,15 +1783,29 @@ class Orchestrator:
                 _note_lead(trigger_id, entry, why)
                 return False, None
 
-            if not is_enabled(THREAT_HUNT_WORKFLOW_ID):
-                return not_started(NOT_ON)
             keys = (
-                insider_lead.decoy_subjects(finding)
+                insider_lead.decoy_subjects(finding, None, entry.get("decoy"))
                 if kind == "decoy"
                 else insider_lead.account_keys(finding)
             )
+            if kind == "decoy" and keys and entry.get("decoy"):
+                from core.decoys import TEST_READ, test_read
+
+                # A read by a test's named reader in its window: no hunt, no case.
+                if test := test_read(entry["decoy"], keys, _arrived(trigger_id)):
+                    logger.info(
+                        "Finding %s is a test read of decoy %s by %s",
+                        finding_id,
+                        test["decoy"],
+                        test["reader"],
+                    )
+                    _note_lead(trigger_id, entry, TEST_READ)
+                    self._decide_trigger(trigger_id, state=TEST_READ_STATE)
+                    return True, None
+            if not is_enabled(THREAT_HUNT_WORKFLOW_ID):
+                return not_started(NOT_ON)
             if not keys:
-                return not_started(NO_KEY)
+                return not_started(NO_DECOY_KEY if kind == "decoy" else NO_KEY)
             if open_case_holding(finding_id):
                 return not_started(ON_OPEN_CASE)  # the merge path decides it
             lead = insider_lead.lead_for(finding_id, finding, kind, entry)
@@ -1783,9 +1848,11 @@ class Orchestrator:
         trigger_id: Optional[int],
         entry: Dict[str, str],
         reason: str,
+        keys: List[str],
     ) -> bool:
         """Attach a lead's finding to ``case_id``, write its ``lead`` entry and
-        decide the row merged. False when the attach failed (the row stays queued)."""
+        decide the row merged; a decoy read's step is then due on the case.
+        False when the attach failed (the row stays queued)."""
         finding_id = finding.get("finding_id", "unknown")
         if not _attach_finding(case_id, finding_id):
             logger.warning(
@@ -1803,6 +1870,9 @@ class Orchestrator:
             logger.exception(
                 "Finding %s joined case %s but could not note it", finding_id, case_id
             )
+        if entry["kind"] == "decoy":
+            # Filed under the case's own decoy hunt run.
+            self._steps_due.append((case_id, None, finding, entry, keys, True))
         self._count_dedup_prevented()
         self._decide_trigger(
             trigger_id, state="merged", reason=reason, merged_into=case_id
@@ -1862,7 +1932,7 @@ class Orchestrator:
             f"Alert `{finding.get('title') or finding_id}` added: a hunt on "
             f"{', '.join(keys)} is already running"
         )
-        self._join_lead_case(case_id, finding, trigger_id, entry, reason)
+        self._join_lead_case(case_id, finding, trigger_id, entry, reason, keys)
         return True
 
     def _attach_if_covered(
@@ -1930,7 +2000,7 @@ class Orchestrator:
             return False
         until = min(due)
         reason = f"covered until {until.date().isoformat()}"
-        self._join_lead_case(newest.case_id, finding, trigger_id, entry, reason)
+        self._join_lead_case(newest.case_id, finding, trigger_id, entry, reason, keys)
         return True
 
     def _open_case_matched(self, row: Dict) -> Optional[str]:
@@ -2110,7 +2180,30 @@ class Orchestrator:
         if _dedup_prevented is not None:
             _dedup_prevented.add(1)
 
+    async def _propose_steps(self) -> None:
+        """The decoy step rule for each read that opened or joined a hunt
+        (``core.workflows.decoy_steps``). Never raises: a read may lose its
+        step, never its hunt."""
+        import anyio
+
+        from core.workflows.decoy_steps import propose
+
+        due, self._steps_due = self._steps_due, []
+        for case_id, run_id, finding, entry, keys, joined in due:
+            try:
+                await anyio.to_thread.run_sync(
+                    propose, case_id, run_id, finding, entry, keys, joined
+                )
+            except Exception:  # noqa: BLE001 — the hunt goes on either way
+                logger.exception("no decoy step proposed on %s", case_id)
+
     async def _process_intake_row(self, row: Dict, shutdown_event: asyncio.Event):
+        try:
+            await self._process_intake(row, shutdown_event)
+        finally:
+            await self._propose_steps()
+
+    async def _process_intake(self, row: Dict, shutdown_event: asyncio.Event):
         kind = row.get("kind")
         trigger_id = row.get("id")
         if kind == "detection":
@@ -2189,7 +2282,7 @@ class Orchestrator:
 
         if lead is not None:
             finding_id = finding.get("finding_id")
-            await self._create_investigation(
+            inv = await self._create_investigation(
                 workflow_id=THREAT_HUNT_WORKFLOW_ID,
                 findings=[finding],
                 trigger_type=LEAD_TRIGGERS[lead.kind],
@@ -2209,6 +2302,17 @@ class Orchestrator:
                 trigger_id=trigger_id,
                 trigger_reason=lead.why,
             )
+            if inv is not None and lead.kind == "decoy":
+                self._steps_due.append(
+                    (
+                        inv["case_id"],
+                        inv["run_id"],
+                        finding,
+                        lead.entry,
+                        lead.keys,
+                        False,
+                    )
+                )
             return
 
         open_links: List[CaseMatch] = []
@@ -2489,7 +2593,7 @@ class Orchestrator:
             "workdir": str(workdir),
             "current_step": 1,
             "priority": priority,
-            "max_iterations": self.config.max_iterations_per_agent,
+            "max_iterations": self._max_iterations(),
             "max_cost_usd": self._max_cost(),
             "max_runtime_seconds": self._max_runtime(),
             "otel_traceparent": _tp,
@@ -2543,13 +2647,13 @@ class Orchestrator:
                     inv_record["case_id"], finding, open_links or []
                 )
 
-        if not self.config.dry_run and not shutting_down:
+        if not self._dry_run() and not shutting_down:
             await self._enqueue_investigation(inv_record)
         return inv_record
 
     async def _pickup_assigned_investigations(self, shutdown_event: asyncio.Event):
         """Re-enqueue assigned investigations after a restart."""
-        if self.config.dry_run or self._hourly_budget_exhausted():
+        if self._dry_run() or self._hourly_budget_exhausted():
             return
 
         for inv in self._get_investigations_by_status("assigned"):
@@ -2562,7 +2666,11 @@ class Orchestrator:
             if not self._enabled or self._running(cap) >= cap:
                 return
 
-            self._update_investigation_status(inv_id, "assigned")
+            # Killed since the read: nothing to queue.
+            if not self._update_investigation_status(
+                inv_id, "assigned", ASSIGNED_INVESTIGATION_STATUSES
+            ).landed:
+                continue
             await self._enqueue_investigation(inv)
 
     # -------------------------------------------------------------------------
@@ -2577,11 +2685,14 @@ class Orchestrator:
                 # and a supervisor deciding on a stale copy decides on nothing.
                 # Paused rows too: a resume or the park TTL's terminal reaches
                 # them only here. They are never stale- or cost-checked below.
+                projections: Dict[str, Dict[str, Any]] = {}
                 for status in ("executing", "waiting_approval", "paused"):
                     for inv in self._get_investigations_by_status(status):
                         reconciling = inv.get("investigation_id")
                         if reconciling:
-                            await self._reconcile(reconciling)
+                            read = await self._reconcile(reconciling)
+                            if read is not None:
+                                projections[reconciling] = read
 
                 waiting = self._get_investigations_by_status("waiting_approval")
                 for inv in waiting:
@@ -2601,7 +2712,7 @@ class Orchestrator:
                             "ai_decisions.approve",
                             priority="high",
                         )
-                        await self._send_slack_for_notification(
+                        await self._send_chat_for_notification(
                             w_inv_id,
                             f"Approval required: {w_inv_id}",
                             f"Investigation {w_inv_id} is paused pending human approval.",
@@ -2610,8 +2721,9 @@ class Orchestrator:
                 # A run whose start job was lost has no lease for the worker's
                 # sweeper to find: ended here, as a failed enqueue is. About once a
                 # minute, since it scans the runs table.
+                dry_run = self._dry_run()  # one value per pass
                 if (
-                    not self.config.dry_run
+                    not dry_run
                     and time.monotonic() - self._lost_checked_at >= LOST_CHECK_EVERY
                 ):
                     self._lost_checked_at = time.monotonic()
@@ -2622,86 +2734,175 @@ class Orchestrator:
                     except Exception:  # noqa: BLE001 - must not skip the checks below
                         logger.exception("ending lost start jobs failed")
 
-                executing = self._get_investigations_by_status("executing")
-                now = utcnow()
+                # A run whose worker sealed its terminal in the record but whose
+                # report never reached the bridge: delivered from the record.
+                if (
+                    not dry_run
+                    and time.monotonic() - self._reports_checked_at >= LOST_CHECK_EVERY
+                ):
+                    self._reports_checked_at = time.monotonic()
+                    try:
+                        await deliver_lost_reports()
+                    except Exception:  # noqa: BLE001 - must not skip the checks below
+                        logger.exception("delivering lost reports failed")
+
+                # A stop nobody answered in time is ended for its run. Read from the
+                # database, so a restart of any process inside the window loses none.
+                try:
+                    await asyncio.to_thread(escalate_overdue)
+                except Exception:  # noqa: BLE001 - must not skip the checks below
+                    logger.exception("escalating unanswered stops failed")
+
+                stale_threshold = self._stale_threshold()  # one value per pass
+                await self._note_workers()
+                # With the record unreadable nothing here is evidence of anything: no
+                # status changes until reads recover (the outage is shown on the status).
+                reading = _projections._read_failing is False
+                executing = (
+                    self._get_investigations_by_status("executing") if reading else []
+                )
 
                 for inv_dict in executing:
-                    inv_id = inv_dict.get("investigation_id")
-                    if not inv_id:
+                    if not inv_dict.get("investigation_id"):
                         continue
+                    # The run's own record decides, never the row's clocks: a run
+                    # nobody holds, then one past its wall limit with the lease renewing.
+                    await self._end_if_unheld(inv_dict, stale_threshold, dry_run)
+                    await self._end_past_wall(
+                        inv_dict,
+                        projections.get(inv_dict["investigation_id"]),
+                        stale_threshold,
+                        dry_run,
+                    )
 
-                    # Dump dicts carry "+00:00" strings; `now` is naive UTC.
-                    last_activity = _as_naive_utc(inv_dict.get("last_activity_at"))
-                    started_at = _as_naive_utc(
-                        inv_dict.get("started_at")
-                    ) or _as_naive_utc(inv_dict.get("created_at"))
-                    age = (now - started_at).total_seconds() if started_at else 0.0
-                    max_runtime = inv_dict.get("max_runtime_seconds")
-                    if max_runtime is None:
-                        max_runtime = self._max_runtime()
-                    # Grace lets the worker's own wall refusal end the run first.
-                    ceiling = max_runtime + self.config.stale_threshold
-                    if last_activity:
-                        idle_seconds = (now - last_activity).total_seconds()
-                        if idle_seconds > self.config.stale_threshold:
-                            await self._kill_stuck(
-                                inv_dict,
-                                "stale",
-                                "Stale: no activity",
-                                f"was idle for {idle_seconds:.0f}s",
-                                idle_s=idle_seconds,
-                            )
-                            continue
-                    # A run that never reported: nothing ever moved last_activity_at.
-                    elif age > self.config.stale_threshold:
-                        await self._kill_stuck(
-                            inv_dict,
-                            "never_reported",
-                            "Stale: no activity since start",
-                            f"never reported in {age:.0f}s since start",
-                            age_s=age,
-                        )
-                        continue
-                    # The reconcile heartbeat keeps a hung ledgered run "fresh";
-                    # its runtime ceiling is what catches it.
-                    if age > ceiling:
-                        await self._kill_stuck(
-                            inv_dict,
-                            "runtime",
-                            f"Runtime ceiling exceeded: {age:.0f}s > "
-                            f"{max_runtime}s max runtime",
-                            f"ran {age:.0f}s, past its {max_runtime}s runtime ceiling",
-                            age_s=age,
-                            ceiling_s=ceiling,
-                        )
-                        continue
-
-                    cost = inv_dict.get("cost_usd", 0.0)
-                    max_cost = inv_dict.get("max_cost_usd")
-                    if max_cost is None:
-                        max_cost = self._max_cost()
-                    if cost >= max_cost:
-                        logger.warning(
-                            "supervisor.kill cost inv_id=%s cost_usd=%.4f "
-                            "max_cost_usd=%.4f iteration=%s current_activity=%r",
-                            inv_id,
-                            cost,
-                            max_cost,
-                            inv_dict.get("iteration_count"),
-                            inv_dict.get("current_activity"),
-                        )
-                        # The budget seam refuses the next call at the same
-                        # ceiling; this is the record catching up, not the kill.
-                        self._update_investigation_status(
-                            inv_id, "failed", "Cost budget exceeded"
-                        )
+                # A parked run nobody will take is unheld too.
+                if reading:
+                    for status in ("waiting_approval", "paused"):
+                        for inv_dict in self._get_investigations_by_status(status):
+                            if inv_dict.get("investigation_id"):
+                                await self._end_if_unheld(
+                                    inv_dict, stale_threshold, dry_run
+                                )
 
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 logger.error(f"Supervision loop error: {e}", exc_info=True)
 
-            await self._sleep(shutdown_event, self.config.loop_interval // 2)
+            await self._sleep(shutdown_event, self._loop_interval() // 2)
+
+    # Workers running, from the presence keys. Unreadable is unknown: it changes nothing.
+    async def _note_workers(self) -> None:
+        running = await workers_running()
+        if running is None:
+            return
+        if not running:
+            self._workers_live_since = None
+        elif self._workers_live_since is None:
+            self._workers_live_since = time.monotonic()
+
+    # A run no worker took: with workers running for a full bound and the run still
+    # neither held nor reserved by any of them, its terminal is written as failed
+    # (cause no_worker) and its rows follow it. With no worker running nothing is
+    # unheld: the run waits. The terminal is refused unless the database clock agrees.
+    async def _end_if_unheld(
+        self, inv_dict: Dict, stale_threshold: int, dry_run: bool
+    ) -> None:
+        since = self._workers_live_since
+        if dry_run or since is None or time.monotonic() - since <= stale_threshold:
+            return
+        inv_id = inv_dict["investigation_id"]
+        reason = (
+            f"No worker took this run within {stale_threshold}s, "
+            "though workers were running"
+        )
+        written = await asyncio.to_thread(
+            force_terminal,
+            run_id_for(inv_id),
+            reason,
+            None,
+            NO_WORKER,
+            "failed",
+            float(stale_threshold),
+        )
+        if not written:
+            return
+        logger.warning(
+            "supervisor.unheld inv_id=%s stale_threshold=%s", inv_id, stale_threshold
+        )
+        await self._note_stuck(
+            inv_id,
+            f"No worker took: {inv_id}",
+            f"Investigation {inv_id} was not taken by any worker and has been ended.",
+        )
+
+    # A run past the wall limit its worker holds, plus stale_threshold, with its
+    # lease still renewing: the worker's own refusal never came. The figure is the
+    # record's (wall_used_ms: from its run event, waits on a person excused), and
+    # the limit is the larger of the row's and a grant's. A run awaiting a person, an
+    # unledgered run and an unreadable record have no figure to act on. Ended through
+    # the record (failed, cause runtime_backstop), never by marking the row first:
+    # the row follows the terminal, and a run that settled itself first keeps its ending.
+    async def _end_past_wall(
+        self,
+        inv_dict: Dict,
+        projection: Optional[Dict[str, Any]],
+        stale_threshold: int,
+        dry_run: bool,
+    ) -> None:
+        if dry_run or not projection or projection.get("status") == "terminal":
+            return
+        used_ms = projection.get("wall_used_ms")
+        if used_ms is None or projection.get("open_checkpoint"):
+            return
+        if _parked_on_a_person(projection):
+            return
+        inv_id = inv_dict["investigation_id"]
+        limit_s = inv_dict.get("max_runtime_seconds") or self._max_runtime()
+        granted_ms = (projection.get("budgets") or {}).get("max_wall_ms") or 0
+        limit_s = max(limit_s, granted_ms / 1000)
+        used_s = used_ms / 1000
+        if used_s <= limit_s + stale_threshold:
+            return
+        reason = (
+            f"Runtime backstop: ran {used_s:.0f}s against a {limit_s:.0f}s limit "
+            f"and the worker did not stop it"
+        )
+        written = await asyncio.to_thread(
+            force_terminal,
+            run_id_for(inv_id),
+            reason,
+            None,
+            RUNTIME_BACKSTOP,
+            "failed",
+        )
+        if not written:
+            return
+        logger.warning(
+            "supervisor.runtime_backstop inv_id=%s used_s=%.0f limit_s=%.0f "
+            "stale_threshold=%s",
+            inv_id,
+            used_s,
+            limit_s,
+            stale_threshold,
+        )
+        await self._note_stuck(
+            inv_id,
+            f"Agent stuck: {inv_id}",
+            f"Investigation {inv_id} ran {used_s:.0f}s, past its {limit_s:.0f}s "
+            "runtime limit, and has been ended.",
+        )
+
+    # What an ending the supervisor itself wrote counts and tells: only for a
+    # terminal that landed, never for a refused write or a run already ended.
+    async def _note_stuck(self, inv_id: str, title: str, body: str) -> None:
+        self.stats["stuck_agents_killed"] += 1
+        if _stuck_agents is not None:
+            _stuck_agents.add(1)
+        await self._send_notification(
+            inv_id, "agent_stuck", title, body, "ai_decisions.approve", priority="high"
+        )
+        await self._send_chat_for_notification(inv_id, title, body)
 
     # -------------------------------------------------------------------------
     # The run: enqueued here, driven by the agent worker, read back as a projection
@@ -2712,7 +2913,10 @@ class Orchestrator:
     def _fail_lost_investigation(self, inv_id: str) -> None:
         try:
             self._update_investigation_status(
-                inv_id, "failed", "Could not enqueue: the start job is no longer queued"
+                inv_id,
+                "failed",
+                LIVE_INVESTIGATION_STATUSES,
+                "Could not enqueue: the start job is no longer queued",
             )
         except Exception:  # noqa: BLE001 - the run is ended either way
             logger.exception("could not fail investigation %s", inv_id)
@@ -2740,18 +2944,38 @@ class Orchestrator:
             logger.error("Failed to count running investigations: %s", e)
             return self._max_agents() if cap is None else cap
 
-    # A run belongs to the worker, so nothing here stops one. The record is marked
-    # and the run finishes or hits its ceiling; reaping a stalled worker is #633.
-    def _abandon_in_flight(self) -> None:
+    # Asks each in-flight investigation's run (and, with ``every_run``, every other
+    # live run) to stop; the rows finish when the runs' terminals are delivered. A
+    # run with no record at all has nothing to follow, so its row is ended here.
+    def _stop_in_flight(self, reason: str, actor: str, every_run: bool = False) -> int:
+        from core.auth.sign_in_runs import in_flight_runs
+        from core.workflows.run_cancel import stop_run
+
+        runs = dict(in_flight_runs()) if every_run else {}
+        owned: Dict[str, str] = {}
         for status in self.IN_FLIGHT:
             for inv in self._get_investigations_by_status(status):
-                inv_id = inv.get("investigation_id")
-                if inv_id:
-                    self._update_investigation_status(
-                        inv_id,
-                        "failed",
-                        "Orchestrator stopped while the run was in flight",
-                    )
+                if inv_id := inv.get("investigation_id"):
+                    owned[run_id_for(inv_id)] = inv_id
+        stopped = 0
+        for run_id in {*runs, *owned}:
+            try:
+                answer = stop_run(run_id, reason, actor)
+            except Exception:  # noqa: BLE001 - one run must not keep the rest running
+                logger.exception("could not stop run %s", run_id)
+                continue
+            stopped += answer["abort_queued"]
+            if answer["recorded"]:
+                continue
+            if run_id in owned:
+                self._update_investigation_status(
+                    owned[run_id], "failed", LIVE_INVESTIGATION_STATUSES, reason
+                )
+            else:
+                WorkflowRunService().finalize_run(
+                    run_id, status="cancelled", error=reason
+                )
+        return stopped
 
     # Absent and unreadable answer the same, because both mean the run's inputs
     # are not there to be read, and a half-read investigation is not a better one.
@@ -2829,8 +3053,7 @@ class Orchestrator:
                     # The run's own budgets, set at creation; a record without
                     # them reads today's. The limits check reads the same record.
                     "max_calls": (
-                        inv_record.get("max_iterations")
-                        or self.config.max_iterations_per_agent
+                        inv_record.get("max_iterations") or self._max_iterations()
                     ),
                     "max_cost_usd": (
                         inv_record.get("max_cost_usd") or self._max_cost()
@@ -2857,7 +3080,16 @@ class Orchestrator:
             logger.warning("could not read the sign-in of %s", inv_id)
             refused = False
         if refused:
-            self._update_investigation_status(inv_id, "failed", sign_ins.STOP_REASON)
+            self._update_investigation_status(
+                inv_id, "failed", ASSIGNED_INVESTIGATION_STATUSES, sign_ins.STOP_REASON
+            )
+            return
+        # Claimed before anything is queued: a stop issued after queueing cannot
+        # reach a run this new. A Kill before the claim keeps its reason, and a
+        # claim that could not be read queues nothing; the next pickup tries again.
+        if not self._update_investigation_status(
+            inv_id, "executing", ASSIGNED_INVESTIGATION_STATUSES, started=True
+        ).landed:
             return
         try:
             run_kind = self._declared_run_kind(inv_record["workflow_id"])
@@ -2936,11 +3168,13 @@ class Orchestrator:
 
                 note_terminal(run_id, "failed", "")
             self._update_investigation_status(
-                inv_id, "failed", f"Could not enqueue: {exc}"
+                inv_id,
+                "failed",
+                RUNNING_INVESTIGATION_STATUSES,
+                f"Could not enqueue: {exc}",
             )
             return
 
-        self._update_investigation_status(inv_id, "executing", started=True)
         logger.info("enqueued investigation %s as run %s", inv_id, run_id)
 
         # After the real run is queued and its row says so: a shadow that fails
@@ -2993,18 +3227,19 @@ class Orchestrator:
         )
         shadow["hypotheses"] = [hypothesis]
         # Stated, not guessed: the claim names these very entities.
-        # Only keys the hunt can read: one it cannot would refuse the whole run
+        # Only keys the start accepts: one it refuses would fail the whole run
         # (#5668). recall_keys keeps them all.
-        keys = []
+        keys, refused = [], []
         for key in request.get("recall_keys") or []:
-            if well_formed(*key.partition(":")[::2]):
+            if (why := subject_refusal(key)) is None:
                 keys.append(key)
             else:
+                refused.append(key)
                 logger.info(
-                    "shadow run for %s: %s left out of its subjects, "
-                    "not a well-formed entity key",
+                    "shadow run for %s: %s left out of its subjects: %s",
                     inv_id,
                     key,
+                    why,
                 )
         shadow["hypothesis_subjects"] = {hypothesis: keys} if keys else {}
 
@@ -3026,6 +3261,7 @@ class Orchestrator:
                 "run_kind": "adjudicate",
                 "investigation_id": inv_id,
                 "intake_workflow_id": intake_workflow,
+                "refused_subjects": len(refused),
             },
             triggered_by="orchestrator",
             triggered_by_principal_id=_principal_of(started_by, principal),
@@ -3049,17 +3285,17 @@ class Orchestrator:
                     error="the action could not be recorded",
                 )
                 raise
-        job = build_start_job(
-            shadow_id,
-            "adjudicate",
-            # The skills an operator added ride the job, not the trail entry.
-            {**shadow, **await asyncio.to_thread(added_request, "adjudicate")},
-            enqueued_by=started_by or "orchestrator",
-            principal=token,
-            actor=actor,
-            origin=origin,
-        )
         try:
+            job = build_start_job(
+                shadow_id,
+                "adjudicate",
+                # The skills an operator added ride the job, not the trail entry.
+                {**shadow, **await asyncio.to_thread(added_request, "adjudicate")},
+                enqueued_by=started_by or "orchestrator",
+                principal=token,
+                actor=actor,
+                origin=origin,
+            )
             await enqueue_run(job, job_id=shadow_id)
         except Exception as exc:
             # Otherwise the row reads as running forever with no job behind it.
@@ -3075,39 +3311,57 @@ class Orchestrator:
 
     # The ledger is the record and this row is the copy an operator reads, so the
     # copy is reconciled from the projection rather than written alongside it.
-    async def _reconcile(self, inv_id: str) -> None:
+    async def _reconcile(self, inv_id: str) -> Optional[Dict[str, Any]]:
         projection = await read_projection(run_id_for(inv_id))
         if projection is None:
             await self._reconcile_unledgered(inv_id)
-            return
+            return None
 
         activity = self._record_progress(inv_id, projection)
+        # Before a checkpoint or a park: a run that ended while waiting on a person
+        # (a stop, say) keeps both in its projection, and its row must still end.
+        if projection.get("status") == "terminal":
+            outcome = projection.get("outcome")
+            reason = projection.get("reason") or ""
+            if outcome == "completed":
+                await self._complete_investigation(inv_id, reason)
+            else:
+                self._update_investigation_status(
+                    inv_id,
+                    "failed",
+                    SUPERVISED_INVESTIGATION_STATUSES,
+                    reason or str(outcome),
+                )
+            return projection
+
         checkpoint = projection.get("open_checkpoint")
         if checkpoint:
-            self._raise_run_approval(inv_id, checkpoint)
-            self._update_investigation_status(inv_id, "waiting_approval")
-            return
+            # Only for a row that still takes it: never for a killed or finished run.
+            if self._update_investigation_status(
+                inv_id, "waiting_approval", SUPERVISED_INVESTIGATION_STATUSES
+            ).landed:
+                self._raise_run_approval(inv_id, checkpoint)
+            return projection
 
         # A hunt parked without a checkpoint (out of turns or budget) waits on a
         # person: paused, holding no slot, and announced once per park.
         if _parked_on_a_person(projection):
             reason = projection.get("reason") or "Parked"
-            was = self._update_investigation_status(inv_id, "paused", activity=reason)
-            if was is not None and was != "paused":
+            write = self._update_investigation_status(
+                inv_id, "paused", SUPERVISED_INVESTIGATION_STATUSES, activity=reason
+            )
+            if write.landed and write.was != "paused":
                 await self._notify_parked(inv_id, reason)
-            return
+            return projection
 
-        if projection.get("status") != "terminal":
-            # Passed through so the refresh does not wipe what progress just wrote.
-            self._update_investigation_status(inv_id, "executing", activity=activity)
-            return
-
-        outcome = projection.get("outcome")
-        reason = projection.get("reason") or ""
-        if outcome == "completed":
-            await self._complete_investigation(inv_id, reason)
-        else:
-            self._update_investigation_status(inv_id, "failed", reason or str(outcome))
+        # Passed through so the refresh does not wipe what progress just wrote.
+        self._update_investigation_status(
+            inv_id,
+            "executing",
+            SUPERVISED_INVESTIGATION_STATUSES,
+            activity=activity,
+        )
+        return projection
 
     # A run that ended before its ledger opened (a refused spec, a missing workflow)
     # has no projection, only its finalised workflow_runs row (#5669). A row still
@@ -3124,7 +3378,9 @@ class Orchestrator:
         if status == "completed":
             await self._complete_investigation(inv_id, reason or None)
         else:
-            self._update_investigation_status(inv_id, "failed", reason or status)
+            self._update_investigation_status(
+                inv_id, "failed", SUPERVISED_INVESTIGATION_STATUSES, reason or status
+            )
 
     async def _notify_parked(self, inv_id: str, reason: str) -> None:
         title = f"Run paused: {inv_id}"
@@ -3132,7 +3388,7 @@ class Orchestrator:
         await self._send_notification(
             inv_id, "run_paused", title, body, "ai_decisions.approve", priority="high"
         )
-        await self._send_slack_for_notification(inv_id, title, body)
+        await self._send_chat_for_notification(inv_id, title, body)
 
     # The heartbeat. A failure here is logged loudly on purpose (#147): swallowed
     # quietly, last_activity_at stops moving and the supervisor stale-kills a run
@@ -3152,6 +3408,7 @@ class Orchestrator:
                 inv = (
                     session.query(Investigation)
                     .filter_by(investigation_id=inv_id)
+                    .with_for_update()
                     .first()
                 )
                 if inv is None:
@@ -3162,7 +3419,8 @@ class Orchestrator:
                 inv.iteration_count = (
                     projection.get("iteration", 0) if counted is None else counted
                 )
-                if not (
+                # What a run spent is true on any row; "now doing" only on a live one.
+                if inv.status in LIVE_INVESTIGATION_STATUSES and not (
                     _parked_on_a_person(projection) or projection.get("open_checkpoint")
                 ):
                     inv.last_activity_at = utcnow()
@@ -3244,6 +3502,11 @@ class Orchestrator:
             "max_concurrent_agents", int, self.config.max_concurrent_agents
         )
 
+    def _max_iterations(self) -> int:
+        return self._live_setting(
+            "max_iterations_per_agent", int, self.config.max_iterations_per_agent
+        )
+
     def _max_cost(self) -> float:
         return self._live_setting(
             "max_cost_per_investigation",
@@ -3257,6 +3520,19 @@ class Orchestrator:
             int,
             self.config.max_runtime_per_investigation,
         )
+
+    def _dry_run(self) -> bool:
+        return self._live_setting("dry_run", bool, self.config.dry_run)
+
+    def _stale_threshold(self) -> int:
+        # A value saved below the floor before it existed is read at the floor.
+        return max(
+            self._live_setting("stale_threshold", int, self.config.stale_threshold),
+            STALE_THRESHOLD_FLOOR,
+        )
+
+    def _loop_interval(self) -> int:
+        return self._live_setting("loop_interval", int, self.config.loop_interval)
 
     def _hourly_budget_exhausted(self) -> bool:
         """Gate intake on the rolling hour; logs once per pause/resume transition.
@@ -3332,14 +3608,14 @@ class Orchestrator:
                 # looked at also reads as.
                 logger.error(f"Distil loop error: {e}", exc_info=True)
 
-            await self._sleep(shutdown_event, self.config.loop_interval)
+            await self._sleep(shutdown_event, self._loop_interval())
 
     async def _run_retry_loop(self, shutdown_event: asyncio.Event):
         """Run again each case investigation that failed for a passing reason."""
         while not shutdown_event.is_set():
             try:
                 # A dry run opens no runs, so a retry would never stop being due.
-                if self._enabled and not self.config.dry_run:
+                if self._enabled and not self._dry_run():
                     settings = get_settings()
                     await self._run_retry_tick(
                         timedelta(seconds=settings.case_run_retry_after_seconds),
@@ -3350,7 +3626,7 @@ class Orchestrator:
             except Exception as e:
                 logger.error(f"Run retry loop error: {e}", exc_info=True)
 
-            await self._sleep(shutdown_event, self.config.loop_interval)
+            await self._sleep(shutdown_event, self._loop_interval())
 
     async def _indicator_catchup_loop(self, shutdown_event: asyncio.Event):
         """Reconcile existing, hand-opened and drifted Cases into the shared IOC index (#4734).
@@ -3376,7 +3652,7 @@ class Orchestrator:
             except Exception as e:
                 logger.error(f"Indicator catch-up loop error: {e}", exc_info=True)
 
-            await self._sleep(shutdown_event, self.config.loop_interval)
+            await self._sleep(shutdown_event, self._loop_interval())
 
     async def _run_retry_tick(self, after: timedelta, attempts: int) -> int:
         """Launch again each case investigation that failed for a passing reason
@@ -3493,7 +3769,14 @@ class Orchestrator:
         That outcome is the review (#1085); there is no second one. The status
         is claimed first so a later reconcile of the same run does nothing.
         """
-        if not self._claim_completion(inv_id, notes):
+        # A live row, or one a pre-#2324 daemon left in review_submitted (not a
+        # declared status: the owner moves it on this `replaces` alone).
+        if not self._update_investigation_status(
+            inv_id,
+            "completed",
+            (*LIVE_INVESTIGATION_STATUSES, "review_submitted"),
+            notes,
+        ).landed:
             return
 
         state = self.workdir.read_state(inv_id)
@@ -3607,52 +3890,24 @@ class Orchestrator:
         except Exception as e:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
 
-    async def _send_slack_for_notification(
-        self, inv_id: str, title: str, message: str, severity: str = "high"
-    ):
-        """Optionally forward urgent notifications to Slack."""
+    async def _send_chat_for_notification(self, inv_id: str, title: str, message: str):
+        """Forward an urgent notice to Slack and Teams through their MCP tools (#6224)."""
         try:
-            if get_settings().daemon_slack_enabled is not True:
+            slack = get_settings().daemon_slack_enabled is True
+            teams = is_integration_enabled("microsoft-teams")
+            if not (slack or teams):
                 return
             # No reader check is possible on a channel: a restricted case's
             # notices stay on its readers' bell (#4357).
             if await asyncio.to_thread(_on_restricted_case, inv_id):
                 return
-            # resolve returns secrets even when the integration is disabled.
-            if not is_integration_enabled("slack"):
-                return
-
-            config = resolve(SLACK)
-            token = config.get("bot_token")
-            channel = config.get("default_channel") or "#soc-alerts"
-            if not token:
-                return
-
-            color_map = {"critical": "#ff0000", "high": "#ff9900", "medium": "#ffcc00"}
-            payload = {
-                "channel": channel,
-                "attachments": [
-                    {
-                        "color": color_map.get(severity, "#36a64f"),
-                        "title": title,
-                        "text": message,
-                        "footer": "AI SOC Orchestrator",
-                    }
-                ],
-            }
-            await asyncio.to_thread(
-                httpx.post,
-                "https://slack.com/api/chat.postMessage",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=10,
-                follow_redirects=True,
-            )
+            slack = slack and is_integration_enabled("slack")
+            if slack or teams:
+                await slack_thread.send(
+                    inv_id, title, message, slack=slack, teams=teams
+                )
         except Exception as e:
-            logger.debug(f"Slack notification failed: {e}")
+            logger.warning(f"Chat notification for {inv_id} failed: {e}")
 
     # -------------------------------------------------------------------------
     # Database Helpers
@@ -3693,16 +3948,13 @@ class Orchestrator:
                     current_step=inv_record.get("current_step", 0),
                     priority=inv_record.get("priority", "medium"),
                     max_iterations=inv_record.get(
-                        "max_iterations", self.config.max_iterations_per_agent
+                        "max_iterations", self._max_iterations()
                     ),
                     # Set by the caller from the live budgets; the fallbacks
-                    # are the startup config.
-                    max_cost_usd=inv_record.get(
-                        "max_cost_usd", self.config.max_cost_per_investigation
-                    ),
+                    # read them live too.
+                    max_cost_usd=inv_record.get("max_cost_usd", self._max_cost()),
                     max_runtime_seconds=inv_record.get(
-                        "max_runtime_seconds",
-                        self.config.max_runtime_per_investigation,
+                        "max_runtime_seconds", self._max_runtime()
                     ),
                 )
                 session.add(inv)
@@ -3852,133 +4104,38 @@ class Orchestrator:
             )
             return InvestigationSchema.dump(inv) if inv else None
 
-    # Ends an executing row the supervisor judged stuck, and asks its run to stop
-    # so a wedged worker stops spending (a no-op for a run with no ledger).
-    async def _kill_stuck(
-        self, inv_dict: Dict, kind: str, reason: str, detail: str, **facts: float
-    ) -> None:
-        inv_id = inv_dict["investigation_id"]
-        logger.warning(
-            "supervisor.kill %s inv_id=%s %s iteration=%s current_activity=%r "
-            "cost_usd=%.4f stale_threshold=%s",
-            kind,
-            inv_id,
-            " ".join(f"{k}={v:.0f}" for k, v in facts.items()),
-            inv_dict.get("iteration_count"),
-            inv_dict.get("current_activity"),
-            inv_dict.get("cost_usd") or 0.0,
-            self.config.stale_threshold,
-        )
-        # Ended by someone else since the row was read: not ours to stop.
-        if self._update_investigation_status(inv_id, "failed", reason) != "executing":
-            return
-        from core.workflows.run_cancel import stop_run
-
-        try:
-            await asyncio.to_thread(
-                stop_run, run_id_for(inv_id), reason, "orchestrator"
-            )
-        except Exception:  # noqa: BLE001 - the row is already ended
-            logger.exception("could not stop run for %s", inv_id)
-        self.stats["stuck_agents_killed"] += 1
-        if _stuck_agents is not None:
-            _stuck_agents.add(1)
-        await self._send_notification(
-            inv_id,
-            "agent_stuck",
-            f"Agent stuck: {inv_id}",
-            f"Agent for investigation {inv_id} {detail} and has been terminated.",
-            "ai_decisions.approve",
-            priority="high",
-        )
-        await self._send_slack_for_notification(
-            inv_id, f"Agent stuck: {inv_id}", f"Agent {detail}, terminated."
-        )
-
-    # Returns the status the row had, or None when it was not read. Activity is
-    # the park reason a paused row shows; any other status clears it.
+    # The write is core's (write_investigation_status: the row lock, `replaces`
+    # and the declared moves); the daemon keeps what only it counts, on a landed
+    # write that ended the row, never on a repeat or a row already finished.
     def _update_investigation_status(
         self,
         inv_id: str,
         status: str,
+        replaces: Tuple[str, ...],
         notes: Optional[str] = None,
         activity: Optional[str] = None,
         started: bool = False,
-    ) -> Optional[str]:
-        try:
-            from core.storage.connection import get_db_manager
-            from core.storage.models import Investigation
-
-            with get_db_manager().session_scope() as session:
-                # Locked so two writers cannot both see the row unfinished.
-                inv = (
-                    session.query(Investigation)
-                    .filter_by(investigation_id=inv_id)
-                    .with_for_update()
-                    .first()
-                )
-                if inv is None:
-                    return None
-                was = inv.status
-                inv.status = status
-                inv.current_activity = activity
-                if notes:
-                    inv.master_review_notes = notes
-                    # A failed row's reason is its last_error too, as the API reads it.
-                    if status == "failed":
-                        inv.last_error = notes
-                # On the transition only, so a second fail keeps the first end time.
-                if (
-                    status in FINISHED_INVESTIGATION_STATUSES
-                    and was not in FINISHED_INVESTIGATION_STATUSES
-                ):
-                    inv.completed_at = utcnow()
-                # First enqueue only: a re-enqueue or resume keeps the run's clock,
-                # as the worker's wall budget does.
-                if started and inv.started_at is None:
-                    inv.started_at = utcnow()
-                # Counted on the transition only, so a second kill of the same
-                # row (stale and budget in one tick) adds nothing.
-                newly_failed = (
-                    status == "failed" and was not in FINISHED_INVESTIGATION_STATUSES
-                )
-                cost = inv.cost_usd or 0.0
-        except Exception as e:
-            logger.error(f"Failed to update investigation status: {e}")
-            return None
-        if newly_failed:
-            self.stats["investigations_failed"] += 1
-            self.stats["total_cost_usd"] += cost
-            if _inv_failed is not None:
-                _inv_failed.add(1)
-        return was
-
-    def _claim_completion(self, inv_id: str, notes: Optional[str]) -> bool:
-        """Move a row to ``completed`` in one locked step; False if already there."""
-        try:
-            from core.storage.connection import get_db_manager
-            from core.storage.models import Investigation
-
-            with get_db_manager().session_scope() as session:
-                inv = (
-                    session.query(Investigation)
-                    .filter_by(investigation_id=inv_id)
-                    .with_for_update()
-                    .first()
-                )
-                if inv is None or inv.status == "completed":
-                    return False
-                inv.status = "completed"
-                inv.current_activity = None
-                inv.completed_at = utcnow()
-                if notes:
-                    inv.master_review_notes = notes
-                cost = inv.cost_usd or 0.0
-        except Exception as e:
-            logger.error(f"Failed to complete investigation {inv_id}: {e}")
-            return False
-        self.stats["total_cost_usd"] += cost
-        return True
+    ) -> StatusWrite:
+        write = write_investigation_status(
+            inv_id,
+            status,
+            replaces,
+            notes=notes,
+            activity=activity,
+            started=started,
+        )
+        if (
+            write.landed
+            and not write.repeat
+            and write.was not in FINISHED_INVESTIGATION_STATUSES
+            and status in FINISHED_INVESTIGATION_STATUSES
+        ):
+            self.stats["total_cost_usd"] += write.cost_usd
+            if status == "failed":
+                self.stats["investigations_failed"] += 1
+                if _inv_failed is not None:
+                    _inv_failed.add(1)
+        return write
 
     def get_cost_summary(self) -> Dict[str, Any]:
         """Get cost breakdown across all investigations."""
@@ -4008,9 +4165,10 @@ class Orchestrator:
         """Stop all running agents, delete every investigation row, and wipe
         the on-disk workdir tree. Used by the Settings UI's "Clear All
         Investigations" button as a hard reset for the auto-investigate
-        subsystem.
+        subsystem. Live runs are asked to stop, not waited for: each still gets
+        its ending, and its row (if purged) is not written to.
         """
-        self._abandon_in_flight()
+        await asyncio.to_thread(self._stop_in_flight, PURGE_STOP_REASON, "operator")
 
         deleted = 0
         try:

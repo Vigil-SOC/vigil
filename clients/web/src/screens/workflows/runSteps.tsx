@@ -4,10 +4,12 @@ import { useEffect, useState } from 'react'
 import { workflowApi } from '../../services/api'
 import { Cost } from '../../shared/cost'
 import { Icon } from '../../shared/icons'
-import { STOP_CAUSES, stopCauseOf } from '../../shared/stopCause'
+import { type FailureOwner, type RunKind as AgentRunKind } from '../../shared/sharedFacts.generated'
+import { kindWords, ownerWords } from '../../shared/failureWords'
+import { runEnding } from '../../shared/runEnding'
 import { UtcTime } from '../../shared/UtcTime'
 import {
-  callFailure, callLine, exitCodeOf, fmtDuration, moveWord, shownStatus,
+  callFailure, callLine, callOwner, countOf, exitCodeOf, fmtDuration, moveWord, recordOf, shownStatus,
   type CallFailure, type FrameInput, type HuntView, type InvestigateDecisionView, type ModelAttempt, type ModelRow, type RecordedCall, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
 import { Prose } from './WatchPanels'
@@ -38,6 +40,10 @@ export interface CallRow {
   rows?: number
   durationMs: number | null
   failure: CallFailure | null
+  /** Whose the failure is, only where the ledger recorded it: null shows no attribution. */
+  owner: FailureOwner | null
+  /** The record says neither that the call failed nor that it did not: never shown as done. */
+  unrecorded?: boolean
   /** The exit code a shell tool's command reported, when the journaled result says one: the
    *  call succeeded, the command it ran may still have failed. Null when the record says none. */
   exitCode: number | null
@@ -49,9 +55,14 @@ export const HUNT_LIKE_RUN_KINDS = ['hunt', 'adjudicate']
 
 /** What the run is stopped on, if it is. A person's question outranks a pause; a dead run outranks both. */
 export function haltOf(d: WfRunDetail): Halt | null {
-  const cause = stopCauseOf(d.stop_cause)
+  const ending = runEnding(d.status, recordOf(d), d)
+  const cause = ending?.cause ?? null
   if (shownStatus(d) === 'rejected') return { kind: 'rejected', reason: d.error || d.reason || '' }
-  if (d.status === 'failed' || d.status === 'cancelled') return { kind: d.status, reason: cause ? STOP_CAUSES[cause].badge : d.error || d.hunt?.reason || d.reason || '' }
+  // The record's ending outranks a row that says completed: a run its record stopped or failed is halted, not done.
+  const recorded = ending?.from === 'record' && d.status === 'completed' && (ending.kind === 'stop' || ending.kind === 'fault')
+    ? (ending.kind === 'stop' ? 'cancelled' : 'failed') : null
+  const dead = d.status === 'failed' || d.status === 'cancelled' ? d.status : recorded
+  if (dead) return { kind: dead, reason: cause ? cause.badge : d.error || d.hunt?.reason || d.reason || '' }
   if (d.hunt?.open_checkpoint) return { kind: 'needs_you', reason: '' }
   if (d.status === 'paused' || d.hunt?.status === 'parked') return { kind: 'paused', reason: d.hunt?.reason || d.reason || '' }
   return null
@@ -60,6 +71,7 @@ export const haltCaption = (h: Halt) =>
   h.kind === 'needs_you' ? 'Stopped · needs you'
     : h.kind === 'paused' ? (h.reason ? `Paused · ${h.reason}` : 'Paused')
     : h.kind === 'rejected' ? h.reason || 'A person rejected a step.'
+    : h.kind === 'failed' ? `Failed${h.reason ? ` · ${h.reason}` : ''}`
     : `Stopped · ${h.reason || h.kind}`
 export const HALT_MARK: Record<Halt['kind'], Mark> = { needs_you: 'warn', paused: 'paused', failed: 'failed', cancelled: 'stopped', rejected: 'stopped' }
 
@@ -82,7 +94,7 @@ export function huntSteps(hunt: HuntView): Step[] {
     rationale: m.rationale,
     calls: tied
       ? calls.filter((c) => c.iteration === m.iteration)
-          .map((c) => ({ tool: c.tool, length: c.result_length, durationMs: c.duration_ms ?? null, failure: c.failed ?? null, exitCode: c.exit_code ?? null }))
+          .map((c) => ({ tool: c.tool, length: c.result_length, durationMs: c.duration_ms ?? null, failure: c.failed ?? null, owner: callOwner(c), unrecorded: c.failed === undefined, exitCode: c.exit_code ?? null, ...(c.rows === undefined ? {} : { rows: c.rows }) }))
       : null,
   }))
 }
@@ -100,12 +112,17 @@ export function investigateSteps(decisions: InvestigateDecisionView[]): Step[] {
     rationale: d.rationale,
     calls: d.calls.map((call) => {
       const rec = (typeof call === 'object' && call !== null ? call : {}) as { result?: unknown; duration_ms?: unknown }
+      const failure = callFailure(call)
+      const rows = countOf(call)
       return {
         tool: callLine(call).tool,
         length: typeof rec.result === 'string' ? rec.result.length : null,
         durationMs: typeof rec.duration_ms === 'number' ? rec.duration_ms : null,
-        failure: callFailure(call),
+        failure: failure ?? null,
+        owner: callOwner(call),
+        unrecorded: failure === undefined,
         exitCode: exitCodeOf(call),
+        ...(rows === undefined ? {} : { rows }),
       }
     }),
   }))
@@ -129,9 +146,9 @@ export function rootCauseSteps(entries: RootCauseEntry[]): Step[] {
     thoughtMs: null,
     models: entry.models ?? [],
     rationale: '',
-    // a failed search with no kind recorded is the store answering with an error row
+    // a failed search with no kind recorded: nothing typed it, so it is undetermined (a possible gap)
     calls: entry.kind === 'search'
-      ? [{ tool: entry.tool, length: null, rows: entry.rows, durationMs: null, failure: entry.failed ? (entry.failure ?? 'backend_error') : null, exitCode: null }]
+      ? [{ tool: entry.tool, length: null, rows: entry.rows, durationMs: null, failure: entry.failed ? (entry.failure ?? 'undetermined') : null, owner: null, exitCode: null }]
       : [],
     entry,
   }))
@@ -147,7 +164,8 @@ export function stepMark(step: Step): Mark {
   let caution = false
   for (const call of step.calls) {
     if (call.failure !== null && call.failure !== 'timeout') return 'failed'
-    if (call.failure === 'timeout' || (call.failure === null && call.exitCode !== null && call.exitCode !== 0)) caution = true
+    // a call whose record does not say how it went is never done
+    if (call.unrecorded || call.failure === 'timeout' || (call.failure === null && call.exitCode !== null && call.exitCode !== 0)) caution = true
   }
   return caution ? 'caution' : 'done'
 }
@@ -213,30 +231,24 @@ export function StepMark({ mark }: { mark: Mark }) {
   )
 }
 
-const FAILURE_TEXT: Record<CallFailure, string> = {
-  timeout: 'timed out',
-  unavailable: 'failed · unavailable',
-  backend_error: 'failed · backend error',
-  refused: 'failed · refused',
-  denied: 'failed · denied',
-  invalid_args: 'failed · invalid arguments',
-}
-
 export function CallLine({ call }: { call: CallRow }) {
   // a timeout is a gap in what could be answered, not a defect in the call; a command the
   // tool ran that reported failure is the same: the call itself is ok, only what it ran failed
   const command = call.failure === null && call.exitCode !== null && call.exitCode !== 0
-  const color = call.failure === null && !command ? 'var(--good)' : call.failure === 'timeout' || command ? 'var(--fair)' : 'var(--poor)'
+  const unrecorded = call.unrecorded === true && call.failure === null
+  const color = call.failure === null && !command && !unrecorded ? 'var(--good)' : call.failure === 'timeout' || command ? 'var(--fair)' : 'var(--poor)'
   const rows = call.rows === undefined || call.failure !== null ? null : `${call.rows.toLocaleString()} row${call.rows === 1 ? '' : 's'}`
   const meta = [rows, call.length === null ? null : `${call.length.toLocaleString()} chars`, call.durationMs === null ? null : fmtDuration(call.durationMs)]
   return (
     <span className="flex items-start gap-2 text-[12px] leading-[1.45] text-[var(--tx1)]">
-      <span className="inline-flex shrink-0 pt-0.5" style={{ color }}><Icon name={command ? 'alert' : call.failure === null ? 'check' : 'close'} size={12} /></span>
+      <span className="inline-flex shrink-0 pt-0.5" style={{ color }}><Icon name={command || unrecorded ? 'alert' : call.failure === null ? 'check' : 'close'} size={12} /></span>
       <span className="min-w-0 break-words">
         <span className="font-mono">{call.tool}</span>
         {meta.filter(Boolean).map((m) => <span key={m} className="text-[var(--tx2)]"> · {m}</span>)}
-        {call.failure !== null && <span style={{ color }}> · {FAILURE_TEXT[call.failure]}</span>}
+        {/* a timeout is no answer in time, not a failure of the call; the owner only where recorded */}
+        {call.failure !== null && <span style={{ color }}> · {[call.failure === 'timeout' ? null : 'failed', kindWords(call.failure, call.durationMs), ownerWords(call.owner)].filter(Boolean).join(' · ')}</span>}
         {command && <span style={{ color }}> · exit {call.exitCode}</span>}
+        {unrecorded && <span style={{ color }}> · not recorded</span>}
       </span>
     </span>
   )
@@ -351,10 +363,14 @@ function ModelFacts({ model, cost, after }: { model: ModelRow; cost: boolean; af
   )
 }
 
-// agent run kinds (services/agent/contracts/events.ts RUN_KINDS), then the router's callers
-export const CALLER_LABEL: Record<string, string> = {
+// The agent's run kinds (RUN_KINDS in services/agent/contracts/facts.json: a kind added there fails the
+// typecheck until it has a label), then the router's callers, which are not run kinds.
+const RUN_KIND_LABEL: Record<AgentRunKind, string> = {
   investigate: 'Investigations', hunt: 'Hunts', chat: 'Chat', compose: 'Compose', root_cause: 'Root cause',
   adjudicate: 'Adjudication', tally: 'Tally', subagent: 'Sub-agents',
+}
+export const CALLER_LABEL: Record<string, string> = {
+  ...RUN_KIND_LABEL,
   triage: 'Triage', ai_insights: 'AI insights', condense: 'Condense', hunt_claim: 'Hunt claims',
   skill_test: 'Skill tests', detection_drafting: 'Detection drafting', agent_generator: 'Agent generator',
   workflow_generator: 'Workflow generator', skill_generator: 'Skill generator', integration_generator: 'Integration generator',
@@ -414,10 +430,12 @@ export function callSummary(calls: CallRow[]): string | null {
   const failed = calls.filter((c) => c.failure !== null && c.failure !== 'timeout').length
   const timeouts = calls.filter((c) => c.failure === 'timeout').length
   const commands = calls.filter((c) => c.failure === null && c.exitCode !== null && c.exitCode !== 0).length
+  const unrecorded = calls.filter((c) => c.unrecorded && c.failure === null).length
   const parts = [
     failed > 0 ? `${failed} of ${calls.length} call${calls.length === 1 ? '' : 's'} failed` : null,
     timeouts > 0 ? `${timeouts} timed out` : null,
     commands > 0 ? `${commands} failed command${commands === 1 ? '' : 's'}` : null,
+    unrecorded > 0 ? `${unrecorded} not recorded` : null,
   ].filter(Boolean)
   return parts.length > 0 ? parts.join(' · ') : null
 }

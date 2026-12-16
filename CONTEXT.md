@@ -179,7 +179,8 @@ counts. Investigation verdicts need `cases.read`.
 A Proof Report module (`proof.value`, read with `findings.read`), in the + 30 edition and on-demand runs. Only figures
 Vigil measures, nothing typed in or projected: the alerts Vigil resolved with no person touching them (dismissed at
 triage by the agent, and on a Case closed without a person, with a person's dismissals left out), and the
-investigation spend per alert, a floor because triage is not recorded. It covers the window since Production
+spend per alert: investigation runs and triage calls in the window, read from the same per-call record and classes as
+the Settings spend panel, over the alerts given a first verdict in it (sample and probe work left out). It covers the window since Production
 Start; with none declared, the latest frozen Parallel Run's window, named; with neither, "not in production yet".
 
 **Day 1 Report**:
@@ -908,7 +909,7 @@ _Avoid_: page, tab, view
 - **`platform` was absorbing LLM config.** `defaults.py` and `runtime_config.py`
   read as "central config" but their content is model/thinking/AI-ops settings.
   Resolved: they're **LLM-slice** files (#485), not `platform`. `defaults.py`
-  (`DEFAULT_MODEL`, `build_thinking_kwargs`) now lives at `core/llm/defaults.py`
+  (`DEFAULT_MODEL`, `EFFORT_LEVELS`) now lives at `core/llm/defaults.py`
   — moved with the worker slice (#508), which also killed the `core/llm/gateway`
   → `services.defaults` inversion. **Amended (R9):** `runtime_config.py` cannot
   "stay in `services/`" — `services/` now means deployables only (`api`, `daemon`,

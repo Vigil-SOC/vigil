@@ -14,6 +14,7 @@ from pydantic import Field
 from core.agents import tool_registry
 from core.agents.custom_agent_service import CustomAgentService, StaleEdit
 from core.agents.custom_agent_service import start_try as start_try_run
+from core.agents.mcp_tools import MCPFailure
 from core.audit import reads, trail
 from core.auth.permissions import RUN_CONTENT_READ, permission_refusal
 from core.cases.agent_closure import acting_principal, actor, service_session
@@ -152,20 +153,31 @@ def requires(permission: str, *also: str):
     return deco
 
 
-def _call(fn, **kwargs) -> str:
+def _failed(exc: Exception) -> Any:
+    """A failure as the tool answers it. An MCPFailure, or a lost database
+    connection (unavailable), is an MCP error result whose structured content is
+    {kind, owner?, detail}, which execute_mcp_tool reads (#6340). Anything else
+    is the untyped {"error"} it was, which reads as undetermined."""
+    from core.integrations._base.tool_result import failure_result
+
+    failure = exc if isinstance(exc, MCPFailure) else tool_registry.unreached(exc)
+    return jdump({"error": str(exc)}) if failure is None else failure_result(failure)
+
+
+def _call(fn, **kwargs) -> Any:
     try:
         return jdump(fn(**kwargs))
     except Exception as e:
         logger.error("%s failed: %s", getattr(fn, "__name__", fn), e)
-        return jdump({"error": str(e)})
+        return _failed(e)
 
 
-async def _acall(fn, **kwargs) -> str:
+async def _acall(fn, **kwargs) -> Any:
     try:
         return jdump(await fn(**kwargs))
     except Exception as e:
         logger.error("%s failed: %s", getattr(fn, "__name__", fn), e)
-        return jdump({"error": str(e)})
+        return _failed(e)
 
 
 def get_data_service():
@@ -408,11 +420,16 @@ def change_case_readers(
     )
 
 
-def _not_found(case_id: str) -> Optional[str]:
+def _not_found(case_id: str) -> Any:
     """A case the caller can't read is not found, as one it can't find (#4358)."""
     from core.cases.case_access import readable
 
-    return None if readable(case_id) else jdump({"error": f"Case {case_id} not found"})
+    try:
+        return (
+            None if readable(case_id) else _failed(tool_registry.no_such_case(case_id))
+        )
+    except Exception as e:
+        return _failed(e)
 
 
 @tool("Add finding to case")
@@ -596,7 +613,7 @@ def add_resolution_step(
 
 
 @tool("Add findings to case")
-@requires("cases.write")
+@requires("cases.write", tool_registry.LINK_FINDINGS)
 def bulk_add_findings_to_case(
     case_id: str, finding_ids: list, note: Optional[str] = None
 ) -> str:
@@ -620,7 +637,7 @@ def bulk_add_findings_to_case(
             get_data_service(), case_id, finding_ids
         )
         if result is None:
-            return jdump({"error": f"Case {case_id} not found"})
+            raise tool_registry.case_gone(case_id)
 
         added = result["added"]
         failed = result["failed"]
@@ -644,11 +661,11 @@ def bulk_add_findings_to_case(
             }
         )
     except Exception as e:
-        return jdump({"error": str(e)})
+        return _failed(e)
 
 
 @tool("Create case from kill chain")
-@requires("cases.write")
+@requires("cases.write", tool_registry.LINK_FINDINGS)
 def create_case_from_killchain(
     title: str,
     finding_ids: list,
@@ -1193,12 +1210,12 @@ def update_case_task(
             # A task on a case the caller can't read is not found (#4358).
             held = session.get(CaseTask, task_id)
             if held is None or not readable(held.case_id):
-                return jdump({"error": f"Task {task_id} not found"})
+                raise tool_registry.no_such("task", task_id)
             task = case_records_service.update_task(
                 session, task_id, updates, signed_in=actor()
             )
             if task is None:
-                return jdump({"error": f"Task {task_id} not found"})
+                raise tool_registry.no_such("task", task_id)
             # Judged with status and assignee both applied; raising rolls back.
             require_current_owner(
                 session, task.assignee, is_open=task_is_open(task.status)
@@ -1235,7 +1252,7 @@ def update_case_task(
     except OwnerNotCurrent as e:
         return jdump({"error": e.message, "code": e.code})
     except Exception as e:
-        return jdump({"error": str(e)})
+        return _failed(e)
 
 
 @tool("Case tasks", reads=True)
@@ -1481,7 +1498,7 @@ def close_case(
                 **cause_arg,
             )
             if closure is None:
-                return jdump({"error": f"Case {case_id} not found"})
+                raise tool_registry.no_such_case(case_id)
 
             payload = CaseClosureInfoSchema.dump(closure)
 
@@ -1502,7 +1519,7 @@ def close_case(
             }
         )
     except Exception as e:
-        return jdump({"error": str(e)})
+        return _failed(e)
 
 
 # --- Approval queue -------------------------------------------------------
@@ -1529,6 +1546,7 @@ async def create_approval_action(
     target: str,
     reason: str,
     evidence: Optional[list] = None,
+    until: Optional[str] = None,
 ) -> str:
     """Submit action to approval queue.
 
@@ -1536,7 +1554,15 @@ async def create_approval_action(
     quarantine_file, disable_user, revoke_session (end an account's sessions;
     the account stays usable), block_agent (deny a declared AI agent at
     agentgateway; the target is its key, ``agent:<name>``, with no ``*``),
-    custom.
+    slow_agent (slow a declared AI agent at agentgateway: some of its calls
+    are delayed and some time out; the target as for block_agent),
+    block_tool (deny one MCP tool, ``tool:<server>/<tool>``, or every tool on
+    a server, ``tool:<server>/*``, for every caller, or only for one declared
+    agent with ``@agent:<name>`` after it), custom.
+
+    ``until`` is an optional ISO 8601 end time (UTC when it has no offset),
+    for a kind with an undo: once carried out, Vigil undoes the act then, or
+    when every case it is on closes. Refused when already past.
 
     The row waits in the queue for a person, unless a run no person
     started proposed a kind Vigil carries and the autonomy ceiling lets that
@@ -1544,13 +1570,22 @@ async def create_approval_action(
     """
     from core.auth.tool_principal import current_claims
     from core.response import containment
-    from core.response.proposal_targets import REASON_SENTENCES, check_target
+    from core.response.proposal_targets import (
+        REASON_SENTENCES,
+        check_target,
+        check_until,
+    )
 
     # Only the kinds a run may propose, and the target must fit the kind.
     checked, code = check_target(action_type, target)
     if code:
         return jdump({"error": REASON_SENTENCES[code], "reason_code": code})
     target = checked
+    ends = None
+    if until not in (None, ""):
+        ends, why = check_until(action_type, until)
+        if why:
+            return jdump({"error": why, "reason_code": "until_refused"})
     run_claims = containment.unattended(current_claims())
     try:
         # On the run's case, as its conclusion's are, so the case shows the ask.
@@ -1559,6 +1594,8 @@ async def create_approval_action(
             if run_claims
             else None
         )
+        if ends:
+            params = {**(params or {}), "until": ends}
         action, inserted = await asyncio.to_thread(
             ApprovalService()._put_action,
             action_type=ActionType(action_type),
@@ -1594,6 +1631,8 @@ async def create_approval_action(
             "success": True,
             "action_id": action.action_id,
             "status": action.status,
+            # What the row holds: a retried run's ask keeps its first end time.
+            "until": (action.parameters or {}).get("until"),
             "message": f"Action created. Status: {action.status}",
         }
     )
@@ -1694,9 +1733,9 @@ def get_workflow(workflow_id: str) -> str:
         workflow = catalog.detail(WorkflowsService(), workflow_id)
     except Exception as e:
         logger.error("get_workflow failed: %s", e)
-        return jdump({"error": str(e)})
+        return _failed(e)
     if workflow is None:
-        return jdump({"error": f"Workflow not found: {workflow_id}"})
+        return _failed(tool_registry.no_such("workflow", workflow_id))
     return jdump(workflow)
 
 
@@ -1733,9 +1772,9 @@ def get_operator_agent(agent_id: str) -> str:
         row = CustomAgentService().get_manifest(agent_id)
     except Exception as e:
         logger.error("get_operator_agent failed: %s", e)
-        return jdump({"error": str(e)})
+        return _failed(e)
     if row is None:
-        return jdump({"error": f"Agent not found: {agent_id}"})
+        return _failed(tool_registry.no_such("agent", agent_id))
     return jdump(_agent(row))
 
 
@@ -2945,8 +2984,8 @@ def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
 def propose_lead_hunt(finding_id: str) -> str:
     """A ``start_run`` body (with ``workflow_id`` threat-hunt) on a new restricted
     case, of the kind the lead list puts the finding on: a decoy finding hunts
-    the agent or account that read the decoy, any other each account's data
-    movement. Starts nothing."""
+    the agent, account or source address that read the decoy, any other each
+    account's data movement. Starts nothing."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 
     try:
@@ -2960,14 +2999,87 @@ def propose_lead_hunt(finding_id: str) -> str:
 def insider_leads() -> str:
     """Which sources and rule names are leads, and the readers and teams of the
     cases they open: the insider list's ``{sources, rule_names, readers, teams}``
-    and the same for the decoy list under ``decoy``. With no source or rule name,
-    that kind is off. A person sets it in the console. ``lead_yield`` is, per
+    and the same for the decoy list under ``decoy``, with its ``steps`` map
+    (``set_decoy_steps`` changes it). With no source or rule name, that kind
+    is off. A person sets the rest in the console. ``lead_yield`` is, per
     kind and entry, how many leads it produced, how their hunts ended and which
     matching findings started nothing, read as the caller: an entry they may not
     see all of is ``not_shown_to_you``."""
     from core.workflows.insider_lead import lead_yield, leads
 
     return jdump({**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()})
+
+
+@tool("Set the decoy step map")
+@requires("automation.write")
+def set_decoy_steps(steps: dict[str, dict[str, str]]) -> str:
+    """Change the decoy lead list's step map: ``{place: {reader: step}}`` with
+    place ``off_path``, ``path`` or ``jewel``, reader ``agent``, ``account`` or
+    ``host`` and step ``watch``, ``slow`` or ``stop``. A cell left out keeps
+    its saved step. ``slow`` is for an agent only, and is refused for an
+    account or host. The decoy step rule reads it on the next decoy read; the
+    rest of the list is left as saved. Not from inside a Vigil run."""
+    from core.agents.tool_registry import _restricter
+    from core.auth import tool_principal
+    from core.cases.case_readers import ReadersRefused
+    from core.storage.unit_of_work import unit_of_work
+    from core.workflows.insider_lead import LeadRefused, leads, save_lists
+
+    if tool_principal.current_claims() is not None:
+        return jdump(_OUTSIDE_ONLY)
+    row = leads("decoy")
+    if not isinstance(steps, dict) or not all(
+        isinstance(cells, dict) for cells in steps.values()
+    ):
+        return jdump({"error": "steps is {place: {reader: step}}"})
+    merged = {
+        place: {**row["steps"].get(place, {}), **cells}
+        for place, cells in {**row["steps"], **steps}.items()
+    }
+    principal, username = _person()
+    try:
+        with unit_of_work() as session:
+            saved = save_lists(
+                session,
+                _restricter(session),
+                principal or username,
+                {"decoy": {**row, "steps": merged}},
+            )
+    except ReadersRefused as exc:
+        return jdump({"error": exc.message})
+    except LeadRefused as refused:
+        return jdump({"error": refused.detail})
+    return jdump({"steps": saved["decoy"]["steps"]})
+
+
+@tool("Decoy coverage", reads=True)
+@requires("automation.read")
+def decoy_coverage() -> str:
+    """Where the site's declared decoys are: per crown jewel its zone,
+    depends_on and administered_by paths, then each zone and declared agent,
+    each covered by a confirmed decoy, uncovered with a suggested kind and
+    place, or not declared. A decoy lead list reader sees names, places and
+    states; anyone else only ``counts``. The console's answer, as the caller."""
+    from core.decoys import coverage
+
+    return jdump(coverage())
+
+
+@tool("Schedule a decoy test")
+@requires("automation.read")
+def schedule_decoy_test(decoy: str, reader: str, minutes: int = 60) -> str:
+    """Schedule a test read of one declared decoy: a read of it by ``reader``
+    (one ``agent:``, ``user:`` or ``ip:`` key) in the next ``minutes`` (60 by
+    default, at most 1440) starts no hunt and confirms the decoy; a read by any
+    other key is an ordinary lead. Only a person who reads the decoy lead list
+    may, with their own token; an agent's or service account's is refused.
+    ``decoy_coverage`` shows each decoy's latest test."""
+    from core.decoys import TestRefused, schedule_test
+
+    try:
+        return jdump(schedule_test(decoy, reader, minutes))
+    except TestRefused as refused:
+        return jdump({"error": refused.detail})
 
 
 @tool("List runs", reads=True)
@@ -3043,16 +3155,19 @@ async def get_run(run_id: str) -> str:
     conclusion accounted for, as the run wrote them; the open ones are also in
     declared_gaps, prefixed "Rule guide:". [] when none."""
     from core.agents.projections import read_projection
+    from core.auth.tool_principal import current_claims
     from core.workflows.handoff_cases import filed_cases, handoff_keys, resolve_cases
-    from core.workflows.workflow_run_service import (
-        IN_FLIGHT_STATUSES,
-        WorkflowRunService,
-    )
+    from core.workflows.run_status import LIVE_RUN_STATUSES
+    from core.workflows.workflow_run_service import WorkflowRunService
 
     async def read() -> dict:
         row = WorkflowRunService().get_run(run_id, readable=True)
         if row is None:
-            return {"error": f"Run not found: {run_id}"}
+            # A run on a case the caller can't read is not found, as a missing one.
+            claims = current_claims()
+            raise tool_registry.missing(
+                "run", run_id, claims.run_id if claims else None
+            )
         out = {
             "run_id": row.get("run_id"),
             "workflow_id": row.get("workflow_id"),
@@ -3068,7 +3183,7 @@ async def get_run(run_id: str) -> str:
                     status=ActionStatus.PENDING, workflow_run_id=row.get("run_id")
                 )
             ]
-        if row.get("status") in IN_FLIGHT_STATUSES:
+        if row.get("status") in LIVE_RUN_STATUSES:
             return out
         folded = await read_projection(run_id) or {}
         # Plugin views nest the kernel fold; compose returns it bare.
@@ -3438,6 +3553,21 @@ async def get_model_record() -> str:
     return await _acall(model_record.public)
 
 
+@tool("Tool record", reads=True)
+@requires("platform.read")
+def get_tool_record() -> str:
+    """Each workflow's tools, as the Supervisory model page shows them and GET
+    /api/supervisory/tool-record returns them: over the run judge's window and
+    runs, per workflow and (for compose) phase, each tool with the need it
+    answers, runs whose frames held it, the model's calls, failed calls, served
+    calls the review cited (null for a kind that writes no review.cited) and
+    median call time; and the calls of turns 1-3 by tool and opening entity
+    kind. Read only."""
+    from core.supervisory import tool_record
+
+    return _call(tool_record.record)
+
+
 @tool("Supervisory model", reads=True)
 @requires("ai_autonomy.read")
 def get_supervisory() -> str:
@@ -3446,9 +3576,20 @@ def get_supervisory() -> str:
     evidence and whether the caller can apply them, why runs failed, the
     history of applies, undos and dismissals with each follow-up verdict and
     note, and the settings it watches. Read only."""
+    from core.response.config import applied_intent
+    from core.supervisory import fact_binding
+    from core.supervisory.checks.agent_needs import SAVE_PERMISSION
     from core.supervisory.page import page
 
-    return _call(page, may_change_models=permission_refusal("platform.write") is None)
+    # An /mcp caller holds a token, and a token never binds a tool: no
+    # facts.<tool> card is applied or undone from here.
+    binding = fact_binding.checker(None, {}, applied_intent(fresh=True), machine=True)
+    return _call(
+        page,
+        may_change_models=permission_refusal("platform.write") is None,
+        may_save_agents=permission_refusal(SAVE_PERMISSION) is None,
+        binding=binding,
+    )
 
 
 @tool("Use case check", reads=True)

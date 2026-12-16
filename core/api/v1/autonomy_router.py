@@ -573,21 +573,7 @@ def put_tool_class(
     if (reclass and loosens(before, after)) or (
         rebind and bindings.binding_loosens(name, bind_after)
     ):
-        deny_unless(current_user.user_id, "ai_autonomy.write", session)
-        if machine:
-            raise HTTPException(
-                status_code=403,
-                detail="A service account or API token cannot loosen a tool's class "
-                "or bind it to a capability or an act",
-            )
-        try:
-            stopped = read_ceiling().stopped
-        except Exception as exc:
-            raise HTTPException(
-                status_code=503, detail="Could not read the autonomy ceiling"
-            ) from exc
-        if stopped:
-            raise HTTPException(status_code=409, detail="Stopped: resume first")
+        _may_loosen(session, current_user)
     else:
         deny_unless(current_user.user_id, "ai_autonomy.stop", session)
     # A tool INTENT.md names (#5811): a local change may only narrow it.
@@ -619,3 +605,50 @@ def put_tool_class(
     if rebind:
         store_tool_binding(session, name, bind_before, bind_after, actor)
     return _entry(session.get(ToolEffectClass, name), name, held, remote)
+
+
+def _may_loosen(session: Session, user: User) -> None:
+    """What loosening a tool's class or binding needs: a person's
+    ``ai_autonomy.write``, and autonomy not stopped."""
+    deny_unless(user.user_id, "ai_autonomy.write", session)
+    if is_machine_request(user):
+        raise HTTPException(
+            status_code=403,
+            detail="A service account or API token cannot loosen a tool's class "
+            "or bind it to a capability or an act",
+        )
+    try:
+        stopped = read_ceiling().stopped
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Could not read the autonomy ceiling"
+        ) from exc
+    if stopped:
+        raise HTTPException(status_code=409, detail="Stopped: resume first")
+
+
+def write_binding(
+    session: Session,
+    user: User,
+    name: str,
+    before: Optional[dict],
+    after: Optional[dict],
+    listed: Dict[str, str],
+) -> None:
+    """``put_tool_class``'s binding save on its own, in ``session``: the clash
+    check, the permission for the direction, INTENT.md's managed tool, then
+    :func:`store_tool_binding` with its trail entry. A supervisory card that
+    adds a fact read (#6227) applies and undoes through this."""
+    try:
+        bindings.refuse_clash(name, after)
+    except bindings.InvalidBinding as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if bindings.binding_loosens(name, after):
+        _may_loosen(session, user)
+    else:
+        deny_unless(user.user_id, "ai_autonomy.stop", session)
+    key = managed_tool_key(name, listed.get(name))
+    refused = key and managed_widening(key, {"binding": after})
+    if refused:
+        raise HTTPException(status_code=409, detail=refused)
+    store_tool_binding(session, name, before, after, user.principal_id)

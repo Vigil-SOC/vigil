@@ -897,7 +897,7 @@
   line-height: 1.5;
 }
 
-.case-page .case-stopped .stopped-line { display: flex; align-items: baseline; gap: 4px 10px; }
+.case-page .case-stopped .stopped-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .case-page .case-stopped b { flex-shrink: 0; font-weight: 700; color: var(--tx1); }
 .case-page .case-answered b { color: var(--good); }
 .case-page .case-stopped .clamp2 { min-width: 0; color: var(--tx2); overflow-wrap: anywhere; }
@@ -1041,7 +1041,7 @@
   .case-page .case-now .now-dot { animation: none; }
 }
 
-/* Evidence trail: Step · Observation · Source · Stance · By · ⋯ (board CaseInvestigation, Evidence trail tab). */
+/* Evidence trail: Step (Turn on a hunt) · Observation · Source · Stance · By · ⋯ (board CaseInvestigation, Evidence trail tab). */
 .case-page .ev-trail {
   display: flex;
   flex-direction: column;
@@ -1066,6 +1066,10 @@
   gap: 10px;
   align-items: center;
 }
+
+/* Below its minimum width the table scrolls in its card, never the page: fixed tracks, gaps and padding plus the main column's floor. */
+.case-page .ev-table { overflow-x: auto; }
+.case-page .ev-table > * { min-width: calc(360px + 50px + 24px + var(--col-main-min)); }
 
 .case-page .ev-head {
   padding: 7px 12px;
@@ -1978,6 +1982,8 @@
 .case-page .checked-call .query { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .case-page .checked-call .num { font-family: var(--font-mono); font-size: 12px; text-align: right; white-space: nowrap; }
 .case-page .checked-call .num.poor { color: var(--sev-high); }
+/* a class or kind this build does not know, shown raw: wraps in the column rather than running over the chevron */
+.case-page .checked-call .num.raw { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .case-page .checked-call .chev { color: var(--tx3); }
 /* the card's own width, so the case drawer (outside .main) narrows it too */
 @container (max-width: 720px) {
@@ -2010,6 +2016,11 @@
 .case-page .blind-title b { font-weight: 650; margin-right: 4px; }
 .case-page .blind-count { font-family: var(--font-mono); font-size: 12px; color: var(--tx2); }
 .case-page .blind-head .chev { color: var(--tx3); }
+/* a narrow card: the count under the source and kind, so a long kind ("undetermined, counted as a possible gap") keeps its width */
+@container (max-width: 420px) {
+  .case-page .blind-head { grid-template-columns: 10px minmax(0, 1fr) 14px; row-gap: 2px; }
+  .case-page .blind-count { grid-column: 2; grid-row: 2; }
+}
 .case-page .blind-note {
   margin: -4px 12px 8px 32px;
   color: var(--tx2);
@@ -2280,6 +2291,17 @@ p.reader-pick-note { padding: 0; }
 .case-stopped .needs-facts dt { color: var(--tx2); }
 .case-stopped .needs-facts dd { margin: 0; overflow-wrap: anywhere; }
 .case-page .parked-gaps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+/* The run's own account of a blind spot, kept to two lines on the card; the tab holds it whole. */
+.case-page .parked-note {
+  margin: 2px 0 0;
+  color: var(--tx2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .case-page .parked-link {
   padding: 0;
   border: 0;

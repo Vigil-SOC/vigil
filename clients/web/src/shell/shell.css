@@ -2507,6 +2507,10 @@ select.vg-side-input {
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
+  /* the screens are links and the More toggle a button: set what a button gets from the browser */
+  line-height: normal;
+  text-align: center;
+  text-decoration: none;
   cursor: pointer;
 }
 

@@ -3,6 +3,8 @@
    WorkflowsScreen.tsx so the page can import them without importing the screen. */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { workflowApi } from '../../services/api'
+import { exitCodeIn, failedKindIn } from './runReadFrozen'
+import { isFailureOwner, type FailureOwner } from '../../shared/sharedFacts.generated'
 
 export function errMsg(e: unknown): string {
   const r = e as { response?: { data?: { detail?: string | { msg?: string }[] | { message?: string } } }; message?: string }
@@ -40,6 +42,9 @@ export interface WfRun {
   step_score?: Record<string, unknown> | null
 }
 
+/** The record a run's detail holds: a hunt's, or the projection of any other kind. Absent on a list row. */
+export const recordOf = (d: WfRunDetail) => (d.hunt ?? d.projection ?? null) as { outcome?: unknown; stop_cause?: unknown } | null
+
 export function fmtDuration(ms?: number | null): string {
   if (!ms) return '—'
   if (ms < 1000) return `${ms}ms`
@@ -74,6 +79,10 @@ export interface HuntStanding {
   /** Techniques cited by evidence bearing on this belief — earned, not declared. */
   techniques_cited?: string[]
   resolution_reason?: string | null
+  /** Subjects the start named that no entity could be read from, with why; absent when none were refused or the run predates them. */
+  refused_subjects?: { key: string; reason: string }[]
+  /** Every subject was refused, so the claim stays on the board but the hunt never took it up. */
+  unhunted?: boolean
   /** hunt_spec, operator or base_rate — which belief the operator put up themselves. */
   provenance?: string
   /** Counted from the full link set; absent on a run the projection predates. */
@@ -313,10 +322,14 @@ interface HuntCall {
   cost_usd: number
   duration_ms?: number
   iteration?: number
-  /** How the call failed; absent when it did not, and from an older agent service. */
-  failed?: CallFailure
-  /** The exit code a shell tool's command reported; absent when the result says none. */
+  /** How the call failed; null when it did not; absent when the record says neither. */
+  failed?: CallFailure | null
+  /** The exit code a shell tool's command reported; absent when the record says none. */
   exit_code?: number
+  /** Rows the call returned, when the record says. */
+  rows?: number
+  /** A failed call's owner, only where the ledger recorded one; read through callOwner. */
+  owner?: unknown
 }
 interface HuntBudgets {
   max_iterations: number
@@ -332,6 +345,8 @@ export interface HuntView {
   /** Why it ended, which is not whether it succeeded: a hunt stopped at its ceiling
    *  finalises as completed. */
   outcome?: string | null
+  /** The model call that stopped it, from the same terminal as `outcome`; absent when none did. */
+  stop_cause?: string | null
   /** Which arm of the budget bound, or what an operator did. Not an error. */
   reason?: string | null
   iteration: number
@@ -479,7 +494,6 @@ function decisionsOf(raw: unknown[]): InvestigateDecisionView[] {
   })
 }
 
-const FAILURES: readonly string[] = ['timeout', 'unavailable', 'backend_error', 'refused', 'denied', 'invalid_args']
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
 /** Unknown entry kinds are dropped, so a newer agent service cannot break the page. */
@@ -494,7 +508,7 @@ export function entriesOf(raw: unknown[]): RootCauseEntry[] {
 
 function entryOf(row: Record<string, unknown>, recorded_at: string): RootCauseEntry[] {
   if (row.kind === 'search') {
-    const failure = FAILURES.includes(str(row.failure)) ? (row.failure as CallFailure) : undefined
+    const failure = str(row.failure) || undefined
     return [{
       kind: 'search', recorded_at, tool: str(row.tool) || 'search', args: str(row.args),
       ...(typeof row.rows === 'number' ? { rows: row.rows } : {}), failed: row.failed === true, ...(failure ? { failure } : {}),
@@ -578,26 +592,41 @@ export function callLine(call: unknown): { tool: string; rest: string } {
   return { tool, rest }
 }
 
-/** How a journaled call failed, if it did. No status is stored: a failed call's
- *  result is the wrapped text `failed: <kind> -- <detail>` (core/security.ts). */
-export type CallFailure = 'timeout' | 'unavailable' | 'backend_error' | 'refused' | 'denied' | 'invalid_args'
-const FAILED_CALL = /^(?:<vigil:tool_result[^>]*>\s*)?failed: (timeout|unavailable|backend_error|refused|denied|invalid_args) -- /
+/** How a journaled call failed, if it did: a FailureKind, or the word a newer agent wrote, which is
+ *  kept raw and shown as unrecognised. */
+export type CallFailure = string
 
-export function callFailure(call: unknown): CallFailure | null {
-  const result = (call as { result?: unknown } | null)?.result
-  return typeof result === 'string' ? ((FAILED_CALL.exec(result)?.[1] as CallFailure | undefined) ?? null) : null
+/** A call as its record states it. failure is a kind, null (it did not fail) or absent (not
+ *  recorded); exit_code and count are a number, null (not applicable) or absent (not recorded).
+ *  Absent fields are read from the text only for a run recorded before they were journaled
+ *  (runReadFrozen.ts). */
+interface RecordedFields { failure?: unknown; result?: unknown; exit_code?: unknown; count?: unknown }
+const fields = (call: unknown): RecordedFields => (typeof call === 'object' && call !== null ? call : {}) as RecordedFields
+
+/** The call's failure kind; null when the record says it did not fail; undefined when it says
+ *  nothing either way, which a reader shows as not recorded, never as done. */
+export function callFailure(call: unknown): CallFailure | null | undefined {
+  const { failure, result } = fields(call)
+  return typeof failure === 'string' ? failure : failure === null ? null : failedKindIn(result)
 }
 
-/** The exit code a shell tool's command reported, when the journaled result says one: the call
- *  itself is ok, only the command it ran may have failed. read_case_shell answers one row that
- *  opens {"case_id": ..., "exit_code": ...} (core/agents/tool_registry.py), rendered under the
- *  "N row(s) from" header (core/security.ts); the match reads that opening, so a result cut at
- *  the cap still says it. Null when the record says none, or is not a shell result. */
-const EXIT_CODE = /^(?:<vigil:tool_result[^>]*>\s*)?1 rows?\b[^\n]*\n\[\{"case_id":"(?:[^"\\]|\\.)*","exit_code":(-?\d+)[,}]/
+/** A failed call's recorded owner; null when none is recorded or this build does not know it (no attribution). */
+export function callOwner(call: unknown): FailureOwner | null {
+  const owner = typeof call === 'object' && call !== null ? (call as { owner?: unknown }).owner : undefined
+  return isFailureOwner(owner) ? owner : null
+}
+
+/** The exit code a shell tool's command reported: the call itself is ok, only the command it ran
+ *  may have failed. Null when the record says none, or the call is not a shell call. */
 export function exitCodeOf(call: unknown): number | null {
-  const result = (call as { result?: unknown } | null)?.result
-  const code = typeof result === 'string' ? EXIT_CODE.exec(result)?.[1] : undefined
-  return code === undefined ? null : Number(code)
+  const { exit_code, result } = fields(call)
+  return typeof exit_code === 'number' ? exit_code : exit_code === null ? null : exitCodeIn(result)
+}
+
+/** How many rows the call returned, when the record says. */
+export function countOf(call: unknown): number | undefined {
+  const { count } = fields(call)
+  return typeof count === 'number' ? count : undefined
 }
 
 /** What a run reads as: a step a person rejected ends it failed, which is a decision, not a fault. */

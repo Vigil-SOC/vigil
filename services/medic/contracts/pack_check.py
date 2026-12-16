@@ -3,8 +3,12 @@
 The executable form of F1 §4. The pack loader (F6) must accept and refuse exactly
 what this does, with the same codes. An admin import is first held to the sha256 the
 admin expects (check_digest, S-DIGEST); nothing else touches the pack before this.
-Order: size → strict JSON → schema → files and hashes → identity (dates, Vigil
-range, lineage) → rules → suppression → catalog → runbooks → counts.
+Order: size → strict JSON → schema → files and hashes → slot → identity (dates,
+Vigil range, lineage) → rules → suppression → catalog → runbooks → counts.
+An add-on (manifest pack.slot: addon) holds rules only: a suppression.yaml,
+catalog.yaml or runbooks/ member is refused P-SLOT and not read further, and its
+trusted-only log signals are checked against the base pack's catalog entries
+(base_catalog), none meaning an empty catalog.
 A member YAML file that is malformed, nested too deeply to parse or not a mapping
 is refused with that member's code (P-SUPPRESSION, P-CATALOG, P-RUNBOOK; a rule's
 own E-* code under P-RULE), never an exception.
@@ -129,6 +133,7 @@ def check_pack(
     now: datetime,
     last_known_good: Lineage | None = None,
     override_lineage: bool = False,
+    base_catalog: list[dict] | None = None,
 ) -> PackResult:
     res = PackResult()
     err = res.errors.append
@@ -181,8 +186,17 @@ def check_pack(
     if res.errors:
         return res
 
-    # Identity: dates, Vigil range, lineage (K1 T-22).
+    # Slot: an add-on holds rules only. Other members are refused, then left unread.
     p = m["pack"]
+    addon = p.get("slot") == "addon"
+    slot_refused = False
+    if addon:
+        for path in sorted(x for x in files if not x.startswith("rules/")):
+            err(("P-SLOT", f"{path}: an add-on pack holds rules only"))
+            slot_refused = True
+        files = {k: v for k, v in files.items() if k.startswith("rules/")}
+
+    # Identity: dates, Vigil range, lineage (K1 T-22).
     created, expires = _ts(p["created_at"]), _ts(p["expires_at"])
     if not created < expires or (expires - created).days > MAX_LIFETIME_DAYS:
         err(
@@ -259,7 +273,8 @@ def check_pack(
         if suppression is not None and not _check_suppression(suppression, res):
             suppression = None
 
-    # Catalog (D3 §2): schema; every trusted-only log signal can match some entry.
+    # Catalog (D3 §2): schema; every trusted-only log signal can match some entry
+    # (an add-on's, an entry of the base pack's catalog).
     catalog: dict | None = {"entries": []}
     if "catalog.yaml" in files:
         catalog = _member(files, "catalog.yaml", "P-CATALOG", res)
@@ -269,7 +284,8 @@ def check_pack(
         if cat_errs:
             catalog = None
     if catalog is not None:
-        _check_catalog_reach(catalog.get("entries", []), res)
+        reach = (base_catalog or []) if addon else catalog.get("entries", [])
+        _check_catalog_reach(reach, res)
 
     # Runbooks (G4): schema; file named after id; lane-1 rules only; one descriptor
     # per rule. An incident is one rule, so port_label must be that rule's group_by.
@@ -321,7 +337,11 @@ def check_pack(
 
     # Counts are a cross-check a human can read in the manifest. A member already
     # refused above can't be counted, and its own code says why.
-    if (suppression is None and "suppression.yaml" in files) or catalog is None:
+    if (
+        (suppression is None and "suppression.yaml" in files)
+        or catalog is None
+        or slot_refused
+    ):
         return res
     expected = {
         "rules": sum(1 for x in files if x.startswith("rules/")),

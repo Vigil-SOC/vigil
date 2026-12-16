@@ -492,9 +492,14 @@ NEEDS = "findings.read"
 
 
 def present(
-    session: Session, modules: list[str], hidden: set[str], user_id: str
+    session: Session,
+    modules: list[str],
+    hidden: set[str],
+    user_id: str,
+    daemon: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Each source's entries and hosts, read from the store for this reader.
+    ``daemon`` is the background service's state, read on view, for the hunt and draft words.
 
     Never stored: no CVE ID or host name enters the record. Without
     ``findings.read`` only the permission it needs is returned."""
@@ -505,7 +510,7 @@ def present(
     if missing_permission(user_id, NEEDS, session) is not None:
         return {"needs": NEEDS, "sources": []}
     out = []
-    follow = Follow(session, user_id)
+    follow = Follow(session, user_id, daemon)
     for source, label in SOURCES.items():
         try:
             # A savepoint: a failed read here leaves the rest of the view's session usable.

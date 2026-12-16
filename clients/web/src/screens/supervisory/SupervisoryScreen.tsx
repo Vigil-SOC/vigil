@@ -10,6 +10,7 @@ import { EmptyState } from '../../shared/ui'
 import { UtcTime } from '../../shared/UtcTime'
 import { FailuresPanel, HistoryPanel, LearnsPanel, SettingsPanel } from './SidePanels'
 import { HeldCard, SuggestionCard } from './SuggestionCard'
+import { ToolRecordSection } from './ToolRecord'
 import type { FunctionEvidence, HistoryEntry, Suggestion, SupervisorStatus } from './supervisoryTypes'
 import { useSupervisory } from './useSupervisory'
 import { FN_LABEL, ago } from './words'
@@ -248,6 +249,7 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
           <LearnsPanel days={data.learns_from.days} items={data.learns_from.items} />
         </aside>
       </div>
+      <ToolRecordSection />
     </div>
   )
 }

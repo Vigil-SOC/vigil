@@ -17,11 +17,10 @@ from sqlalchemy import and_, case, exists, func, literal, select
 from sqlalchemy.orm import aliased
 
 from core.auth.permissions import case_read_clause
-from core.cases.case_records_service import run_liveness
 from core.cases.closure import closed_by_person
 from core.findings.arrival_counts import Window, is_evidence_finding
 from core.response.approval_service import needs_you_case_ids
-from core.storage.case_repository import alertless_opened_exists
+from core.storage.case_repository import alertless_opened_exists, working_case_ids
 from core.storage.connection import get_db_manager
 from core.storage.ip_exclusion_repository import exclusion_view_filter
 from core.storage.models import (
@@ -93,13 +92,13 @@ def _state(
     group: str,
     linked: Optional[_LinkedCase],
     needs_you_ids: set[str],
-    runs_live: dict[str, bool],
+    working_ids: set[str],
 ) -> str:
     """Overview's state: the group, with ``on_case`` split by what the case needs.
 
-    An open case whose runs have all ended is not being worked, however many alerts
-    join it. One no run ever touched stays ``working``: nothing says it stopped, and
-    a person or a linking hunt may have it.
+    An open case that does not need you is ``working`` when Cases' ``working``
+    filter keeps it (its Status is assigned or executing) and ``case_idle``
+    otherwise, so each count opens the same cases as its Cases filter.
     """
     if group != "on_case":
         return group
@@ -111,9 +110,9 @@ def _state(
         if closed_by_person(linked.close_channel):
             return "resolved_person"
         return "resolved_auto"
-    if runs_live.get(linked.case_id) is False:
-        return "case_idle"
-    return "working"
+    if linked.case_id in working_ids:
+        return "working"
+    return "case_idle"
 
 
 def _cases_for(session, finding_ids: Sequence[str]) -> dict[str, _LinkedCase]:
@@ -187,7 +186,12 @@ def finding_states(
                     Finding.finding_id.in_(chunk)
                 )
             )
-        runs_live = run_liveness(session, {c.case_id for c in cases.values()})
+        open_ids = sorted({c.case_id for c in cases.values() if c.status != "closed"})
+        working_ids: set[str] = set()
+        for at in range(0, len(open_ids), _ID_CHUNK):
+            working_ids |= working_case_ids(
+                session, open_ids[at : at + _ID_CHUNK], needs_you_ids
+            )
     return {
         finding_id: (
             # an id with no finding row is in no group
@@ -195,7 +199,7 @@ def finding_states(
                 groups.get(finding_id, "waiting"),
                 cases.get(finding_id),
                 needs_you_ids,
-                runs_live,
+                working_ids,
             ),
             cases[finding_id].case_id if finding_id in cases else None,
         )
@@ -370,11 +374,11 @@ def alertless_cases(window: Window) -> list[dict]:
             .where(case_read_clause(), alertless_opened_exists(window or (None, None)))
         ).all()
         ids = [row.case_id for row in found]
-        runs_live: dict[str, bool] = {}
+        working_ids: set[str] = set()
         first_trigger: dict[str, str] = {}
         for at in range(0, len(ids), _ID_CHUNK):
             chunk = ids[at : at + _ID_CHUNK]
-            runs_live.update(run_liveness(session, chunk))
+            working_ids |= working_case_ids(session, chunk, needs_you_ids)
             # The earliest investigation on the case is its first run.
             for case_id, trigger in session.execute(
                 select(Investigation.case_id, Investigation.trigger_type)
@@ -393,7 +397,7 @@ def alertless_cases(window: Window) -> list[dict]:
                 "on_case",
                 _LinkedCase(row.case_id, row.status, row.updated_at, row.close_channel),
                 needs_you_ids,
-                runs_live,
+                working_ids,
             ),
             "origin": first_trigger.get(row.case_id)
             or created_by.get(row.case_id, NOT_RECORDED),

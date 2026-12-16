@@ -36,8 +36,9 @@ STARTER_FILE = (
     / "plugin.yaml"
 )
 
-# Where a save came from, carried on its audit entry.
-VIAS = ("console", "api", "mcp")
+# Where a save came from, carried on its audit entry: supervisory is a card
+# applied or undone on the Supervisory model page (#6226).
+VIAS = ("console", "api", "mcp", "supervisory")
 
 
 def request_via(request: Any) -> Optional[str]:

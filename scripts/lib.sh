@@ -938,11 +938,12 @@ note_stored_grafana_admin() {
     echo "Note: Grafana's admin login is still admin/admin (it stores the password on first start). Set a new one with: docker exec deeptempo-grafana grafana cli admin reset-admin-password <new value>, then put the same value in GRAFANA_PASSWORD in .env." >&2
 }
 
-# True when Compose's postgres_data volume (or its container) exists, or
+# True when Compose's postgres_db or postgres_data volume (or its container) exists, or
 # Docker can't say.
 _postgres_volume_may_exist() {
     docker info >/dev/null 2>&1 || return 0
     docker inspect deeptempo-postgres >/dev/null 2>&1 && return 0
+    docker volume inspect "${COMPOSE_PROJECT_NAME:-docker}_postgres_db" >/dev/null 2>&1 && return 0
     docker volume inspect "${COMPOSE_PROJECT_NAME:-docker}_postgres_data" >/dev/null 2>&1
 }
 
@@ -1252,11 +1253,16 @@ start_autostart_services() {
 }
 
 # --- Wait for postgres readiness ---
+# Its healthcheck is over TCP: a first start after a major upgrade loads the
+# migrated database on a socket-only server first, which can take minutes.
 wait_for_postgres() {
-    local i=0
-    while [ $i -lt 30 ]; do
-        docker exec deeptempo-postgres pg_isready -U postgres &>/dev/null && return 0
-        sleep 1; i=$((i + 1))
+    local s
+    while s="$(docker inspect -f '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{end}}' deeptempo-postgres 2>/dev/null)"; do
+        case "$s" in
+            running/healthy) return 0 ;;
+            running/starting) sleep 2 ;;
+            *) break ;;
+        esac
     done
     echo "Warning: PostgreSQL may not be ready" >&2
     return 1

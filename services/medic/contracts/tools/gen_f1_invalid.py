@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 SAMPLE = json.loads(Path("fixtures/packs/sample-0.1.0.medicpack.json").read_text())
+ADDON = json.loads(Path("fixtures/packs/sample-addon-0.1.0.medicpack.json").read_text())
 OUT = Path("fixtures/packs/invalid")
 OUT.mkdir(parents=True, exist_ok=True)
 CASES: dict[str, dict] = {}
@@ -57,9 +58,10 @@ def emit(
     mutate=None,
     raw: str | None = None,
     rehash_after: bool = True,
+    base: dict = SAMPLE,
 ) -> None:
     if raw is None:
-        doc = copy.deepcopy(SAMPLE)
+        doc = copy.deepcopy(base)
         mutate(doc)
         if rehash_after:
             rehash(doc)
@@ -351,6 +353,34 @@ emit(
         '"bytes":', '"bytes":NaN,"x":', 1
     )
     + "\n",
+)
+
+
+# Add-on cases: a rules-only pack carrying a member only a base pack may hold.
+def addon_with(path: str):
+    return lambda d: d["files"].__setitem__(path, SAMPLE["files"][path])
+
+
+emit(
+    "addon-with-catalog",
+    ["P-SLOT"],
+    "An add-on holds rules only: no catalog of its own",
+    addon_with("catalog.yaml"),
+    base=ADDON,
+)
+emit(
+    "addon-with-suppression",
+    ["P-SLOT"],
+    "An add-on holds rules only: no suppression file",
+    addon_with("suppression.yaml"),
+    base=ADDON,
+)
+emit(
+    "addon-with-runbook",
+    ["P-SLOT"],
+    "An add-on holds rules only: no runbooks",
+    addon_with("runbooks/restart-soc-daemon.yaml"),
+    base=ADDON,
 )
 
 (OUT / "expected.json").write_text(json.dumps(CASES, indent=2, sort_keys=True) + "\n")

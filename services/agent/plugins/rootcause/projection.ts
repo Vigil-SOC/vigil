@@ -1,4 +1,5 @@
 import type { SpendPayload } from "../../contracts/budget.js";
+import { firstTerminal } from "../../ledger/terminal.js";
 import { modelCallsByTurn, modelRows, type ModelRow } from "../../core/agent-view.js";
 import {
   openCheckpoint,
@@ -7,6 +8,7 @@ import {
   type DispatchPayload,
   type OpenCheckpoint,
   type ResolutionPayload,
+  type StopCause,
   type TerminalPayload,
 } from "../../contracts/events.js";
 import type { ToolResult } from "../../contracts/tool.js";
@@ -20,6 +22,8 @@ export interface RootCauseProjection {
   run_kind: "root_cause";
   status: "running" | "waiting_approval" | "terminal";
   outcome: TerminalPayload["outcome"] | null;
+  // What stopped the run, from its first terminal; absent when no model call did (or the ledger predates causes).
+  stop_cause?: StopCause;
   reason: string;
   // Null until a gateway prices something, as the lead projection reports it.
   cost_usd: number | null;
@@ -57,7 +61,7 @@ export function rootCauseProjection(runId: string, events: readonly AgentEvent<R
   const searches: SearchView[] = [];
   const raised: CheckpointPayload[] = [];
   const answered = new Set<string>();
-  let terminal: TerminalPayload | null = null;
+  const terminal = (firstTerminal(events)?.payload as TerminalPayload | undefined) ?? null;
   let cost: number | null = null;
   let ceiling: number | null = null;
 
@@ -89,9 +93,6 @@ export function rootCauseProjection(runId: string, events: readonly AgentEvent<R
       case "resolution":
         answered.add((event.payload as ResolutionPayload).checkpoint_id);
         break;
-      case "terminal":
-        terminal = event.payload as TerminalPayload;
-        break;
     }
   }
 
@@ -111,6 +112,7 @@ export function rootCauseProjection(runId: string, events: readonly AgentEvent<R
     run_kind: "root_cause",
     status: terminal !== null ? "terminal" : open !== null ? "waiting_approval" : "running",
     outcome: terminal?.outcome ?? null,
+    ...(terminal?.stop_cause === undefined ? {} : { stop_cause: terminal.stop_cause }),
     reason: terminal?.reason ?? "",
     cost_usd: cost,
     max_cost_usd: ceiling,

@@ -18,7 +18,8 @@ if [ -n "$id" ]; then
 else
     python -m core.upgrade
 fi
-# postgresql-client-16 is installed off PATH. See Dockerfile.backend.
+# Clients 16 and 19 are installed off PATH (see Dockerfile.backend); 16 is
+# enough for vigil-app-password.sh's psql. core.backup picks its own per server.
 export PATH="/usr/lib/postgresql/16/bin:${PATH}"
 export PGHOST="${POSTGRES_HOST:?}"
 export PGPORT="${POSTGRES_PORT:-5432}"

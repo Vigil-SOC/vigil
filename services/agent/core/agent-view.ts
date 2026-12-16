@@ -11,6 +11,7 @@ import {
   type CallPayload,
   type ChildPayload,
   type FramePayload,
+  type StopCause,
   type TerminalPayload,
   type UnboundPayload,
   CLOSING,
@@ -18,6 +19,7 @@ import {
 } from "../contracts/events.js";
 import { recalledPayloadOf, type RecallPayload } from "../contracts/memory.js";
 import { deniedPark, heldBecause, REVIEW_ROLE } from "./agent.js";
+import { firstTerminal } from "../ledger/terminal.js";
 import { childRunId } from "./frames.js";
 import { replayFrames, type FrameReplay } from "./replay.js";
 
@@ -40,6 +42,8 @@ export interface AgentProjection {
   // the ceiling or the role. No checkpoint: nobody can answer it with an approval.
   status: "running" | "waiting_approval" | "parked" | "terminal";
   outcome: TerminalPayload["outcome"] | null;
+  // What stopped the run, from its first terminal; absent when no model call did (or the ledger predates causes).
+  stop_cause?: StopCause;
   reason: string;
   summary: string | null;
   // Model turns that asked for tools, and the calls they made.
@@ -83,7 +87,7 @@ export function agentProjection(runId: string, events: readonly Envelope[]): Age
   const raised: CheckpointPayload[] = [];
   const answered = new Set<string>();
   let run: Partial<RunPayload> | null = null;
-  let terminal: TerminalPayload | null = null;
+  const terminal = (firstTerminal(events)?.payload as TerminalPayload | undefined) ?? null;
   let conclusion: ConclusionPayload | null = null;
   let review: ReviewPayload | null = null;
   let cost: number | null = null;
@@ -116,9 +120,6 @@ export function agentProjection(runId: string, events: readonly Envelope[]): Age
       case "review":
         review = event.payload as ReviewPayload;
         break;
-      case "terminal":
-        terminal = event.payload as TerminalPayload;
-        break;
     }
   }
 
@@ -132,6 +133,7 @@ export function agentProjection(runId: string, events: readonly Envelope[]): Age
     budgets: run?.budgets ?? null,
     status: terminal !== null ? "terminal" : open !== null ? "waiting_approval" : denied !== null ? "parked" : "running",
     outcome: terminal?.outcome ?? null,
+    ...(terminal?.stop_cause === undefined ? {} : { stop_cause: terminal.stop_cause }),
     reason: terminal?.reason ?? denied?.reason ?? "",
     summary: terminal?.summary ?? null,
     turns: new Set(steps.map((step) => step.turn)).size,

@@ -178,7 +178,7 @@ class DatabaseDataService:
         late_until: Optional[datetime] = None,
     ) -> List[Dict]:
         if self._demo_mode and self._demo_service:
-            return self._demo_service.get_findings(limit)
+            return self._demo_service.get_findings(limit, offset=offset)
         if self._db_available:
             findings = self._db_service.get_findings(
                 severity=severity,
@@ -241,6 +241,9 @@ class DatabaseDataService:
         exclusions: str = "include",
     ) -> int:
         if self._demo_mode and self._demo_service:
+            # Demo findings have no analyst exclusions.
+            if exclusions == "only":
+                return 0
             return len(self._demo_service.get_findings(10000))
         if self._db_available:
             return self._db_service.count_findings(
@@ -264,7 +267,7 @@ class DatabaseDataService:
         search_query: Optional[str] = None,
         exclusions: str = "include",
         top_ips: int = 0,
-    ) -> Dict[str, Any]:
+    ) -> Optional[Dict[str, Any]]:
         """``{total, by_severity, by_data_source, by_state}`` over every match,
         plus the ``top_ips`` busiest source and destination addresses if asked.
 
@@ -284,7 +287,7 @@ class DatabaseDataService:
                 summary.update(_tally_ips(findings, top_ips))
             return summary
         if self._db_available:
-            summary = self._db_service.summarize_findings(
+            return self._db_service.summarize_findings(
                 severity=severity,
                 data_source=data_source,
                 cluster_id=cluster_id,
@@ -294,13 +297,8 @@ class DatabaseDataService:
                 exclusions=exclusions,
                 top_ips=top_ips,
             )
-            if summary is not None:
-                return summary
-        empty: Dict[str, Any] = {"total": 0, "by_severity": {}, "by_data_source": {}}
-        empty["by_state"] = {}
-        if top_ips:
-            empty.update({facet: {} for facet in IP_FACET_KEYS})
-        return empty
+        # A failed aggregate also returns None. Only a successful read can establish zero.
+        return None
 
     def get_finding(self, finding_id: str) -> Optional[Dict]:
         if self._demo_mode and self._demo_service:

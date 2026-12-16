@@ -3,14 +3,14 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
-import { stopCauseOf } from '../../shared/stopCause'
+import { endingText, runEnding } from '../../shared/runEnding'
 import { StopLine } from '../../shared/StopLine'
 import { utcWhen } from '../../shared/utc'
 import {
-  IN_FLIGHT, moveWord, useInvestigateReplay,
+  IN_FLIGHT, moveWord, recordOf, useInvestigateReplay,
   type HuntView, type InvestigateDecisionView, type RootCauseBudgets, type RootCauseEntry, type WfRunDetail,
 } from './runRead'
-import { Heading, HuntPanels, InvestigatePanels, OtherPanels, PlaybookReport, RootCausePanels } from './WatchPanels'
+import { Heading, HuntExplanations, HuntPanels, InvestigatePanels, OtherPanels, PlaybookReport, RootCausePanels } from './WatchPanels'
 import {
   StepCard, haltCaption, haltOf, huntSteps, investigateSteps, markOf, rootCauseSteps, runKindOf, type Halt, type Step,
 } from './runSteps'
@@ -218,13 +218,26 @@ function HuntReplay({ d, hunt, live, halt }: { d: WfRunDetail; hunt: HuntView | 
   // the run row is there before the projection is: a hunt just started is a hunt, not yet with moves
   if (!hunt) return <OneLine>{halt ? haltCaption(halt) : 'Starting…'}</OneLine>
   const steps = huntSteps(hunt)
-  if (steps.length === 0) return <NoSteps live={live} halt={halt} />
+  if (steps.length === 0) {
+    // A hunt that refused its subjects may have taken no step: the refusals are still its record.
+    const refused = hunt.hypotheses.some((h) => h.refused_subjects?.length)
+    return (
+      <>
+        <NoSteps live={live} halt={halt} />
+        {refused && (
+          <div className="flex flex-col gap-2.5" aria-label="Explanations">
+            <HuntExplanations hunt={hunt} iteration={hunt.iteration} at={null} last recorded={undefined} />
+          </div>
+        )}
+      </>
+    )
+  }
   // moves are capped at the newest few; a shorter list than the iteration count is a prefix cut off
   const cut = steps.length < hunt.iteration
   const panels = (at: number) => (
     <HuntPanels runId={d.run_id} hunt={hunt} iteration={steps[at].iteration} at={steps[at].at} decisionId={steps[at].key} last={at === steps.length - 1} />
   )
-  return <Replay key={d.run_id} runId={d.run_id} steps={steps} total={hunt.iteration} unit="Turn" live={live} halt={halt} note={cut ? `Showing the last ${steps.length} steps` : null} panels={panels} />
+  return <Replay key={d.run_id} runId={d.run_id} steps={steps} total={hunt.iteration} unit="Turn" live={live} halt={halt} note={cut ? `Showing the last ${steps.length} turns` : null} panels={panels} />
 }
 
 function InvestigateReplay({ d, live, halt }: { d: WfRunDetail; live: boolean; halt: Halt | null }) {
@@ -349,10 +362,14 @@ export function WatchRun({ d, onBack }: { d: WfRunDetail; onBack: () => void }) 
   const halt = haltOf(d)
   const kind = runKindOf(d)
   const tail = kind === 'playbook' ? null : live && !halt ? 'Live.' : 'Replayed step by step from the record.'
-  const cause = stopCauseOf(d.stop_cause)
+  const ending = runEnding(d.status, recordOf(d), d)
+  const cause = ending?.cause ?? null
+  // What the row's status does not already say: the record's disagreement, a ceiling, an outcome not recognised.
+  const said = ending && (ending.disagrees || ending.kind === 'ceiling' || ending.kind === 'unrecognised') ? endingText(ending) : null
   return (
     <div className="flex flex-col gap-3.5 px-[22px] pt-5 pb-[110px]">
       <Header d={d} hypothesis={kind === 'hunt' ? hypothesisOf(d) : null} tail={tail} onBack={onBack} />
+      {said && <OneLine>{ending?.disagrees ? `Row: ${d.status} · ${said}` : `${said.charAt(0).toUpperCase()}${said.slice(1)}`}{ending?.from === 'row' ? ' (from the row)' : ''}</OneLine>}
       {cause && <StopLine cause={cause} raw={d.error || d.reason} />}
       {kind === 'hunt' && <HuntReplay d={d} hunt={d.hunt ?? null} live={live} halt={halt} />}
       {kind === 'investigate' && <InvestigateReplay d={d} live={live} halt={halt} />}

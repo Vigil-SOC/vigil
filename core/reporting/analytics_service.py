@@ -15,6 +15,7 @@ from sqlalchemy import column, func, literal, literal_column, select, text, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
+from core.agents.run_record import FIRST_TERMINAL
 from core.auth.permissions import CaseReader, case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
 from core.config import get_settings
@@ -559,15 +560,15 @@ def technique_rows(rows: Iterable[Tuple[str, int]]) -> List[Dict[str, Any]]:
 
 
 def _cache_hit_rate(input_tokens: int, cache_read_tokens: int) -> float:
-    """Fraction of prompt-side tokens served from Anthropic's cache.
+    """Fraction of the prompt served from the provider's cache.
 
-    Denominator is `input_tokens + cache_read_tokens` — Anthropic reports
-    uncached input and cached reads as disjoint counters.
+    Both writers store `input_tokens` as the whole prompt, cached share included
+    (services/agent/core/wire.ts `tokensOf`, core/llm/router/router.py), so the
+    denominator is `input_tokens` alone.
     """
-    denom = input_tokens + cache_read_tokens
-    if denom <= 0:
+    if input_tokens <= 0:
         return 0.0
-    return round(cache_read_tokens / denom, 4)
+    return round(cache_read_tokens / input_tokens, 4)
 
 
 # Every model call Vigil makes, one row each, from its two records (#5905): spend
@@ -616,8 +617,15 @@ _TABLE_CALLS = """
 # neither.
 # One row per request (``first`` marks each call's first), so the call counts and the
 # request times come from one pass. A call with no timed request keeps one row, ms NULL.
-_SPEND_BY = """
-WITH calls AS ({calls}),
+# The call classes, one definition: the panel's rows and the Proof Report read these.
+# Priced: has a cost (a stopped call that reported usage may). Left out of dollars: the
+# rest, by class. Written over the columns of ``calls`` / ``b`` below.
+CLASS_PRICED = "cost_usd IS NOT NULL"
+CLASS_UNPRICED = "cost_usd IS NULL AND outcome IN ('ok', 'not_recorded') AND usage_reported IS NOT FALSE"
+CLASS_UNREPORTED = "usage_reported IS FALSE AND outcome IN ('ok', 'not_recorded')"
+CLASS_FAILED_UNCOSTED = "outcome IN ('failed', 'stopped') AND cost_usd IS NULL"
+_SPEND_BY = f"""
+WITH calls AS ({{calls}}),
 b AS (
     SELECT c.source, c.caller, c.model, c.provider_type, c.input_tokens, c.output_tokens,
            c.cache_read_tokens, c.cache_creation_tokens, c.cost_usd, c.outcome,
@@ -636,10 +644,14 @@ SELECT GROUPING(bucket, model, source, caller) AS g, bucket, model, source, call
     count(*) FILTER (WHERE first AND outcome = 'failed') AS failed_calls,
     count(*) FILTER (WHERE first AND outcome = 'stopped') AS stopped_calls,
     count(*) FILTER (WHERE first AND outcome = 'not_recorded') AS unrecorded_calls,
-    count(*) FILTER (WHERE first AND cost_usd IS NULL AND outcome IN ('ok', 'not_recorded')
-                     AND usage_reported IS NOT FALSE) AS unpriced_calls,
-    count(*) FILTER (WHERE first AND usage_reported IS FALSE
-                     AND outcome IN ('ok', 'not_recorded')) AS unreported_calls,
+    count(*) FILTER (WHERE first AND {CLASS_UNPRICED}) AS unpriced_calls,
+    count(*) FILTER (WHERE first AND {CLASS_UNREPORTED}) AS unreported_calls,
+    count(*) FILTER (WHERE first AND {CLASS_FAILED_UNCOSTED}) AS uncosted_failed_calls,
+    count(*) FILTER (WHERE first AND {CLASS_PRICED}) AS priced_calls,
+    coalesce(sum(input_tokens) FILTER (WHERE first AND {CLASS_PRICED}), 0) AS priced_input_tokens,
+    coalesce(sum(output_tokens) FILTER (WHERE first AND {CLASS_PRICED}), 0) AS priced_output_tokens,
+    coalesce(sum(cache_read_tokens) FILTER (WHERE first AND {CLASS_PRICED}), 0) AS priced_cache_read_tokens,
+    coalesce(sum(cache_creation_tokens) FILTER (WHERE first AND {CLASS_PRICED}), 0) AS priced_cache_creation_tokens,
     coalesce(sum(input_tokens) FILTER (WHERE first), 0) AS input_tokens,
     coalesce(sum(output_tokens) FILTER (WHERE first), 0) AS output_tokens,
     coalesce(sum(cache_read_tokens) FILTER (WHERE first), 0) AS cache_read_tokens,
@@ -709,6 +721,13 @@ def _spend_row(r: Any) -> Dict[str, Any]:
         "unrecorded_calls": int(r.unrecorded_calls),
         "unpriced_calls": int(r.unpriced_calls),
         "unreported_calls": int(r.unreported_calls),
+        # additive: the calls with a cost, for the Proof Report's totals
+        "uncosted_failed_calls": int(r.uncosted_failed_calls),
+        "priced_calls": int(r.priced_calls),
+        "priced_input_tokens": int(r.priced_input_tokens),
+        "priced_output_tokens": int(r.priced_output_tokens),
+        "priced_cache_read_tokens": int(r.priced_cache_read_tokens),
+        "priced_cache_creation_tokens": int(r.priced_cache_creation_tokens),
         "input_tokens": input_tokens,
         "output_tokens": int(r.output_tokens),
         "cache_read_tokens": cache_read,
@@ -826,7 +845,9 @@ def get_cost_breakdown(
 
 class _EmptySpend:
     calls = failed_calls = stopped_calls = unrecorded_calls = 0
-    unpriced_calls = unreported_calls = 0
+    unpriced_calls = unreported_calls = uncosted_failed_calls = priced_calls = 0
+    priced_input_tokens = priced_output_tokens = 0
+    priced_cache_read_tokens = priced_cache_creation_tokens = 0
     input_tokens = output_tokens = cache_read_tokens = cache_creation_tokens = 0
     cost_usd = 0
 
@@ -883,6 +904,38 @@ def get_cost_calls(
         params,
     ).all()
     return {"calls": [_call_row(r) for r in rows]}
+
+
+def get_calls_served(
+    db: Session, caller: str, start: datetime, end: datetime
+) -> List[Dict[str, Any]]:
+    """One caller's calls outside runs in the window, grouped by what they served
+    (triage: ``finding:<id>``), in the panel's classes. ``end`` is included."""
+    start, end, _ = _spend_window("24h", start, end)
+    calls = _TABLE_CALLS.format(
+        call=" AND l.caller = :caller AND l.created_at >= :start_naive"
+        " AND l.created_at <= :end_naive"
+    )
+    rows = db.execute(
+        text(f"""SELECT served, count(*) AS calls,
+                   count(*) FILTER (WHERE {CLASS_PRICED}) AS priced_calls,
+                   coalesce(sum(cost_usd), 0) AS cost_usd,
+                   count(*) FILTER (WHERE {CLASS_UNPRICED} OR {CLASS_UNREPORTED}) AS unpriced_calls,
+                   count(*) FILTER (WHERE {CLASS_FAILED_UNCOSTED}) AS uncosted_failed_calls
+            FROM ({calls}) c GROUP BY served"""),
+        {**_window_params(start, end), "caller": caller},
+    ).all()
+    return [
+        {
+            "served": r.served,
+            "calls": int(r.calls),
+            "priced_calls": int(r.priced_calls),
+            "cost_usd": float(r.cost_usd),
+            "unpriced_calls": int(r.unpriced_calls),
+            "uncosted_failed_calls": int(r.uncosted_failed_calls),
+        }
+        for r in rows
+    ]
 
 
 def get_finding_calls(db: Session, finding_id: str, limit: int = 50) -> Dict[str, Any]:
@@ -970,7 +1023,7 @@ def _call_row(r: Any) -> Dict[str, Any]:
 # so the close is cast rather than read in the server's zone. A run id that is not
 # a uuid has no ledger rows, and is cast to NULL rather than failing the query.
 # A Case opened from a re-check carries cases.recheck_mark and is left out.
-_CLOSURE_VERDICTS = text("""
+_CLOSURE_VERDICTS = text(f"""
     SELECT ci.case_id, ci.closure_category, ci.close_channel,
            ci.closed_at, ci.sampled_at, ci.evidence_opened,
            t.run_id, t.workflow_id, t.disposition, t.confidence, t.step_score
@@ -983,11 +1036,11 @@ _CLOSURE_VERDICTS = text("""
         FROM workflow_runs r
         JOIN agent_events e
           ON e.run_id = CAST(substring(r.run_id FROM
-                 '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+                 '^[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{12}}$'
              ) AS uuid)
         WHERE r.trigger_context->>'case_id' = ci.case_id
           AND r.deleted_at IS NULL
-          AND e.kind = 'terminal'
+          AND {FIRST_TERMINAL}
           AND e.run_kind = 'investigate'
           AND coalesce(e.payload->>'disposition', '') <> ''
           AND e.ts <= (ci.closed_at AT TIME ZONE 'UTC')

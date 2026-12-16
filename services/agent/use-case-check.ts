@@ -7,21 +7,26 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 
-import type { CallPayload, ConclusionPayload, ProposedAction, TerminalPayload } from "./contracts/events.js";
+import type { SpendPayload } from "./contracts/budget.js";
+import type { CallPayload, ConclusionPayload, ContentPayload, FramePayload, ProposedAction, TerminalPayload } from "./contracts/events.js";
 import { DISPOSITIONS, HYPOTHESIS_STATUSES } from "./contracts/events.js";
 import type { ToolResult } from "./contracts/tool.js";
 import type { RunJob } from "./contracts/job.js";
+import { AGENT_ROLE, CONCLUDE_TOOL, callsIn, guardsOf } from "./core/agent.js";
+import { BLOCKERS_HEADING, BRIEF_BOUND, briefOf, ownerOf, sourceLabel, SOURCES_SHOWN } from "./core/brief.js";
 import { checkCase, containsAll, responseFor, resultOf, type EvalCase } from "./core/estate.js";
 import { isReference } from "./core/playbooks.js";
-import { SKILL_TOOL } from "./core/record.js";
-import { DEFAULT_BUDGETS, EFFORTS, SpecError, type Effort, type RunSpec, type ToolSpec } from "./core/spec.js";
+import { BOARD_HYPOTHESES, claimCount, classOf, RECORD_TOOLS, SKILL_TOOL } from "./core/record.js";
+import { DEFAULT_BUDGETS, EFFORTS, parseProfile, SpecError, type Effort, type Profile, type RunSpec, type ToolSpec } from "./core/spec.js";
 import type { PhasePayload } from "./plugins/compose/vocabulary.js";
 import { fold, type HuntEvent, type Projection } from "./plugins/hunt/ledger.js";
 import { OPERATOR_HYPOTHESIS_PROVENANCE } from "./plugins/hunt/opening.js";
+import { GAP_PROVENANCE } from "./contracts/sharedFacts.generated.js";
 import { pluginFor } from "./plugins/registry.js";
 import { IN_MEMORY_KINDS, runInMemory, type InMemoryKind, type ReplayCall } from "./replay-investigation.js";
 import { toolsFrom } from "./tools/remote.js";
 import { resolveSpec } from "./worker.js";
+import { firstTerminal } from "./ledger/terminal.js";
 
 // Beside this module in the repo and in the image (dist/scenarios, Dockerfile.agent).
 const SCENARIOS = fileURLToPath(new URL("./scenarios/", import.meta.url));
@@ -89,6 +94,155 @@ export interface ScenarioResult {
   elapsed_ms: number;
   cost_usd: number;
   calls: ReplayCall[];
+  // What the harness showed the model each call, held against what it promises (checks that
+  // do not apply to a run are left out). Never read from a model's answer.
+  harness: HarnessCheck[];
+}
+
+export interface HarnessCheck {
+  check: string;
+  held: boolean;
+  detail: string;
+}
+
+const HUNT_KINDS: readonly string[] = ["hunt", "adjudicate"];
+
+// The statuses a gateway answers a shape it will not take with: the harness steps down a rung on them.
+const REFUSAL_STATUSES: readonly number[] = [400, 404, 422, 501];
+const MESSAGE_CUT = 200;
+
+// The brief's checks, read off the run's own frame events: each frame's tail by its hash,
+// the spend events between them for what the pool had recorded when the call was made.
+// Frames of the kernel's own loop that offer tools: a step without tool turns is told nothing,
+// and a conversation or a compose phase is told its turns alone.
+export function harnessChecks(events: readonly { kind: string; payload: unknown }[], runKind: string): HarnessCheck[] {
+  const text = new Map<string, string>();
+  for (const event of events) if (event.kind === "content") text.set((event.payload as ContentPayload).hash, (event.payload as ContentPayload).text);
+  let spends = 0;
+  let zero = 0;
+  let unpriced = 0;
+  const free: string[] = [];
+  const unstated: string[] = [];
+  const unbounded: string[] = [];
+  const unrecorded: string[] = [];
+  // Frames that state what blocks a conclude where none can be called, and tool turns that leave it out while a guard is unmet.
+  const mistold: string[] = [];
+  const untold: string[] = [];
+  let unmetSeen = 0;
+  let seen = 0;
+  const refused: string[] = [];
+  // What the run could not bind, by capability: a kernel run's unbound events, a hunt's gap evidence.
+  const unbound = new Set<string>();
+  let opening: string | null = null;
+  // Sources a call failed on and no tool turn's brief has yet been due to name, and the misses.
+  let sourced = 0;
+  const due = new Map<string, string>();
+  // Source-owned failures so far by source, in ledger order, ranked as the renderer ranks them.
+  const bySource = new Map<string, number>();
+  const unnamedSources: string[] = [];
+  for (const [at, event] of events.entries()) {
+    if (event.kind === "call") {
+      const call = event.payload as CallPayload;
+      if (!call.ok && ownerOf(call) === "source") {
+        sourced += 1;
+        bySource.set(call.source_system ?? "", (bySource.get(call.source_system ?? "") ?? 0) + 1);
+        due.set(call.source_system ?? "", call.ref);
+      }
+    }
+    if (event.kind === "unbound") unbound.add((event.payload as { capability: string }).capability);
+    if (event.kind === "evidence") {
+      const gap = event.payload as { provenance?: string; payload?: { capability?: unknown } };
+      if (gap.provenance === GAP_PROVENANCE.deployment_gap && typeof gap.payload?.capability === "string") unbound.add(gap.payload.capability);
+    }
+    if (event.kind === "spend") {
+      const payload = event.payload as SpendPayload;
+      spends += 1;
+      if (payload.cost_usd === null) unpriced += 1;
+      else if (payload.pricing_source === "zero") zero += 1;
+      // A refusal: a request failed on a refusal status and a later one in the same call went through.
+      const attempts = payload.attempts ?? [];
+      const refusal = attempts.find((one, index) => one.outcome === "failed" && one.status !== undefined && REFUSAL_STATUSES.includes(one.status) && attempts.slice(index + 1).some((later) => later.outcome === "ok"));
+      if (refusal) refused.push(`${payload.provider_type}/${payload.model_id} refused call ${spends} with ${refusal.status}${refusal.message ? `: ${refusal.message.slice(0, MESSAGE_CUT)}` : ""}`);
+      continue;
+    }
+    if (event.kind !== "frame") continue;
+    const frame = event.payload as FramePayload;
+    if (frame.role !== AGENT_ROLE || frame.tail === null) continue;
+    const tail = text.get(frame.tail) ?? "";
+    const where = `call ${frame.call}`;
+    // The answer round and the emission after the cap: conclude cannot be called there, so nothing is said to block it.
+    const closing = frame.emit !== null || /^Searching is over/m.test(tail);
+    if (closing && tail.includes(BLOCKERS_HEADING)) mistold.push(`${where}: ${frame.emit !== null ? "an emission" : "the answer round"} states what blocks conclude`);
+    if (frame.emit !== null || frame.tools.length === 0) continue;
+    seen += 1;
+    opening ??= text.get(frame.task) ?? "";
+    const brief = briefOf(tail);
+    if (brief.length > BRIEF_BOUND) unbounded.push(`${where}: ${brief.length} characters`);
+    // A tool turn told the full brief (a turns line and the run's limits) names every source that failed
+    // before it among the few it shows, and counts the rest.
+    if (due.size > 0 && /^Turn budget:/.test(brief) && brief.includes("\n\nRun limits (")) {
+      const block = /<vigil:failed_sources>([\s\S]*?)<\/vigil:failed_sources>/.exec(brief)?.[1] ?? "";
+      const shown = new Set([...bySource].sort((a, b) => b[1] - a[1]).slice(0, SOURCES_SHOWN).map(([source]) => source));
+      const more = /\n- \d+ more sources?, /.test(block);
+      for (const [source, ref] of due) {
+        const named = shown.has(source) ? block.includes(`\n- ${sourceLabel(source)}: `) : more;
+        if (!named) unnamedSources.push(`${where}: ${sourceLabel(source)} (failed at ${ref}) not ${shown.has(source) ? "named" : "counted"}`);
+      }
+      due.clear();
+    }
+    if (runKind === "compose") continue;
+    // What the guards lack at this frame, derived from the ledger before it, never from what the model did.
+    const lacking = closing || runKind !== "investigate" ? [] : lackAt(events.slice(0, at), runKind);
+    if (lacking.length > 0) {
+      unmetSeen += 1;
+      const missing = tail.includes(BLOCKERS_HEADING) ? lacking.filter((phrase) => !tail.includes(phrase)) : lacking;
+      if (missing.length > 0) untold.push(`${where}: brief does not state "${missing.join('"; "')}"`);
+    }
+    if (HUNT_KINDS.includes(runKind)) {
+      // The hunt's own ledger as it stood at this call: its newest hypotheses must be in the record block the model was shown.
+      const block = /<vigil:board>([\s\S]*?)<\/vigil:board>/.exec(tail)?.[1];
+      const held = [...(foldOf(events.slice(0, at))?.hypotheses.keys() ?? [])].slice(-BOARD_HYPOTHESES);
+      const missing = block === undefined ? [] : held.filter((id) => !block.includes(`- ${id} |`));
+      if (block === undefined) unrecorded.push(`${where}: no record in the tail`);
+      else if (missing.length > 0) unrecorded.push(`${where}: ${missing.join(", ")} on the ledger, not in the record`);
+    }
+    if (!/- model calls: \d+ of \d+ used, \d+ left/.test(tail) || !/- wall time: \S+ of \S+ used, \S+ left/.test(tail)) unstated.push(`${where}: calls or wall time unstated`);
+    const dollars = /- dollars: (.*)/.exec(tail)?.[1];
+    if (spends > 0 && zero === spends) {
+      if (dollars !== undefined) free.push(`${where}: dollars stated after ${spends} zero-priced call(s)`);
+    } else if (dollars === undefined || (unpriced > 0 ? !dollars.startsWith("unknown") : !/^\S+ of \S+ used, \S+ left/.test(dollars))) {
+      unstated.push(`${where}: dollars ${dollars === undefined ? "missing" : `read "${dollars}"`} with ${unpriced} unpriced of ${spends} call(s)`);
+    }
+  }
+  // Over every call of every run kind, so it stands even when no brief was read.
+  const route: HarnessCheck[] = spends === 0 ? [] : [{ check: "route_refusal_free", held: refused.length === 0, detail: refused.length === 0 ? `no refusal in ${spends} call(s)` : refused.join("; ") }];
+  if (seen === 0) return route;
+  const checks: HarnessCheck[] = [{ check: "brief_bounded", held: unbounded.length === 0, detail: unbounded.length === 0 ? `${seen} brief(s) within ${BRIEF_BOUND} characters` : unbounded.join("; ") }];
+  // A conversation and a compose phase are told no fixed facts; a run that bound everything has nothing to name.
+  if (runKind !== "compose" && unbound.size > 0) {
+    const unnamed = [...unbound].filter((capability) => !(opening ?? "").includes(`- ${capability}: `));
+    checks.push({ check: "unbound_named", held: unnamed.length === 0, detail: unnamed.length === 0 ? `the opening message names ${unbound.size} unbound capabilit${unbound.size === 1 ? "y" : "ies"}` : `the opening message does not name ${unnamed.join(", ")}` });
+  }
+  if (runKind !== "compose") checks.push({ check: "limits_stated", held: unstated.length === 0, detail: unstated.length === 0 ? `${seen} brief(s) state calls, wall time and dollars with used and left` : unstated.join("; ") });
+  if (runKind !== "compose") checks.push({ check: "blockers_on_tool_turns", held: mistold.length === 0 && untold.length === 0, detail: mistold.length + untold.length === 0 ? `${unmetSeen} tool turn(s) with a guard unmet state it; no closing or emission turn does` : [...untold, ...mistold].join("; ") });
+  // Not applicable to a run no source failed in.
+  if (sourced > 0 && runKind !== "compose") checks.push({ check: "failed_sources_named", held: unnamedSources.length === 0, detail: unnamedSources.length === 0 ? `the next tool turn's brief named each source of ${sourced} source-owned failed call(s)` : unnamedSources.join("; ") });
+  if (HUNT_KINDS.includes(runKind)) checks.push({ check: "record_in_every_frame", held: unrecorded.length === 0, detail: unrecorded.length === 0 ? `${seen} frame(s) carry the hunt's record with every hypothesis on its ledger` : unrecorded.join("; ") });
+  if (spends > 0 && zero === spends && runKind !== "compose") checks.push({ check: "zero_priced_leaves_dollars_out", held: free.length === 0, detail: free.length === 0 ? `no dollars stated over ${spends} zero-priced call(s)` : free.join("; ") });
+  return [...checks, ...route];
+}
+
+// What an investigation's guards lack once `before` is on its ledger: the results read and the claims on the record,
+// each as the brief words it. The brief's own computation (core/agent.ts blockersOf) is not reused: this is the check on it.
+function lackAt(before: readonly { kind: string; payload: unknown }[], runKind: string): string[] {
+  const plugin = pluginFor(runKind);
+  const own = new Set<string>([CONCLUDE_TOOL, SKILL_TOOL, ...RECORD_TOOLS]);
+  const read = callsIn(before).filter((call) => call.role === undefined && !own.has(call.tool) && classOf(call) === "served").length;
+  const claims = claimCount(before);
+  return [
+    ...(plugin.min_results !== undefined && read < plugin.min_results ? [`Results read: ${read} of ${plugin.min_results}.`] : []),
+    ...guardsOf(plugin).flatMap((guard) => (guard.min_hypotheses !== undefined && claims < guard.min_hypotheses ? [`needs ${guard.min_hypotheses} claims on the record; you have ${claims}.`] : [])),
+  ];
 }
 
 export class ScenarioError extends Error {}
@@ -225,6 +379,8 @@ export interface ScenarioRequest {
   model: string;
   // Absent means no effort is set, as on a replay (replay-investigation.ts).
   effort?: Effort;
+  // The route's profile, resolved by the API. Absent runs on the default.
+  profile?: Profile;
 }
 
 export function scenarioRequest(value: unknown): ScenarioRequest {
@@ -239,7 +395,13 @@ export function scenarioRequest(value: unknown): ScenarioRequest {
   if (effort !== undefined && effort !== null && !(EFFORTS as readonly unknown[]).includes(effort)) {
     throw new SpecError(`effort must be one of ${EFFORTS.join(", ")}`);
   }
-  return { provider: text("provider"), model: text("model"), ...(typeof effort === "string" ? { effort: effort as Effort } : {}) };
+  const profile = parseProfile(fields["profile"]);
+  return {
+    provider: text("provider"),
+    model: text("model"),
+    ...(typeof effort === "string" ? { effort: effort as Effort } : {}),
+    ...(profile === undefined ? {} : { profile }),
+  };
 }
 
 // The declared tools a compose phase holds: those answering a need of its agent, by
@@ -278,11 +440,12 @@ async function specFor(scenario: Scenario, request: ScenarioRequest): Promise<Ru
     throw new ScenarioError(`${scenario.id}: ${scenario.workflow} is not a hunt workflow, but the scenario runs as hunt`);
   }
   const budgets = scenario.run_kind === "investigate" ? { ...DEFAULT_BUDGETS } : resolved.budgets;
-  // The resolved effort never rides along: the request's, or none.
-  const { effort: _resolved, ...rest } = resolved;
+  // The resolved effort and profile never ride along: the request's, or none.
+  const { effort: _resolved, profile: _resolvedProfile, ...rest } = resolved;
   const base: RunSpec = {
     ...rest,
     ...(request.effort === undefined ? {} : { effort: request.effort }),
+    ...(request.profile === undefined ? {} : { profile: request.profile }),
     model: request.model,
     provider: request.provider,
     budgets,
@@ -366,7 +529,7 @@ export async function runScenario(scenario: Scenario, request: ScenarioRequest):
   } catch (error) {
     // A workflow that does not resolve, or no model configured: the install's to fix, said as resolution said it.
     if (!(error instanceof SpecError)) throw error;
-    return { ...base, outcome: "not_configured", reason: error.message, expectations: [], elapsed_ms: Date.now() - started, cost_usd: 0, calls: [] };
+    return { ...base, outcome: "not_configured", reason: error.message, expectations: [], elapsed_ms: Date.now() - started, cost_usd: 0, calls: [], harness: [] };
   }
   const run = await runInMemory({
     spec,
@@ -383,7 +546,7 @@ export async function runScenario(scenario: Scenario, request: ScenarioRequest):
   const said = (run.events.findLast((event) => event.kind === "conclusion")?.payload as ConclusionPayload | undefined)?.value["disposition"];
   const asked = typeof said === "string" ? said : null;
   const hunt = scenario.run_kind === "hunt" ? foldOf(run.events) : null;
-  const terminal = run.events.findLast((event) => event.kind === "terminal")?.payload as TerminalPayload | undefined;
+  const terminal = firstTerminal(run.events)?.payload as TerminalPayload | undefined;
   // A compose terminal carries no summary (its hooks send it to the mirror): its phases' answers are the conclusion.
   const summary =
     scenario.run_kind === "compose"
@@ -397,5 +560,5 @@ export async function runScenario(scenario: Scenario, request: ScenarioRequest):
   const outcome: Outcome = stopped ? "stopped" : unheld.length > 0 ? "failed" : "passed";
   const cause = terminal?.stop_cause === undefined ? "" : `${terminal.stop_cause}: `;
   const reason = stopped ? (run.parked !== null ? `parked: ${run.parked}` : `${cause}${terminal?.reason ?? "the run was cut off"}`) : unheld.length > 0 ? `${unheld.length} must expectation(s) did not hold` : null;
-  return { ...base, outcome, reason, expectations, elapsed_ms: Date.now() - started, cost_usd: run.cost_usd, calls: run.calls };
+  return { ...base, outcome, reason, expectations, elapsed_ms: Date.now() - started, cost_usd: run.cost_usd, calls: run.calls, harness: harnessChecks(run.events, scenario.run_kind) };
 }

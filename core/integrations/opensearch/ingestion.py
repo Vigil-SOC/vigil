@@ -30,6 +30,7 @@ from core.integrations._base.ids import (
     fit_id,
     instance_prefix,
 )
+from core.integrations.elastic.ingestion import gen_ai_agent
 from core.integrations.opensearch.client import OpenSearchService
 from core.integrations.opensearch.descriptor import OPENSEARCH
 from core.time import utcnow
@@ -268,13 +269,14 @@ class OpenSearchIngestion(SIEMIngestionService):
             created = finding_time(source)
 
             # Raw findings carry no event payload, so entities are normally
-            # empty; an enriched document that embeds ECS fields still yields
-            # them, as in the Elastic transform.
+            # empty; an enriched document that embeds ECS or OTel GenAI fields
+            # still yields them, as in the Elastic transform.
             entity_context: Dict[str, List[str]] = {
                 "src_ips": [],
                 "dest_ips": [],
                 "hostnames": [],
                 "usernames": [],
+                "agents": [],
             }
             src = source.get("source", {})
             dst = source.get("destination", {})
@@ -288,6 +290,9 @@ class OpenSearchIngestion(SIEMIngestionService):
             user = source.get("user", {})
             if isinstance(user, Mapping) and user.get("name"):
                 entity_context["usernames"].append(str(user["name"]))
+            agent = gen_ai_agent(source)
+            if agent:
+                entity_context["agents"].append(agent)
 
             return {
                 "finding_id": finding_id,

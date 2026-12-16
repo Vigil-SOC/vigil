@@ -458,8 +458,8 @@ function RescueMark({ rescue }: { rescue: NonNullable<TriageRow['rescue']> }) {
   )
 }
 
-/** Says triage's verdict was wrong: the alert is recorded as real and sent to investigation. */
-function RescueForm({ findingId, onDone }: { findingId: string; onDone: () => void }) {
+/** Says triage's verdict was wrong: the alert is recorded as real and queued for investigation. */
+function RescueForm({ findingId, autoOpsOff, onDone }: { findingId: string; autoOpsOff: boolean; onDone: () => void }) {
   const [open, setOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -477,7 +477,7 @@ function RescueForm({ findingId, onDone }: { findingId: string; onDone: () => vo
     findingsApi
       .rescue(findingId, reason.trim())
       .then(onDone)
-      .catch((e) => setError(errorText(e, 'The alert was not sent to investigation.')))
+      .catch((e) => setError(errorText(e, 'The alert was not marked real.')))
       .finally(() => setBusy(false))
   }
   return (
@@ -492,7 +492,8 @@ function RescueForm({ findingId, onDone }: { findingId: string; onDone: () => vo
         <span className="field-label">Why is this alert real?</span>
         <textarea className="field-input" rows={2} value={reason} autoFocus onChange={(e) => setReason(e.target.value)} />
       </label>
-      <p className="tq-rescue-note">This records that the alert is real, clears any noise mark, and sends it to investigation.</p>
+      <p className="tq-rescue-note">This records that the alert is real, clears any noise mark, and queues it for investigation.</p>
+      {autoOpsOff && <p className="tq-rescue-note">Automatic investigations (AutoOps) are off: the alert is marked real and will be investigated once AutoOps is on.</p>}
       {error && <p className="tq-rescue-error" role="alert">{error}</p>}
       <div className="tq-actions">
         <button type="submit" className="btn primary" disabled={busy || !reason.trim()}>
@@ -504,7 +505,7 @@ function RescueForm({ findingId, onDone }: { findingId: string; onDone: () => vo
   )
 }
 
-function Expanded({ row, data, openCase, onRescued }: { row: TriageRow; data: TriagePayload; openCase: (id: string) => void; onRescued: (findingId: string) => void }) {
+function Expanded({ row, data, autoOpsOff, openCase, onRescued }: { row: TriageRow; data: TriagePayload; autoOpsOff: boolean; openCase: (id: string) => void; onRescued: (findingId: string) => void }) {
   const tips = data.breakdown_info
   const { hasPermission } = useAuth()
   const findingId = row.finding_id
@@ -532,7 +533,7 @@ function Expanded({ row, data, openCase, onRescued }: { row: TriageRow; data: Tr
           <a href={row.source_link} target="_blank" rel="noopener noreferrer">Open in source</a>
         </div>
       )}
-      {canRescue && <RescueForm key={findingId} findingId={findingId} onDone={() => onRescued(findingId)} />}
+      {canRescue && <RescueForm key={findingId} findingId={findingId} autoOpsOff={autoOpsOff} onDone={() => onRescued(findingId)} />}
     </div>
   )
 }
@@ -737,6 +738,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
                 <Expanded
                   row={row}
                   data={data}
+                  autoOpsOff={autoOpsOff === true}
                   openCase={openCase}
                   onRescued={(findingId) => {
                     reopenFinding.current = findingId

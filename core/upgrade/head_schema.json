@@ -89,6 +89,46 @@
   "nullable": false,
   "type": "timestamp with time zone"
  },
+ "column agent_route_step_downs.count": {
+  "default": "1",
+  "nullable": false,
+  "type": "integer"
+ },
+ "column agent_route_step_downs.first_seen": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column agent_route_step_downs.kind": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column agent_route_step_downs.last_seen": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column agent_route_step_downs.shape": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column agent_route_step_downs.status": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
+ },
+ "column agent_route_step_downs.wire_model": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column agent_route_step_downs.worker": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
  "column agent_run_leases.claim_until": {
   "default": null,
   "nullable": false,
@@ -999,6 +1039,11 @@
   "nullable": true,
   "type": "integer"
  },
+ "column case_comments.source": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
  "column case_comments.updated_at": {
   "default": "now()",
   "nullable": false,
@@ -1140,6 +1185,41 @@
   "type": "character varying[]"
  },
  "column case_evidence.updated_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column case_external_links.case_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(50)"
+ },
+ "column case_external_links.created_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column case_external_links.cursor": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column case_external_links.external_ref": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column case_external_links.link_id": {
+  "default": "nextval('case_external_links_link_id_seq'::regclass)",
+  "nullable": false,
+  "type": "integer"
+ },
+ "column case_external_links.system": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column case_external_links.updated_at": {
   "default": "now()",
   "nullable": false,
   "type": "timestamp without time zone"
@@ -5601,6 +5681,11 @@
   "nullable": true,
   "type": "timestamp without time zone"
  },
+ "column workflow_runs.delivery": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
  "column workflow_runs.duration_ms": {
   "default": null,
   "nullable": true,
@@ -5719,6 +5804,7 @@
  "constraint agent_directives.agent_directives_directive_id_key": "UNIQUE (directive_id)",
  "constraint agent_directives.agent_directives_pkey": "PRIMARY KEY (id)",
  "constraint agent_events.agent_events_pkey": "PRIMARY KEY (run_id, seq)",
+ "constraint agent_route_step_downs.agent_route_step_downs_pkey": "PRIMARY KEY (wire_model, kind)",
  "constraint agent_run_leases.agent_run_leases_pkey": "PRIMARY KEY (run_id)",
  "constraint ai_decision_logs.ai_decision_logs_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint ai_decision_logs.ai_decision_logs_decision_id_key": "UNIQUE (decision_id)",
@@ -5753,7 +5839,7 @@
  "constraint case_attachments.case_attachments_pkey": "PRIMARY KEY (attachment_id)",
  "constraint case_audit_logs.case_audit_logs_pkey": "PRIMARY KEY (audit_id)",
  "constraint case_closure_info.case_closure_info_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
- "constraint case_closure_info.case_closure_info_close_channel_check": "CHECK (((close_channel)::text = ANY ((ARRAY['cookie'::character varying, 'agent'::character varying])::text[])))",
+ "constraint case_closure_info.case_closure_info_close_channel_check": "CHECK (((close_channel)::text = ANY ((ARRAY['cookie'::character varying, 'agent'::character varying, 'jira'::character varying])::text[])))",
  "constraint case_closure_info.case_closure_info_pkey": "PRIMARY KEY (case_id)",
  "constraint case_comments.case_comments_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint case_comments.case_comments_parent_comment_id_fkey": "FOREIGN KEY (parent_comment_id) REFERENCES case_comments(comment_id) ON DELETE CASCADE",
@@ -5762,6 +5848,9 @@
  "constraint case_escalations.case_escalations_pkey": "PRIMARY KEY (escalation_id)",
  "constraint case_evidence.case_evidence_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint case_evidence.case_evidence_pkey": "PRIMARY KEY (evidence_id)",
+ "constraint case_external_links.case_external_links_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
+ "constraint case_external_links.case_external_links_pkey": "PRIMARY KEY (link_id)",
+ "constraint case_external_links.uq_case_external_links": "UNIQUE (case_id, system, external_ref)",
  "constraint case_finding_removals.case_finding_removals_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint case_finding_removals.case_finding_removals_pkey": "PRIMARY KEY (case_id, finding_id)",
  "constraint case_findings.case_findings_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
@@ -6115,6 +6204,7 @@
  "index agent_directives_directive_id_key": "CREATE UNIQUE INDEX agent_directives_directive_id_key ON public.agent_directives USING btree (directive_id)",
  "index agent_directives_pkey": "CREATE UNIQUE INDEX agent_directives_pkey ON public.agent_directives USING btree (id)",
  "index agent_events_pkey": "CREATE UNIQUE INDEX agent_events_pkey ON public.agent_events USING btree (run_id, seq)",
+ "index agent_route_step_downs_pkey": "CREATE UNIQUE INDEX agent_route_step_downs_pkey ON public.agent_route_step_downs USING btree (wire_model, kind)",
  "index agent_run_leases_pkey": "CREATE UNIQUE INDEX agent_run_leases_pkey ON public.agent_run_leases USING btree (run_id)",
  "index ai_decision_logs_decision_id_key": "CREATE UNIQUE INDEX ai_decision_logs_decision_id_key ON public.ai_decision_logs USING btree (decision_id)",
  "index ai_decision_logs_pkey": "CREATE UNIQUE INDEX ai_decision_logs_pkey ON public.ai_decision_logs USING btree (id)",
@@ -6137,6 +6227,7 @@
  "index case_comments_pkey": "CREATE UNIQUE INDEX case_comments_pkey ON public.case_comments USING btree (comment_id)",
  "index case_escalations_pkey": "CREATE UNIQUE INDEX case_escalations_pkey ON public.case_escalations USING btree (escalation_id)",
  "index case_evidence_pkey": "CREATE UNIQUE INDEX case_evidence_pkey ON public.case_evidence USING btree (evidence_id)",
+ "index case_external_links_pkey": "CREATE UNIQUE INDEX case_external_links_pkey ON public.case_external_links USING btree (link_id)",
  "index case_finding_removals_pkey": "CREATE UNIQUE INDEX case_finding_removals_pkey ON public.case_finding_removals USING btree (case_id, finding_id)",
  "index case_findings_pkey": "CREATE UNIQUE INDEX case_findings_pkey ON public.case_findings USING btree (case_id, finding_id)",
  "index case_iocs_pkey": "CREATE UNIQUE INDEX case_iocs_pkey ON public.case_iocs USING btree (ioc_id)",
@@ -6427,6 +6518,7 @@
  "index uq_auth_links_open_email": "CREATE UNIQUE INDEX uq_auth_links_open_email ON public.auth_links USING btree (principal_id) WHERE (((kind)::text = 'email'::text) AND (used_at IS NULL) AND (revoked_at IS NULL))",
  "index uq_auth_links_open_invite": "CREATE UNIQUE INDEX uq_auth_links_open_invite ON public.auth_links USING btree (lower(email)) WHERE (((kind)::text = 'invite'::text) AND (used_at IS NULL) AND (revoked_at IS NULL))",
  "index uq_auth_links_token_hash": "CREATE UNIQUE INDEX uq_auth_links_token_hash ON public.auth_links USING btree (token_hash)",
+ "index uq_case_external_links": "CREATE UNIQUE INDEX uq_case_external_links ON public.case_external_links USING btree (case_id, system, external_ref)",
  "index uq_chat_messages_conv_seq": "CREATE UNIQUE INDEX uq_chat_messages_conv_seq ON public.chat_messages USING btree (conversation_id, seq)",
  "index uq_directory_groups_external": "CREATE UNIQUE INDEX uq_directory_groups_external ON public.directory_groups USING btree (external_id)",
  "index uq_directory_pending_external": "CREATE UNIQUE INDEX uq_directory_pending_external ON public.directory_pending USING btree (external_id)",
@@ -6493,6 +6585,32 @@
    "agent:SELECT",
    "app:INSERT",
    "app:SELECT",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation agent_route_step_downs": {
+  "acl": [
+   "agent:DELETE",
+   "agent:INSERT",
+   "agent:SELECT",
+   "agent:UPDATE",
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
    "owner:DELETE",
    "owner:INSERT",
    "owner:REFERENCES",
@@ -7013,6 +7131,44 @@
   "sequence": null
  },
  "relation case_evidence_evidence_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"integer\", 1, 1, 1, 2147483647, 1, false]"
+ },
+ "relation case_external_links": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation case_external_links_link_id_seq": {
   "acl": [
    "app:SELECT",
    "app:USAGE",

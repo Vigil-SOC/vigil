@@ -1,7 +1,9 @@
 // What the case page reads off GET /workflows/runs/{id}. Hunt-like runs arrive
 // under `hunt`; every other kind arrives under `projection`.
 import { sourceBadge } from '../../config/sourceBadges'
-import { STOP_CAUSES, stopCauseOf, type StopCause } from '../../shared/stopCause'
+import { GAP_PROVENANCE, isFailureOwner, isHypothesisStatus, type FailureOwner, RUN_STATUSES, RUN_STATUS_PROPS, type HypothesisStatus } from '../../shared/sharedFacts.generated'
+import { endingNote, runEnding, type RunEnding } from '../../shared/runEnding'
+import { stopCauseOf, type StopRead } from '../../shared/stopCause'
 import type { Phase } from './useCases'
 import { headingsToH3, withoutHeader } from '../../shared/reportMarkdown'
 
@@ -25,8 +27,15 @@ export interface CallRow {
   thought?: string
   /** What a reasoning model reasoned on that turn, as its ledger kept it. Shown, never sent back. */
   reasoning?: string
-  /** The kind a failed call reported: timeout, unavailable, refused... */
-  failed?: string
+  /** The kind a failed call reported: timeout, unavailable, refused... Null when it did not
+   *  fail; absent when the record says neither (not recorded). */
+  failed?: string | null
+  /** The exit code a shell call's command reported, when it says one. */
+  exit_code?: number
+  /** A failed call's owner, only where the ledger recorded one: absent means no attribution. */
+  owner?: FailureOwner
+  /** The source a failed call was tried against, when it resolved to one. */
+  source_system?: string
   /** The tool in words, as the server names it ("Looked up in threat intel"). */
   tool_words: string
 }
@@ -62,6 +71,10 @@ export interface HypothesisRow {
   neither: number | null
   resolution_reason: string | null
   provenance: string
+  /** Subjects the start named that no entity could be read from, with why; absent when none, and on older runs. */
+  refused?: { key: string; reason: string }[]
+  /** Every subject was refused: still on the board, never hunted. */
+  unhunted?: boolean
 }
 
 /**
@@ -85,6 +98,20 @@ export function evidenceSource(row: Pick<EvidenceRow, 'origins' | 'source_system
   return row.is_gap ? NOT_A_SYSTEM.dispatcher : row.source_system
 }
 
+export interface GapSource {
+  server: string
+  name: string
+}
+
+function gapSourceOf(raw: unknown): GapSource | null {
+  const o = raw as Partial<GapSource> | null
+  return o && typeof o.server === 'string' && o.server && typeof o.name === 'string' && o.name ? { server: o.server, name: o.name } : null
+}
+
+/** Integrations, opened on one server's row when the gap names one. */
+export const integrationsHref = (source: GapSource | null) =>
+  `/settings?section=integrations${source ? `&server=${encodeURIComponent(source.server)}` : ''}`
+
 interface EvidenceRow {
   evidence_id: string
   iteration: number
@@ -92,12 +119,14 @@ interface EvidenceRow {
   summary: string
   is_gap: boolean
   gap_detail: string | null
+  /** The enabled integration a deployment gap's tool should have come from; null when none was. */
+  gap_source: GapSource | null
   /** Stamped by the API on non-gap hunt rows; a display label, as configured now. */
   source_tier: string | null
   /** The systems its rows came from (a cited alert's data_source, or the integration that answered); empty when none is known. */
   origins: string[]
   bears_on: { hypothesis_id: string; relation: string }[]
-  /** worker, tool_failure, deployment_gap, operator_gap, null_check... */
+  /** worker, a gap provenance (GAP_PROVENANCES), null_check... */
   provenance: string
   /** When the row was captured, as the server stamped it; "" when the view carries none. */
   captured_at: string
@@ -168,7 +197,9 @@ export interface RunMeta {
   reason: string
   /** The hunt's own status (`parked`, ...); empty for a run that is not a hunt. */
   huntStatus: string
-  stopCause: StopCause | null
+  stopCause: StopRead | null
+  /** How it ended: the record's terminal when the ledger has one, else the row's own columns; null while it has not ended. */
+  ending: RunEnding | null
   /** The run's own name, for its moves that name no worker: the workflow's, else its kind's. */
   agent: string
 }
@@ -203,6 +234,8 @@ interface HuntFold {
   hypotheses: HypothesisRow[]
   evidence: EvidenceRow[]
   evidenceCount: number
+  /** Every deployment and operator gap, shipped outside the newest-first evidence window. */
+  declaredGaps: EvidenceRow[]
   /** Always empty: join_evidence is not offered on a hunt's record. */
   joins: JoinRow[]
   calls: CallRow[]
@@ -337,16 +370,27 @@ export function honestLine(): string {
   return HONEST
 }
 
-// The hypothesis statuses explanationWord maps: HYPOTHESIS_STATUSES in services/agent
-// contracts/events.ts.
-export const EXPLAINED_STATUSES = ['active', 'proven', 'disproven', 'inconclusive', 'parked', 'handed_off'] as const
+/** A status the word is fixed by; null when it reads off the bearing. One entry per status in
+ *  services/agent/contracts/facts.json: a status added there fails the typecheck until it has one. */
+const STATUS_WORD: Record<HypothesisStatus, 'proven' | 'ruled out' | null> = {
+  active: null,
+  proven: 'proven',
+  handed_off: 'proven',
+  disproven: 'ruled out',
+  parked: 'ruled out',
+  inconclusive: null,
+}
 
 /** The design's word for a hypothesis: forming, standing, weakened, ruled out or proven, never a ledger status.
  *  A hand-off is proven with a next step; an abandoned explanation is ruled out; one the hunt ended on
- *  unresolved (inconclusive) still reads off its bearing, since unresolved is not cleared. */
-export function explanationWord(status: string, supports: number, weakens: number): string {
-  if (status === 'proven' || status === 'handed_off') return 'proven'
-  if (status === 'disproven' || status === 'parked') return 'ruled out'
+ *  unresolved (inconclusive) still reads off its bearing, since unresolved is not cleared. A status this
+ *  build does not know, from a newer agent, reads as unrecognised with its raw word, never as a standing. */
+export function explanationWord(status: string, supports: number, weakens: number, unhunted = false): string {
+  // Every subject was refused: the claim stays active but was never looked at, so no bearing is read off it.
+  if (unhunted) return 'not hunted'
+  if (status !== '' && !isHypothesisStatus(status)) return `unrecognised (${status.length > 40 ? `${status.slice(0, 40)}…` : status})`
+  const fixed = isHypothesisStatus(status) ? STATUS_WORD[status] : null
+  if (fixed) return fixed
   if (weakens > 0) return 'weakened'
   if (supports > 0) return 'standing'
   return 'forming'
@@ -429,7 +473,7 @@ const ADDED_BY: Record<string, string> = {
   hunt_spec: 'the hunt definition',
   operator: 'you',
   base_rate: 'the base rate',
-  deployment_gap: 'the deployment-gap check',
+  [GAP_PROVENANCE.deployment_gap]: 'the deployment-gap check',
 }
 
 /** "Added by" words for a hypothesis provenance; the raw token when unknown, '' when absent. */
@@ -576,7 +620,11 @@ function callsOf(raw: unknown): CallRow[] {
       ...(typeof o.class === 'string' ? { class: o.class } : {}),
       ...(typeof o.thought === 'string' ? { thought: o.thought } : {}),
       ...(typeof o.reasoning === 'string' && o.reasoning !== '' ? { reasoning: o.reasoning } : {}),
-      ...(typeof o.failed === 'string' ? { failed: o.failed } : {}),
+      ...(typeof o.failed === 'string' || o.failed === null ? { failed: o.failed } : {}),
+      ...(typeof o.exit_code === 'number' ? { exit_code: o.exit_code } : {}),
+      // an owner this build does not know is dropped: no attribution rather than a wrong one
+      ...(isFailureOwner(o.owner) ? { owner: o.owner } : {}),
+      ...(typeof o.source_system === 'string' && o.source_system ? { source_system: o.source_system } : {}),
     }]
   })
 }
@@ -646,26 +694,10 @@ function checkpointOf(raw: unknown): OpenCheckpointRow | null {
   return { checkpoint_id: str(o.checkpoint_id), checkpoint_class: str(o.checkpoint_class), question: str(o.question), raised_at: str(o.raised_at), hypotheses }
 }
 
-/** The record rows a hunt projection carries, and a kernel investigation's carries in the same shapes. */
-function recordOf(raw: Record<string, unknown>): RunRecord {
-  const hypotheses: HypothesisRow[] = Array.isArray(raw.hypotheses)
-    ? raw.hypotheses.flatMap((item) => {
-        if (!item || typeof item !== 'object') return []
-        const o = item as Record<string, unknown>
-        return [{
-          hypothesis_id: str(o.hypothesis_id),
-          statement: str(o.statement),
-          status: str(o.status),
-          supports: num(o.supports) ?? 0,
-          weakens: num(o.weakens) ?? 0,
-          neither: num(o.neither),
-          resolution_reason: typeof o.resolution_reason === 'string' ? o.resolution_reason : null,
-          provenance: str(o.provenance),
-        }]
-      })
-    : []
-  const evidence: EvidenceRow[] = Array.isArray(raw.evidence)
-    ? raw.evidence.flatMap((item) => {
+/** Evidence rows as a projection ships them. */
+function evidenceRowsOf(raw: unknown): EvidenceRow[] {
+  return Array.isArray(raw)
+    ? raw.flatMap((item) => {
         if (!item || typeof item !== 'object') return []
         const o = item as Record<string, unknown>
         const bears = Array.isArray(o.bears_on)
@@ -682,6 +714,7 @@ function recordOf(raw: Record<string, unknown>): RunRecord {
           summary: str(o.summary),
           is_gap: o.is_gap === true,
           gap_detail: typeof o.gap_detail === 'string' ? o.gap_detail : null,
+          gap_source: gapSourceOf(o.gap_source),
           source_tier: typeof o.source_tier === 'string' ? o.source_tier : null,
           origins: Array.isArray(o.origins) ? o.origins.filter((one): one is string => typeof one === 'string' && one !== '') : [],
           bears_on: bears,
@@ -690,6 +723,38 @@ function recordOf(raw: Record<string, unknown>): RunRecord {
         }]
       })
     : []
+}
+
+function refusedOf(o: Record<string, unknown>): Pick<HypothesisRow, 'refused' | 'unhunted'> {
+  const refused = Array.isArray(o.refused_subjects)
+    ? o.refused_subjects.flatMap((one) => {
+        const r = one && typeof one === 'object' ? (one as Record<string, unknown>) : {}
+        return str(r.key) ? [{ key: str(r.key), reason: str(r.reason) }] : []
+      })
+    : []
+  return refused.length === 0 ? {} : { refused, ...(o.unhunted === true ? { unhunted: true } : {}) }
+}
+
+/** The record rows a hunt projection carries, and a kernel investigation's carries in the same shapes. */
+function recordOf(raw: Record<string, unknown>): RunRecord {
+  const hypotheses: HypothesisRow[] = Array.isArray(raw.hypotheses)
+    ? raw.hypotheses.flatMap((item) => {
+        if (!item || typeof item !== 'object') return []
+        const o = item as Record<string, unknown>
+        return [{
+          hypothesis_id: str(o.hypothesis_id),
+          statement: str(o.statement),
+          status: str(o.status),
+          supports: num(o.supports) ?? 0,
+          weakens: num(o.weakens) ?? 0,
+          neither: num(o.neither),
+          resolution_reason: typeof o.resolution_reason === 'string' ? o.resolution_reason : null,
+          provenance: str(o.provenance),
+          ...refusedOf(o),
+        }]
+      })
+    : []
+  const evidence = evidenceRowsOf(raw.evidence)
   return {
     hypotheses,
     evidence,
@@ -750,6 +815,7 @@ function asHunt(raw: Record<string, unknown>, run: RunMeta): HuntFold {
     iteration: num(raw.iteration) ?? 0,
     openCheckpoint: checkpointOf(raw.open_checkpoint),
     ...recordOf(raw),
+    declaredGaps: evidenceRowsOf(raw.declared_gaps),
     doing: rows[0]?.doing ?? '',
     worker: rows[0]?.worker ?? '',
     moves: rows,
@@ -922,7 +988,8 @@ function asLead(raw: Record<string, unknown>, run: RunMeta): LeadFold {
 export function readRun(body: unknown): RunMeta | null {
   if (!body || typeof body !== 'object') return null
   const row = body as Record<string, unknown>
-  return { status: str(row.status), error: str(row.error), reason: str(row.reason), huntStatus: '', stopCause: stopCauseOf(row.stop_cause), agent: str(row.workflow_name) }
+  const status = str(row.status)
+  return { status, error: str(row.error), reason: str(row.reason), huntStatus: '', stopCause: stopCauseOf(row.stop_cause), ending: runEnding(status, null, row), agent: str(row.workflow_name) }
 }
 
 export function readFold(body: unknown): RunFold | null {
@@ -936,7 +1003,9 @@ export function readFold(body: unknown): RunFold | null {
   const kind = str(folded.run_kind)
   const meta = readRun(body)!
   // A run row with no workflow name goes by its kind: a lead ledger (investigate, or legacy with none) is an investigation.
-  const run = { ...meta, huntStatus: str(hunt?.status), agent: meta.agent || (!kind || kind === 'investigate' ? 'Investigation' : kind.replace(/_/g, ' ')) }
+  // The record's ending and its stop cause replace the row's; the row's cause stands only while the record has not ended.
+  const ending = runEnding(meta.status, folded, row)
+  const run = { ...meta, ending, stopCause: ending ? ending.cause : meta.stopCause, huntStatus: str(hunt?.status), agent: meta.agent || (!kind || kind === 'investigate' ? 'Investigation' : kind.replace(/_/g, ' ')) }
   if (kind === 'root_cause') return asHead(folded, run)
   if (kind === 'hunt' || (!kind && hunt)) return asHunt(folded, { ...run, huntStatus: str(folded.status) })
   return asLead(folded, run)
@@ -963,28 +1032,42 @@ export interface StoppedRun {
   /** A hunt parked at one of its own limits (turns, time or budget), not on a question: Keep going lifts it. */
   atLimit: boolean
   /** A model call is why it stopped: the line is the table's sentence, and the table holds the next step. */
-  cause: StopCause | null
+  cause: StopRead | null
+  /** The state in the run's own ending words: "Stopped at budget", "Failed", "Paused". */
+  word: string
+  /** What the ending adds beside the word (the record's disagreement with the row, an outcome not recognised); null when nothing. */
+  note: string | null
 }
 
-const ENDED = ['failed', 'cancelled', 'canceled']
+// The finished statuses other than completed, from the declared set.
+const ENDED: readonly string[] = RUN_STATUSES.filter((status) => !RUN_STATUS_PROPS[status].live && status !== 'completed')
+
+/** Whether the run ended without concluding. The record's outcome decides when the fold has one, so a completed row beside an
+ *  aborted record is stopped; with only the row, its finished status does. */
+function endedShort({ ending, status }: RunMeta): boolean {
+  if (ending?.from === 'record') return ending.kind !== 'concluded'
+  return ENDED.includes(status) || (ending !== null && ending.kind !== 'concluded')
+}
+
+const capital = (word: string) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`
 
 /** `row` is the run row, read when the ledger has no fold: a run that ended before its ledger opened. */
 export function stoppedRun(fold: RunFold | null, row: RunMeta | null = null): StoppedRun | null {
   const run = fold?.run ?? row
   if (!run) return null
-  const { status, error, reason, huntStatus, stopCause: cause } = run
-  const stopped = ENDED.includes(status)
+  const { status, error, reason, huntStatus, stopCause: cause, ending } = run
+  const stopped = endedShort(run)
   if (!stopped && huntStatus !== 'parked' && status !== 'paused') return null
   const said = fold?.reason ?? ''
   const raw = stopped ? error || said || (fold ? '' : reason) : said || reason
   const first = raw.split(' | ')[0].trim()
   const line = cause
-    ? STOP_CAUSES[cause].sentence
+    ? cause.sentence
     : first
       ? `${first.charAt(0).toUpperCase()}${first.slice(1)}${/[.!?]$/.test(first) ? '' : '.'}`
       : stopped ? 'The run ended without concluding and did not say why.' : 'The run is paused and did not say why.'
   const atLimit = !stopped && fold?.kind === 'hunt' && huntStatus === 'parked' && fold.openCheckpoint === null
-  return { state: stopped ? 'stopped' : 'paused', line, raw, atLimit, cause }
+  return { state: stopped ? 'stopped' : 'paused', line, raw, atLimit, cause, word: stopped ? (ending ? capital(ending.word) : 'Stopped') : 'Paused', note: stopped && ending ? endingNote(ending) : null }
 }
 
 /** A run that ended for good without failing: what it found, in one statement read off the ledger's own
@@ -996,7 +1079,9 @@ export interface EndedRun {
   reason: string
   question: OpenQuestionRow | null
   /** A model call is why it ended here (a gateway budget refusal keeps its report): said beside the line. */
-  cause: StopCause | null
+  cause: StopRead | null
+  /** What the ending adds beside the line: the record's disagreement with the row; null when nothing. */
+  note: string | null
 }
 
 // The termination predicate's refusal names the question it would not conclude past.
@@ -1007,23 +1092,24 @@ const ENDED_ORDER = ['proven', 'standing', 'weakened', 'forming', 'ruled out']
 export function endedRun(fold: RunFold | null, row: RunMeta | null = null): EndedRun | null {
   if (!fold) {
     // A run whose row says it completed, with no ledger to report from: ended, and nothing more to say.
-    if (row?.status !== 'completed') return null
-    const said = row.stopCause ? STOP_CAUSES[row.stopCause].sentence : null
-    return { line: 'The run recorded nothing.', reason: said ?? 'run concluded', question: null, cause: row.stopCause }
+    if (row?.status !== 'completed' || endedShort(row)) return null
+    const said = row.stopCause ? row.stopCause.sentence : null
+    return { line: 'The run recorded nothing.', reason: said ?? 'run concluded', question: null, cause: row.stopCause, note: row.ending && endingNote(row.ending) }
   }
-  if (ENDED.includes(fold.run.status)) return null
+  if (endedShort(fold.run)) return null
   if (fold.run.status !== 'completed' && fold.run.huntStatus !== 'terminal') return null
+  const note = fold.run.ending && endingNote(fold.run.ending)
   const concluded = `${fold.kind === 'hunt' ? 'hunt' : 'run'} concluded`
   const cause = fold.run.stopCause
-  const said = cause ? STOP_CAUSES[cause].sentence : null
+  const said = cause ? cause.sentence : null
   const record = foldRecord(fold)
   if (!record) {
     const line = plural(fold.kind === 'lead' ? fold.findings.length : 0, 'finding')
-    return { line, reason: said ?? `${concluded} · ${line}`, question: null, cause }
+    return { line, reason: said ?? `${concluded} · ${line}`, question: null, cause, note }
   }
   const tally = new Map<string, number>()
   for (const row of record.hypotheses) {
-    const word = explanationWord(row.status, row.supports, row.weakens)
+    const word = explanationWord(row.status, row.supports, row.weakens, row.unhunted === true)
     tally.set(word, (tally.get(word) ?? 0) + 1)
   }
   const rank = (word: string) => (ENDED_ORDER.indexOf(word) < 0 ? ENDED_ORDER.length : ENDED_ORDER.indexOf(word))
@@ -1037,13 +1123,15 @@ export function endedRun(fold: RunFold | null, row: RunMeta | null = null): Ende
     reason: said ?? (handedOff ? `${concluded}, handed to IR` : `${concluded} · ${line}`),
     question: cited ? record.openQuestions.find((q) => q.question_id === cited) ?? null : null,
     cause,
+    note,
   }
 }
 
 /** What the latest concluded run reported, as the server wrote it ('' when it has not concluded or said nothing).
  *  Unlike endedRun it does not depend on the case's state, so a closed case still has its report. */
 export function runReport(fold: RunFold | null): string {
-  if (!fold || ENDED.includes(fold.run.status)) return ''
+  // A hunt stopped at its ceiling keeps its report, like a gateway budget refusal.
+  if (!fold || (endedShort(fold.run) && fold.run.ending?.kind !== 'ceiling')) return ''
   if (fold.run.status !== 'completed' && fold.run.huntStatus !== 'terminal') return ''
   return (fold.kind === 'hunt' && huntReport(fold)) || fold.reason.trim()
 }

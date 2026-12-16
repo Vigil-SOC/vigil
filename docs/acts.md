@@ -2,7 +2,7 @@
 
 An act is a containment Vigil carries out once a person, or the autonomy
 ceiling, approves it: isolate a host, disable an account, block an address or a
-domain, end an account's sessions, quarantine a file, block an AI agent. Which integration carries
+domain, end an account's sessions, quarantine a file, block or slow an AI agent, block an MCP tool. Which integration carries
 an act is a **carrier**, a binding on the act tool's own row. A person sets it
 with `PUT /api/v1/autonomy/tools/{name}` (`binding`); Vigil ships the carriers
 for Defender, Carbon Black, Entra ID, Cloudflare (WAF, Gateway, Access), Palo
@@ -26,6 +26,7 @@ naming the part.
 | `carrier` | string | Optional. The label a case and a refusal show, such as `Cloudflare WAF`. The server's name otherwise. |
 | `id_arg` | string | The act tool's argument for the vendor's ID of the target. |
 | `note_arg` | string | The act tool's argument for Vigil's note (`Vigil <action id>: <title>`). |
+| `scope_arg` | string | Required on a `block_tool` carrier and refused on any other: the act tool's argument for the one literal identity a scoped block denies. |
 | `act_state` | reading | What the act's answer says. |
 | `state_read` | `{tool, arg}` | Optional. A tool that reads the act's state again, called with `arg` set to the act answer's field of the same name. |
 | `read_state` | reading | With `state_read`: what its answer says. |
@@ -49,7 +50,7 @@ and has no lookup:
 
 | Field | | |
 |---|---|---|
-| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`, `agent` (an `agent:` key). Any other target is refused on the row, in a sentence made from the label. |
+| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`, `agent` (an `agent:` key), `tool` (a `tool:` key). Any other target is refused on the row, in a sentence made from the label. |
 
 ### A reading
 
@@ -82,6 +83,8 @@ on it, `failed` when it refused, or the act's own words below.
 | `revoke_session` | `revoked` | none | none | none |
 | `quarantine_file` | `quarantined` | `restored` | `restored` | Restore |
 | `block_agent` | `blocked` | `unblocked` | `unblocked` | Unblock |
+| `slow_agent` | `slowed` | `restored` | `restored` | Unblock |
+| `block_tool` | `blocked` | `unblocked` | `unblocked` | Unblock |
 
 `quarantine_file` ships with no carrier: until one is bound, a proposed
 quarantine stays a proposal for a person.
@@ -97,6 +100,71 @@ points at declaring the agent or at `disable_user` / `revoke_session` on its
 account. The crown-jewel hold and a person's reversal hold read both the
 agent's key and the identity. agentgateway carries it
 (docs/agentgateway.md).
+
+`slow_agent` is the quiet form of `block_agent`: the agent's calls are
+delayed and some answer the gateway's own timeout, so the agent is not told it
+was caught. It takes the same target and resolves the same way, one candidate
+per literal identity, and every hold and cap applies as to `block_agent`.
+agentgateway carries it with `agw_slow_identity`: the read is `agw_read_block`
+on its `hold`, saying `slowed` once the policy is attached, and Unblock is
+`agw_unblock_identity` on the same hold, whose `unblocked` the carrier reads as
+`restored`.
+
+`block_tool` takes `tool:<server>/<tool>` (one MCP tool) or `tool:<server>/*`
+(every tool on that server), optionally followed by `@agent:<name>` to deny it
+to one declared agent only. Server and tool are each `A-Z a-z 0-9 _ . -`, up to
+128 characters, case kept; `*` is only ever the whole tool part. `<server>` is
+the name the carrier knows the server by (at agentgateway, the
+`AgentgatewayBackend` target name) and `<tool>` the upstream tool's own name:
+behind a gateway with several targets an agent sees `<target>_<tool>`, and the
+target is written `tool:<target>/<tool>`. Unscoped, the row has one candidate,
+its vendor ID `<server>/<tool>`. Scoped, the agent resolves as `block_agent`
+does, one candidate per literal identity; with none, the row says why and also
+points at `block_tool` without the agent. A person's reversal hold matches the
+whole target, so it holds the same tool and scope and nothing else; an Unblock
+of a scoped block writes its note on the agent's key, an unscoped one writes
+none. The crown-jewel hold reads the scope's agent key and identity.
+agentgateway carries it.
+
+### Carrying `block_tool`
+
+Any MCP server can carry `block_tool` once a person binds its tools, with no
+change to Vigil. The contract:
+
+- The act tool takes `id_arg`, set to `<server>/<tool>` or `<server>/*`;
+  `scope_arg`, set to one literal identity, and left out entirely when the
+  block is for every caller; and `note_arg`.
+- It answers through `act_state`. Its answer may carry a field the undo or the
+  read takes back (`undo_from`, `state_read.arg`), as agentgateway's `hold`
+  does. Without `undo_from`, the undo takes `id_arg`, `scope_arg` (when the
+  block had one) and `note_arg`.
+- It reports `blocked`, through `act_state` or `read_state`, only once the deny
+  is enforced; until then, `requested`.
+
+## When an act ends
+
+A proposal of a kind with an undo verb may carry an end time: `until`, an ISO
+8601 time (UTC when it has no offset), on `create_approval_action`. It is kept
+on the row's `parameters.until` and shown on the case beside the act. It is
+refused on a kind with no undo, or once already past, and the proposal's
+answer says the end time the row holds. An ask whose end time passes while it
+waits can no longer be approved. Nothing sets one by default; to keep an act
+longer, propose it again.
+
+Once carried out, the act ends, undone through the same path as a person's
+Unblock, Release or Enable, with the decider `system`:
+
+- **At its end time**, with the reason `ended at <until>`.
+- **When its case closes**, with the reason `case closed`. An act on several
+  cases ends once every one of them is closed. The close marks the act
+  `parameters.ended`; the undo itself runs from the daemon.
+
+The daemon looks every minute (`end_acts` in `services/daemon/scheduler.py`).
+An act still `requested` waits until it reads done. An undo that fails stays on
+the case as failed and is tried again on the next look, then after 2, 4, 8
+minutes and so on, never more than an hour apart, until it holds. One refused
+because a lift of the act is still open is tried again on the next look. An undo by `system` places no
+reversal hold and writes no note: only a person's does.
 
 ## When an act is done
 

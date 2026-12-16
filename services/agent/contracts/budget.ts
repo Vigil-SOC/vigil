@@ -187,7 +187,11 @@ export interface Budget {
   // Widens a ceiling an operator extended. Widen-only, so a resumed run cannot be
   // handed a smaller allowance than the one it was already refused under, and the
   // pool stays the single authority on what a run may still spend.
-  raise(limits: Partial<BudgetLimits>): void;
+  // "bookkeeping" widens max_calls for calls that are not the agent's own (the reader guard's),
+  // so the allowance it is told stays what was granted and is never called raised.
+  raise(limits: Partial<BudgetLimits>, kind?: "grant" | "bookkeeping"): void;
+  // Every limit with what is used and left, for the brief the model is shown (core/brief.ts).
+  read(): BudgetRead;
   record(payload: SpendPayload): void;
   // Hands back a call that beginCall held against the ceiling and record never settled.
   // Required, not optional: a reservation never handed back is not one call lost but
@@ -198,6 +202,30 @@ export interface Budget {
   // What a call cost, for the ledger and for max_cost_usd. Here rather than on the
   // harness because this object already owns the ceiling and the running total.
   priceOf(modelId: string, providerType: string, tokens: TokenCounts): Promise<Priced>;
+}
+
+// One limit as the run stands against it. raised: above what the pool was built with, by an
+// operator's extension or a pick-up's re-grant.
+export interface LimitRead {
+  limit: number;
+  used: number;
+  left: number;
+  raised: boolean;
+}
+
+export interface BudgetRead {
+  // The agent's own calls, this one included. The reader guard's are bookkeeping, outside both numbers.
+  calls: LimitRead;
+  // Time parked on a person is not in used.
+  wall_ms: LimitRead;
+  // The limit is the one the gateway quota holds the run to where it answers.
+  cost_usd: LimitRead;
+  // free: every recorded call priced at exactly 0 (a local model), so dollars mean nothing for it.
+  // unknown: calls nobody could price, counted in unpriced. billed: the figures above are real.
+  dollars: "billed" | "free" | "unknown";
+  unpriced: number;
+  // Unpriced calls left before the run stops on them, where overspent() can fire that stop; null where it cannot.
+  unpriced_left: number | null;
 }
 
 // Null cost means nothing could price it, which is not zero. The two are told apart

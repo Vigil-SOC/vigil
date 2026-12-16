@@ -40,7 +40,7 @@ import { ClosureFields, closurePayload, closureProblem, type ClosureCategory, ty
 import { LATER_RELEASE } from '../../shared/later'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { falseCloseText } from '../../shared/autonomy'
-import { holdCase } from '../../shell/heldCase'
+import { withDrawer } from '../../shell/drawerCase'
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
@@ -121,6 +121,7 @@ const TONE_DOT: Record<PillTone, string> = {
 // State and Assigned option values that are not a case state or an assignee
 const NEEDS_YOU = ':needs-you'
 const WORKING = ':working'
+const IDLE = ':idle'
 const MINE = ':mine'
 const NEAR_SLA = ':near-sla'
 // at-risk and overdue cases both count
@@ -250,7 +251,7 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
   // the full page is a ?case=<id> param, so it is deep-linkable; rows open the drawer instead
   const [searchParams, setSearchParams] = useSearchParams()
   const selected = searchParams.get('case')
-  // ?state=closed, ?needs_you=1 and ?working=1 open the list on that chip, and ?closed_by and
+  // ?state=closed, ?needs_you=1, ?working=1 and ?idle=1 open the list on that chip, and ?closed_by and
   // ?alerts_from and ?alerts_or_new_from narrow it, so an Overview count can link to the cases its alerts are in; ?owner opens
   // it on one assignee's cases (?unassigned=1 on cases with none), as a notice about an account's open work links
   const [filters, setFilters] = useState<CaseFilters>(() => {
@@ -262,6 +263,7 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
       state: searchParams.get('state') === 'closed' || isClosedBy(closedBy) ? 'closed' : '',
       needsYou: searchParams.get('needs_you') === '1',
       working: searchParams.get('working') === '1',
+      idle: searchParams.get('idle') === '1',
       closedBy: isClosedBy(closedBy) ? closedBy : '',
       alertsFrom: alertsFrom === '24h' || alertsFrom === 'today' || alertsFrom === 'all' ? alertsFrom : '',
       alertsOrNewFrom: alertsOrNewFrom === '24h' || alertsOrNewFrom === 'today' || alertsOrNewFrom === 'all' ? alertsOrNewFrom : '',
@@ -276,7 +278,8 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
   const origin = originOf(state)
   const leave = useCallback(() => (origin ? navigate(origin) : backToList()), [origin, navigate, backToList])
   const collapse = useCallback(
-    () => navigate(origin ?? { pathname: '/cases', search: '' }, { state: holdCase(null, selected) }),
+    // the drawer reopens over the page Expand left; it counts no pushes, so closing it replaces back to that page
+    () => navigate({ pathname: origin?.pathname ?? '/cases', search: withDrawer(origin?.search ?? '', selected) }),
     [origin, navigate, selected],
   )
 
@@ -390,6 +393,7 @@ function CasesTable({
     (filters.state ? 1 : 0) +
     (filters.needsYou ? 1 : 0) +
     (filters.working ? 1 : 0) +
+    (filters.idle ? 1 : 0) +
     (filters.closedBy ? 1 : 0) +
     (filters.alertsFrom ? 1 : 0) +
     (filters.alertsOrNewFrom ? 1 : 0) +
@@ -414,6 +418,7 @@ function CasesTable({
       state: '',
       needsYou: false,
       working: false,
+      idle: false,
       closedBy: '',
       alertsFrom: '',
       alertsOrNewFrom: '',
@@ -426,19 +431,21 @@ function CasesTable({
       dataSource: '',
     })
 
-  // State: the needs-you and working flags read as their own options; each makes the call its chip did
-  const allOpen: Partial<CaseFilters> = { state: '', needsYou: false, working: false, closedBy: '' }
-  const stateValue = filters.needsYou ? NEEDS_YOU : filters.working ? WORKING : filters.state
+  // State: the needs-you, working and idle flags read as their own options; each makes its own call
+  const allOpen: Partial<CaseFilters> = { state: '', needsYou: false, working: false, idle: false, closedBy: '' }
+  const stateValue = filters.needsYou ? NEEDS_YOU : filters.working ? WORKING : filters.idle ? IDLE : filters.state
   const pickState = (v: string) =>
     setFilters(
       v === NEEDS_YOU ? { ...allOpen, needsYou: true }
         : v === WORKING ? { ...allOpen, working: true }
+        : v === IDLE ? { ...allOpen, idle: true }
         : { ...allOpen, state: v },
     )
   const stateOptions = [
     { value: '', label: 'All open', count: openCount },
     { value: NEEDS_YOU, label: 'Needs you', count: strip.needs_you, dot: TONE_DOT.needs },
     { value: WORKING, label: 'Still working', count: strip.working ?? 0, dot: 'var(--ac)' },
+    { value: IDLE, label: 'Idle', count: strip.idle ?? 0, dot: TONE_DOT.idle },
     ...stateKeys.map((key) => ({
       value: key,
       label: STATE_WORDS.find((o) => o.value === key)?.label ?? cap(key.replace(/_/g, ' ')),

@@ -1,5 +1,6 @@
 import { unbilledOf } from "../../contracts/budget.js";
-import { openCheckpoint, type OpenCheckpoint } from "../../contracts/events.js";
+import { openCheckpoint, type OpenCheckpoint, type StopCause, type TerminalPayload } from "../../contracts/events.js";
+import { firstTerminal } from "../../ledger/terminal.js";
 import { refusalOf, type TechniqueRefusal } from "./attack.js";
 import { recalledPayloadOf, type RecallPayload } from "../../contracts/memory.js";
 import { callViews, type CallView } from "../../core/call-view.js";
@@ -7,10 +8,13 @@ import type { ChildLedger, ModelRow } from "../../core/agent-view.js";
 import { recordRows, type BearsOn, type RecordQuestion, type RecordRows, type RecordStanding } from "../../core/record.js";
 import { fold, type HuntEvent, type Projection } from "./ledger.js";
 import { findingsCitedBy } from "./findings.js";
-import { citedTechniques, DEPLOYMENT_GAP_PROVENANCE, isGap, NULL_CHECK_PROVENANCE, sensorAttested, unboundInWords } from "./strength.js";
+import { GAP_PROVENANCE } from "../../contracts/sharedFacts.generated.js";
+import { citedTechniques, declaredGap, isGap, NULL_CHECK_PROVENANCE, sensorAttested, unboundInWords } from "./strength.js";
 import { alignReport, headerFromRun, renderReport, type HuntReport } from "./report.js";
 import { stepsOf, type Narrative } from "./narrative.js";
 import { toolWords } from "./words.js";
+import { isGapSource, type GapSource } from "./config.js";
+import { unhunted } from "./opening.js";
 import type {
   Budgets,
   DecisionRecord,
@@ -20,6 +24,7 @@ import type {
   HuntState,
   HuntStatus,
   OpenQuestion,
+  RefusedSubject,
   RestsOn,
   Salience,
 } from "./types.js";
@@ -34,6 +39,8 @@ export interface HuntProjection {
   scope: Record<string, unknown>;
   status: HuntStatus;
   outcome: HuntOutcome | null;
+  // What stopped the run, from its first terminal; absent when no model call did (or the ledger predates causes).
+  stop_cause?: StopCause;
   reason: string;
   iteration: number;
   cost_usd: number;
@@ -56,6 +63,9 @@ export interface HuntProjection {
   // Every disconfirmation verdict the critic gave, in ledger order and uncapped:
   // the evidence list above is capped and a verdict is not worth losing to it.
   reviews: ReviewView[];
+  // Every deployment and operator gap, uncapped: written once at the hunt's start,
+  // they are a fact about the whole run that the newest-first window above drops.
+  declared_gaps: EvidenceView[];
   open_checkpoint: OpenCheckpoint | null;
   // The deliverable, null until the hunt writes one. Rendered here because the
   // renderer is this side's: a reader that formatted the report itself would be a
@@ -164,6 +174,8 @@ export interface EvidenceView {
   // Why the hunt could not look, for the operator only: off the summary, because a
   // transport error names our plumbing rather than the estate.
   gap_detail: string | null;
+  // The enabled integration a deployment gap's tool should have come from (#6212).
+  gap_source: GapSource | null;
   captured_at: string;
   // Where its rows came from (#2287): the alerts its rows cite, whose data_source the
   // reader looks up, and the integration that answered when one alone did. The
@@ -187,6 +199,11 @@ export interface HypothesisStanding extends RecordStanding {
   attack_technique: string | null;
   // What evidence bearing on this belief actually cited: earned rather than asserted.
   techniques_cited: string[];
+  // The subjects the caller named that no entity could be read from, with why. Absent on
+  // a hypothesis that had none refused, and on every run written before they were kept.
+  refused_subjects?: RefusedSubject[];
+  // True when every subject was refused: the claim stays active but the hunt never took it up.
+  unhunted?: true;
 }
 
 // A reader may ask for more than EVIDENCE_SHOWN rows, to page back through a long hunt.
@@ -200,6 +217,7 @@ export interface ProjectionOptions {
 
 export function huntProjection(runId: string, events: readonly HuntEvent[], options: ProjectionOptions = {}): HuntProjection {
   const view = fold(events);
+  const stopCause = (firstTerminal(events)?.payload as TerminalPayload | undefined)?.stop_cause;
   const answered = new Set(view.resolutions.map((resolution) => resolution.checkpoint_id));
   const open = [...view.checkpoints.values()].find((checkpoint) => !answered.has(checkpoint.checkpoint_id));
   const report = reportIn(events);
@@ -218,6 +236,7 @@ export function huntProjection(runId: string, events: readonly HuntEvent[], opti
     scope: view.hunt.scope,
     status: view.hunt.status,
     outcome: view.hunt.outcome,
+    ...(stopCause === undefined ? {} : { stop_cause: stopCause }),
     reason: why(view.hunt),
     iteration: view.hunt.iteration,
     cost_usd: view.hunt.cost_usd,
@@ -234,6 +253,7 @@ export function huntProjection(runId: string, events: readonly HuntEvent[], opti
       .slice(0, Math.max(EVIDENCE_SHOWN, options.evidence_limit ?? 0))
       .map((one) => evidenceView(one, record.bears_on)),
     reviews: [...view.evidence.values()].filter((record) => record.provenance === NULL_CHECK_PROVENANCE).map(reviewView),
+    declared_gaps: [...view.evidence.values()].filter(declaredGap).map((one) => evidenceView(one, record.bears_on)),
     open_checkpoint: open === undefined ? null : openCheckpoint(open),
     report,
     // The finalized report froze its cost and end time when the hunt stopped
@@ -336,6 +356,7 @@ function evidenceView(record: EvidenceRecord, bearsOn: RecordRows["bears_on"]): 
     provenance: record.provenance,
     is_gap: isGap(record),
     gap_detail: typeof record.payload["failure_reason"] === "string" ? record.payload["failure_reason"] : null,
+    gap_source: gapSourceOf(record) ?? null,
     captured_at: record.captured_at,
     finding_ids: findingsCitedBy(record),
     served_by: record.served_by ?? null,
@@ -346,11 +367,18 @@ function evidenceView(record: EvidenceRecord, bearsOn: RecordRows["bears_on"]): 
 }
 
 // A deployment gap in words even on a ledger written before it was (#2287): the
-// capability it names is on the payload either way.
-function summaryOf(record: EvidenceRecord): string {
+// capability it names is on the payload either way. A gap journalled before #6212
+// carries no source, so it keeps the sentence it was written with.
+export function summaryOf(record: EvidenceRecord): string {
   const capability = record.payload["capability"];
-  if (record.provenance !== DEPLOYMENT_GAP_PROVENANCE || typeof capability !== "string") return record.summary;
-  return unboundInWords(capability);
+  if (record.provenance !== GAP_PROVENANCE.deployment_gap || typeof capability !== "string") return record.summary;
+  return unboundInWords(capability, gapSourceOf(record));
+}
+
+// The enabled integration a deployment gap names, for the console to link its row.
+function gapSourceOf(record: EvidenceRecord): GapSource | undefined {
+  const source = record.payload["source"];
+  return record.provenance === GAP_PROVENANCE.deployment_gap && isGapSource(source) ? { server: source.server, name: source.name } : undefined;
 }
 
 function reviewView(record: EvidenceRecord): ReviewView {
@@ -368,6 +396,8 @@ function reviewView(record: EvidenceRecord): ReviewView {
 
 function standing(row: RecordStanding, view: Projection): HypothesisStanding {
   const { hypothesis_id, statement, status, resolution_reason, provenance, supports, weakens, neither } = row;
+  const held = view.hypotheses.get(hypothesis_id);
+  const refused = held?.refused_subjects;
   return {
     hypothesis_id,
     statement,
@@ -379,5 +409,7 @@ function standing(row: RecordStanding, view: Projection): HypothesisStanding {
     supports,
     weakens,
     neither,
+    ...(refused === undefined ? {} : { refused_subjects: refused }),
+    ...(held !== undefined && unhunted(held) ? { unhunted: true as const } : {}),
   };
 }

@@ -2347,7 +2347,8 @@ export interface paths {
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
-         *     live states) that do not need you, ``closed_by=agent|person|draw`` keeps
+         *     live states) that do not need you, ``idle=true`` keeps the other open cases
+         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -2650,6 +2651,7 @@ export interface paths {
          *     Args:
          *         ioc_value: IOC value to search
          *         ioc_type: Optional IOC type filter
+         *         limit: Maximum cases
          *
          *     Returns:
          *         Cases containing the IOC, and how many restricted cases were hidden
@@ -4714,7 +4716,8 @@ export interface paths {
         };
         /**
          * Day1 Report
-         * @description The latest Day 1 Report, or the one named by ``record``.
+         * @description The latest Day 1 Report, or the one named by ``record``. The KEV list's hunt and
+         *     draft words read the background service's state now; nothing is stored.
          */
         get: operations["get_api_day1-report"];
         put?: never;
@@ -6790,7 +6793,7 @@ export interface paths {
          * Read Panel
          * @description The Day 1 Report's hunt panel: the setting, who set it and when, the
          *     per-investigation limits and the worst day, the last pass's block, and the
-         *     pairs due now in offer order.
+         *     pairs due now in offer order. The background service's state is read now.
          */
         get: operations["get_api_kev-hunts_panel"];
         put?: never;
@@ -7332,6 +7335,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/medic/pack/remove-addon": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Addon Pack
+         * @description Remove the stored add-on pack, so the base pack runs alone.
+         */
+        post: operations["post_api_medic_pack_remove-addon"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/medic/pack/revert": {
         parameters: {
             query?: never;
@@ -7767,7 +7790,10 @@ export interface paths {
         put?: never;
         /**
          * Kill Investigation
-         * @description Fail one live investigation; a finished or unknown one is left as it is.
+         * @description Ask one live investigation's run to stop; a finished or unknown one is left as it is.
+         *
+         *     The run stops itself (its report included) or is ended for it after
+         *     ``ESCALATE_AFTER_S``; the row finishes when that ending is delivered.
          */
         post: operations["post_api_orchestrator_investigations_investigation_id_kill"];
         delete?: never;
@@ -7813,14 +7839,15 @@ export interface paths {
         put?: never;
         /**
          * Kill Orchestrator
-         * @description Stop: set the autonomy ceiling stopped, disable the orchestrator, and
-         *     fail in-flight investigation records.
+         * @description Emergency stop: set the autonomy ceiling stopped, disable the orchestrator,
+         *     and ask every live run to stop.
          *
          *     Effective act flags are off while stopped. The stored act flags stay so
          *     resume can restore them. The daemon learns of the orchestrator switch
          *     through the persisted ``enabled`` flag, written the same way ``/disable``
-         *     writes it. A run already executing on the agent worker is not cancelled;
-         *     it stops at its own ceiling (#633).
+         *     writes it. A run stops itself and writes its report; one still running
+         *     30 seconds later is ended for it. Each run's row finishes when its ending
+         *     is recorded.
          */
         post: operations["post_api_orchestrator_kill"];
         delete?: never;
@@ -9204,6 +9231,28 @@ export interface paths {
          *     The same change is not suggested again for 30 days, whatever the reason.
          */
         post: operations["post_api_supervisory_suggestions_suggestion_id_dismiss"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/supervisory/tool-record": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Tool Record
+         * @description Each workflow's tools over the run judge's window: runs that held each,
+         *     calls, failed calls, cited calls and median time, and the calls of turns
+         *     1-3 by entity kind. Also the /mcp tool ``get_tool_record``.
+         */
+        get: operations["get_api_supervisory_tool-record"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -10758,7 +10807,8 @@ export interface paths {
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
-         *     live states) that do not need you, ``closed_by=agent|person|draw`` keeps
+         *     live states) that do not need you, ``idle=true`` keeps the other open cases
+         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -11852,6 +11902,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/threat-hunt/decoy-coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Decoy Coverage
+         * @description Where the declared decoys (``decoys/``) are against the declared site's
+         *     crown jewel paths, zones and agents, with a suggestion per uncovered path.
+         *     Read as the caller: a decoy lead list reader sees names and places, anyone
+         *     else ``counts`` only. ``{site_declared: false}`` with no declared site.
+         */
+        get: operations["get_api_workflows_threat-hunt_decoy-coverage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/threat-hunt/decoy-tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Schedule Decoy Test
+         * @description Schedule a test read of one declared decoy (#6350 decision 7): a read of
+         *     it by ``reader`` (one ``agent:``, ``user:`` or ``ip:`` key) in the next
+         *     ``minutes`` (60 by default, at most 1440) starts no hunt and confirms the
+         *     decoy. Only a person who reads the decoy lead list may; a token with no
+         *     person behind it is refused with the reason. Returns the test.
+         */
+        post: operations["post_api_workflows_threat-hunt_decoy-tests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/threat-hunt/document": {
         parameters: {
             query?: never;
@@ -11909,8 +12006,8 @@ export interface paths {
          * Get Insider Leads
          * @description Which findings are leads and who reads the cases they open: the insider
          *     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
-         *     list under ``decoy``. With no source or rule name, that kind is off.
-         *     ``lead_yield`` is, per kind and entry, what its leads came to, read as the
+         *     list under ``decoy``, with its ``steps`` map. With no source or rule name,
+         *     that kind is off. ``lead_yield`` is, per kind and entry, what its leads came to, read as the
          *     caller: an entry they may not see all of is ``not_shown_to_you``.
          */
         get: operations["get_api_workflows_threat-hunt_insider-leads"];
@@ -11919,7 +12016,8 @@ export interface paths {
          * @description Replace the insider list, and the decoy list when ``decoy`` is given.
          *     Adding anything is a person's own act, not a token's; a list left on needs a
          *     reader or team, each checked as for a restricted case; one matcher is on one
-         *     kind only. Both rows are checked before either is written.
+         *     kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
+         *     account or host is refused. Both rows are checked before either is written.
          */
         put: operations["put_api_workflows_threat-hunt_insider-leads"];
         post?: never;
@@ -11939,8 +12037,8 @@ export interface paths {
         /**
          * Propose Lead Hunt
          * @description An execute body on a restricted case, of the kind the lead list puts the
-         *     finding on: a decoy finding hunts the agent or account that read the decoy,
-         *     any other the data movement of each account it names. Read-only; 404 for an
+         *     finding on: a decoy finding hunts the agent, account or source address that
+         *     read the decoy, any other the data movement of each account it names. Read-only; 404 for an
          *     unknown finding, 400 for one naming no key its kind can hunt.
          */
         get: operations["get_api_workflows_threat-hunt_lead-proposal"];
@@ -12973,6 +13071,8 @@ export interface components {
             } | null;
             /** Rows */
             rows?: string | null;
+            /** Scope Arg */
+            scope_arg?: string | null;
             /** State */
             state?: {
                 [key: string]: unknown;
@@ -13394,6 +13494,8 @@ export interface components {
             mentions?: string[];
             /** Parent Comment Id */
             parent_comment_id?: number | null;
+            /** Source */
+            source?: string | null;
             /** Updated At */
             updated_at?: string | null;
         };
@@ -14032,6 +14134,11 @@ export interface components {
             };
             /** Closed Today */
             closed_today: number;
+            /**
+             * Idle
+             * @default 0
+             */
+            idle: number;
             /** Needs You */
             needs_you: number;
             /** Sla At Risk */
@@ -15355,6 +15462,8 @@ export interface components {
         };
         /** Day1Evidence */
         Day1Evidence: {
+            /** Admins */
+            admins?: number | null;
             /** Agrees */
             agrees?: number | null;
             /** Also Applies */
@@ -15379,6 +15488,8 @@ export interface components {
             covered?: number | null;
             /** Days 7 To 30 */
             days_7_to_30?: number | null;
+            /** Decoys */
+            decoys?: number | null;
             /** Degraded */
             degraded?: number | null;
             /** Dependencies */
@@ -15387,6 +15498,8 @@ export interface components {
             dependencies_unseen?: number | null;
             /** Differs */
             differs?: number | null;
+            /** Eligible Unread */
+            eligible_unread?: boolean | null;
             /** Entries */
             entries?: number | null;
             /** Exception */
@@ -15395,6 +15508,8 @@ export interface components {
             excluded_regions?: number | null;
             /** Fix */
             fix?: string | null;
+            /** Guests */
+            guests?: number | null;
             /** Hosts */
             hosts?: number | null;
             /** Labels */
@@ -15417,6 +15532,10 @@ export interface components {
             members_reaching?: number | null;
             /** Never Connected */
             never_connected?: number | null;
+            /** No Decoy */
+            no_decoy?: number | null;
+            /** No Record */
+            no_record?: number | null;
             /** Not Stated */
             not_stated?: number | null;
             /** Nothing To Match */
@@ -15425,12 +15544,16 @@ export interface components {
             outside?: number | null;
             /** Over 30 Days */
             over_30_days?: number | null;
+            /** Period Days */
+            period_days?: number | null;
             /** Prerequisites */
             prerequisites?: string[];
             /** Providers */
             providers?: components["schemas"]["Day1Provider"][];
             /** Ransomware */
             ransomware?: number | null;
+            /** Read */
+            read?: number | null;
             /** Refreshed At */
             refreshed_at?: string | null;
             /** Release */
@@ -15449,6 +15572,10 @@ export interface components {
             stale?: string | null;
             /** State */
             state?: string | null;
+            /** Total */
+            total?: number | null;
+            /** Unconfirmed */
+            unconfirmed?: number | null;
             /** Uncovered */
             uncovered?: number | null;
             /** Undeclared */
@@ -15459,6 +15586,8 @@ export interface components {
             unmatched?: number | null;
             /** Unowned */
             unowned?: number | null;
+            /** Unregistered */
+            unregistered?: number | null;
             /** Unseen */
             unseen?: number | null;
             /** Unverified */
@@ -15736,6 +15865,35 @@ export interface components {
              * @default []
              */
             decisions: components["schemas"]["Decision"][];
+        };
+        /** DecoyListBody */
+        DecoyListBody: {
+            /** Readers */
+            readers?: string[];
+            /** Rule Names */
+            rule_names?: string[];
+            /** Sources */
+            sources?: string[];
+            /** Steps */
+            steps?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            } | null;
+            /** Teams */
+            teams?: string[];
+        };
+        /** DecoyTestBody */
+        DecoyTestBody: {
+            /** Decoy */
+            decoy: string;
+            /**
+             * Minutes
+             * @default 60
+             */
+            minutes: number;
+            /** Reader */
+            reader: string;
         };
         /**
          * DemoModeConfig
@@ -17130,7 +17288,7 @@ export interface components {
         };
         /** InsiderLeadsBody */
         InsiderLeadsBody: {
-            decoy?: components["schemas"]["LeadListBody"] | null;
+            decoy?: components["schemas"]["DecoyListBody"] | null;
             /** Readers */
             readers?: string[];
             /** Rule Names */
@@ -17759,10 +17917,14 @@ export interface components {
         };
         /** KevHost */
         KevHost: {
+            /** Case Link */
+            case_link?: string | null;
             /** Host */
             host: string;
             /** Hunt */
             hunt?: string | null;
+            /** Result */
+            result?: string | null;
             /** Short Name */
             short_name: string;
             /** Source */
@@ -17791,6 +17953,8 @@ export interface components {
             set_by?: string | null;
             /** Unavailable */
             unavailable?: string | null;
+            /** Waiting */
+            waiting?: string | null;
             /** Worst Case Dollars */
             worst_case_dollars: string;
         };
@@ -18108,17 +18272,6 @@ export interface components {
             counts: components["schemas"]["LayerCounts"];
             /** Moves */
             moves?: components["schemas"]["LayerMove"][];
-        };
-        /** LeadListBody */
-        LeadListBody: {
-            /** Readers */
-            readers?: string[];
-            /** Rule Names */
-            rule_names?: string[];
-            /** Sources */
-            sources?: string[];
-            /** Teams */
-            teams?: string[];
         };
         /** LedgerCountOut */
         LedgerCountOut: {
@@ -21987,11 +22140,8 @@ export interface components {
             cost_usd?: number | null;
             /** Reason */
             reason?: string | null;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "running" | "paused";
+            /** Status */
+            status: string;
         };
         /** SurfaceToggle */
         SurfaceToggle: {
@@ -22845,6 +22995,15 @@ export interface components {
             /** With */
             with?: string[] | null;
         };
+        /** UseCaseHarnessCheck */
+        UseCaseHarnessCheck: {
+            /** Check */
+            check: string;
+            /** Detail */
+            detail: string;
+            /** Held */
+            held: boolean;
+        };
         /** UseCaseNotRun */
         UseCaseNotRun: {
             /** Scenario */
@@ -22866,6 +23025,8 @@ export interface components {
             elapsed_ms?: number | null;
             /** Expectations */
             expectations?: components["schemas"]["UseCaseExpectation"][];
+            /** Harness */
+            harness?: components["schemas"]["UseCaseHarnessCheck"][];
             /**
              * Outcome
              * @enum {string}
@@ -27450,6 +27611,7 @@ export interface operations {
                 query?: string | null;
                 needs_you?: boolean;
                 working?: boolean;
+                idle?: boolean;
                 closed_by?: ("agent" | "person" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
@@ -27859,6 +28021,7 @@ export interface operations {
             query: {
                 ioc_value: string;
                 ioc_type?: string | null;
+                limit?: number;
             };
             header?: {
                 authorization?: string | null;
@@ -36542,6 +36705,37 @@ export interface operations {
             };
         };
     };
+    "post_api_medic_pack_remove-addon": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_api_medic_pack_revert: {
         parameters: {
             query?: never;
@@ -39906,6 +40100,37 @@ export interface operations {
             };
         };
     };
+    "get_api_supervisory_tool-record": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_timeline_range: {
         parameters: {
             query?: {
@@ -42738,6 +42963,7 @@ export interface operations {
                 query?: string | null;
                 needs_you?: boolean;
                 working?: boolean;
+                idle?: boolean;
                 closed_by?: ("agent" | "person" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
@@ -44550,6 +44776,72 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_workflows_threat-hunt_decoy-coverage": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_workflows_threat-hunt_decoy-tests": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecoyTestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };

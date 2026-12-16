@@ -130,6 +130,28 @@ def _jira_intent(p: Mapping[str, Any]) -> str:
     return "Asked to push the case to Jira"
 
 
+def _jira_status(p: Mapping[str, Any]) -> str:
+    return (
+        f"Moved {p.get('issue_key') or 'the issue'} in Jira from "
+        f"{p.get('from_status') or 'no status'} to {p.get('to_status') or 'no status'}"
+    )
+
+
+def _jira_resolution(p: Mapping[str, Any]) -> str:
+    text = (
+        f"Resolved {p.get('issue_key') or 'the issue'} in Jira as "
+        f"{p.get('resolution')}"
+    )
+    if p.get("outcome") == "disagrees":
+        return (
+            f"{text}, which maps to {p.get('category')}; the case stands as "
+            f"{p.get('standing_category')}"
+        )
+    if p.get("outcome") == "unmapped":
+        return f"{text}, which the resolution map does not name"
+    return text
+
+
 def _jira_outcome(p: Mapping[str, Any]) -> str:
     outcome = p.get(trail.OUTCOME)
     if outcome == trail.OUTCOME_DONE and p.get("issue_key"):
@@ -242,7 +264,7 @@ def _noise_clear(p: Mapping[str, Any]) -> str:
 
 
 def _rescue(p: Mapping[str, Any]) -> str:
-    return f"Marked {p.get('finding_id') or 'an alert'} as real and sent it to investigation"
+    return f"Marked {p.get('finding_id') or 'an alert'} as real and queued it for investigation"
 
 
 def _import(verb: str) -> Callable[[Mapping[str, Any]], str]:
@@ -645,6 +667,8 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.resolution_step": "Added a resolution step",
     "case.jira.intent": _jira_intent,
     "case.jira.outcome": _jira_outcome,
+    "case.jira.status": _jira_status,
+    "case.jira.resolution": _jira_resolution,
     "elastic.alert.intent": _elastic_intent,
     "elastic.alert.outcome": _elastic_outcome,
     "case.delete": "Deleted the case",

@@ -72,7 +72,7 @@ export default function ConnectFields({
       )
     }
     return (
-      <Field key={f.name} label={f.label} hint={f.helpText}>
+      <Field key={f.name} label={f.label} hint={f.helpText} error={fieldValueError(f, value)}>
         <TextInput value={String(value)} placeholder={f.placeholder} onChange={(e) => onChange(f.name, e.target.value)} />
       </Field>
     )

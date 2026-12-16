@@ -8,7 +8,6 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Depends,
     File,
     Form,
@@ -100,34 +99,9 @@ class ResolutionStepAdd(BaseModel):
     result: Optional[str] = None
 
 
-def _mark_workdirs_failed(investigation_ids: List[str], reason: str) -> None:
-    """Mirror the kill endpoint's sidecar write for runs the reset failed.
-
-    Runs after the request commits, because the sidecar cannot be rolled back
-    with the rows. One unwritable workdir must not abandon the rest.
-    """
-    from core.daemon_config import DaemonConfig
-    from services.daemon.workdir import WorkdirManager
-
-    workdir = WorkdirManager(DaemonConfig.from_env().orchestrator.workdir_base)
-    for investigation_id in investigation_ids:
-        if not workdir.exists(investigation_id):
-            continue
-        try:
-            state = workdir.read_state(investigation_id)
-            state["status"] = "failed"
-            state["failure_reason"] = reason
-            workdir.write_state(investigation_id, state)
-        except OSError as e:
-            logger.warning(
-                "Could not write workdir state for %s: %s", investigation_id, e
-            )
-
-
 @router.delete("/all", dependencies=_CASES_WRITE, response_model=CasePurgeResponse)
 async def clear_all_cases(
     session: UnitOfWorkSession,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
 ):
     """Delete all cases and case-derived generated data (requires cases.delete).
@@ -137,13 +111,8 @@ async def clear_all_cases(
     deny_unless(current_user.user_id, "cases.delete", session)
 
     # The purge's one trail entry commits with it (case_trail.PURGE).
-    result = case_records_service.purge_all_cases(session)
+    result = case_records_service.purge_all_cases(session, current_user.username)
     killed = len(result.killed_investigation_ids)
-    background_tasks.add_task(
-        _mark_workdirs_failed,
-        result.killed_investigation_ids,
-        case_records_service.RESET_KILL_REASON,
-    )
 
     kept = (
         f"; {result.kept} restricted case{'' if result.kept == 1 else 's'} kept"

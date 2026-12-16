@@ -11,6 +11,7 @@ import { httpAnswers, journalAnswers, noAnswers, type Answers } from "./core/ans
 import { httpAnnounce, noAnnounce, type Announce } from "./core/checkpoints.js";
 import { harnessFor, internalToken, type HarnessFactory } from "./harness.js";
 import { poolConfig, redisConfig } from "./core/db.js";
+import { setStepDownStore } from "./core/wire.js";
 import { bindHost, healthPort, healthServer } from "./core/health.js";
 import { GatewayExhausted } from "./core/limiter.js";
 import { claimsOf, LIFE_MARGIN_MS, OUTLIVED, REFUSED, RunRefused } from "./core/principal.js";
@@ -18,7 +19,7 @@ import { errorFields, logger } from "./core/log.js";
 import { stopCauseOf } from "./core/provider.js";
 import { failed, initTracing, shutdownTracing, traced } from "./core/tracing.js";
 import { jobIdFor, RUN_QUEUE, JOB_SCHEMA_VERSION, type RunJob } from "./contracts/job.js";
-import type { AgentEvent, CheckpointPayload, ResolutionPayload, RunPayload } from "./contracts/events.js";
+import type { AgentEvent, CheckpointPayload, ResolutionPayload, RunPayload, TerminalPayload } from "./contracts/events.js";
 import { costOf, roundCost } from "./contracts/budget.js";
 import {
   LEASE_TTL_MS,
@@ -32,7 +33,7 @@ import { seedFrom } from "./core/budget.js";
 import type { State } from "./core/seams.js";
 import { httpPlaybooks, isReference, workflowIdOf, type PlaybookResolver } from "./core/playbooks.js";
 import { assembleSpec, buildSpec, DEFAULT_BUDGETS, loadArch, parseConfig, parsePlaybook, SpecError, withOverrides, type RunSpec } from "./core/spec.js";
-import { LedgerRepository } from "./ledger/repository.js";
+import { LedgerRepository, RunEnded } from "./ledger/repository.js";
 import { httpMirror, nullMirror, type Mirror, type StatusUpdate, type TerminalResult } from "./plugins/compose/mirror.js";
 import { runCompose } from "./plugins/compose/workflow.js";
 import type { ComposeKinds } from "./plugins/compose/vocabulary.js";
@@ -428,9 +429,7 @@ async function stopBecauseItCannotSucceed(
   // for a spec error whose cause is that open checkpoint.
   if (error instanceof GatewayExhausted) {
     const reason = error.message;
-    await state.append(job.run_id, [
-      { run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload: { outcome: "budget_exhausted", reason, stop_cause: error.kind } },
-    ]);
+    await endRecord(state, job, { outcome: "budget_exhausted", reason, stop_cause: error.kind });
     // abandon() does not report this error, so every kind, compose included, hears
     // budget_exhausted once. The spec-error path leaves compose to abandon().
     await report(job, principal, { outcome: "budget_exhausted", reason, stop_cause: error.kind, summary: "" });
@@ -451,9 +450,7 @@ async function stopBecauseItCannotSucceed(
   if (parkedFor(await state.read(job.run_id)) !== null) return false;
 
   const reason = `its spec cannot be built: ${error.message}`;
-  await state.append(job.run_id, [
-    { run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload: { outcome: "failed", reason } },
-  ]);
+  await endRecord(state, job, { outcome: "failed", reason });
   // abandon() already told the mirror for compose; every other kind is told off the
   // terminal in settle, which this path returns before reaching.
   if (job.run_kind !== "compose") {
@@ -463,15 +460,24 @@ async function stopBecauseItCannotSucceed(
   return true;
 }
 
+// The worker's own ending of a run. The record refuses a second terminal; a refusal means
+// something else ended the run first, and that ending stands.
+async function endRecord(state: State, job: RunJob, payload: TerminalPayload): Promise<void> {
+  try {
+    await state.append(job.run_id, [{ run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload }]);
+  } catch (error) {
+    if (!(error instanceof RunEnded)) throw error;
+    log.info("not ending a run that has ended", { run_id: job.run_id, wanted: payload.outcome });
+  }
+}
+
 // A run that can no longer carry its principal: ended as failed on the ledger,
 // told to the console, and taken off the list, as abandonIfParkedOut ends one.
 async function endFailed(state: State, leases: Leases, job: RunJob, principal: string | undefined, reason: string, tellIt = true): Promise<void> {
   log.warn("ending a run that cannot continue", { run_id: job.run_id, reason });
   // A refusal can land after the workflow journaled its own end; that end stands.
   if ((await state.terminal(job.run_id)) === null) {
-    await state.append(job.run_id, [
-      { run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload: { outcome: "failed", reason } },
-    ]);
+    await endRecord(state, job, { outcome: "failed", reason });
   }
   if (tellIt) await report(job, principal, { outcome: "failed", reason, summary: "" });
   told.delete(job.run_id);
@@ -574,9 +580,7 @@ async function abandonIfParkedOut(state: State, leases: Leases, job: RunJob, spe
 
   const days = (waited / 86_400_000).toFixed(1);
   const reason = `parked ${days} days without an answer`;
-  await state.append(job.run_id, [
-    { run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload: { outcome: "abandoned", reason } },
-  ]);
+  await endRecord(state, job, { outcome: "abandoned", reason });
   // This path returns before settle, so nobody reported it: the console showed the
   // run paused forever and its question stayed in the approvals queue for good.
   await report(job, principal, { outcome: "abandoned", reason, summary: "" });
@@ -607,9 +611,7 @@ async function abandonIfStalled(state: State, leases: Leases, job: RunJob, princ
   if (resumes < MAX_STALLED_RESUMES) return false;
 
   const reason = `picked up ${resumes} times without advancing; something upstream is failing without saying so`;
-  await state.append(job.run_id, [
-    { run_id: job.run_id, run_kind: job.run_kind, kind: "terminal", payload: { outcome: "abandoned", reason } },
-  ]);
+  await endRecord(state, job, { outcome: "abandoned", reason });
   await report(job, principal, { outcome: "abandoned", reason, summary: "" });
   await leases.finish(job.run_id);
   return true;
@@ -827,6 +829,7 @@ export interface Running {
 // queue, the ledger and the leases real, which is what the seam is made of.
 export function startWorker(build: HarnessFactory = harnessFor): Running {
   const pool = new pg.Pool(poolConfig());
+  setStepDownStore(pool, workerName());
   const ledger = new LedgerRepository(pool);
   const leases = new LeaseRepository(pool);
   const connection = redisConfig();
@@ -869,6 +872,7 @@ export function startWorker(build: HarnessFactory = harnessFor): Running {
     .then(() => worker.run())
     .catch((error: unknown) => log.error("worker error", errorFields(error)));
   const sweeping = setInterval(() => {
+    void announcePresence(producer);
     void sweepOnce(leases, producer).catch((error: unknown) => {
       // A sweep that could not read the table tries again next tick. Throwing here
       // would take the process down with every run on it. Said out loud because a
@@ -876,6 +880,9 @@ export function startWorker(build: HarnessFactory = harnessFor): Running {
       log.warn("sweep failed", errorFields(error));
     });
   }, SWEEP_EVERY_MS);
+  // Said at once, not a sweep from now: the orchestrator reads the key to tell a
+  // worker outage from a run nobody took.
+  void announcePresence(producer);
 
   return { worker, ledger, leases, close: async () => {
     clearInterval(sweeping);
@@ -883,6 +890,21 @@ export function startWorker(build: HarnessFactory = harnessFor): Running {
     await producer.close();
     await pool.end();
   } };
+}
+
+// A short-lived key per worker, renewed on each sweeper tick: the orchestrator
+// counts them (core/agents/queue.py) to tell "no worker is running", where runs
+// wait, from "workers are running and none took this run". Through the queue's own
+// Redis connection. A failure is logged, never thrown: the tick must not take the
+// process down, and a missed write only lets the key lapse until the next tick.
+export const PRESENCE_PREFIX = "vigil:agent-workers:";
+export async function announcePresence(queue: Queue<RunJob>): Promise<void> {
+  try {
+    const client = await queue.client;
+    await client.set(`${PRESENCE_PREFIX}${workerName()}`, "1", { EX: Math.ceil(LEASE_TTL_MS / 1000) });
+  } catch (error) {
+    log.warn("presence write failed", errorFields(error));
+  }
 }
 
 // Whether this worker is worth sending work to. `status` rather than a ping:

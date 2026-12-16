@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional
 from opentelemetry import trace
 
 from core.integrations.mcp.surface import VIGIL_SERVER
+from core.llm.agent_schema import closed
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +48,9 @@ _cached_tools: Optional[List[Dict[str, Any]]] = None
 # agents read rules and coverage through search_detections and analyze_coverage,
 # gaps through identify_gaps and what to emulate next through emulate_next.
 # The Day 1, Production Start and Proof Reports, the use case check and the
-# model comparison read, the model record and the Supervisory model page are for
-# outside callers (#5046, #6038, #6050, #6059, #6060, #6061), and so is importing
+# model comparison read, the model record, the tool record and the Supervisory
+# model page are for outside callers (#5046, #6038, #6050, #6059, #6060, #6061,
+# #6225), and so is importing
 # rule libraries (#5116). Approving a held repo rule is a person's statement about
 # data Vigil cannot see (#5118).
 _MCP_ONLY = frozenset(
@@ -68,6 +70,7 @@ _MCP_ONLY = frozenset(
         "get_proof_report",
         "compare_model_results",
         "get_model_record",
+        "get_tool_record",
         "get_supervisory",
         "start_day1_report",
         "get_use_case_check",
@@ -93,12 +96,14 @@ def list_tools() -> List[Dict[str, Any]]:
     if _cached_tools is None:
         # The manager's Tool carries the JSON schema as ``parameters``; the
         # protocol Tool that a connected server would have sent calls the same
-        # thing ``input_schema``, which is the name the registry stores.
+        # thing ``input_schema``, which is the name the registry stores. Closed
+        # for the agent's check only, on a copy: outside /mcp callers keep the
+        # frozen schemas (tools/mcp/frozen_tools.snapshot.json) as declared.
         _cached_tools = [
             {
                 "name": tool.name,
                 "description": tool.description or "",
-                "input_schema": tool.parameters or {},
+                "input_schema": closed(tool.parameters or {}),
             }
             for tool in _server()._tool_manager.list_tools()
         ]
@@ -163,6 +168,7 @@ async def call_tool(
                     ),
                 }
             ],
+            "observed": "timeout",
         }
     except Exception as e:  # noqa: BLE001 - the pipe turned these into results
         logger.error("Error calling %s.%s: %s", VIGIL_SERVER, name, e)
@@ -179,13 +185,19 @@ async def call_tool(
             content.append({"type": "text", "text": str(block)})
 
     is_error = bool(getattr(result, "is_error", False))
+    # A typed failure (tools/mcp/vigil.py _call) carries {kind, owner?, detail}.
+    structured = getattr(result, "structured_content", None)
     if is_error:
         detail = next((c["text"] for c in content if c.get("text")), "")[:200]
         logger.warning("%s.%s returned an error: %s", VIGIL_SERVER, name, detail)
         span = trace.get_current_span()
         if span.is_recording():
             span.set_status(trace.StatusCode.ERROR, detail)
-    return {"error": is_error, "content": content}
+    return {
+        "error": is_error,
+        "content": content,
+        **({"structuredContent": structured} if is_error and structured else {}),
+    }
 
 
 def register(registry) -> int:

@@ -41,6 +41,7 @@ import { TuningProgressSection } from './TuningProgressSection'
 import { reportStamp, windowLength } from './stamp'
 import { residencyLabel, type ResidencyClass } from '../../shared/residency'
 import './report.css'
+import { outcomeTone, outcomeWord, pct } from './format'
 
 type Report = Schema<'Day1Report'>
 type ProductionReport = Schema<'ProductionReport'>
@@ -115,6 +116,7 @@ const MODULE_TITLE: Record<string, string> = {
   estate: 'What CrowdStrike, Defender and Wazuh still list',
   security_hub: 'Which AWS accounts and Regions Security Hub reaches',
   kev: 'Known-exploited vulnerabilities',
+  identity: 'Admins without MFA and stale accounts',
   'kev.follow_through': 'KEV follow-through',
   deployment: 'Deployment Hardening',
   site: 'The declared site against what Wazuh, CrowdStrike and Defender list',
@@ -146,6 +148,7 @@ const MODULE_PERMISSION: Record<string, string> = {
   estate: 'integrations.read',
   security_hub: 'integrations.read',
   kev: 'integrations.read',
+  identity: 'integrations.read',
   'kev.follow_through': 'integrations.read',
   site: 'platform.read',
   deployment: 'platform.write',
@@ -229,6 +232,15 @@ const SECURITY_HUB_TIP = {
     "Hidden without integrations.read. Counts only: no account or Region is named. A Security Hub credential sees only the accounts enrolled with it and the Regions linked to its home Region, and a member's state in a linked Region is not visible from the home Region. Unverified until run against AWS. Not checked is never a pass.",
 }
 
+const IDENTITY_TIP = {
+  source:
+    "Entra's role assignments (active and PIM-eligible, groups expanded), its MFA registration report and each user's last successful sign-in, and Okta's admin roles (direct and through a group), each admin's factors and each user's last login, read daily with the credentials already saved",
+  calculation:
+    'Fails when an enabled member admin has no MFA method (Okta: no active factor other than a security question or email) registered. Not checked when an admin has no registration record yet. Needs a person when an enabled account has not signed in within the period the selection cites for dormant accounts, or, with no sign-in at all (Okta: an empty last login, read as never), was created before it. Members and guests are counted apart.',
+  limit:
+    'Hidden without integrations.read. Counts only: no person is named. Registered is not enforced. Federated admins register MFA elsewhere; partner admins and Directory Synchronization Accounts are not counted; phishing-resistant methods and factors are not counted apart; government Okta environments are unverified; break-glass accounts count like any other admin. Enabled shared or resource mailboxes, service users and on-premises-only users count as stale accounts. A read that stopped part way is not checked, never a partial count. A token that cannot read Okta admin roles gives not checked on the admin count. Unverified until run against a real Entra tenant or Okta org.',
+}
+
 const KEV_TIP = {
   source:
     "The Wazuh indexer's vulnerability state (Wazuh 4.8 or a later 4.x), read daily and on every change of Vigil's KEV copy, matched against that copy",
@@ -263,44 +275,6 @@ const COVERAGE_GROUPS: { id: string; title: string }[] = [
   { id: 'coverage.noisy', title: 'Noisy' },
   { id: 'coverage.silent', title: 'Silent' },
 ]
-
-function outcomeWord(outcome: Outcome): string {
-  switch (outcome) {
-    case 'pass':
-      return 'Pass'
-    case 'fail':
-      return 'Fail'
-    case 'not_checked':
-      return 'Not checked'
-    case 'needs_a_person':
-      return 'Needs a person'
-    case 'no_value':
-      return 'No cited value'
-    default: {
-      const never: never = outcome
-      return never
-    }
-  }
-}
-
-function outcomeTone(outcome: Outcome): string {
-  switch (outcome) {
-    case 'pass':
-      return 'good'
-    case 'fail':
-      return 'needs'
-    case 'not_checked':
-      return 'idle'
-    case 'needs_a_person':
-      return 'needs'
-    case 'no_value':
-      return 'idle'
-    default: {
-      const never: never = outcome
-      return never
-    }
-  }
-}
 
 function triggerWord(trigger: Trigger, name: string | null): string {
   switch (trigger) {
@@ -422,6 +396,9 @@ const ESTATE_COUNTS: { key: keyof Evidence; label: string; one?: string }[] = [
   { key: 'agrees', label: 'agree' },
   { key: 'differs', label: 'differ' },
   { key: 'not_stated', label: 'not stated' },
+  { key: 'no_decoy', label: 'with no confirmed decoy on any path' },
+  { key: 'decoys', label: 'decoys declared', one: 'decoy declared' },
+  { key: 'unconfirmed', label: 'not confirmed' },
   { key: 'members', label: 'member accounts', one: 'member account' },
   { key: 'members_reaching', label: 'reaching Vigil' },
   { key: 'members_not_yet', label: 'not yet reaching' },
@@ -981,12 +958,6 @@ function noted(body: Record<string, unknown>): string | null {
   return typeof body.not_checked === 'string' && body.not_checked ? body.not_checked : null
 }
 
-function pct(value: number): string {
-  const shown = value * 100
-  const rounded = Math.round(shown)
-  return Math.abs(shown - rounded) < 0.05 ? `${rounded}%` : `${shown.toFixed(1)}%`
-}
-
 /** Under 20 the share is the count, and a zero adds its upper bound. At 20 or above, the count and the range. */
 function countShare(k: number, n: number, low: number | null, high: number | null): string {
   if (low == null || high == null) return `${k} of ${n}`
@@ -1114,7 +1085,7 @@ function printFigures(report: ProductionReport): string[] {
 
 function ProductionSummary({ report }: { report: ProductionReport }) {
   const span = productionWindow(report)
-  const window = span ? windowLength(span.start, span.end) : 'window'
+  const window = span ? windowLength(span.start, span.end, true) : 'window'
   const areas = productionAreas(report)
   const actions = summaryActions(report)
   const hidden = new Set(report.withheld ?? [])
@@ -1809,6 +1780,7 @@ function ReportBody() {
   const siteChecks = checks.filter((check) => check.module === 'site')
   const securityHubChecks = checks.filter((check) => check.module === 'security_hub')
   const kevChecks = checks.filter((check) => check.module === 'kev')
+  const identityChecks = checks.filter((check) => check.module === 'identity')
   const problems = visibilityChecks.filter((check) => check.outcome !== 'pass')
   const settled = visibilityChecks.filter(
     (check) => check.outcome === 'pass' && !check.id.startsWith('visibility.source.'),
@@ -1829,6 +1801,8 @@ function ReportBody() {
   const showSecurityHub = securityHubRan && !withheld.includes('security_hub')
   const kevRan = (report?.modules ?? []).includes('kev')
   const showKev = kevRan && !withheld.includes('kev')
+  const identityRan = (report?.modules ?? []).includes('identity')
+  const showIdentity = identityRan && !withheld.includes('identity')
   const siteRan = (report?.modules ?? []).includes('site')
   const showSite = siteRan && !withheld.includes('site')
   // Without platform.write the section is left out, with no "not included" card
@@ -1880,7 +1854,7 @@ function ReportBody() {
         )}
         {produced && span && (
           <p className="d1-preface">
-            Describes this install&apos;s first {windowLength(span.start, span.end)} in production, as of{' '}
+            Describes this install&apos;s first {windowLength(span.start, span.end, true)} in production, as of{' '}
             {reportStamp(produced.recorded_at)}.
           </p>
         )}
@@ -2309,6 +2283,24 @@ function ReportBody() {
             )}
             {day1 && <KevHuntPanel />}
             {day1 && <KevListSection list={day1.kev_list} />}
+          </section>
+        )}
+        {identityRan && withheld.includes('identity') && <Withheld id="identity" />}
+        {showIdentity && (
+          <section className="d1-card" aria-label={MODULE_TITLE.identity}>
+            <div className="d1-card-head">
+              <h2>{MODULE_TITLE.identity}</h2>
+              <InfoTip label="How admins without MFA and stale accounts are judged" align="start" {...IDENTITY_TIP} />
+            </div>
+            {identityChecks.length > 0 ? (
+              <div className="d1-rows">
+                {identityChecks.map((check) => (
+                  <CheckRow key={check.id} check={check} comparedAt={comparedAt} cited />
+                ))}
+              </div>
+            ) : (
+              <p className="d1-quiet">Nothing to report in this section.</p>
+            )}
           </section>
         )}
         {siteRan && withheld.includes('site') && <Withheld id="site" />}

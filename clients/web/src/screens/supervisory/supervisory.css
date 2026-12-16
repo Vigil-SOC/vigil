@@ -160,3 +160,14 @@
 /* a model change's undo: what going back does to Act workflows, before the undo */
 .spv-undo-preview { display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--tx2); overflow-wrap: anywhere; }
 .spv-undo-preview.drops { color: var(--fair); }
+
+/* tool record: one block per workflow inside the section card */
+.spv-tool-wf { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--ln0); min-width: 0; }
+
+/* an "Answer at run start" card's draft fact read, in full: it wraps rather than scrolling sideways */
+.spv-ev-draft { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.spv-draft {
+  margin: 0; padding: 10px 12px; border: 1px solid var(--ln0); border-radius: 10px; background: var(--bg1);
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.5; color: var(--tx1);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow-y: auto;
+}

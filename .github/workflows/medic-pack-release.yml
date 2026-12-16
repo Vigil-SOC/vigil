@@ -1,11 +1,21 @@
 name: Medic pack release
 
-# Bumping services/medic/packs/medic-core's pack.yaml version on main is the
-# release (medic-core is not a release-please component). When that version has no
-# medic-core-v<version> tag yet, this builds the pack, tags it, publishes a Release
-# carrying the file and its SHA-256, and opens a PR committing the file to
-# services/medic/packs/bundled/. Nothing is signed: Medic checks an imported pack by
-# its SHA-256. It never pushes to main; the PR goes through medic-bundled-check.yml.
+# medic-core is released in groups through one rolling release PR (medic-core is not a
+# release-please component). Rule PRs leave pack.yaml's version alone. On each push to
+# main that touches services/medic/packs/medic-core/, and daily from
+# medic-pack-refresh.yml, this job does one of two things:
+# - pack.yaml's version on main has no medic-core-v<version> tag (the release PR just
+#   merged): rebuild the pack at the commit that last changed
+#   services/medic/packs/bundled/medic-core.json, refuse unless the build equals that
+#   file byte for byte, then tag that commit and publish a Release carrying the file
+#   and its SHA-256. Nothing is signed: Medic checks an imported pack by its SHA-256.
+#   A refused release fails the run and rebuilds the release PR, as below.
+# - it is tagged: take the level of everything since the last tag (pack_diff's minimum
+#   bump, at least PATCH when the bundled pack expires within 75 days). "none" closes
+#   any open release PR. Otherwise rebuild medic-pack/release from main with the next
+#   version, a fresh expiry and the built bundled file, force-push it and open or
+#   retitle the one release PR. Merging that PR is the release.
+# It never pushes to main; the PR goes through medic-bundled-check.yml.
 # Only the canonical repo: forks lack the release-please App vars/secrets.
 #
 # The tag is medic-core-vX.Y.Z; release.yml's image build listens for
@@ -17,20 +27,22 @@ on:
     paths:
       - "services/medic/packs/medic-core/**"
   workflow_dispatch:
+  workflow_call:
 
 # The Release and tag use GITHUB_TOKEN; the PR uses the App token below.
 permissions:
   contents: write
-
-concurrency:
-  group: medic-pack-release
-  cancel-in-progress: false
 
 jobs:
   release:
     if: github.repository == 'Vigil-SOC/vigil' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Job-level so the daily call from medic-pack-refresh.yml queues in the same group
+    # as a push; never cancelled, so two runs don't race on the branch.
+    concurrency:
+      group: medic-pack-release
+      cancel-in-progress: false
     steps:
       # Full history: the pack diff and the changelog need the medic-core-v* tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -46,8 +58,7 @@ jobs:
       - name: Install Medic's locked dependencies
         run: uv sync --project services/medic --frozen
 
-      # A push that doesn't bump the version, or a re-run after the tag exists,
-      # stops here.
+      # The branch point: untagged is a merged release PR, tagged is the release-PR path.
       - name: Is this version tagged yet?
         id: version
         run: |
@@ -59,77 +70,196 @@ jobs:
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
           if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-            echo "::notice::$tag already exists; nothing to release."
             echo "release=false" >>"$GITHUB_OUTPUT"
           else
             echo "release=true" >>"$GITHUB_OUTPUT"
           fi
 
       # The last medic-core-v* tag; before the first tag, the commit before the
-      # push (a manual run: the commit's parent).
+      # push (otherwise the commit's parent).
       - name: Pick the diff baseline
         id: base
-        if: steps.version.outputs.release == 'true'
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
         run: |
           base=$(git tag --list 'medic-core-v*' --sort=-v:refname | sed -n 1p)
+          echo "tag=$base" >>"$GITHUB_OUTPUT"
           if [ -z "$base" ]; then
             if [ "$EVENT" = push ] && [[ "$BEFORE" =~ [1-9a-f] ]]; then base=$BEFORE; else base=$(git rev-parse HEAD^); fi
           fi
           echo "base=$base" >>"$GITHUB_OUTPUT"
 
-      # Build twice and compare, pack_check, pack_diff: the script CI runs is the
-      # one to run by hand.
-      - name: Build and check the pack
+      # ---- Release: the release PR merged. ----
+
+      # The commit to release is the one that last changed the bundled file (the
+      # release PR's merge), not HEAD: a queued run can be replaced by a later push's.
+      # Built in its own worktree: build twice and compare, pack_check, pack_diff (the
+      # script CI runs is the one to run by hand). Then the bytes must be the ones that
+      # commit carries. A mismatch never tags; the release PR below is rebuilt instead.
+      - name: Build the pack and compare it to the committed file
+        id: rel
         if: steps.version.outputs.release == 'true'
-        run: scripts/medic/pack_release.sh "$RUNNER_TEMP/pack" "${{ steps.base.outputs.base }}"
+        continue-on-error: true
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          committed=services/medic/packs/bundled/medic-core.json
+          rel=$(git log -1 --format=%H -- "$committed")
+          [ "$(git show "$rel:services/medic/packs/medic-core/pack.yaml" | sed -n 's/^  version: //p')" = "$VERSION" ] || rel=$GITHUB_SHA
+          echo "sha=$rel" >>"$GITHUB_OUTPUT"
+          git worktree add --detach "$RUNNER_TEMP/rel" "$rel"
+          cd "$RUNNER_TEMP/rel"
+          scripts/medic/pack_release.sh "$RUNNER_TEMP/pack" "$BASE"
+          if ! cmp -s "$RUNNER_TEMP/pack/medic-core.json" "$committed"; then
+            echo "::error::the build of $rel ($(cut -d' ' -f1 "$RUNNER_TEMP/pack/medic-core.json.sha256")) differs from its $committed ($(sha256sum "$committed" | cut -d' ' -f1)); not tagging."
+            exit 1
+          fi
 
       - name: Publish the Release
-        if: steps.version.outputs.release == 'true'
+        if: steps.rel.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ steps.rel.outputs.sha }}
         run: |
           # Not "latest": that stays Vigil's own release.
           gh release create "$TAG" \
             "$RUNNER_TEMP/pack/medic-core.json" "$RUNNER_TEMP/pack/medic-core.json.sha256" \
-            --target "$GITHUB_SHA" --title "medic-core $VERSION" --latest=false \
+            --target "$SHA" --title "medic-core $VERSION" --latest=false \
             --notes-file "$RUNNER_TEMP/pack/release-notes.md"
 
-      # An App token, not GITHUB_TOKEN: a PR opened with GITHUB_TOKEN doesn't
+      # The release-PR path: the version is tagged, or its release just failed (so a
+      # fresh release PR can replace the mismatched one; the job still fails below).
+      - name: Pick the path
+        id: path
+        env:
+          RELEASE: ${{ steps.version.outputs.release }}
+          OUTCOME: ${{ steps.rel.outcome }}
+        run: |
+          if [ "$RELEASE" = false ] || [ "$OUTCOME" = failure ]; then echo "pr=true" >>"$GITHUB_OUTPUT"; fi
+
+      # ---- Release PR: everything since the last tag. ----
+
+      - name: Is the bundled pack due for a refresh?
+        id: due
+        if: steps.path.outputs.pr == 'true'
+        run: scripts/medic/pack_refresh.sh due
+
+      # The level, computed only here: pack_diff's minimum bump from the last tag to
+      # main (exit 1 is "version below the bump", expected before the PR sets it),
+      # raised to PATCH when the bundled pack is due.
+      - name: Pick the release level
+        id: level
+        if: steps.path.outputs.pr == 'true'
+        env:
+          TAG: ${{ steps.base.outputs.tag }}
+          DUE: ${{ steps.due.outputs.due }}
+        run: |
+          [ -n "$TAG" ] || { echo "::error::no medic-core-v* tag to release from"; exit 1; }
+          pack=services/medic/packs/medic-core
+          mkdir -p "$RUNNER_TEMP/base"
+          git archive "$TAG" "$pack" | tar -x -C "$RUNNER_TEMP/base"
+          set +e
+          uv run --project services/medic --frozen python -m services.medic.packs.diff \
+            "$RUNNER_TEMP/base/$pack" "$pack" >"$RUNNER_TEMP/level-diff.md"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/level-diff.md"
+          [ "$code" != 2 ] || exit 2
+          level=$(sed -n 's/^minimum bump: //p' "$RUNNER_TEMP/level-diff.md" | tail -n1)
+          [ -n "$level" ] || { echo "::error::pack_diff printed no minimum bump"; exit 1; }
+          if [ "$level" = none ] && [ "$DUE" = true ]; then level=PATCH; fi
+          next=$(uv run --project services/medic --frozen python -m services.medic.packs.diff --next "${TAG#medic-core-v}" "$level")
+          echo "::notice::level $level since $TAG; next version $next"
+          echo "level=$level" >>"$GITHUB_OUTPUT"
+          echo "next=$next" >>"$GITHUB_OUTPUT"
+
+      # An App token, not GITHUB_TOKEN: a PR opened or pushed with GITHUB_TOKEN doesn't
       # trigger the required checks.
       - name: Mint GitHub App token
         id: app-token
-        if: steps.version.outputs.release == 'true'
+        if: steps.path.outputs.pr == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}
 
-      # A branch and a PR, never a push to main. The file is the Release asset,
-      # byte for byte; medic-bundled-check.yml compares it to the Release's hash.
-      - name: Open the bundled-file PR
-        if: steps.version.outputs.release == 'true'
+      - name: Close the release PR (nothing to release)
+        if: steps.path.outputs.pr == 'true' && steps.level.outputs.level == 'none'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
-          TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.base.outputs.tag }}
+        run: |
+          for n in $(gh pr list --repo "$REPO" --head medic-pack/release --state open --json number --jq '.[].number'); do
+            gh pr close "$n" --repo "$REPO" --delete-branch \
+              --comment "Nothing in medic-core needs a release since \`$TAG\`; closing."
+          done
+
+      # pack.yaml gets the version and a fresh expiry (pack_refresh.sh stamp), then
+      # pack_release.sh builds it (twice, compared, pack_check) and the stable build
+      # becomes the bundled file.
+      - name: Build the release
+        if: steps.path.outputs.pr == 'true' && steps.level.outputs.level != 'none'
+        env:
+          NEXT: ${{ steps.level.outputs.next }}
+          TAG: ${{ steps.base.outputs.tag }}
+        run: |
+          scripts/medic/pack_refresh.sh stamp "$NEXT"
+          scripts/medic/pack_release.sh "$RUNNER_TEMP/pack" "$TAG"
+          cp "$RUNNER_TEMP/pack/medic-core.json" services/medic/packs/bundled/medic-core.json
+
+      # One fixed bot branch, rebuilt from main each run and force-pushed; the one
+      # open PR is retitled, or opened when none is.
+      - name: Open or update the release PR
+        if: steps.path.outputs.pr == 'true' && steps.level.outputs.level != 'none'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.base.outputs.tag }}
+          NEXT: ${{ steps.level.outputs.next }}
+          LEVEL: ${{ steps.level.outputs.level }}
+          DUE: ${{ steps.due.outputs.due }}
+          EXPIRES: ${{ steps.due.outputs.expires }}
         run: |
           set -euo pipefail
-          branch=medic-pack/$TAG
-          dest=services/medic/packs/bundled/medic-core.json
+          branch=medic-pack/release
+          pack=services/medic/packs/medic-core
           sum=$(cut -d' ' -f1 "$RUNNER_TEMP/pack/medic-core.json.sha256")
-          git switch -c "$branch"
-          mkdir -p "$(dirname "$dest")"
-          cp "$RUNNER_TEMP/pack/medic-core.json" "$dest"
-          git add -- "$dest"
+          title="chore(medic): release medic-core $NEXT"
+          body=$RUNNER_TEMP/pr-body.md
+          {
+            echo "SHA-256: \`$sum\`"
+            echo
+            echo "Releases medic-core **$NEXT** ($LEVEL since \`$TAG\`). Sets \`pack.yaml\`'s version and expiry and commits the stable build as \`services/medic/packs/bundled/medic-core.json\`. Merging this PR is the release: \`medic-pack-release\` rebuilds the pack, checks it equals this file, then tags \`medic-core-v$NEXT\` and publishes the Release. Rebuilt on every push to main that touches the pack."
+            if [ "$DUE" = true ]; then
+              echo
+              echo "The bundled pack expires $EXPIRES, within 75 days: this release refreshes it."
+            fi
+            echo
+            cat "$RUNNER_TEMP/pack/pack-diff.md"
+            echo
+            echo "## Changelog"
+            echo
+            git log --no-merges --format='- %s (%h)' "$TAG..HEAD" -- "$pack"
+          } >"$body"
+          git switch -C "$branch"
+          git add -- "$pack/pack.yaml" services/medic/packs/bundled/medic-core.json
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "chore(medic): bundle medic-core $VERSION"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "$branch"
-          gh pr create --repo "$REPO" --base main --head "$branch" \
-            --title "chore(medic): bundle medic-core $VERSION" \
-            --body "Commits the \`$TAG\` Release's \`medic-core.json\` (SHA-256 \`$sum\`) as the pack Medic ships in its image. Only that file changes; \`medic-bundled-check\` compares its hash to the Release's."
+            commit -m "$title"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "$branch"
+          n=$(gh pr list --repo "$REPO" --head "$branch" --state open --json number --jq '.[0].number')
+          if [ -n "$n" ]; then
+            gh pr edit "$n" --repo "$REPO" --title "$title" --body-file "$body"
+          else
+            gh pr create --repo "$REPO" --base main --head "$branch" --title "$title" --body-file "$body"
+          fi
+
+      - name: Fail the run when the release did not publish
+        if: steps.rel.outcome == 'failure'
+        run: |
+          echo "::error::medic-core ${{ steps.version.outputs.version }} was not released (see the build step); merge the rebuilt release PR to release it."
+          exit 1

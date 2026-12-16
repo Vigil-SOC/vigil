@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,10 +16,7 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[3])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-import mcp.server.stdio
 import mcp.types as types
-from mcp.server import NotificationOptions, Server
-from mcp.server.models import InitializationOptions
 
 try:
     from dotenv import load_dotenv
@@ -33,7 +31,7 @@ except ImportError:
     pass
 
 from core.integrations._base.config import missing, resolve
-from core.integrations._base.tool_result import run_tool
+from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.splunk.descriptor import SPLUNK, SPLUNK_SELFHOSTED_REQUIRED
 
 logger = logging.getLogger(__name__)
@@ -155,6 +153,17 @@ _ALL_TIME_HOURS = 876_000
 
 _summary_cache: Optional[str] = None
 
+# Index and sourcetype names come from whoever sends events (a HEC token holder can pick
+# any sourcetype), and this description is read as Vigil's own documentation. Only names
+# shaped like identifiers are written into it -- no spaces, so no sentences; the rest are
+# counted, not named.
+_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:\-/@]{0,79}", re.ASCII)
+
+
+def _plain(name: object) -> Optional[str]:
+    name = str(name or "")
+    return name if _NAME.fullmatch(name) else None
+
 
 # tstats reads the index rather than the events, so its totals are right about which
 # sourcetype is large and wrong about how large. Rounded and marked approximate,
@@ -179,7 +188,7 @@ def _day(value: object) -> Optional[str]:
 def _fold_by_index(rows: list) -> dict:
     held: dict = {}
     for row in rows:
-        index = row.get("index")
+        index = _plain(row.get("index"))
         if not index:
             continue
         at = held.setdefault(index, {"count": 0, "types": [], "days": []})
@@ -188,7 +197,7 @@ def _fold_by_index(rows: list) -> dict:
         except (TypeError, ValueError):
             count = 0
         at["count"] += count
-        at["types"].append((count, str(row.get("sourcetype") or "?")))
+        at["types"].append((count, _plain(row.get("sourcetype")) or "?"))
         edges = (_day(row.get("earliest")), _day(row.get("latest")))
         at["days"] += [day for day in edges if day]
     return held
@@ -202,10 +211,14 @@ def _render_index(index: str, held: dict) -> str:
         span = days[0]
     else:
         span = f"{days[0]}..{days[-1]}"
-    named = sorted(held["types"], reverse=True)[:_TYPES_NAMED]
-    rest = len(held["types"]) - len(named)
+    plain = [t for t in held["types"] if t[1] != "?"]
+    withheld = len(held["types"]) - len(plain)
+    named = sorted(plain, reverse=True)[:_TYPES_NAMED]
+    rest = len(plain) - len(named)
     types = " ".join(f"{name}:{_approx(count)}" for count, name in named)
     more = f" +{rest} more sourcetypes" if rest > 0 else ""
+    if withheld:
+        more += f" +{withheld} sourcetypes with unusual names (not shown)"
     return f"  index={index} events={_approx(held['count'])} {span}\n    {types}{more}"
 
 
@@ -334,6 +347,8 @@ async def handle_call_tool(name: str, arguments: dict | None):
         splunk = get_splunk_service()
         if not splunk:
             return result({"error": "Splunk not configured"})
+        from core.integrations.splunk.client import SplunkSearchTimeout
+
         try:
             # search() polls the job with time.sleep; keep it off the MCP loop.
             found = await asyncio.to_thread(
@@ -354,9 +369,11 @@ async def handle_call_tool(name: str, arguments: dict | None):
             if found.warnings:
                 payload["warnings"] = found.warnings
             return result(payload)
+        except SplunkSearchTimeout as e:
+            # Typed, so it reads as the timeout it is (run_tool carries the kind).
+            return result({"error": str(e), "kind": "timeout"})
         except Exception as e:
-            # The SPL is not echoed: mcp_tools._failure_kind scans this text
-            # for "timeout", and a query that contains it is not a timeout.
+            # The SPL is not echoed: the error is the failure's reason, not the query.
             return result({"error": str(e)})
 
     elif name == "splunk_search_ip":
@@ -435,35 +452,11 @@ async def handle_call_tool(name: str, arguments: dict | None):
     return result({"error": f"Unknown tool: {name}"})
 
 
-async def _on_list_tools(_ctx, _params):
-    return types.ListToolsResult(tools=await handle_list_tools())
-
-
-async def _on_call_tool(_ctx, params):
-    return await run_tool(handle_call_tool, params)
-
-
-server = Server(
-    "splunk",
-    on_list_tools=_on_list_tools,
-    on_call_tool=_on_call_tool,
-)
+server = tool_server("splunk", handle_list_tools, handle_call_tool)
 
 
 async def main():
-    async with mcp.server.stdio.stdio_server() as (read, write):
-        await server.run(
-            read,
-            write,
-            InitializationOptions(
-                server_name="splunk",
-                server_version="0.1.0",
-                capabilities=server.get_capabilities(
-                    notification_options=NotificationOptions(),
-                    experimental_capabilities={},
-                ),
-            ),
-        )
+    await serve_stdio(server)
 
 
 if __name__ == "__main__":

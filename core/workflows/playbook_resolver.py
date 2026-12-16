@@ -14,6 +14,7 @@ from core.agents.enablement import disabled_agent_ids, disabled_message
 from core.agents.run_limits import MAX_COST_USD, MAX_ITERATIONS
 from core.config import get_settings
 from core.integrations import bindings
+from core.llm.target import route_profile
 from core.response.ceiling import IRREVERSIBLE, REVERSIBLE, gated_tools, tool_classes
 from core.workflows.routing import DETECTION_GAPS_WORKFLOW
 
@@ -624,6 +625,7 @@ def resolve(
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": (
             _with_deployment_wall(dict(INVESTIGATE_BUDGETS))
@@ -644,7 +646,7 @@ def resolve(
 
 
 # What the threathunt arch asks for, by capability. Duplicated across the language
-# boundary for the same reason RUN_KINDS is, and must match it.
+# boundary, and must match the agent's.
 HUNT_CAPABILITIES = (
     "findings_search",
     # One alert's whole record, its raw source evidence included. A page of findings
@@ -827,11 +829,100 @@ def capability_report(
         if tool.get("provides")
     }
     missing = [name for name in needs if name not in bound]
+    unbound = [n for n in missing if n not in OPTIONAL_CAPABILITIES]
     return {
         "bound": [name for name in needs if name in bound],
-        "unbound": [n for n in missing if n not in OPTIONAL_CAPABILITIES],
+        "unbound": unbound,
         "absent": [n for n in missing if n in OPTIONAL_CAPABILITIES],
+        "sources": enabled_sources(unbound),
     }
+
+
+# Mirrors integrationsData.ts (SERVER_DISPLAY_NAMES, SERVER_TO_INTEGRATION), so a
+# blind spot names a source as the Integrations row it links to is titled.
+_SERVER_TITLES = {
+    "loglm": "LogLM",
+    "http-feed": "HTTP Feed",
+    "http-push": "HTTP Push",
+    "gcp-scc": "Google Security Command Center",
+    "splunk": "Splunk (Official MCP)",
+    "splunk-selfhosted": "Splunk (Self-Hosted)",
+    "opencti": "OpenCTI",
+    "amazon-security-lake": "Amazon Security Lake",
+    "netbox": "NetBox",
+    "metrics-endpoint": "Metrics endpoint",
+    "agentgateway": "agentgateway",
+    "internetdata": "InternetData",
+}
+_INTEGRATION_SERVERS = {
+    "aws-security-hub": "aws-security",
+    "elastic-siem": "elastic",
+    "splunk": "splunk-selfhosted",
+    "splunk-mcp": "splunk",
+}
+
+
+def _server_title(server: str, instances: Dict[str, str]) -> str:
+    def title(name: str) -> str:
+        return _SERVER_TITLES.get(name) or " ".join(
+            w[:1].upper() + w[1:] for w in name.split("-")
+        )
+
+    base = instances.get(server)
+    if base:
+        return (
+            f"{title(_INTEGRATION_SERVERS.get(base, base))} · {server[len(base) + 1:]}"
+        )
+    return title(server)
+
+
+# Each capability that bound nothing, to the first enabled integration (bindings
+# order) whose tool should have answered it: switched on and set up, but its tool
+# was not there. One switched on but never set up (Splunk is on by default, dormant
+# until saved) is not named: nothing is connected. None of it is remote text.
+# Best effort: anything unknown, or no process client to ask, reads as none.
+def enabled_sources(capabilities: List[str]) -> Dict[str, Dict[str, str]]:
+    if not capabilities:
+        return {}
+    try:
+        from core.integrations.integration_bridge_service import instances
+        from core.integrations.mcp.client import process_mcp_client
+
+        client = process_mcp_client()
+        if client is None:
+            return {}
+        service = client.mcp_service
+        enabled = service.get_all_enabled_states()
+        named = instances()
+
+        # Missing a credential it needs is dormant; a wrong one still counts as set up.
+        def set_up(name: str) -> bool:
+            server = service.servers.get(name)
+            return (
+                server is not None
+                and not client.setup_required(name)
+                and not client._missing_credentials_for(server)
+            )
+
+        out: Dict[str, Dict[str, str]] = {}
+        for capability in capabilities:
+            server = next(
+                (
+                    s
+                    for s in bindings.servers_for(capability)
+                    if enabled.get(s) and set_up(s)
+                ),
+                None,
+            )
+            if server:
+                out[capability] = {
+                    "server": server,
+                    "name": _server_title(server, named),
+                }
+        return out
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not read enabled integrations: %s", exc)
+        return {}
 
 
 # The null hypothesis on the board from the start. Without it the benign
@@ -903,20 +994,25 @@ def resolve_hunt(
         playbook["site_telemetry"] = telemetry
 
     hunt_budgets, hunt_thresholds = _hunt_config_limits()
+    tools = _bound_capabilities(list(HUNT_CAPABILITIES), _tool_catalogue(registry))
+    provided = {tool.get("provides") for tool in tools}
+    # The enabled source behind each capability that bound nothing, for its blind spot.
+    sources = enabled_sources([c for c in HUNT_CAPABILITIES if c not in provided])
     config = {
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": hunt_budgets,
         "runtime": DEFAULT_RUNTIME,
-        "tools": _bound_capabilities(list(HUNT_CAPABILITIES), _tool_catalogue(registry))
-        + [_expand_tool()],
+        "tools": tools + [_expand_tool()],
         # The hunt gates on its own checkpoint classes, which are a property of
         # what it is about to conclude rather than of a tool it happens to call.
         "approvals": [],
         "thresholds": hunt_thresholds,
         "hypothesis_loop": HUNT_HYPOTHESIS_LOOP,
+        **({"unbound_sources": sources} if sources else {}),
     }
 
     # Checkpoint policies a definition declares. The agent merges these over its
@@ -960,6 +1056,7 @@ def resolve_root_cause(
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": {
             "max_calls": ROOT_CAUSE_MAX_CALLS,
@@ -981,9 +1078,9 @@ def resolve_root_cause(
     return _dump(playbook), _dump(config)
 
 
-# The policies the agent layer understands. Stated rather than imported, like
-# RUN_KINDS: the class list is CHECKPOINT_CLASSES in the agent's checkpoints.ts,
-# and only the two words are needed to tell a policy from a typo.
+# The policies the agent layer understands. Stated rather than imported: the class list
+# is CHECKPOINT_CLASSES in the agent's checkpoints.ts, and only the two words are needed
+# to tell a policy from a typo.
 CHECKPOINT_POLICIES = ("ask", "auto")
 
 # The four moments a hunt may stop and ask, and what each does unless a definition

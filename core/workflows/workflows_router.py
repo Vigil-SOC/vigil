@@ -64,12 +64,10 @@ from core.workflows.handoff_cases import (
     resolve_narrative,
     resolve_projection,
 )
+from core.workflows.run_status import LIVE_RUN_STATUSES
 from core.workflows.start_case import StartRefused, start_on_case
 from core.workflows.workflow_ai_generator import WorkflowAIGenerator
-from core.workflows.workflow_run_service import (
-    IN_FLIGHT_STATUSES,
-    WorkflowRunService,
-)
+from core.workflows.workflow_run_service import WorkflowRunService
 from core.workflows.workflows_service import (
     AGENT_RUN_PREFIX,
     AGENT_TRY_PREFIX,
@@ -249,21 +247,58 @@ class LeadListBody(BaseModel):
     teams: List[str] = Field(default_factory=list, max_length=200)
 
 
+class DecoyListBody(LeadListBody):
+    # {place: {agent|account|host: watch|slow|stop}} (#6421); absent keeps the saved map.
+    steps: Optional[Dict[str, Dict[str, str]]] = None
+
+
 class InsiderLeadsBody(LeadListBody):
     # Absent: the decoy list is left as saved, so an older client never wipes it.
-    decoy: Optional[LeadListBody] = None
+    decoy: Optional[DecoyListBody] = None
 
 
 @router.get("/workflows/threat-hunt/insider-leads")
 async def get_insider_leads():
     """Which findings are leads and who reads the cases they open: the insider
     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
-    list under ``decoy``. With no source or rule name, that kind is off.
-    ``lead_yield`` is, per kind and entry, what its leads came to, read as the
+    list under ``decoy``, with its ``steps`` map. With no source or rule name,
+    that kind is off. ``lead_yield`` is, per kind and entry, what its leads came to, read as the
     caller: an entry they may not see all of is ``not_shown_to_you``."""
     from core.workflows.insider_lead import lead_yield, leads
 
     return {**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()}
+
+
+@router.get("/workflows/threat-hunt/decoy-coverage")
+async def get_decoy_coverage():
+    """Where the declared decoys (``decoys/``) are against the declared site's
+    crown jewel paths, zones and agents, with a suggestion per uncovered path.
+    Read as the caller: a decoy lead list reader sees names and places, anyone
+    else ``counts`` only. ``{site_declared: false}`` with no declared site."""
+    from core.decoys import coverage
+
+    return coverage()
+
+
+class DecoyTestBody(BaseModel):
+    decoy: str = Field(max_length=200)
+    reader: str = Field(max_length=500)
+    minutes: int = 60
+
+
+@router.post("/workflows/threat-hunt/decoy-tests", status_code=201)
+async def schedule_decoy_test(body: DecoyTestBody):
+    """Schedule a test read of one declared decoy (#6350 decision 7): a read of
+    it by ``reader`` (one ``agent:``, ``user:`` or ``ip:`` key) in the next
+    ``minutes`` (60 by default, at most 1440) starts no hunt and confirms the
+    decoy. Only a person who reads the decoy lead list may; a token with no
+    person behind it is refused with the reason. Returns the test."""
+    from core.decoys import TestRefused, schedule_test
+
+    try:
+        return schedule_test(body.decoy, body.reader, body.minutes)
+    except TestRefused as refused:
+        raise HTTPException(status_code=refused.status, detail=refused.detail) from None
 
 
 @router.put("/workflows/threat-hunt/insider-leads", dependencies=_SETTINGS_WRITE)
@@ -273,7 +308,8 @@ async def set_insider_leads(
     """Replace the insider list, and the decoy list when ``decoy`` is given.
     Adding anything is a person's own act, not a token's; a list left on needs a
     reader or team, each checked as for a restricted case; one matcher is on one
-    kind only. Both rows are checked before either is written."""
+    kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
+    account or host is refused. Both rows are checked before either is written."""
     from core.cases.case_readers import ReadersRefused, http_restricter
     from core.storage.unit_of_work import unit_of_work
     from core.workflows.insider_lead import LeadRefused, save_lists
@@ -458,8 +494,8 @@ async def propose_feed_hunts(limit: int = 200):
 )
 async def propose_lead_hunt(finding_id: str):
     """An execute body on a restricted case, of the kind the lead list puts the
-    finding on: a decoy finding hunts the agent or account that read the decoy,
-    any other the data movement of each account it names. Read-only; 404 for an
+    finding on: a decoy finding hunts the agent, account or source address that
+    read the decoy, any other the data movement of each account it names. Read-only; 404 for an
     unknown finding, 400 for one naming no key its kind can hunt."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 
@@ -806,7 +842,7 @@ async def cancel_workflow_run(
     run = run_service.get_run(run_id, readable=True)
     if not run:
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
-    if run.get("status") not in IN_FLIGHT_STATUSES:
+    if run.get("status") not in LIVE_RUN_STATUSES:
         raise HTTPException(
             status_code=409,
             detail=f"Run {run_id} has already finished (status={run.get('status')})",
@@ -832,18 +868,22 @@ async def cancel_workflow_run(
     if run.get("status") == "paused" and pending:
         return await resume_run(run_id, pending[0].action_id, rejected_by)
 
-    # Ask the run to stop, then make sure it does: the abort lets a hunt settle itself
-    # and write a report, and the escalation behind it covers a worker that cannot.
+    # Ask the run to stop: the abort lets a hunt settle itself and write a report, and
+    # the supervision pass ends one that cannot. The row finishes when the run's ending
+    # is delivered, not before.
     stopped = stop_run(run_id, request.reason, rejected_by)
-
-    run_service.finalize_run(
-        run_id,
-        status="cancelled",
-        error=f"Cancelled: {request.reason}",
-    )
+    if stopped["already_ended"]:
+        raise HTTPException(
+            status_code=409, detail=f"Run {run_id} has already finished"
+        )
+    if not stopped["recorded"]:
+        # Not an agent run: no record to follow, so nothing else will finish the row.
+        run_service.finalize_run(
+            run_id, status="cancelled", error=f"Cancelled: {request.reason}"
+        )
     return {
         "success": True,
-        "status": "cancelled",
+        "status": "stopping",
         "run_id": run_id,
         "rejection_reason": request.reason,
         **stopped,
@@ -1038,7 +1078,7 @@ async def delete_workflow_run(
     run = run_service.get_run(run_id, readable=True)
     if not run:
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
-    if run.get("status") in IN_FLIGHT_STATUSES:
+    if run.get("status") in LIVE_RUN_STATUSES:
         raise HTTPException(
             status_code=409,
             detail="This run has not finished. Cancel it before removing it.",

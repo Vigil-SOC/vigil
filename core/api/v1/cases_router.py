@@ -450,8 +450,8 @@ class SearchRequest(BaseModel):
     mitre_techniques: Optional[List[str]] = None
     created_after: Optional[datetime] = None
     created_before: Optional[datetime] = None
-    limit: int = 100
-    offset: int = 0
+    limit: int = Field(100, ge=1, le=1000)
+    offset: int = Field(0, ge=0)
 
 
 def _team_ids(values: Optional[List[str]]) -> Optional[List[str]]:
@@ -494,6 +494,7 @@ def _empty_queue(limit: int, offset: int) -> dict:
             "needs_you": 0,
             "waiting": 0,
             "working": 0,
+            "idle": 0,
         },
     }
 
@@ -512,6 +513,7 @@ def get_cases(
     query: Optional[str] = None,
     needs_you_only: bool = Query(default=False, alias="needs_you"),
     working: bool = False,
+    idle: bool = False,
     closed_by: Optional[Literal["agent", "person", "draw"]] = None,
     alerts_from: Optional[Literal["today", "24h", "all"]] = None,
     alerts_or_new_from: Optional[Literal["today", "24h", "all"]] = None,
@@ -532,7 +534,8 @@ def get_cases(
     latest investigation ran a workflow of that ``run_kind`` (none when no
     workflow has it); both compose with the other filters. ``working=true``
     keeps open cases with an assigned or executing run (the Status column's
-    live states) that do not need you, ``closed_by=agent|person|draw`` keeps
+    live states) that do not need you, ``idle=true`` keeps the other open cases
+    that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
     closed cases by who closed them (``draw`` is a sampled dismissal still on
     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
     alert created that UTC day, in the last 24 hours, or ever.
@@ -569,6 +572,7 @@ def get_cases(
             sla_at_risk=sla_at_risk,
             needs_you_only=needs_you_only,
             working=working,
+            idle=idle,
             closed_by=closed_by,
             alerts_from=alerts_from,
             alerts_or_new_from=alerts_or_new_from,
@@ -614,6 +618,7 @@ def get_cases(
             needs_you_only=needs_you_only,
             workflow_ids=workflow_ids,
             working=working,
+            idle=idle,
             closed_by=closed_by,
             person_channels=PERSON_CHANNELS,
             alerts_span=alerts_span,
@@ -798,6 +803,9 @@ def create_case(
     Returns:
         Created case
     """
+    # Linking a finding puts its summary on the case page: it takes findings.read too.
+    if case_data.finding_ids:
+        deny_unless(current_user.user_id, "findings.read")
     readers = reader_teams = None
     # ``restricted`` decides when sent; a reader or team list alone also restricts.
     restricted = case_data.restricted
@@ -1130,7 +1138,7 @@ def claim_case_route(
 
 @router.post(
     "/{case_id}/findings/{finding_id}",
-    dependencies=_CASES_WRITE,
+    dependencies=[*_CASES_WRITE, permission_gate("findings.read")],
     response_model=CaseSchema,
 )
 def add_finding_to_case(case_id: str, finding_id: str):

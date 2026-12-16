@@ -35,10 +35,12 @@ it its lane (the rule's, or lane 3 when a lane-1 rule fails the gate), and the s
 the engine state and writes the heartbeat; a loop that stops cycling for 180 s
 is ended by the watchdog. On start, if the last heartbeat shows Medic was
 stalled or off, one `gap` record goes into the chain first. Rules,
-suppression and the log catalogue come from one rule pack, chosen at start:
+suppression and the log catalogue come from the base rule pack, chosen at start,
+plus the rules of an optional add-on pack (below):
 
 - **Dev mode** (`DEV_MODE` on): the `medic-core` source tree in `packs/medic-core/`. The pack lifecycle is not used and `/v1/status` shows `pack: null`.
 - **Otherwise**: the active pack in `<data dir>/packs/`, re-checked with `pack_check`. At start the lifecycle seeds or upgrades from the image's bundled pack (`packs/bundled/medic-core.json`) when it passes `pack_check` (stale or out of Vigil's range is let through); any other refusal is logged once per code and the bundled pack is not seeded. An admin imports a pack by its expected sha256 (`POST /v1/pack/import?sha256=…`). Each pack event (`imported`, `rule_skipped`) goes into the decision log. `/v1/status.pack` describes the active pack.
+- **Add-on pack** (dev mode off): one pack whose manifest says `slot: addon` holds rules only (a suppression file, catalog or runbook is refused `P-SLOT`) and runs beside the base pack, under its own id, channel and version, so a system's own rules ship without copying medic-core's. `POST /v1/pack/import` puts a file in the slot it declares; the add-on is stored as `<data dir>/packs/addon.json`. Its lineage is the stored add-on only (`P-LINEAGE`, `P-DOWNGRADE`, `override` as for the base), its trusted-only log signals must reach the base pack's catalog, and a rule id the base also has, or the base's own pack id, is refused `P-RULE-CLASH`, and with no active base pack an add-on import is `P-NO-ACTIVE`. The base's suppression entries apply to add-on rules; an add-on rule's incidents name the add-on's pack. The two upgrade apart: a newer bundled medic-core upgrades the base at start and leaves the add-on in place; a newer add-on is imported over the old one. There is no add-on last-known-good or revert: `POST /v1/pack/remove-addon` deletes it (its open incidents resolve `rule_retired`, the chain gets `removed`), and importing the older file is the rollback. At each start the add-on is re-checked against the base (stale or out of Vigil's range is let through); a refusal is logged once per code, the base runs alone, and `/v1/status.addon.loaded` is false with `GET /v1/pack` `addon_refused` saying why. When a base pack brought in later has a rule id the add-on also has, the base rule runs and the add-on rule is skipped (`rule_skipped`, `shadowed_by_base`). `GET /v1/pack` `addon` and `/v1/status.addon` describe it.
 - **No usable pack** (and dev mode off): Medic logs one WARNING and starts with no rules. The built-in `watcher.*` rules still run, `check` stays healthy, and `pack` is null.
 
 `check` fails on any heartbeat state but `running` or `degraded` (C5 K-d), each
@@ -90,6 +92,63 @@ opens, and `/v1/status` `store.states` has `reset_after_corruption` for 24 h. A
 locked store, a busy or read-only file, bad modes, a newer layout, or a missing
 `instance_id` over a used store are refused, never reset. Run `verify --db
 medic.db.corrupt-<UTC>` to see what broke.
+
+## Rules on a metrics endpoint
+
+The `integration_health` sensor emits every metrics endpoint's kept samples
+(#5653) as `metric.<name>`, labelled with their Prometheus labels and
+`endpoint`, plus `metrics_endpoint.collected_at` and
+`metrics_endpoint.consecutive_failures` per endpoint. The encoding and what is
+not carried (names with capitals or colons or over 64 characters, label names
+Medic can't carry, samples with more than 7 labels or their own `endpoint`;
+label values outside the label pattern arrive hashed) are in `contracts/ENGINE_API.md` §3.1.
+A name ending in `_timestamp_seconds` arrives as a timestamp, so `age` works on
+it; anything else is a gauge, and `increase` over a counter can be wrong across
+a restart of the system being read.
+
+medic-core ships one generic rule, `ingest.metrics-endpoint-failing`: three
+failed reads in a row of one endpoint open an incident for it, which clears
+5 minutes after a read succeeds. Rules on a particular system's metrics belong in that
+system's add-on pack, which carries only its own rules and runs beside
+medic-core (see the add-on pack above).
+
+The samples are the last ones stored, and keep arriving while the endpoint is
+down. So each rule guards on `metrics_endpoint.collected_at`: without it, it
+judges a value from before the endpoint stopped answering. With the guard, it
+goes false once the last read is older than the limit. A guarded rule groups by
+`endpoint` alone and filters the metric to one series per endpoint: grouped by
+`endpoint` and a sample label as well, the guard is shared across endpoints and
+quietly reads another endpoint's freshness (ENGINE_API.md §3.1). Neither rule
+names an endpoint, so renaming one doesn't break it.
+
+A metric selected by name with a label filter:
+
+```yaml
+signals:
+  collected: {sample: {signal: integration_health, key: metrics_endpoint.collected_at, by: [endpoint]}}
+  avail: {sample: {signal: integration_health, key: metric.node_filesystem_avail_bytes, labels: {mountpoint: /var}, by: [endpoint]}}
+group_by: [endpoint]
+when:
+  all:
+    - {fn: age, signal: collected, op: "<", value: 300}
+    - {fn: latest, signal: avail, op: "<", value: {param: min_bytes}}
+```
+
+`age` on a `_timestamp_seconds` metric:
+
+```yaml
+signals:
+  collected: {sample: {signal: integration_health, key: metrics_endpoint.collected_at, by: [endpoint]}}
+  last_ok: {sample: {signal: integration_health, key: metric.backup_last_success_timestamp_seconds, labels: {job: nightly}, by: [endpoint]}}
+group_by: [endpoint]
+when:
+  all:
+    - {fn: age, signal: collected, op: "<", value: 300}
+    - {fn: age, signal: last_ok, op: ">", value: {param: max_age}}
+```
+
+Pick the guard's limit from the endpoint's interval: 300 s is a few reads at
+the default 60 s.
 
 ## Isolation
 

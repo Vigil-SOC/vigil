@@ -18,6 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from core.shared_facts import INVESTIGATION_STATUS_PROPS
 from core.storage.models.base import Base
 from core.time import utcnow
 
@@ -27,11 +28,8 @@ from core.time import utcnow
 # lets it. Neither is the slot rule: only an ``executing`` run holds an agent slot
 # (RUNNING_INVESTIGATION_STATUSES in the orchestrator). A completed run no longer
 # waits in review (#2324).
-LIVE_INVESTIGATION_STATUSES = (
-    "assigned",
-    "executing",
-    "waiting_approval",
-    "paused",
+LIVE_INVESTIGATION_STATUSES = tuple(
+    s for s, p in INVESTIGATION_STATUS_PROPS.items() if p["live"]
 )
 IN_FLIGHT_INVESTIGATION_STATUSES = (
     "assigned",
@@ -40,10 +38,9 @@ IN_FLIGHT_INVESTIGATION_STATUSES = (
 )
 # A run waiting on a person: for an answer to its checkpoint, or to be let go on.
 PARKED_INVESTIGATION_STATUSES = ("waiting_approval", "paused")
-FINISHED_INVESTIGATION_STATUSES = ("completed", "failed")
-# A run with no ``Investigation`` row (``/hunt``) has three live-ish words of its
-# own. The case reads them as a running run ``executing`` and a held one ``paused``.
-RUN_LIVE_STATE = {"running": "executing", "paused": "paused"}
+FINISHED_INVESTIGATION_STATUSES = tuple(
+    s for s, p in INVESTIGATION_STATUS_PROPS.items() if not p["live"]
+)
 # What a case's combined state may take from a run or an investigation.
 LIVE_CASE_STATES = LIVE_INVESTIGATION_STATUSES
 
@@ -304,6 +301,10 @@ class WorkflowRun(Base):
     # iteration lands), which the case list then reads from the trigger context.
     iteration_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     max_cost_usd: Mapped[Optional[float]] = mapped_column(Numeric(10, 4), nullable=True)
+    # How far delivery of the ending got (#6304): 'pending' once the status is
+    # written and the report, proposals and handoffs are still being filed, 'done'
+    # once all are. Null is a row delivered before the column: never delivered again.
+    delivery: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Set when an operator removes the run from History. The row and its ledger stay.
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # The sign-in the run started from (a handoff run inherits its source's), so a

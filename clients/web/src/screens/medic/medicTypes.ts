@@ -84,6 +84,8 @@ export interface StatusRead {
     store: { states: string[]; bytes_used: number; cap_bytes: number }
     sensors: { reporting: number; cant_see: number; off: number }
     pack: { id: string; version: string; channel: string; expires_at: string; stale: boolean } | null
+    /** The stored add-on (AddonBrief); `loaded` false when a check kept it out at start. */
+    addon: { id: string; version: string; channel: string; expires_at: string; stale: boolean; in_vigil_range: boolean; loaded: boolean } | null
   }
 }
 
@@ -112,7 +114,7 @@ export interface FeedbackBody {
 
 /** One pack's facts (PackFacts). */
 export interface PackFacts {
-  pack: { id: string; version: string; channel: string; created_at: string; expires_at: string; publisher: string }
+  pack: { id: string; version: string; channel: string; created_at: string; expires_at: string; publisher: string; slot?: 'base' | 'addon' }
   sha256: string
   vigil: { min: string; max_exclusive: string }
   source: 'bundled' | 'admin_import' | string
@@ -151,6 +153,10 @@ export interface PackState {
   active: PackFacts | null
   previous: PackFacts | null
   bundled: PackFacts | null
+  /** The stored add-on (rules only); null with a non-empty `addon_refused` when its file is unreadable. */
+  addon: PackFacts | null
+  /** The codes that kept the stored add-on from running at start; empty when loaded or none is stored. */
+  addon_refused: string[]
   withdrawn: { id: string; channel: string; version: string }[]
   suppression_7d: { rule: string; suppressed: number }[]
 }

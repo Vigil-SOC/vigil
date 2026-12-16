@@ -88,6 +88,7 @@ function turnFor(options: AdapterOptions, id: string, spec: RoleSpec, task: stri
     task,
     schema: spec.output_schema,
     max_turns: runtime.max_turns,
+    own_cap: true,
     approvals: new Set(options.spec.approvals),
     verbs: options.actions,
     result_cap: runtime.result_cap,
