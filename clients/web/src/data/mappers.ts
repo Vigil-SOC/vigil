@@ -266,9 +266,10 @@ function count(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
-/** A digest counts supplied flows, even when the evidence preview is shorter. */
-export function findingVolume(source?: string | null, ec?: Record<string, unknown> | null) {
-  const digest = ec?.netflow_digest as { total_flows?: unknown; flows?: unknown } | undefined
+/** Flows (or rows) the finding's sequence held: a NetFlow digest's total counts every
+ *  supplied flow, even when the evidence preview is shorter. Undefined when no count is given. */
+function findingVolume(source: string | undefined, ec: ApiFinding['entity_context']): string | undefined {
+  const digest = ec?.netflow_digest as { total_flows?: unknown } | undefined
   const evidence = ec?.source_evidence as { telemetry_kind?: unknown; total_records?: unknown } | undefined
   const sequence = typeof ec?.sequence_id === 'string' && ec.sequence_id.trim() !== ''
   const netflow = count(digest?.total_flows) !== undefined || evidence?.telemetry_kind === 'netflow' ||
@@ -276,14 +277,7 @@ export function findingVolume(source?: string | null, ec?: Record<string, unknow
   const rows = sequence ? count(ec?.row_count) : undefined
   const total = netflow ? count(digest?.total_flows) ?? count(evidence?.total_records) ?? rows : rows
   if (total === undefined) return undefined
-  const unit = netflow ? 'flow' : 'row'
-  const label = total.toLocaleString() + ' ' + unit + (total === 1 ? '' : 's')
-  const covered = count(digest?.flows)
-  return {
-    label,
-    detail: (sequence ? '1 sequence · ' : '') + label +
-      (covered !== undefined && covered < total ? ' · ' + covered.toLocaleString() + ' in digest' : ''),
-  }
+  return total.toLocaleString() + ' ' + (netflow ? 'flow' : 'row') + (total === 1 ? '' : 's')
 }
 
 export function mapApiFinding(f: ApiFinding): Finding {
@@ -308,7 +302,7 @@ export function mapApiFinding(f: ApiFinding): Finding {
     extra: extraEntities(ec),
     excludedIps: f.excluded_ips ?? [],
     ips: findingIps(ec),
-    volume: findingVolume(f.data_source, ec)?.label,
+    volume: findingVolume(f.data_source, ec),
   }
 }
 

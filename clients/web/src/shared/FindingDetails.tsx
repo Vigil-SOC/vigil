@@ -3,14 +3,13 @@
 import { useEffect, useState } from 'react'
 import { findingsApi } from '../services/api'
 import { NO_CONFIDENCE } from '../data/data'
-import { findingVolume, rankTechniques } from '../data/mappers'
+import { rankTechniques } from '../data/mappers'
 import { techniqueName } from '../data/mitre'
 import { RuleGuide } from './RuleGuide'
 import { ruleGuideOf } from './ruleGuideOf'
 
 interface FullFinding {
   finding_id: string
-  data_source?: string
   entity_context?: Record<string, unknown> | null
   mitre_predictions?: Record<string, unknown> | null
 }
@@ -73,20 +72,13 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
   }, [findingId])
 
   if (!finding) return null
-  const volume = findingVolume(finding.data_source, finding.entity_context)
   const techniques = rankTechniques(finding.mitre_predictions)
   const entities = entityRows(finding.entity_context)
   const guide = ruleGuideOf(finding.entity_context?.rule_guide)
-  if (techniques.length === 0 && entities.length === 0 && !guide && !volume) return null
+  if (techniques.length === 0 && entities.length === 0 && !guide) return null
 
   return (
     <div className="fd">
-      {volume && (
-        <section className="fd-sec">
-          <h4>Finding scope</h4>
-          <span>{volume.detail}</span>
-        </section>
-      )}
       {techniques.length > 0 && (
         <section className="fd-sec">
           <h4>ATT&amp;CK</h4>
