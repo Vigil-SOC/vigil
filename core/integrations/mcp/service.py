@@ -114,10 +114,12 @@ class MCPServer:
 class MCPService:
     """Service for managing MCP servers."""
 
-    # A filename, not a path: resolving at class-definition time is what crashed
-    # the daemon in #695, and would pin the read path while the write path
-    # resolves fresh.
-    _STATE_FILENAME = "mcp_server_enabled.json"
+    # The system_config row holding every saved switch: {"enabled": {server: bool}}.
+    _STATE_KEY = "mcp.server_enabled"
+    # Where the switches lived before; imported into the row once.
+    # A filename, not a path: resolving at class-definition time is what
+    # crashed the daemon in #695.
+    _LEGACY_FILENAME = "mcp_server_enabled.json"
 
     def __init__(
         self,
@@ -164,22 +166,52 @@ class MCPService:
     # ---- Enabled / Disabled state persistence ----
 
     @classmethod
-    def _load_enabled_state(cls) -> Dict[str, bool]:
-        """Load the enabled/disabled state from disk. Returns empty dict if no file."""
+    def _legacy_enabled_state(cls) -> Optional[Dict[str, Any]]:
+        """The switches mcp_server_enabled.json held, or None with no file."""
         try:
-            with open(vigil_path(cls._STATE_FILENAME)) as f:
-                return json.load(f).get("enabled", {})
+            with open(vigil_path(cls._LEGACY_FILENAME)) as f:
+                return {"enabled": json.load(f).get("enabled", {})}
         except FileNotFoundError:
-            return {}
+            return None
 
-    def _save_enabled_state(self, enabled: Dict[str, bool]) -> None:
-        """Persist the enabled/disabled state to disk."""
-        write_path = vigil_path(self._STATE_FILENAME, write=True)
-        # Replaced whole: the other worker and the daemon read it on every check.
-        tmp = write_path.with_name(f".{write_path.name}.{os.getpid()}")
-        with open(tmp, "w") as f:
-            json.dump({"enabled": enabled}, f, indent=2)
-        os.replace(tmp, write_path)
+    @classmethod
+    def _load_enabled_state(cls) -> Dict[str, bool]:
+        """The saved switches; empty when none are saved.
+
+        Read from the DB on every call, not cached: every replica, worker and
+        the daemon must see a switch-off as soon as it is saved. Raises
+        OSError when the DB cannot be read.
+        """
+        from core.storage.config_service import read_or_import_system_config
+
+        try:
+            row = read_or_import_system_config(
+                cls._STATE_KEY, cls._legacy_enabled_state, "MCP server on/off switches"
+            )
+        except Exception as exc:
+            raise OSError(f"MCP server switches unreadable: {exc}") from exc
+        return dict((row or {}).get("enabled") or {})
+
+    def _save_enabled_state(
+        self, enabled: Dict[str, bool], session: Optional[Any] = None
+    ) -> None:
+        """Save every switch, explicit False included; raises when not stored.
+
+        A caller that has already appended to the audit trail in an open
+        transaction must pass its ``session``: the trail's advisory lock is
+        held until that transaction ends, so a second connection would wait
+        on it forever.
+        """
+        from core.storage.config_service import ConfigService
+
+        if not ConfigService().set_system_config(
+            self._STATE_KEY,
+            {"enabled": dict(enabled)},
+            description="MCP server on/off switches",
+            config_type="mcp",
+            session=session,
+        ):
+            raise OSError("MCP server switches were not saved")
 
     # Internal/platform servers that should be on by default.
     #
@@ -214,10 +246,10 @@ class MCPService:
     ) -> bool:
         """Check whether a server is enabled. Internal platform servers default to True; all others default to False.
 
-        Read from the file on every check: the other API worker and the daemon
-        toggle the same file, and share the runner's one copy of each server.
-        A class method, so a reader with no service of its own (integration
-        health) reads the same file the same way.
+        Read from the DB on every check: other replicas, the other API worker
+        and the daemon toggle the same row, and share the runner's one copy of
+        each server. A class method, so a reader with no service of its own
+        (integration health) reads the same row the same way.
         """
         if state is None:
             state = cls._load_enabled_state()

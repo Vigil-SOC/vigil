@@ -489,7 +489,7 @@ def apply(decl: Dict[str, Any], actor: str, reason: str, session) -> List[str]:
         )
         state[server] = decl["enabled"]
     if switched:
-        MCPService._save_enabled_state(MCPService, state)  # type: ignore[arg-type]
+        MCPService._save_enabled_state(MCPService, state, session)  # type: ignore[arg-type]
     return switched
 
 

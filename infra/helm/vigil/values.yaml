@@ -783,8 +783,8 @@ serviceAccount:
 # -----------------------------------------------------------------------------
 # State Directory
 # -----------------------------------------------------------------------------
-# Where Vigil keeps what the database does not: the secrets store, MCP enable
-# flags, detection sources. Exported as VIGIL_DIR to the backend, daemon and
+# Where Vigil keeps what the database does not: the secrets store, detection
+# sources. (MCP server switches and demo mode are in the database.) Exported as VIGIL_DIR to the backend, daemon and
 # llm-worker.
 #
 # The emptyDir default is per-pod and cleared on restart, deliberately: a

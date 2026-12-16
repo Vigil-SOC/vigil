@@ -283,7 +283,7 @@ def get_demo_mode():
 
         return {
             "enabled": demo_enabled,
-            "source": "environment" if env_set else "config",
+            "source": "environment" if env_set else "database",
             "description": "Demo mode uses generated sample data instead of database",
         }
     except Exception as e:
@@ -299,31 +299,23 @@ def set_demo_mode(
     """
     Set demo mode configuration.
 
-    Updates the config file and takes effect at once. DEMO_MODE in the environment
-    takes precedence; the response reports the effective mode.
-
-    Args:
-        config: Demo mode configuration
-
-    Returns:
-        Success status
+    Saved to the database, so every replica and a replacement pod see it, and
+    takes effect at once. DEMO_MODE in the environment takes precedence; the
+    response reports the effective mode.
     """
-    source_file = vigil_path("general_config.json")
-    config_file = vigil_path("general_config.json", write=True)
+    from core.config import DEMO_MODE_KEY
+    from core.storage.config_service import get_config_service
 
-    # Load existing config
-    existing = {}
-    if source_file.exists():
-        with open(source_file, "r") as f:
-            existing = json.load(f)
-
-    old = {"demo_mode": existing.get("demo_mode")}
-    existing["demo_mode"] = config.enabled
-    with _audited(
-        current_user, "general", "demo_mode", old, {"demo_mode": config.enabled}
+    # set_system_config writes the audit entry with the row, and returns False
+    # rather than raising when either fails.
+    if not get_config_service(user_id=str(current_user.user_id)).set_system_config(
+        DEMO_MODE_KEY,
+        {"enabled": config.enabled},
+        description="Serve generated sample data",
+        config_type="general",
+        change_reason="demo mode toggled",
     ):
-        with open(config_file, "w") as f:
-            json.dump(existing, f, indent=2)
+        raise HTTPException(status_code=500, detail="Demo mode was not saved")
 
     # Takes effect at once; DEMO_MODE in the environment still wins, so report the
     # effective mode rather than the one asked for.
@@ -1826,7 +1818,7 @@ async def delete_integration_instance(
                     state.pop(server, None)
                 else:
                     state[server] = False
-            MCPService._save_enabled_state(svc or MCPService, state)  # type: ignore[arg-type]
+            MCPService._save_enabled_state(svc or MCPService, state, session)  # type: ignore[arg-type]
         # The file is only read when no row is left, so it must not bring this back.
         _mirror_to_file(
             "integrations_config.json",
