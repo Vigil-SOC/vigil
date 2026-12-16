@@ -1,0 +1,18 @@
+# Test-only override for the nightly run-endings check (tests/run_endings/), laid over
+# tests/scale/compose.scale.yml. Never for installs.
+#
+# What that one starts (postgres, redis, upgrade, backend, soc-daemon) plus the two
+# agent services that read and drive a run's record: agent-worker, whose presence
+# the daemon counts, and agent-serve, which the daemon and the API read the record
+# through. Both run from the image agent-shell builds (VIGIL_AGENT_IMAGE, tagged
+# <project>-agent:local by stack.py). No Bifrost and no model call: nothing here
+# starts a run, the check writes each one's state.
+services:
+  agent-worker:
+    container_name: !reset null
+    restart: "no"
+  agent-serve:
+    container_name: !reset null
+    restart: "no"
+  agent-shell:
+    container_name: !reset null
