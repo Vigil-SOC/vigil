@@ -580,9 +580,13 @@ def _last_reads(
 EXAMPLES = {
     "credential": ("Canarytokens", "docs/http-push.md#canarytokens-self-hosted"),
     "record": ("Canarytokens", "docs/http-push.md#canarytokens-self-hosted"),
-    "agent_tool": ("HoneyMCP", "docs/http-push.md#honeymcp"),
+    # Not HoneyMCP: its push names no agent or address, so its read hunts nothing.
+    "agent_tool": (
+        "a decoy MCP tool via the SIEM",
+        "docs/decoys.md#a-decoy-tool-in-an-agents-tool-list",
+    ),
     "network_service": ("OpenCanary", "docs/examples/opencanary.md"),
-    "ot_device": ("Conpot", None),
+    "ot_device": ("Conpot", "docs/decoys.md#conpot-an-ot-decoy"),
 }
 
 

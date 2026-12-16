@@ -1,4 +1,4 @@
-"""`GET /v1/pack` and the three pack writes under `/v1/pack/` (F6, #2026).
+"""`GET /v1/pack` and the four pack writes under `/v1/pack/` (F6, #2026).
 
 The listener's threads only check and queue. The main loop is the one writer: it
 takes each request at a cycle boundary, runs the lifecycle operation, records the
@@ -49,7 +49,7 @@ CONFLICTS = frozenset(
         lifecycle.NO_TARGET,
         lifecycle.NO_ACTIVE,
         lifecycle.BUNDLED_ACTIVE,
-        lifecycle.RULE_CLASH,  # an add-on rule (or pack) id the active base has
+        lifecycle.RULE_CLASH,  # an add-on rule id (or its pack id) the base also has
         lifecycle.NO_ADDON,
     }
 )
@@ -182,8 +182,8 @@ def post_pack(
                 data, vigil_version=bridge.vigil, now=now, lineage=None
             )
             if res.manifest and res.manifest["pack"].get("slot") == "addon":
-                # Its log signals reach the base's catalog, which the loop holds:
-                # the loop's answer is authoritative.
+                # Reach is checked against the active base's catalog, which only
+                # the loop has: its answer is the one that counts.
                 errors = [e for e in errors if e[0] != "P-CATALOG"]
         except Exception as exc:  # noqa: BLE001 (a hostile file never ends the thread)
             log.error("pack import vetting failed: %s", type(exc).__name__)

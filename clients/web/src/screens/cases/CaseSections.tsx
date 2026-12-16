@@ -361,7 +361,7 @@ function buildTree(list: Comment[]): Comment[] {
   }
   return roots
 }
-const SOURCE_NAMES: Record<string, string> = { jira: 'Jira' }
+const SOURCE_NAMES: Record<string, string> = { jira: 'Jira', slack: 'Slack' }
 function CommentNode({ c, onReply }: { c: Comment; onReply: (id: string) => void }) {
   return (
     <div>

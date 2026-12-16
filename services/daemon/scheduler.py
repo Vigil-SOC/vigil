@@ -28,6 +28,7 @@ SCHEDULED_COMPARISON_INTERVAL = 60
 JIRA_READBACK_INTERVAL = 120
 # An act with an end time is undone within this long of it (#6359).
 END_ACTS_INTERVAL = 60
+SLACK_READBACK_INTERVAL = 120
 
 
 def _sandbox_poll_enabled() -> bool:
@@ -225,6 +226,15 @@ class TaskScheduler:
                 name="jira_readback",
                 func=self._run_jira_readback,
                 interval=JIRA_READBACK_INTERVAL,
+            )
+        )
+
+        # Fixed, no setting (#6224): each tick returns at once with Slack disabled.
+        self._tasks.append(
+            ScheduledTask(
+                name="slack_readback",
+                func=self._run_slack_readback,
+                interval=SLACK_READBACK_INTERVAL,
             )
         )
 
@@ -541,6 +551,14 @@ class TaskScheduler:
         read = await asyncio.to_thread(poll)
         if read:
             logger.info("Read back %d Jira issue(s)", read)
+
+    async def _run_slack_readback(self):
+        """Turn replies in cases' Slack threads into case comments (#6224)."""
+        from core.cases.slack_thread import poll
+
+        written = await poll()
+        if written:
+            logger.info("Read back %d Slack repl(ies) as case comments", written)
 
     async def _run_breached_list(self):
         """Record, once per stale period, that the breached-password list is over 90 days old."""

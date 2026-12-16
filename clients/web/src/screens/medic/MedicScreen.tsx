@@ -96,6 +96,11 @@ export default function MedicScreen() {
                 ? <button type="button" className="mdc-link" onClick={() => setParams({ tab: 'pack' })}>{`Pack ${safeText(m.pack.id)} ${safeText(m.pack.version)} ${safeText(m.pack.channel)} · ${m.pack.stale ? 'expired, still running' : `expires ${Math.max(0, Math.ceil((Date.parse(m.pack.expires_at) - Date.now()) / 864e5))} d`} ›`}</button>
                 : <>Pack: <NotMeasured /></>}
             </p>
+            {m.addon && (
+              <p>
+                <button type="button" className="mdc-link" onClick={() => setParams({ tab: 'pack' })}>{`Add-on ${safeText(m.addon.id)} ${safeText(m.addon.version)} ${safeText(m.addon.channel)} · ${!m.addon.loaded ? 'not loaded' : m.addon.stale ? 'expired, still running' : `expires ${Math.max(0, Math.ceil((Date.parse(m.addon.expires_at) - Date.now()) / 864e5))} d`} ›`}</button>
+              </p>
+            )}
           </>
         )}
       </section>

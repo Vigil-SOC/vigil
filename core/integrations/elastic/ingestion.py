@@ -125,6 +125,36 @@ def _add(bucket: List[str], value: Any) -> None:
         bucket.append(str(value))
 
 
+def _dotted(doc: Any, path: str) -> Any:
+    """A dotted field nested, flat-dotted, or any mix of the two."""
+    if not isinstance(doc, Mapping):
+        return None
+    if doc.get(path) is not None:
+        return doc[path]
+    head, _, rest = path.partition(".")
+    while rest:
+        value = _dotted(doc.get(head), rest)
+        if value is not None:
+            return value
+        nxt, _, rest = rest.partition(".")
+        head = f"{head}.{nxt}"
+    return None
+
+
+def gen_ai_agent(source: Mapping[str, Any]) -> Optional[str]:
+    """The OTel GenAI agent a document names: ``gen_ai.agent.name``, else its id.
+
+    Read at the root and under the OTel-native ``attributes`` prefix. Only one
+    is returned, so one agent never yields two ``agent:`` keys.
+    """
+    for field in ("gen_ai.agent.name", "gen_ai.agent.id"):
+        for doc in (source, source.get("attributes")):
+            value = _dotted(doc, field)
+            if value not in (None, "") and not isinstance(value, (Mapping, list)):
+                return str(value)
+    return None
+
+
 def _rule_guide(source: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """The alert's rule note and false positives: flat-dotted, nested, then legacy signal."""
     kibana = source.get("kibana")
@@ -320,6 +350,7 @@ class ElasticIngestion(SIEMIngestionService):
                 "dest_ips": [],
                 "hostnames": [],
                 "usernames": [],
+                "agents": [],
             }
 
             # Source / destination IPs
@@ -339,6 +370,11 @@ class ElasticIngestion(SIEMIngestionService):
             user = source.get("user", {})
             if user.get("name"):
                 entity_context["usernames"].append(str(user["name"]))
+
+            # The calling AI agent (OTel GenAI), so the finding carries an agent: key
+            agent = gen_ai_agent(source)
+            if agent:
+                entity_context["agents"].append(agent)
 
             # MITRE ATT&CK from rule threat metadata
             mitre_predictions: Dict[str, Optional[float]] = {}
