@@ -11,7 +11,9 @@ change back.
 back. ``safety`` is for an action that goes ahead regardless (late hold).
 ``refused`` and ``sign_in_failed`` commit on their own session, because the
 request transaction rolls back with the 401 or 403 they precede, and they
-never turn that refusal into a different error.
+never turn that refusal into a different error. When this context's
+transaction already holds the trail lock, those writes run once it ends
+rather than queue behind it.
 
 Never pass a secret, a password, a token, a hash of one, an MFA secret, a
 recovery code or a credential label.
@@ -19,14 +21,15 @@ recovery code or a credential label.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, event, text
 from sqlalchemy.orm import Session
 
 from core.audit import trail
@@ -88,6 +91,44 @@ def capture():
         _captured.reset(token)
 
 
+_PENDING = "audit_trail_pending"
+
+
+def _after_lock(write: Callable[[], None]) -> None:
+    """Run a write on its own session now, or, while this context's
+    transaction holds the trail lock, once that transaction has ended."""
+    held = trail.holding.get()
+    if held is not None:
+        session, txn = held
+        if txn is not None and session.get_transaction() is txn:
+            pending = session.info.get(_PENDING)
+            if pending is None:
+                pending = session.info[_PENDING] = []
+                event.listen(session, "after_transaction_end", _run_pending)
+            pending.append((txn, write))
+            return
+    write()
+
+
+def _run_pending(session, transaction) -> None:
+    pending = session.info.get(_PENDING) or []
+    due = [w for t, w in pending if t is transaction]
+    if due:
+        pending[:] = [(t, w) for t, w in pending if t is not transaction]
+        for write in due:
+            write()
+
+
+def _own_transaction(fn):
+    """For a write that commits on its own session: see ``_after_lock``."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs) -> None:
+        _after_lock(lambda: fn(*args, **kwargs))
+
+    return wrapper
+
+
 def record(session, action: str, beside: Optional[dict] = None, **fields: Any):
     """Append in the caller's transaction, or collect while ``capture`` is open."""
     captured = _captured.get()
@@ -115,6 +156,7 @@ def safety(
     return trail.append_or_hold(payload(action, **fields), **_beside(beside))
 
 
+@_own_transaction
 def refused(action: str, beside: Optional[dict] = None, **fields: Any) -> None:
     """A denial, committed on its own; the refusal stands if this fails."""
     try:
@@ -124,6 +166,7 @@ def refused(action: str, beside: Optional[dict] = None, **fields: Any) -> None:
         logger.exception("audit trail did not record %s", action)
 
 
+@_own_transaction
 def sign_in_failed(
     source_ip: Optional[str],
     attempted_name: Optional[str],
@@ -146,6 +189,7 @@ def sign_in_failed(
         logger.exception("audit trail did not record a failed sign-in")
 
 
+@_own_transaction
 def password_change_failed(principal: str, sign_in: Optional[str]) -> None:
     """A wrong current password on Change password, collapsed per person.
 
@@ -168,6 +212,7 @@ def password_change_failed(principal: str, sign_in: Optional[str]) -> None:
         logger.exception("audit trail did not record a failed password change")
 
 
+@_own_transaction
 def reset_refused(
     source_ip: Optional[str],
     reason: str,
@@ -215,6 +260,7 @@ def locked(
     )
 
 
+@_own_transaction
 def credential_expired(credential_id: str) -> None:
     """The first presentation of an expired credential, once.
 
@@ -255,6 +301,7 @@ def credential_expired(credential_id: str) -> None:
         )
 
 
+@_own_transaction
 def credential_inactive(credential_id: str, principal: Optional[str]) -> None:
     """A credential presented for a deactivated account, once per window."""
     try:
