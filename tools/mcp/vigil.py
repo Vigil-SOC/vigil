@@ -596,7 +596,7 @@ def add_resolution_step(
 
 
 @tool("Add findings to case")
-@requires("cases.write")
+@requires("cases.write", tool_registry.LINK_FINDINGS)
 def bulk_add_findings_to_case(
     case_id: str, finding_ids: list, note: Optional[str] = None
 ) -> str:
@@ -648,7 +648,7 @@ def bulk_add_findings_to_case(
 
 
 @tool("Create case from kill chain")
-@requires("cases.write")
+@requires("cases.write", tool_registry.LINK_FINDINGS)
 def create_case_from_killchain(
     title: str,
     finding_ids: list,
