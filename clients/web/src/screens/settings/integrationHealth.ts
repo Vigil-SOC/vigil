@@ -326,10 +326,16 @@ export function relativeTime(iso: string, now = Date.now()): string {
 
 const SHOWN_SAMPLES = 10
 
-/** A kept sample as `name{label="value"}=value`; label text is plain text, never markup. */
-const samplePhrase = (s: NonNullable<SourceFacts['samples']>[number]) => {
+/** A sample value: the integer part in full (timestamps, byte counters), only the fraction rounded. */
+const sampleValue = (v: number | null) =>
+  v === null || !Number.isFinite(v) ? 'NaN' : String(Math.abs(v) >= 1 ? +v.toFixed(3) : +v.toPrecision(6))
+
+/** A kept sample as `name{label="value"}=value`; label text is plain text, never markup. A `_timestamp_seconds` value also reads as a time. */
+const samplePhrase = (s: NonNullable<SourceFacts['samples']>[number], now: number) => {
   const labels = Object.entries(s.labels ?? {}).map(([k, v]) => `${k}="${v}"`).join(',')
-  return `${s.name}${labels ? `{${labels}}` : ''}=${s.value === null ? 'NaN' : +s.value.toPrecision(6)}`
+  const at = s.name.endsWith('_timestamp_seconds') && s.value !== null && s.value > 0 ? new Date(s.value * 1000) : null
+  const ago = at && !Number.isNaN(at.getTime()) ? ` (${relativeTime(at.toISOString(), now)})` : ''
+  return `${s.name}${labels ? `{${labels}}` : ''}=${sampleValue(s.value)}${ago}`
 }
 
 /** The facts a collector read from the source (OpenCTI, a metrics endpoint), as one line; empty when there are none. */
@@ -340,7 +346,7 @@ export function factsPhrase(facts: SourceFacts | null | undefined, now = Date.no
   const age = now - Date.parse(facts.collected_at)
   if (age > 2 * (facts.interval_seconds || 300) * 1000) parts.push(`Unknown since ${relativeTime(facts.collected_at, now)}`)
   if (facts.samples) {
-    const shown = facts.samples.slice(0, SHOWN_SAMPLES).map(samplePhrase)
+    const shown = facts.samples.slice(0, SHOWN_SAMPLES).map((x) => samplePhrase(x, now))
     if (facts.samples.length > SHOWN_SAMPLES) shown.push(`+${facts.samples.length - SHOWN_SAMPLES} more`)
     parts.push(...(shown.length ? shown : ['No listed metric in the response']))
     return parts.join(' · ')
