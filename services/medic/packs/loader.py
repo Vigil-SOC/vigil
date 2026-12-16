@@ -17,6 +17,8 @@ up) with the previous active pack still in place.
 On disk, under <data_dir>/packs/ (dir 0700, files 0600), the pack file as received:
     active.json            the pack in force
     last-known-good.json   the pack it replaced
+    addon.json             the one add-on (a rules-only pack that runs beside the active
+                           pack); no last-known-good: removal is its undo
 """
 
 from __future__ import annotations
@@ -31,12 +33,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+import yaml
+
 from services.medic.contracts.pack_check import Lineage, check_pack
 
 log = logging.getLogger("services.medic")
 
 ACTIVE = "active.json"
 LAST_KNOWN_GOOD = "last-known-good.json"
+ADDON = "addon.json"
 _SEMVER = re.compile(r"\d+\.\d+\.\d+")
 
 
@@ -96,6 +101,19 @@ def read_last_known_good(data_dir: Path) -> StoredPack | None:
     return _read(data_dir, LAST_KNOWN_GOOD)
 
 
+def read_addon(data_dir: Path) -> StoredPack | None:
+    return _read(data_dir, ADDON)
+
+
+def base_catalog(base: StoredPack | None) -> list[dict]:
+    """The catalog entries of a stored base pack: what an add-on's log signals reach."""
+    try:
+        doc = yaml.safe_load(json.loads(base.data)["files"]["catalog.yaml"])
+        return list(doc["entries"])
+    except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError):
+        return []
+
+
 def _fsync_dir(path: Path) -> None:
     fd = os.open(path, os.O_RDONLY)
     try:
@@ -147,6 +165,20 @@ def _persist(data_dir: Path, data: bytes, outgoing: StoredPack | None) -> None:
         raise
 
 
+def persist_addon(data_dir: Path, data: bytes) -> None:
+    """The add-on file: temp, fsync, replace. The old file is whole until the rename."""
+    d = packs_dir(data_dir)
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
+    tmp = _write_temp(d, data)
+    try:
+        os.replace(tmp, d / ADDON)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    _fsync_dir(d)
+
+
 def _refuse(errors: list[tuple[str, str]]) -> LoadResult:
     for code, msg in errors:
         log.warning("pack refused %s: %s", code, msg)
@@ -161,15 +193,18 @@ def vet_pack(
     lineage: Lineage | None,
     override_lineage: bool = False,
     tolerate: frozenset[str] = frozenset(),
+    base_catalog: list[dict] | None = None,
 ):
     """Every check short of writing: (errors, check_pack result).
-    `tolerate` names check_pack codes to let through (the bundled pack's exception)."""
+    `tolerate` names check_pack codes to let through (the bundled pack's exception).
+    `base_catalog`: the active base's catalog entries, which an add-on's log signals reach."""
     res = check_pack(
         data,
         vigil_version=vigil_version,
         now=now,
         last_known_good=lineage,
         override_lineage=override_lineage,
+        base_catalog=base_catalog,
     )
     return [e for e in res.errors if e[0] not in tolerate], res
 
