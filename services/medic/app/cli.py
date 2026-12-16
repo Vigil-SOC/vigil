@@ -750,7 +750,7 @@ class _Status:
                 dev_mode=self.dev_mode,
                 pack=self.admin.facts if self.admin else None,
                 addon=self.admin.addon if self.admin else None,
-                addon_loaded=bool(self.admin) and not self.admin.addon_refused,
+                addon_loaded=bool(self.admin and self.admin.addon_loaded),
                 upgrade_hold_until=self.medic.engine.upgrade.end,
             )
             sensors = build_sensors(

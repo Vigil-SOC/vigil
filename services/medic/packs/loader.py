@@ -17,8 +17,8 @@ up) with the previous active pack still in place.
 On disk, under <data_dir>/packs/ (dir 0700, files 0600), the pack file as received:
     active.json            the pack in force
     last-known-good.json   the pack it replaced
-    addon.json             the one add-on (a rules-only pack that runs beside the active
-                           pack); no last-known-good: removal is its undo
+    addon.json             the add-on pack (rules only), beside the active one; it
+                           has no last-known-good (the undo is removal)
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ import logging
 import os
 import re
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -102,16 +103,29 @@ def read_last_known_good(data_dir: Path) -> StoredPack | None:
 
 
 def read_addon(data_dir: Path) -> StoredPack | None:
+    """The stored add-on, or None if missing or without a readable manifest."""
     return _read(data_dir, ADDON)
 
 
-def base_catalog(base: StoredPack | None) -> list[dict]:
-    """The catalog entries of a stored base pack: what an add-on's log signals reach."""
-    try:
-        doc = yaml.safe_load(json.loads(base.data)["files"]["catalog.yaml"])
-        return list(doc["entries"])
-    except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError):
+def _members(data: bytes, prefix: str) -> Iterable[str]:
+    files = json.loads(data)["files"]
+    return (text for path, text in sorted(files.items()) if path.startswith(prefix))
+
+
+def catalog_entries(data: bytes | None) -> list[dict]:
+    """A (checked) base pack's catalog entries, what an add-on's log signals reach."""
+    if data is None:
         return []
+    for text in _members(data, "catalog.yaml"):
+        return (yaml.safe_load(text) or {}).get("entries") or []
+    return []
+
+
+def rule_ids(data: bytes | None) -> set[str]:
+    """The rule ids a (checked) pack file holds."""
+    if data is None:
+        return set()
+    return {yaml.safe_load(text)["id"] for text in _members(data, "rules/")}
 
 
 def _fsync_dir(path: Path) -> None:
@@ -166,7 +180,7 @@ def _persist(data_dir: Path, data: bytes, outgoing: StoredPack | None) -> None:
 
 
 def persist_addon(data_dir: Path, data: bytes) -> None:
-    """The add-on file: temp, fsync, replace. The old file is whole until the rename."""
+    """The add-on to addon.json: temp, fsync, replace, fsync-dir (no last-known-good)."""
     d = packs_dir(data_dir)
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(d, 0o700)
@@ -196,9 +210,8 @@ def vet_pack(
     base_catalog: list[dict] | None = None,
 ):
     """Every check short of writing: (errors, check_pack result).
-    `tolerate` names check_pack codes to let through (the bundled pack's exception).
-    `base_catalog`: the active base's catalog entries, which an add-on's log signals reach.
-    """
+    `tolerate` names check_pack codes to let through (the bundled pack's exception);
+    `base_catalog` is what an add-on's trusted-only log signals are checked against."""
     res = check_pack(
         data,
         vigil_version=vigil_version,

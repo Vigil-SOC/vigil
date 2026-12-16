@@ -33,12 +33,17 @@ class PackAdmin:
         assert loaded.context is not None
         self.context: PackContext = loaded.context
         self.shape, self.data_dir, self.clock = shape, data_dir, clock
-        self.facts = loaded.facts  # the active pack's PackFacts (`/v1/status.pack`)
-        self.addon, self.addon_refused = loaded.addon, loaded.addon_refused
+        self._take(loaded)
         self.bridge = PackBridge(self.context.vigil)
         self._monotonic = monotonic or time.monotonic
         self._suppression: tuple[float, list[dict[str, Any]]] | None = None
         self._answered: list = []
+
+    def _take(self, loaded: Loaded) -> None:
+        """Both packs' facts from the last load (`/v1/status.pack` and `.addon`)."""
+        self.facts = loaded.facts
+        self.addon, self.addon_loaded = loaded.addon, loaded.addon_loaded
+        self.addon_refused = tuple(loaded.addon_refused)
 
     def state(self, now: datetime, *, fresh: bool = False) -> dict[str, Any]:
         """`PackState`. `fresh` re-reads the suppression counts (after a swap)."""
@@ -56,8 +61,8 @@ class PackAdmin:
                 bundled=ctx.bundled,
                 vigil_version=ctx.vigil,
                 now=now,
+                addon_refused=self.addon_refused,
             ),
-            "addon_refused": list(self.addon_refused),
             "suppression_7d": self._suppression[1],
         }
 
@@ -93,15 +98,18 @@ class PackAdmin:
         }
         if req.op == "import":
             out = lifecycle.import_pack(req.data, override=req.override, **kw)
-        elif req.op == "remove-addon":
-            out = lifecycle.remove_addon(data_dir=self.data_dir, by=req.by)
         elif req.op == "revert":
             out = lifecycle.revert(bundled=ctx.bundled, **kw)
+        elif req.op == "remove-addon":
+            out = lifecycle.remove_addon(**kw)
         else:
             out = lifecycle.switch_to_bundled(bundled=ctx.bundled, **kw)
         if not out.ok:  # logged by the lifecycle; never a pack_event
             return refusal(out.errors)
-        for event in out.events:
+        # The reload adds a `shadowed_by_base` skip after a base event that brings a
+        # clash; it never raises, so every event is still recorded before the swap.
+        loaded = reload_active(self.shape, self.data_dir, now, ctx, out.events)
+        for event in loaded.events:
             medic._store(
                 {
                     "v": 1,
@@ -110,8 +118,6 @@ class PackAdmin:
                     "body": event,
                 }
             )
-        loaded = reload_active(self.shape, self.data_dir, now, ctx)
         medic.swap(loaded)
-        self.facts = loaded.facts
-        self.addon, self.addon_refused = loaded.addon, loaded.addon_refused
+        self._take(loaded)
         return self.state(now, fresh=True)

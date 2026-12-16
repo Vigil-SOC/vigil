@@ -39,7 +39,7 @@ from services.medic.engine.history import gkey
 from services.medic.packs import lifecycle
 from services.medic.packs.loader import (
     ADDON,
-    base_catalog,
+    catalog_entries,
     packs_dir,
     read_active,
     vet_pack,
@@ -97,9 +97,10 @@ class Loaded(NamedTuple):
     context: PackContext | None = None  # None in dev mode: no lifecycle
     # Lane-1 rule id -> {id, verify_after_s}: what the router copies onto an incident.
     runbooks: Mapping[str, dict[str, Any]] = {}
-    # The stored add-on's PackFacts, and the pack codes that kept it from running.
+    # The stored add-on's PackFacts, whether its rules run, and the codes that kept it out.
     addon: dict[str, Any] | None = None
-    addon_refused: tuple[str, ...] = ()
+    addon_loaded: bool = False
+    addon_refused: Sequence[str] = ()
 
 
 def load_pack(
@@ -208,6 +209,16 @@ def reload_active(
         )
     except Exception as exc:  # noqa: BLE001
         loaded = _no_pack(f"loading it failed ({type(exc).__name__}: {exc})", events)
+    if loaded.facts is None and (packs_dir(data_dir) / ADDON).exists():
+        # No usable base pack: a stored add-on does not run either.
+        try:
+            addon = lifecycle.pack_state(
+                data_dir=data_dir, bundled=context.bundled,
+                vigil_version=context.vigil, now=now,
+            )["addon"]  # fmt: skip
+        except Exception:  # noqa: BLE001
+            addon = None
+        loaded = loaded._replace(addon=addon, addon_refused=(lifecycle.NO_ACTIVE,))
     return loaded._replace(context=context)
 
 
@@ -228,60 +239,67 @@ def _from_active(shape, data_dir, now, vigil, bundled, events) -> Loaded:
     pack = (m["id"], m["channel"], m["version"])
     files = json.loads(active.data)["files"]
     rules = [load_rule(doc, pack=pack) for doc in res.rules.values()]
-    more, shadowed, refused = _addon_rules(
-        data_dir, now, vigil, base_catalog(active), {r.id for r in rules}, events
+    addon_rules, refused, events = _addon(
+        data_dir, now, vigil, active.data, {r.id for r in rules}, events
     )
-    rules += more
-    events = [*events, *shadowed]
     state = lifecycle.pack_state(
         data_dir=data_dir,
         bundled=bundled,
         vigil_version=vigil,
         now=now,
+        addon_refused=refused,
     )
     return _assemble(
-        shape, pack, rules,
+        shape, pack, rules + addon_rules,
         yaml.safe_load(files.get("suppression.yaml", "entries: []")),
         yaml.safe_load(files.get("catalog.yaml", "entries: []")),
         facts=state["active"], events=events,
-        addon=state["addon"], addon_refused=refused,
         runbooks=_runbook_map(shape, [
             yaml.safe_load(text) for path, text in sorted(files.items())
             if path.startswith("runbooks/")
         ]),
+        addon=state["addon"], addon_refused=refused,
+        addon_loaded=state["addon"] is not None and not refused,
     )  # fmt: skip
 
 
-def _addon_rules(data_dir, now, vigil, catalog, base_ids, events):
-    """(rules, events, refused codes) of the stored add-on, which runs beside the base.
-    Checked as the base is (stale and out-of-range run), with the base's catalog; one that
-    fails is left out, the base running alone. A rule the base also has is dropped: the
-    base's runs, and when `events` shows a base event brought this load, each one is
-    recorded `shadowed_by_base`."""
-    try:
-        data = (packs_dir(data_dir) / ADDON).read_bytes()
-    except OSError:
-        return [], [], ()
+def _addon(data_dir, now, vigil, base: bytes, base_ids: set[str], events):
+    """The stored add-on's rules the base pack doesn't shadow, the codes that kept it
+    out (the base then runs alone), and `events` plus one `shadowed_by_base` skip per
+    shadowed rule when this load follows a base pack's own event."""
+    try:  # the raw file: one with no readable manifest is refused with its code
+        stored = (packs_dir(data_dir) / ADDON).read_bytes()
+    except FileNotFoundError:
+        return [], (), events
+    except OSError as exc:  # unreadable: refused like a file that isn't JSON
+        log.error("add-on pack not loaded: P-JSON %s", type(exc).__name__)
+        return [], ("P-JSON",), events
     errors, res = vet_pack(
-        data, vigil_version=vigil, now=now, lineage=None,
-        tolerate=lifecycle.TOLERATED, base_catalog=catalog,
+        stored, vigil_version=vigil, now=now, lineage=None,
+        tolerate=lifecycle.TOLERATED, base_catalog=catalog_entries(base),
     )  # fmt: skip
     if errors:
         codes = tuple(dict.fromkeys(c for c, _ in errors))
         for code in codes:  # once per code
-            msg = next(m for c, m in errors if c == code)
-            log.error("add-on not loaded: %s %s", code, msg)
-        return [], [], codes
+            msg = next(msg for c, msg in errors if c == code)
+            log.error("add-on pack not loaded: %s %s", code, msg)
+        return [], codes, events
     m = res.manifest["pack"]
-    pack = (m["id"], m["channel"], m["version"])
-    kept = {rid: doc for rid, doc in res.rules.items() if rid not in base_ids}
     ref = {"id": m["id"], "channel": m["channel"], "version": m["version"]}
-    shadowed = [
-        {"event": "rule_skipped", "pack": ref, "slot": "addon", "rule": rid,
-         "reason": "shadowed_by_base"}
-        for rid in res.rules if rid in base_ids and events
-    ]  # fmt: skip
-    return [load_rule(doc, pack=pack) for doc in kept.values()], shadowed, ()
+    pack = (m["id"], m["channel"], m["version"])
+    shadowed = sorted(set(res.rules) & base_ids)
+    for rid in shadowed:
+        log.warning("add-on rule %s skipped: the base pack has the same id", rid)
+    if shadowed and any(e.get("slot", "base") == "base" for e in events):
+        events = [*events, *lifecycle._skipped(
+            ref, shadowed, "shadowed_by_base", slot="addon"
+        )]  # fmt: skip
+    rules = [
+        load_rule(doc, pack=pack)
+        for rid, doc in res.rules.items()
+        if rid not in base_ids
+    ]
+    return rules, (), events
 
 
 def _group_worker_by_pod(loaded: LoadedRule) -> LoadedRule:
