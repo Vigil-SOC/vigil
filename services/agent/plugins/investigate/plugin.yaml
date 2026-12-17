@@ -21,7 +21,9 @@ finish_with: tool
 # The intel_* needs are OpenCTI's graph: observables, indicators, named entities and
 # their relationships; identity_lookup is the identity provider's account or app
 # identity lookup (Entra, Okta). Mirrors INVESTIGATE_CAPABILITIES in core/workflows/playbook_resolver.py.
-needs: [shell, entity_recall, get_finding, telemetry_search, findings_search, indicator_lookup,
+# entity_facts is the entity lookup (#6475), held for an address at a time only: its engine
+# eval (eval/REPORT.md) blocked the rest, so the binding says so and the backend refuses it.
+needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup,
         intel_observable, intel_indicator, intel_entities, intel_relationships, identity_lookup]
 # Held when OpenCTI or an identity provider is connected; when not, the run goes without and records no gap.
 # Mirrors OPTIONAL_CAPABILITIES.
@@ -219,7 +221,8 @@ guard:
   min_sources: 2
   # OpenCTI is uncounted too: its four capabilities could otherwise supply both
   # sources alone, and anyone who can publish to a feed can shape what it says.
-  uncounted: [shell, get_finding, entity_recall, intel_observable, intel_indicator,
+  # entity_facts is uncounted as entity_recall is: a fact read is context, not a source.
+  uncounted: [shell, get_finding, entity_recall, entity_facts, intel_observable, intel_indicator,
               intel_entities, intel_relationships]
   reviewer_prompt: |
     The agent wants to close this case as benign, a false positive, or a
@@ -337,5 +340,5 @@ escalation_guard:
 # The lead's grants, as the spec builder and the Python preflight read them.
 roles:
   lead:
-    needs: [shell, entity_recall, get_finding, telemetry_search, findings_search, indicator_lookup,
+    needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup,
             intel_observable, intel_indicator, intel_entities, intel_relationships, identity_lookup]

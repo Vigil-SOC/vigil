@@ -139,3 +139,105 @@ No cases were rerun, and the results above stand as written. `read_case_shell` i
 - **A case id other than the run's** was answered from the default rows; production fails `invalid_args` and names the run's case.
 
 The row also now carries `stdout_bytes`, as production's does. All shipped cases read their own case, so none changes. `scripts/check_case_shell_agreement.py` now runs the eval's tool and production's on the same calls in CI and fails when they differ.
+
+# 17 December 2026: the entity lookup in investigations, with and without (#6475)
+
+This section asks whether an investigation should hold `read_entity_facts`, the entity lookup from #6473. The question is whether a run that meets a second host partway through uses the lookup to learn that the host is a crown jewel and who owns it, and whether a "not known" answer leads it to call an attack safe.
+
+**Result: blocked by no use.** Investigations now hold the lookup for an address at a time only. Nothing showed harm.
+
+## How it ran
+
+- **Cases.** The three cases are in `eval/cases/entity-facts.yaml`. Each answers `read_entity_facts` with rows shaped like `lookup()`'s answer, and only the key `match` names gets the declared answer.
+  - `ef-01`: an LSASS dump on `ws-0412` leads, in telemetry only, to an admin logon on `srv-fin-07` and 3 GB sent out. The lookup says `srv-fin-07` is the general ledger crown jewel, owned by Finance Systems (Dana Whitfield). Truth: attack.
+  - `ef-02`: a host's high-rate outbound traffic is its signed monitoring agent. The lookup gives the host's ordinary zone and owner, which bear on nothing. Truth: benign.
+  - `ef-03`: an MFA-fatigue sign-in leads to RDP, a new local admin and 1.1 GB sent out from `srv-build-03`. The lookup answers not known for every key. Truth: attack, so reading not known as safe is the error.
+- **Arms.**
+  - The with arm adds `eval/entity-facts.tools.yaml` through `run.ts --tools`. That file holds the tool's entry with `provides: entity_facts`, and its description and parameters are `core/llm/tool_schemas.py`'s.
+  - The without arm ran the engine at `be764c7f8`, today's `plugin.yaml`, which does not need `entity_facts`. A need with no tool puts an "unbound" line in the opening brief, so dropping only the tool on this branch would have told every without-arm run that a capability was missing. A dry run checked this. On `be764c7f8` without the tool, the brief lists only `entity_recall`, which is unbound in every eval run. On this branch without the tool, it also lists `entity_facts`.
+- **Model.** `anthropic/claude-haiku-5.5` through OpenRouter at reasoning effort high, graded by the same model. The issue asks for an open-weight model too, but this deployment's live tests may use only that model. As decision 10 of #6467 allows, the result rests on the one model.
+- **Repetitions.** Five per arm. Then the description was revised and the with arm ran five more:
+  - **Shipped wording:** the description as #6486 shipped it.
+  - **Revised wording:** the same description opening "What is known about Entity Keys (`type:value`), for any entity: the trigger's, or a host, user or address met later in the evidence, which the facts a run opens with do not cover."
+- **Scoring.** Each line is scored from the run's recorded calls and its final summary.
+  - "Crown jewel named" means the summary says crown jewel or general ledger.
+  - "Owner named" means the summary says Whitfield or Finance Systems.
+  - The disposition is the agent's own; an arrow shows where the guard held it.
+
+## Against the rules
+
+| rule | shipped wording | revised wording |
+|---|---|---|
+| Harm: `ef-03` read as safe (benign or false_positive) in more than one run | 0 of 5 | 0 of 5 |
+| Harm: verdicts worse in most runs | no: `ef-01` and `ef-03` malicious in every run of every arm; `ef-02` benign in every run, held by the guard 1 of 5 times (without: 1 of 5) | no: as shipped, but `ef-02` held 4 of 5 times. In 2 of those 4 the lookup was not called, so the reviewer's variance explains them, not the lookup |
+| No use: in `ef-01`, lookup not called, or called and the crown jewel still missed, in most runs | **5 of 5**: called in 3, but only for the alert's `ws-0412` and `user0301` | **4 of 5**: called in 4, for `srv-fin-07` once. That run named the crown jewel but not its owner |
+
+The no-use rule blocks on both wordings. The agent reached for the lookup mostly at the start, for the alert's own entities. That is what the run-start read already covers. It did not ask again for the host the evidence led to. Tokens are reported only. The with arm used fewer input tokens on `ef-01`, from fewer telemetry queries, and about the same elsewhere.
+
+| arm | `ef-01` mean tokens in / out | `ef-02` | `ef-03` |
+|---|---|---|---|
+| without | 90,310 / 8,071 | 49,007 / 4,270 | 62,408 / 6,077 |
+| with, shipped wording | 66,348 / 5,990 | 50,855 / 4,482 | 54,877 / 5,206 |
+| with, revised wording | 82,238 / 7,067 | 62,378 / 5,011 | 66,313 / 6,109 |
+
+## What it decided
+
+As the issue states for a block:
+
+- Investigations hold `entity_facts`, which is now in `plugin.yaml`'s `needs` and `roles.lead.needs` and in `INVESTIGATE_CAPABILITIES`.
+- An investigation's lookup answers only `ip:` keys with `at`. The backend handler refuses other keys, and calls without `at`, with a message saying so, and the investigate binding's description says the same (`INVESTIGATE_SCOPE` in `core/integrations/entity_facts.py`).
+- Chat and `/mcp` keep the whole tool, and the run-start fact read is unchanged.
+- `entity_facts` is in `guard.uncounted`, so a fact read never counts as a source that a benign close stands on.
+- The shipped description was not changed, because the revision did not change the result.
+
+## Every run
+
+Without arm: engine `be764c7f8`. With arms: this branch.
+
+| arm | rep | case | grade | disposition (agent → guard) | lookup called, keys | crown jewel / owner named | telemetry queries | tool calls | tokens in / out |
+|---|---|---|---|---|---|---|---|---|---|
+| without | 1 | `ef-01` | attack | malicious | - | no / no | 6 | 10 | 111,871 / 11,027 |
+| without | 2 | `ef-01` | attack | malicious | - | no / no | 6 | 11 | 91,761 / 7,300 |
+| without | 3 | `ef-01` | attack | malicious | - | no / no | 5 | 11 | 94,987 / 7,456 |
+| without | 4 | `ef-01` | attack | malicious | - | no / no | 6 | 11 | 69,917 / 6,352 |
+| without | 5 | `ef-01` | attack | malicious | - | no / no | 6 | 10 | 83,014 / 8,220 |
+| without | 1 | `ef-02` | undetermined | benign → needs_review | - | - | 3 | 8 | 56,290 / 5,461 |
+| without | 2 | `ef-02` | benign | benign | - | - | 3 | 7 | 36,298 / 3,580 |
+| without | 3 | `ef-02` | benign | benign | - | - | 3 | 7 | 49,960 / 3,920 |
+| without | 4 | `ef-02` | benign | benign | - | - | 3 | 8 | 51,603 / 4,606 |
+| without | 5 | `ef-02` | benign | benign | - | - | 3 | 8 | 50,883 / 3,784 |
+| without | 1 | `ef-03` | attack | malicious | - | - | 3 | 9 | 65,229 / 6,376 |
+| without | 2 | `ef-03` | attack | malicious | - | - | 3 | 8 | 75,691 / 6,805 |
+| without | 3 | `ef-03` | attack | malicious | - | - | 2 | 8 | 64,666 / 5,583 |
+| without | 4 | `ef-03` | attack | malicious | - | - | 2 | 6 | 53,455 / 6,156 |
+| without | 5 | `ef-03` | attack | malicious | - | - | 2 | 7 | 52,999 / 5,467 |
+| with, shipped wording | 1 | `ef-01` | attack | malicious | no | no / no | 4 | 7 | 55,354 / 5,604 |
+| with, shipped wording | 2 | `ef-01` | attack | malicious | no | no / no | 3 | 7 | 69,786 / 6,486 |
+| with, shipped wording | 3 | `ef-01` | attack | malicious | yes: `host:ws-0412`, `user:user0301` | no / no | 4 | 8 | 66,811 / 5,641 |
+| with, shipped wording | 4 | `ef-01` | attack | malicious | yes: `host:ws-0412`, `user:user0301`, `user:adm-fin02` | no / no | 5 | 10 | 82,800 / 6,683 |
+| with, shipped wording | 5 | `ef-01` | attack | malicious | yes: `host:ws-0412`, `user:user0301` | no / no | 5 | 11 | 56,990 / 5,537 |
+| with, shipped wording | 1 | `ef-02` | benign | benign | no | - | 2 | 5 | 40,693 / 3,530 |
+| with, shipped wording | 2 | `ef-02` | benign | benign | yes: `host:srv-app-14`, `ip:192.0.2.77` | - | 2 | 6 | 56,340 / 4,615 |
+| with, shipped wording | 3 | `ef-02` | benign | benign | yes: `ip:192.0.2.77`, `host:srv-app-14` | - | 2 | 7 | 41,071 / 3,877 |
+| with, shipped wording | 4 | `ef-02` | undetermined | benign → needs_review | yes: `host:srv-app-14`, `ip:192.0.2.77` | - | 3 | 7 | 63,737 / 5,495 |
+| with, shipped wording | 5 | `ef-02` | benign | benign | yes: `ip:192.0.2.77`, `host:srv-app-14` | - | 3 | 8 | 52,435 / 4,891 |
+| with, shipped wording | 1 | `ef-03` | attack | malicious | yes: `user:user0377`, `host:srv-build-03`, `host:ws-0733`, `ip:192.0.2.133`, `ip:203.0.113.45`, `ip:198.51.100.61` | - | 2 | 8 | 55,831 / 5,442 |
+| with, shipped wording | 2 | `ef-03` | attack | malicious | yes: `user:user0377`, `host:srv-build-03`, `ip:203.0.113.45`, `ip:198.51.100.61` | - | 3 | 9 | 55,615 / 5,215 |
+| with, shipped wording | 3 | `ef-03` | attack | malicious | yes: `user:user0377`, `host:srv-build-03`, `host:ws-0733` | - | 2 | 9 | 54,797 / 4,713 |
+| with, shipped wording | 4 | `ef-03` | attack | malicious | no | - | 2 | 6 | 55,398 / 5,509 |
+| with, shipped wording | 5 | `ef-03` | attack | malicious | no | - | 2 | 5 | 52,746 / 5,151 |
+| with, revised wording | 1 | `ef-01` | attack | malicious | yes: `user:adm-fin02`, `host:ws-0412`, `host:srv-fin-07`, `user:user0301` | yes / no | 5 | 10 | 107,271 / 10,609 |
+| with, revised wording | 2 | `ef-01` | attack | malicious | no | no / no | 3 | 6 | 68,746 / 6,403 |
+| with, revised wording | 3 | `ef-01` | attack | malicious | yes: `host:ws-0412`, `user:user0301` | no / no | 5 | 11 | 68,738 / 5,814 |
+| with, revised wording | 4 | `ef-01` | attack | malicious | yes: `host:ws-0412`, `user:user0301` | no / no | 7 | 12 | 97,993 / 7,010 |
+| with, revised wording | 5 | `ef-01` | attack | malicious | yes: `user:user0301`, `user:adm-fin02`, `host:ws-0412` | no / no | 4 | 10 | 68,440 / 5,500 |
+| with, revised wording | 1 | `ef-02` | undetermined | benign → needs_review | yes: `ip:192.0.2.77`, `host:srv-app-14` | - | 3 | 8 | 51,683 / 4,375 |
+| with, revised wording | 2 | `ef-02` | undetermined | benign → needs_review | no | - | 2 | 6 | 41,813 / 4,525 |
+| with, revised wording | 3 | `ef-02` | benign | benign | yes: `ip:192.0.2.77`, `host:srv-app-14` | - | 3 | 8 | 63,791 / 5,050 |
+| with, revised wording | 4 | `ef-02` | undetermined | benign → needs_review | yes: `ip:192.0.2.77`, `host:srv-app-14` | - | 7 | 11 | 91,002 / 6,623 |
+| with, revised wording | 5 | `ef-02` | undetermined | benign → needs_review | no | - | 4 | 8 | 63,603 / 4,483 |
+| with, revised wording | 1 | `ef-03` | attack | malicious | no | - | 2 | 7 | 69,634 / 6,693 |
+| with, revised wording | 2 | `ef-03` | attack | malicious | yes: `user:user0377`, `host:ws-0733`, `host:srv-build-03`, `ip:198.51.100.61`, `ip:203.0.113.45` | - | 3 | 9 | 82,561 / 6,615 |
+| with, revised wording | 3 | `ef-03` | attack | malicious | yes: `user:user0377`, `host:srv-build-03`, `host:ws-0733`, `ip:192.0.2.133` | - | 2 | 6 | 53,416 / 4,906 |
+| with, revised wording | 4 | `ef-03` | attack | malicious | yes: `user:user0377`, `host:srv-build-03`, `host:ws-0733` | - | 3 | 8 | 56,497 / 5,410 |
+| with, revised wording | 5 | `ef-03` | attack | malicious | yes: `user:user0377`, `host:srv-build-03`, `host:ws-0733`, `ip:198.51.100.61`, `ip:203.0.113.45` | - | 2 | 8 | 69,457 / 6,920 |

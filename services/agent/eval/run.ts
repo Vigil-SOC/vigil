@@ -41,11 +41,13 @@ const { values: flags } = parseArgs({
     "max-calls": { type: "string" },
     "max-cost-usd": { type: "string" },
     "max-wall-seconds": { type: "string" },
+    // A YAML list of tool entries appended to the config's tools: one arm of a with-and-without comparison.
+    tools: { type: "string" },
   },
 });
 
 if (flags.engine === undefined || flags.label === undefined || (flags.model === undefined && !flags.dry)) {
-  console.error("usage: tsx eval/run.ts --engine <repo root> --label <name> --model provider/model (unless --dry) [--grader-model provider/model] [--only id,id] [--out file] [--concurrency n] [--dry] [--max-calls n] [--max-cost-usd n] [--max-wall-seconds n]");
+  console.error("usage: tsx eval/run.ts --engine <repo root> --label <name> --model provider/model (unless --dry) [--grader-model provider/model] [--only id,id] [--out file] [--concurrency n] [--dry] [--max-calls n] [--max-cost-usd n] [--max-wall-seconds n] [--tools file.yaml]");
   process.exit(2);
 }
 
@@ -223,7 +225,8 @@ if (OVERRIDES.max_calls !== undefined && !Number.isInteger(OVERRIDES.max_calls))
 /** The config with the model named and any budget a flag sets; returns its path and the budgets it holds. */
 function configFor(dir: string): { path: string; budgets: Budgets } {
   const template = readFileSync(join(HERE, "investigate.config.yaml"), "utf8");
-  const config = parseYaml(template.replace(/^model: MODEL$/m, `model: ${MODEL}`)) as { budgets: Budgets };
+  const config = parseYaml(template.replace(/^model: MODEL$/m, `model: ${MODEL}`)) as { budgets: Budgets; tools: unknown[] };
+  if (flags.tools !== undefined) config.tools.push(...(parseYaml(readFileSync(flags.tools, "utf8")) as unknown[]));
   for (const [key, value] of Object.entries(OVERRIDES)) {
     if (value !== undefined) config.budgets[key as keyof Budgets] = value;
   }
@@ -255,6 +258,8 @@ export interface CaseResult {
   // Summed off the run's spend events, which carry what the provider reported.
   tokens: { input: number; output: number; cache_read: number; cache_write: number };
   tool_calls: number;
+  // Each estate call the run made, in order: which tools it reached for, and what it asked.
+  calls: { tool: string; args: string }[];
   blind_calls: number;
   wall_ms: number;
   error: string | null;
@@ -335,6 +340,7 @@ async function runCase(engine: Engine, one: EvalCase, config: string, grader: Gr
     model_calls: spends.length,
     tokens,
     tool_calls: calls.length,
+    calls,
     blind_calls: calls.filter((call) => {
       const response = one.tools[call.tool];
       return response !== undefined && response.some((candidate) => candidate.failure !== undefined && (candidate.match ?? []).every((term) => call.args.toLowerCase().includes(term.toLowerCase())));
@@ -358,7 +364,7 @@ async function main(): Promise<void> {
   const { path: config, budgets } = configFor(work);
   const grader = flags.dry ? null : graderClient();
 
-  console.log(`${LABEL}: ${cases.length} cases on ${engine.commit} with ${MODEL}, graded by ${grader?.model ?? "keywords"}, budgets ${budgets.max_calls} calls / $${budgets.max_cost_usd} / ${budgets.max_wall_ms / 1000} s`);
+  console.log(`${LABEL}: ${cases.length} cases on ${engine.commit} with ${MODEL}, graded by ${grader?.model ?? "keywords"}, ${flags.tools === undefined ? "" : `tools + ${flags.tools}, `}budgets ${budgets.max_calls} calls / $${budgets.max_cost_usd} / ${budgets.max_wall_ms / 1000} s`);
   const queue = [...cases];
   const width = Math.max(1, Number(flags.concurrency));
   await Promise.all(

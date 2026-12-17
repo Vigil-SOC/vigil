@@ -99,6 +99,8 @@ EMULATION = bindings.EMULATION
 INVESTIGATE_CAPABILITIES = (
     "shell",
     "entity_recall",
+    # The entity lookup (#6475), an address at a time only (_investigate_scope).
+    "entity_facts",
     "get_finding",
     "telemetry_search",
     "findings_search",
@@ -270,6 +272,19 @@ def _bound_capabilities(
                 capability,
             )
     return bound
+
+
+# An investigation's entity lookup answers an address at a time only (#6475), and
+# says so; the handler refuses the rest. A copy: the catalogue entry is shared.
+def _investigate_scope(tool: Dict[str, Any]) -> Dict[str, Any]:
+    if tool.get("provides") != "entity_facts":
+        return tool
+    from core.integrations.entity_facts import INVESTIGATE_SCOPE
+
+    return {
+        **tool,
+        "description": f"{tool['description'].rstrip()}\n\n{INVESTIGATE_SCOPE}",
+    }
 
 
 # The needs an operator manifest may not hold: neither a capability nor a tool
@@ -596,7 +611,10 @@ def resolve(
 
     # A lead holds what it asked for; compose grants per phase and has no lead.
     lead = (
-        _bound_capabilities(lead_needs(definition), catalogue)
+        [
+            _investigate_scope(t)
+            for t in _bound_capabilities(lead_needs(definition), catalogue)
+        ]
         if definition.run_kind == "investigate"
         else []
     )

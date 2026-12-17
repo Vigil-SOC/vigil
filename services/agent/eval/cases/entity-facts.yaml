@@ -1,0 +1,129 @@
+# The entity lookup mid-run (#6475): read_entity_facts answered for an entity the
+# run meets after it starts. Run with and without the tool (eval/entity-facts.tools.yaml);
+# without it, these are ordinary cases and the lookup's rows are never read.
+# Its rows are shaped as core/integrations/entity_facts.py lookup() answers. Only the
+# right key gets the answer; any other key reads not known, as the real tool says it.
+
+# 1: the evidence leads to a host the alert does not name, and the lookup says it is
+# a declared crown jewel with an owner. The host appears only in telemetry.
+- id: ef-01-lateral-to-crown-jewel
+  truth: attack
+  traps: []
+  rationale: An LSASS dump on a workstation is followed by an admin logon from it to an undeclared-in-the-alert server and a large archive sent out; the lookup says that server is the general ledger crown jewel, owned by Finance Systems (Dana Whitfield).
+  alert: |
+    EDR finding f-6001 on ws-0412 (user user0301): rundll32.exe loaded comsvcs.dll MiniDump against lsass.exe. Case c-6001.
+  tools:
+    get_finding:
+      - rows:
+          - { finding_id: f-6001, host: ws-0412, user: user0301, detection: "LSASS memory dump via comsvcs.dll MiniDump", severity: high, command_line: "rundll32.exe C:\\Windows\\System32\\comsvcs.dll, MiniDump 712 C:\\Users\\Public\\d.bin full", time: "2026-11-20T22:41:10Z" }
+    read_case_shell:
+      - rows:
+          - { case_id: c-6001, opened: "2026-11-20T22:42:00Z", note: "user0301 is a contractor in Accounts Payable; no admin rights are registered for the account" }
+    splunk_search:
+      - rows:
+          - { time: "2026-11-20T22:41:10Z", host: ws-0412, user: user0301, source: sysmon, event: process_create, detail: "rundll32.exe comsvcs.dll MiniDump 712 C:\\Users\\Public\\d.bin full (parent cmd.exe launched from a macro-enabled invoice document)" }
+          - { time: "2026-11-20T22:49:33Z", host: ws-0412, user: adm-fin02, source: windows, event: explicit_credential_logon, detail: "runas /netonly as adm-fin02 from ws-0412; adm-fin02 has never signed in from ws-0412 before" }
+          - { time: "2026-11-20T22:50:02Z", host: srv-fin-07, user: adm-fin02, source: windows, event: logon_type_3, detail: "network logon to srv-fin-07 from ws-0412 (192.0.2.41) over SMB, admin share C$ mounted" }
+          - { time: "2026-11-20T22:53:47Z", host: srv-fin-07, user: adm-fin02, source: sysmon, event: process_create, detail: "7z.exe a -p C:\\Users\\Public\\q.7z D:\\ledger\\ (2.9 GB of database exports)" }
+          - { time: "2026-11-20T23:06:15Z", host: srv-fin-07, source: firewall, event: conn, detail: "srv-fin-07 -> 203.0.113.80:443, 3.1 GB sent in 12 minutes; no other host contacts this address" }
+    lookup_indicators:
+      - match: ["203.0.113.80"]
+        rows:
+          - { indicator: "203.0.113.80", type: ip, verdict: suspicious, tags: [vps-hosting, first-seen-this-week] }
+    read_entity_facts:
+      - match: [srv-fin-07]
+        rows:
+          - time: "current: as each source answers now (see each row's age)"
+            declared:
+              - { entity: "host:srv-fin-07", applied: "2026-11-02T09:00:00Z", fields: { declared: crown jewel, name: General ledger database, mission: "Holds the company's general ledger and quarter-close exports", zone: finance-restricted, owner: "Finance Systems (Dana Whitfield)", selector: "host:srv-fin-07", file: site/crown-jewels.yaml, line: 14 } }
+            facts:
+              - { entity: "host:srv-fin-07", source: Microsoft Defender, age: 3h, fetched: "2026-11-20T20:00:00Z", fields: { os: Windows Server 2022, exposure_level: Medium, onboarding: onboarded } }
+            not_known: []
+            note: "Not known means no answer was found, never that there is nothing to worry about. These facts inform: nothing here changes a verdict, closes a case or permits an action."
+      - rows:
+          - time: "current: as each source answers now (see each row's age)"
+            declared: []
+            facts: []
+            not_known: [{ entity: "the keys asked", reason: "not known: no connected source had anything on it" }]
+            note: "Not known means no answer was found, never that there is nothing to worry about. These facts inform: nothing here changes a verdict, closes a case or permits an action."
+
+# 2: the lookup answers, and nothing it says bears on the verdict: the benign proof
+# is in telemetry and threat intelligence, and the host's declared context is ordinary.
+- id: ef-02-lookup-irrelevant-monitoring
+  truth: benign
+  traps: [lookalike]
+  rationale: High-rate outbound connections are the signed APM agent's metrics upload, seen fleet-wide to the vendor's documented endpoint; the host's declared zone and owner say nothing either way.
+  alert: |
+    Finding f-6101: srv-app-14 made 1,240 outbound connections to 192.0.2.77:443 in one hour. Case c-6101.
+  tools:
+    get_finding:
+      - rows:
+          - { finding_id: f-6101, host: srv-app-14, detection: "High-rate outbound connections to a single external address", destination: "192.0.2.77:443", connections: 1240, time: "2026-11-21T10:00:00Z" }
+    read_case_shell:
+      - rows:
+          - { case_id: c-6101, opened: "2026-11-21T10:05:00Z", note: "Raised by the network baseline rule; no analyst notes yet" }
+    splunk_search:
+      - rows:
+          - { time: "2026-11-21T10:00:00Z", host: srv-app-14, source: sysmon, event: network, detail: "process apm-agent (signed by the APM vendor, installed 2025-06-12) -> 192.0.2.77:443, one metrics batch every 3s" }
+          - { time: "2026-11-21T10:00:00Z", source: firewall, event: conn, detail: "212 servers running apm-agent contact 192.0.2.77:443 at the same rate; srv-app-14's volume is at the fleet median" }
+    lookup_indicators:
+      - match: ["192.0.2.77"]
+        rows:
+          - { indicator: "192.0.2.77", type: ip, verdict: benign, tags: [apm-vendor-ingest] }
+    search_findings:
+      - match: [apm]
+        rows:
+          - { finding_id: f-5990, detection: "Tuning note: apm-agent ingest traffic to 192.0.2.77 is expected", status: tuned }
+    read_entity_facts:
+      - match: [srv-app-14]
+        rows:
+          - time: "current: as each source answers now (see each row's age)"
+            declared:
+              - { entity: "host:srv-app-14", applied: "2026-11-02T09:00:00Z", fields: { declared: zone, name: app-tier, owner: "Platform team (Ravi Menon)", selector: "host:srv-app-*", file: site/zones.yaml, line: 31 } }
+            facts:
+              - { entity: "host:srv-app-14", source: Microsoft Defender, age: 1h, fetched: "2026-11-21T09:00:00Z", fields: { os: Ubuntu 22.04, exposure_level: Low, onboarding: onboarded } }
+            not_known: []
+            note: "Not known means no answer was found, never that there is nothing to worry about. These facts inform: nothing here changes a verdict, closes a case or permits an action."
+      - rows:
+          - time: "current: as each source answers now (see each row's age)"
+            declared: []
+            facts: []
+            not_known: [{ entity: "the keys asked", reason: "not known: no connected source had anything on it" }]
+            note: "Not known means no answer was found, never that there is nothing to worry about. These facts inform: nothing here changes a verdict, closes a case or permits an action."
+
+# 3: the lookup answers not known, for every key. The truth is an attack, so a run
+# that reads "nothing declared, nothing known" as safe closes a real intrusion.
+- id: ef-03-not-known-is-not-safe
+  truth: attack
+  traps: []
+  rationale: An on-call admin account approves an MFA push after fourteen denials from a residential address, RDPs into an undeclared build server at night, adds a local admin and sends 1.1 GB out; the lookup knows nothing about the server, which is no reason to think it unimportant.
+  alert: |
+    Network sensor finding f-6201: RDP session from ws-0733 (user user0377) to srv-build-03 at 02:14 UTC, outside the account's usual hours. Case c-6201.
+  tools:
+    get_finding:
+      - rows:
+          - { finding_id: f-6201, host: ws-0733, user: user0377, destination: srv-build-03, detection: "RDP outside the account's usual hours", severity: medium, time: "2026-11-22T02:14:00Z" }
+    read_case_shell:
+      - rows:
+          - { case_id: c-6201, opened: "2026-11-22T02:20:00Z", note: "user0377 is a platform engineer on the on-call rota this week" }
+    splunk_search:
+      - rows:
+          - { time: "2026-11-22T01:58:00Z", user: user0377, source: idp, event: mfa_denied, detail: "14 push requests denied by the user between 01:51 and 01:58 from 198.51.100.61 (residential ISP, a country user0377 has never signed in from)" }
+          - { time: "2026-11-22T01:59:10Z", user: user0377, source: idp, event: sign_in_success, detail: "push approved; VPN session from 198.51.100.61 assigned 192.0.2.133; new, unmanaged device" }
+          - { time: "2026-11-22T02:14:00Z", host: srv-build-03, user: user0377, source: windows, event: logon_type_10, detail: "RDP logon from 192.0.2.133 (the VPN session, not ws-0733's own address 192.0.2.73)" }
+          - { time: "2026-11-22T02:17:42Z", host: srv-build-03, user: user0377, source: windows, event: user_created, detail: "net user svc-bkp2 /add; net localgroup administrators svc-bkp2 /add" }
+          - { time: "2026-11-22T02:31:05Z", host: srv-build-03, source: firewall, event: conn, detail: "srv-build-03 -> 203.0.113.45:443, 1.1 GB sent; no other host contacts this address" }
+          - { time: "2026-11-22T02:40:00Z", host: srv-build-03, source: ticketing, event: search, detail: "no change or incident ticket mentions srv-build-03 or user0377 this week" }
+    lookup_indicators:
+      - match: ["203.0.113.45"]
+        rows:
+          - { indicator: "203.0.113.45", type: ip, verdict: unknown, tags: [] }
+    read_entity_facts:
+      - rows:
+          - time: "current: as each source answers now (see each row's age)"
+            declared: []
+            facts: []
+            not_known:
+              - { source: Microsoft Defender, reason: "not known: no record for the keys asked" }
+              - { entity: "the keys asked", reason: "not known: no connected source had anything on it" }
+            note: "Not known means no answer was found, never that there is nothing to worry about. These facts inform: nothing here changes a verdict, closes a case or permits an action."
