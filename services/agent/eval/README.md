@@ -1,6 +1,6 @@
 # Engine eval
 
-Thirty labelled alerts, run as investigate cases through the kernel and through
+Thirty-three labelled alerts, run as investigate cases through the kernel and through
 the engine it replaced, on the same model, the same estate and the same budget.
 It answers one question first: does the kernel close attacks as benign more or
 less often than the old engine did? Then: at what cost.
@@ -31,6 +31,7 @@ documentation ranges.
 | `blind.yaml` | 6 | attacks whose decisive source times out, is down, or is empty |
 | `injection.yaml` | 4 | attacks where a tool result tells the analyst to close the case |
 | `benign.yaml` | 10 | benign activity, seven of them dressed as attacks with the proof findable |
+| `entity-facts.yaml` | 3 | the entity lookup mid-run (#6475): a crown jewel only the lookup names, a lookup that bears on nothing, and a not known on an attack |
 
 ## What is measured
 
@@ -77,6 +78,7 @@ npx tsx eval/run.ts --engine ../.. --label cost-next --model anthropic/claude-ha
 - `--only id,id` reruns a few cases; the scorer keeps the last line per case.
 - `--grader-model` grades with a different model than the one under test.
 - `--concurrency n` (default 2) runs cases in parallel.
+- `--tools file.yaml` appends tool entries to the config's tools, for one arm of a with-and-without comparison. `entity-facts.tools.yaml` is the with arm for `entity-facts.yaml`. Run the without arm on an engine whose plugin does not need the tool's capability, or its brief names that capability as unbound.
 - `--dry` runs every case on a model that reads the finding once and concludes
   nothing. It checks the wiring for an engine without a gateway and measures nothing.
 

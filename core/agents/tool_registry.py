@@ -1571,6 +1571,15 @@ async def _entity_facts(args: Args) -> Any:
             at = entity_facts.parse_at(args["at"])
         except ValueError:
             raise MCPFailure("invalid_args", "at must be an ISO 8601 time") from None
+    if lookup and await asyncio.to_thread(_investigating, current_claims()):
+        # An investigation holds the address at a time only (#6475); the run-start
+        # read above (entity_keys) is unchanged.
+        refused = [str(k) for k in keys if not str(k).startswith("ip:")]
+        if at is None or refused:
+            why = f"refused: {', '.join(refused)}" if refused else "no `at` given"
+            raise MCPFailure(
+                "invalid_args", f"{entity_facts.INVESTIGATE_SCOPE} ({why})"
+            )
     try:
         if lookup:
             return await entity_facts.lookup([str(k) for k in keys], at, own)
@@ -1581,6 +1590,14 @@ async def _entity_facts(args: Args) -> Any:
     except entity_facts.CaseUnreadable as exc:
         raise MCPFailure("denied", str(exc)) from None
     return held.journaled()
+
+
+# Whether the calling run is an investigation, by the kind it was opened as.
+def _investigating(claims: Any) -> bool:
+    from core.workflows.run_resume import run_kind_of
+
+    run_id = getattr(claims, "run_id", None)
+    return bool(run_id) and run_kind_of(run_id) == "investigate"
 
 
 # Report in, one of three answers out (#903). Reads only; never starts a hunt.

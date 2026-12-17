@@ -1520,6 +1520,17 @@ def finish_lookup(
 # ---- The entity lookup (#6473): read_entity_facts for chat, /mcp and agents ----
 
 LOOKUP_CHARS = 12_000  # the answer's JSON, at most
+# The lookup as an investigation holds it (#6475): its engine eval found agents did not
+# use it for the entity the evidence led to, so investigate runs get the address at a
+# time alone. Chat and /mcp keep the whole lookup. Read by the handler, which refuses
+# anything else, and by the investigate binding's description.
+INVESTIGATE_SCOPE = (
+    "In an investigation this lookup answers only `ip:` keys with `at`: the hosts "
+    "sources saw holding an internal address near that time. Other keys, and a call "
+    "without `at`, are refused."
+)
+
+
 LOOKUP_NOTE = (
     "Not known means no answer was found, never that there is nothing to worry "
     "about. These facts inform: nothing here changes a verdict, closes a case or "

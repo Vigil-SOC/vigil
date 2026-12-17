@@ -191,7 +191,7 @@ NetBox ships bound. Any other CMDB or inventory is connected and bound by an ope
 
 ## The entity lookup, and an address at a time
 
-`read_entity_facts` answers "what is this" for any entity, and "which machine had this address then" for an internal address. It is a chat tool, a tool on `/mcp`, and the `entity_facts` capability under `vigil:` in `core/integrations/bindings.yaml`. It needs `findings.read`. No investigation or hunt holds it yet.
+`read_entity_facts` answers "what is this" for any entity, and "which machine had this address then" for an internal address. It is a chat tool, a tool on `/mcp`, and the `entity_facts` capability under `vigil:` in `core/integrations/bindings.yaml`. It needs `findings.read`. Investigations hold it for an address at a time only: an `ip:` key with `at`. Any other key, or a call without `at`, is refused with a message saying so, and the tool's description in an investigation says the same. The engine eval found that agents did not use the whole lookup for the host the evidence led to (`services/agent/eval/REPORT.md`, 17 December 2026). Chat and `/mcp` keep the whole tool. Hunts do not hold it yet. An investigation's fact read never counts toward the sources a benign close stands on.
 
 It takes `entities`, a list of Entity Keys (`host:web-01`, `user:alice@corp.com`, `ip:10.0.0.5`), and an optional `at` (ISO 8601; a time with no zone is UTC). The answer, at most 12,000 characters, comes in this order:
 
