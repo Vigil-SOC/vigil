@@ -683,6 +683,8 @@ def list_cases(
     except (TypeError, ValueError):
         limit = 50
     offset = max(int(offset or 0), 0)
+    # The agent schema admits "" for these; a blank means the filter is unset.
+    status, priority, severity = status or None, priority or None, severity or None
     # Cases have no severity column: severity names a priority, so both
     # filters, and the cap, run in SQL. Two different priorities match nothing.
     if severity and priority and severity != priority:
