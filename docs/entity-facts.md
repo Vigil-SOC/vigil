@@ -203,6 +203,29 @@ The store is refreshed daily, on a copy change, when a source's integration is s
 
 A labelled record is shown under its label and never counted as present. Test on each integration adds one optional line: "read <vendor>'s vulnerability records", or "vulnerability read not checked: <reason>". It never fails the check. A 401 or 403 on the read says "<vendor> refused the vulnerability read (<status>): the module licence or the read permission may be missing" (Defender's says "the ThreatHunting.Read.All permission or the module licence may be missing"). Until a run against a real tenant, every CrowdStrike and Defender result says "unverified: not yet run against a real <vendor> tenant".
 
+## Defender blocks without an alert, beside emulated WMI steps
+
+The same Graph permission, **ThreatHunting.Read.All**, serves one more read that
+is not an entity fact. For an emulated WMI step (T1047) of a compose run, the
+hourly Caught pass reads Defender's PsExec/WMI attack surface reduction rule
+from the event data of the step's listed hosts. It reads only `DeviceEvents`
+with `AsrPsexecWmiChildProcessBlocked` / `AsrPsexecWmiChildProcessAudited` that
+`WmiPrvSE.exe` started, from 7 days and 1 hour before the step through its end.
+The rows are kept with the run (`workflow_runs.event_blocks`), never in
+`entity_facts` and never as Findings. An audit record never makes a step
+prevented: it is only history for whether a program is unusual for the host.
+
+The coverage read says, for each such step, whether this was read and when, or
+why not. It never says that nothing was blocked when the read failed. In warn
+mode a person can allow the program, and Defender's record may not show it.
+Defender lists a repeated block once an hour, and whether that is per device is
+unverified, so the operator resets containment and leaves an hour between runs
+of the same test. Not covered: other tools and rules (the LSASS rule by name),
+engagement steps, alerts already stored, and non-public clouds. Until a run
+against a real tenant, every result says "unverified: not yet run against a
+real Microsoft Defender tenant". [Emulators](emulators.md#blocks-without-an-alert-defenders-psexecwmi-rule)
+has the rules.
+
 ## Recommended read-only scopes
 
 Vigil only reads. Give each source a credential that can do nothing else.

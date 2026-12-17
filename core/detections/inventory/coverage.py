@@ -59,7 +59,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from sqlalchemy import func, select
 
-from core.detections.inventory import catalog
+from core.detections.inventory import catalog, defender_blocks
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion
 from core.storage.models.finding import Finding, FindingMitrePrediction
@@ -430,7 +430,21 @@ LAYER_SOURCE = (
     "prevented, checked). A layer's own cell is unchanged. Prevented never "
     "counts as validated, in any measure, or as missed. Every block line names "
     "its program, device, time and the tool's word; the Defender reading has "
-    "not yet been run against a real Microsoft Defender tenant."
+    "not yet been run against a real Microsoft Defender tenant. Blocks without an "
+    "alert (#6452): a compose run's T1047 step also reads Defender's PsExec/WMI "
+    "attack surface reduction rule from its event data, kept with the run by the "
+    "hourly Caught pass (never on opening the map). Such a block (word blocked, "
+    "matched: Vigil did not match the program to the test) ties as above when its "
+    "program is unusual for the host: the rule did not block or audit it on that "
+    "device in the 7 days before, outside the windows of emulated steps; else it "
+    "is shown beside the step as routine and changes nothing. An audit row is "
+    "history only. With no tied block, a WMI step is unknown when such a block, in "
+    "its window or the hour before, could not have its 7 days read in full (the "
+    "earlier blocks on this host could not be read), else when an unusual one was "
+    "in the hour before (blocked earlier in this hour; blocks_earlier). Every "
+    "T1047 step of a compose run says in blocks_read whether its blocks without an "
+    "alert were read and when, are not read yet, or were not read and why; it "
+    "never says nothing was blocked when the read failed."
 )
 
 
@@ -459,8 +473,14 @@ class _Step:
     tied: List[Dict[str, Any]] = field(default_factory=list)
     beside: List[Dict[str, Any]] = field(default_factory=list)
     # A scored step no checked layer credits, with a tied block and no reported
-    # failure: unchecked on the combined cell, as its layers still count it.
-    block_unknown: bool = False
+    # failure (or a WMI line, #6452): unchecked on the combined cell, as its layers
+    # still count it. The reason it reads.
+    block_unknown: Optional[str] = None
+    # A compose run's T1047 step (#6452): whether Defender's event data was read
+    # for it, its WMI-only unknown line, and the blocks that line rests on.
+    event_read: Optional[Dict[str, Any]] = None
+    event_reason: Optional[str] = None
+    earlier: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -479,6 +499,8 @@ class _Run:
     campaign: Optional[str] = None  # set on one engagement path
     # What could not be read for it: its listed hosts or addresses, a capped answer.
     unread: List[str] = field(default_factory=list)
+    # The rows Defender's PsExec/WMI rule recorded on its WMI hosts (#6452).
+    events: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _toward(t: str, technique: str) -> bool:
@@ -511,6 +533,9 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
             ],
         )
         seq = 0
+        held = payload.get("event_blocks") or {}
+        if not run.engagement_id:
+            run.events = [r for r in held.get("rows") or [] if isinstance(r, dict)]
 
         def add(technique: str, step: Dict[str, Any]) -> None:
             nonlocal seq
@@ -554,6 +579,8 @@ def _runs(episodes: List[Dict[str, Any]], live: Optional[str] = None) -> List[_R
                 exit_reported="exit" in step,
                 ended_at=catalog._when(step.get("ended_at")),
             )
+            if technique == defender_blocks.TECHNIQUE and not run.engagement_id:
+                made.event_read = _event_read(step, held, run.at)
             if step.get("verdict") == "unknown":
                 made.reason = str(step.get("reason") or "")
                 run.unknown.append(made)
@@ -597,19 +624,39 @@ def _failed(step: _Step) -> bool:
     return step.exit_reported and step.exit != 0
 
 
-def tie_blocks(
-    step: _Step, blocks: List[Dict[str, Any]], addresses_of: Any = None
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """The ``blocks`` tied to ``step``, and the rest, to show beside it. Each
-    block is a plain dict (source, word, kind, program, device, at, and its
-    record's techniques, first_activity_at and last_activity_at), whatever
-    read it. Tied: its device is the step's host or target (by name or a
-    listed address), its ``at`` is inside the step's window (with no ``at``,
-    the record's whole activity is), and its techniques hold the step's
-    technique exactly."""
-    addresses_of = addresses_of or (lambda host: ())
+# Defender's PsExec/WMI rule without an alert (#6452): T1047 steps of compose runs.
+EVENT_UNREAD = "the earlier blocks on this host could not be read"
+EVENT_EARLIER = "blocked earlier in this hour"
+EVENT_EARLIER_MEANS = (
+    "in the hour before the step, this rule blocked a program WMI started on this "
+    "host that is unusual for it; an earlier test is the usual cause, and Defender "
+    "lists a repeated block once an hour, so a repeat test cannot be told apart"
+)
+
+
+def _event_read(
+    step: Dict[str, Any], held: Dict[str, Any], run_at: datetime
+) -> Dict[str, Any]:
+    """Whether a WMI step's blocks without an alert were read, when, or why not."""
+    from core.detections.inventory.caught import RUNS_WINDOW
+
+    line = step.get("event_read")
+    if held.get("error"):
+        line = {"state": "not_read", "why": held["error"]}
+    elif not isinstance(line, dict):
+        old = run_at < datetime.now(timezone.utc) - RUNS_WINDOW
+        line = (
+            {"state": "not_read", "why": defender_blocks.OLD}
+            if old
+            else {"state": "not_yet_read", "why": defender_blocks.NOT_YET}
+        )
+    return {**line, "unverified": defender_blocks.UNVERIFIED}
+
+
+def _step_keys(step: _Step, addresses_of: Any) -> Set[str]:
+    """The step's host and target as Entity Keys, case-folded."""
     subject = str(step.subject or "")
-    keys = {
+    return {
         k.casefold()
         for k in [
             *_host_keys(step.hostname, addresses_of),
@@ -618,6 +665,55 @@ def tie_blocks(
             *([subject] if subject.startswith(("host:", "ip:")) else []),
         ]
     }
+
+
+def _routine(
+    block: Dict[str, Any], history: List[Dict[str, Any]], held: List[Any]
+) -> Optional[str]:
+    """Why an event-data block is not unusual for its host, or None when it is:
+    its 7 days were not read in full, or this rule blocked or audited the same
+    program on that device in them, outside every emulated step's window there."""
+    at = catalog._when(block.get("at"))
+    since = catalog._when(block.get("history_from"))
+    if at is None or since is None or at - defender_blocks.LOOKBACK < since:
+        return EVENT_UNREAD
+    device = str(block.get("device") or "").casefold()
+    program = str(block.get("program") or "").casefold()
+    for row in history if program else ():  # no program: nothing to compare
+        when = catalog._when(row.get("at"))
+        if (
+            when is not None
+            and at - defender_blocks.LOOKBACK <= when < at
+            and str(row.get("device") or "").casefold() == device
+            and str(row.get("program") or "").casefold() == program
+            and not any(d == device and s <= when <= e for d, s, e in held)
+        ):
+            return (
+                f"this rule already {row.get('word')} {block.get('program')} on "
+                "this device in the 7 days before, so it reads as routine"
+            )
+    return None
+
+
+def tie_blocks(
+    step: _Step,
+    blocks: List[Dict[str, Any]],
+    addresses_of: Any = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+    held: Iterable[Any] = (),
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """The ``blocks`` tied to ``step``, and the rest, to show beside it. Each
+    block is a plain dict (source, word, kind, program, device, at, and its
+    record's techniques, first_activity_at and last_activity_at), whatever
+    read it. Tied: its device is the step's host or target (by name or a
+    listed address), its ``at`` is inside the step's window (with no ``at``,
+    the record's whole activity is), and its techniques hold the step's
+    technique exactly. A block from event data (no ``finding_id``, with the
+    ``history`` its read holds, #6452) must also be unusual for the host
+    (``_routine``, outside the ``held`` (device, start, end) step windows)."""
+    addresses_of = addresses_of or (lambda host: ())
+    keys = _step_keys(step, addresses_of)
+    held = list(held)
     start = step.started_at
     end = step.ended_at or start
     want = step.technique.strip().upper()
@@ -631,6 +727,7 @@ def tie_blocks(
         techniques = sorted(
             {str(t).strip().upper() for t in block.get("techniques") or () if t}
         )
+        event = history is not None and not block.get("finding_id")
         why = None
         if not device:
             why = "it names no device"
@@ -647,12 +744,16 @@ def tie_blocks(
             )
         elif want not in techniques:
             why = f"its record does not name {want or 'a technique'}"
+        elif event:
+            why = _routine(block, history or [], held)
         line = {
             k: block.get(k)
             for k in ("program", "device", "at", "word", "source", "kind")
         }
         if block.get("finding_id"):
             line["finding_id"] = block["finding_id"]
+        if event:
+            line["matched"] = defender_blocks.UNMATCHED
         if UNTRIED.get(str(block.get("source"))):
             line["unverified"] = UNTRIED[str(block.get("source"))]
         if why:
@@ -672,27 +773,105 @@ def _tie(
     checked: Set[str],
 ) -> None:
     """Each step's tied and untied blocks, from the alerts it cites on either
-    side. A tied block with no reported failure makes a step unknown with the
-    block reason, unless a ``checked`` layer credits it: decided once, so
-    leaving a layer out (lift) never moves a step in or out."""
+    side and, for a compose run's T1047 step, the run's event-data blocks
+    (#6452). With no reported failure, a tied block makes a step unknown with
+    the block reason; else, for a WMI step, an event-data block whose 7 days
+    were not read in full (in the window or the hour before), then an unusual
+    one in the hour before, give their reason. Unless a ``checked`` layer
+    credits it: decided once, so leaving a layer out (lift) never moves a step
+    in or out."""
+    # Every emulated step's window, by device: what a block inside is explained by.
+    held = [
+        (str(h).casefold(), s.started_at, s.ended_at or s.started_at)
+        for run in runs
+        for s in [*run.steps, *run.unknown]
+        if s.started_at
+        for h in {s.hostname, s.target} - {None, ""}
+    ]
     for run in runs:
         for scored, step in [(True, s) for s in run.steps] + [
             (False, s) for s in run.unknown
         ]:
             fids = dict.fromkeys(f for f, _ in [*step.cites, *step.target_cites])
             blocks = [b for f in fids for b in reads["blocks"].get(f, ())]
-            step.tied, step.beside = tie_blocks(step, blocks, addresses_of)
-            if not step.tied or _failed(step):
+            wmi = step.event_read is not None and step.started_at is not None
+            if not wmi:
+                step.tied, step.beside = tie_blocks(step, blocks, addresses_of)
+            else:
+                start = step.started_at
+                end = step.ended_at or start
+                keys = _step_keys(step, addresses_of)
+                mine = [
+                    r
+                    for r in run.events
+                    if r.get("word") == "blocked"  # an audit row is history only
+                    and keys
+                    & {k.casefold() for k in _host_keys(r.get("device"), addresses_of)}
+                ]
+                inside = [
+                    r
+                    for r in mine
+                    if start <= (catalog._when(r.get("at")) or end) <= end
+                ]
+                step.tied, step.beside = tie_blocks(
+                    step, blocks + inside, addresses_of, run.events, held
+                )
+                before = [
+                    r
+                    for r in mine
+                    if start - defender_blocks.BEFORE
+                    <= (catalog._when(r.get("at")) or start)
+                    < start
+                ]
+                found = [(r, _routine(r, run.events, held)) for r in before]
+                unread = [b for b in step.beside if b.get("why") == EVENT_UNREAD] + [
+                    r for r, why in found if why == EVENT_UNREAD
+                ]
+                if unread:
+                    step.event_reason, step.earlier = EVENT_UNREAD, unread
+                elif any(why is None for _, why in found):
+                    step.event_reason = EVENT_EARLIER
+                    step.earlier = [r for r, why in found if why is None]
+                step.earlier = [
+                    {
+                        **{
+                            k: r.get(k)
+                            for k in (
+                                "program",
+                                "device",
+                                "at",
+                                "word",
+                                "source",
+                                "kind",
+                            )
+                        },
+                        "matched": defender_blocks.UNMATCHED,
+                        "unverified": UNTRIED[defender_blocks.SOURCE],
+                    }
+                    for r in step.earlier
+                ]
+            if step.tied:
+                if _failed(step):
+                    continue
+                reason = BLOCK_REASON
+            elif step.event_reason:
+                reason = step.event_reason
+            else:
                 continue
             if not scored:
-                step.reason = BLOCK_REASON
+                step.reason = reason
             elif not _credited(step, reads, siem_set)[0] & checked:
-                step.block_unknown = True
+                step.block_unknown = reason
 
 
-def _blocks_of(step: _Step) -> Dict[str, Any]:
+def _blocks_of(step: _Step, earlier: Optional[bool] = None) -> Dict[str, Any]:
     """A step's block lines: tied, then beside; the target's alerts when a
-    block rests there, so the map does not claim none fired."""
+    block rests there, so the map does not claim none fired. A WMI step's
+    event-data lines (#6452): the blocks its unknown line rests on, when that
+    line is what it reads (``earlier``), and whether its blocks without an
+    alert were read."""
+    if earlier is None:
+        earlier = step.event_reason in (step.reason, step.block_unknown)
     out: Dict[str, Any] = {}
     if step.tied:
         out["blocked"] = step.tied
@@ -700,6 +879,12 @@ def _blocks_of(step: _Step) -> Dict[str, Any]:
             out["target_alerts"] = [f for f, _ in step.target_cites]
     if step.beside:
         out["blocks_beside"] = step.beside
+    if earlier and step.earlier and not step.tied:
+        out["blocks_earlier"] = step.earlier
+        if step.event_reason == EVENT_EARLIER:
+            out["blocks_earlier_means"] = EVENT_EARLIER_MEANS
+    if step.event_read is not None:
+        out["blocks_read"] = step.event_read
     return out
 
 
@@ -1159,7 +1344,7 @@ def _unknown(runs: List[_Run], technique: str, hidden: Set[str]) -> Dict[str, An
         {
             "technique": s.technique,
             "host": s.host,
-            "reason": BLOCK_REASON,
+            "reason": s.block_unknown,
             "combined_only": True,
             **_blocks_of(s),
         }
@@ -1220,9 +1405,9 @@ def _path(
             continue
         credited = sorted(layers_of(step))
         if step.block_unknown:
-            # A tied block with no reported failure: unchecked, as the combined
-            # cell reads it (#6451).
-            steps.append({**entry, "unknown": BLOCK_REASON, **_blocks_of(step)})
+            # A tied block with no reported failure, or a WMI line: unchecked,
+            # as the combined cell reads it (#6451, #6452).
+            steps.append({**entry, "unknown": step.block_unknown, **_blocks_of(step)})
             continue
         entry["layers"] = credited
         if step.tied and not credited:
@@ -1786,7 +1971,11 @@ PATH_SOURCE = (
     "failed. An untied block is shown beside the step (blocks_beside). A "
     "technique whose checked steps are all caught or prevented, at least one "
     "prevented, reads prevented; some caught or prevented and the rest not, "
-    "partly_caught; both with counts. Prevented is never listed under "
+    "partly_caught; both with counts. A compose run's T1047 step also reads "
+    "Defender's PsExec/WMI rule's blocks without an alert as the map does "
+    "(blocks_read, and the two unknown lines after the block lines: the earlier "
+    "blocks on this host could not be read; blocked earlier in this hour). "
+    "Prevented is never listed under "
     "test_next and never counts as caught in the summary. Not covered yet: the crown jewel's zone, "
     "what it depends on, and Linux, hypervisor and OT hosts. test_next lists per "
     "path what to test next (not checked, then missed, then partly caught), "
@@ -1931,7 +2120,7 @@ def _judge_on_path(
     if step.exit_reported and step.exit != 0:
         out["exit"] = step.exit
     # A tied block (#6451): its lines come straight after caught.
-    blocks = _blocks_of(step)
+    blocks = _blocks_of(step, earlier=False)
     blocks.pop("target_alerts", None)  # a path lists every alert with its side
     if caught:
         out.update(result=CAUGHT, layers=sorted(caught))
@@ -1942,6 +2131,8 @@ def _judge_on_path(
         out.update(result=PREVENTED, means=PREVENTED_MEANS, **blocks)
     elif step.tied:
         out.update(result=UNCHECKED, reason=BLOCK_REASON, **blocks)
+    elif step.event_reason:  # a WMI step's event-data line (#6452)
+        out.update(result=UNCHECKED, reason=step.event_reason, **_blocks_of(step, True))
     elif reason or unjudged:
         out.update(result=UNCHECKED, reason=reason or "; ".join(unjudged))
     elif near:
@@ -1950,8 +2141,9 @@ def _judge_on_path(
         out.update(result=TACTIC, layers=sorted(tactic))
     else:
         out["result"] = MISSED
-    if step.beside and "blocks_beside" not in out:
-        out["blocks_beside"] = step.beside
+    for key in ("blocks_beside", "blocks_read"):
+        if key in blocks and key not in out:
+            out[key] = blocks[key]
     out["alerts"] = alerts
     return out
 

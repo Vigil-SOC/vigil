@@ -144,6 +144,8 @@ class CaughtReport:
     no_host: int = 0
     # Verdicts were not read this sync (HOLD_SECONDS); emulation runs always are.
     held: bool = False
+    # Defender's WMI blocks without an alert (#6452): runs, hosts read, stopped.
+    event_blocks: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
 
 
@@ -207,16 +209,19 @@ def _id_of(item: Any) -> Dict[str, str]:
 
 
 def _from_runs(
-    start: datetime, end: datetime
+    start: datetime, end: datetime, read: Optional[List[Dict[str, Any]]] = None
 ) -> Tuple[List[Evidence], List[Miss], List[Step], List[datetime]]:
     """Each caught and each missed step of each finished compose run, by host
     (an engagement step with none, by its subject), each scored step with a host
     and window (whatever its verdict), and when each scored step with only a
-    subject ran: those are not shadow-searched."""
+    subject ran: those are not shadow-searched. ``read`` collects the episodes."""
     from core.memory.learning_episodes import emulation_episodes
 
     caught, missed, steps, unsearched = [], [], [], []
-    for episode in asyncio.run(emulation_episodes(start, end)):
+    episodes = asyncio.run(emulation_episodes(start, end))
+    if read is not None:
+        read.extend(episodes)
+    for episode in episodes:
         concluded = _utc(episode.get("concluded_at"))
         run_id = episode["investigation_id"]
         engaged = bool(episode.get("engagement_id"))
@@ -616,8 +621,9 @@ def sweep() -> CaughtReport:
         recent = end - RUNS_WINDOW
         # The daily read renews passes from LOOKBACK_DAYS of catches; misses and
         # shadow searches stay on RUNS_WINDOW, so an old miss fails nothing.
+        episodes: List[Dict[str, Any]] = []
         runs, misses, steps, unsearched = _from_runs(
-            end - timedelta(days=LOOKBACK_DAYS) if due else recent, end
+            end - timedelta(days=LOOKBACK_DAYS) if due else recent, end, episodes
         )
         report.runs = len({e.run_id for e in runs} | {m.run_id for m in misses})
         misses = [m for m in misses if m.at >= recent]
@@ -646,6 +652,15 @@ def sweep() -> CaughtReport:
         for source, results in by_source.items():
             report.written += sees.write_check(CHECK, results, source=source)
         report.failed = sum(r["result"] == "fail" for _, r in caught.values())
+        try:  # Defender's PsExec/WMI rule, for compose runs' WMI steps (#6452)
+            from core.detections.inventory import defender_blocks
+
+            report.event_blocks = defender_blocks.search(
+                [e for e in episodes if _utc(e.get("concluded_at")) >= recent], end
+            )
+        except Exception as exc:  # noqa: BLE001 -- tried again on the next pass
+            logger.warning("detection rules: Defender WMI blocks not read: %s", exc)
+            report.event_blocks = {"error": f"{type(exc).__name__}: {exc}"}
         if due:
             _last_swept = time.monotonic()
     except Exception as exc:  # noqa: BLE001 -- the sync's own reports stand

@@ -2518,7 +2518,10 @@ async def get_detection_coverage(
     missed or not_checked with the reason, each step's source and target host,
     time, run and the alerts seen on either, and the blocks those alerts
     recorded (blocked, tied; blocks_beside, not tied; from Defender, not yet
-    run against a real tenant); a summary in counts; test_next
+    run against a real tenant), and on a T1047 step Defender's PsExec/WMI
+    rule's blocks without an alert (blocks_read: read and when, or why not;
+    unknown "the earlier blocks on this host could not be read" or "blocked
+    earlier in this hour", with blocks_earlier); a summary in counts; test_next
     (not checked, missed, partly caught, each with a listed source and target,
     needs_person when the crown-jewel hold would refuse it); cannot_test (what
     must change first); could_not_read. An unknown name lists the declared ones.
