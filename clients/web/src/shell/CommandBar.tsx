@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { searchApi, workflowApi } from '../services/api'
 import { Icon } from '../shared/icons'
@@ -43,6 +43,10 @@ function LaterTip({ later, children }: { later: boolean; children: ReactNode }) 
   return later ? <span className="vg-command-later" title="Coming in a later release">{children}</span> : <>{children}</>
 }
 
+// Apple platforms have ⌘; anywhere else, or when the platform can't be told, Ctrl is the key that exists.
+const IS_APPLE = typeof navigator !== 'undefined'
+  && /Mac|iPhone|iPad|iPod/.test((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || navigator.userAgent)
+
 export default function CommandBar({
   boards,
   onOpenChat,
@@ -69,6 +73,7 @@ export default function CommandBar({
   const { user, hasPermission } = useAuth()
   const { notify } = useToast()
   const userId = user?.user_id
+  const hintId = useId()
   const slotRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
@@ -92,7 +97,10 @@ export default function CommandBar({
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      // On a non-Latin layout the K key types another character, so fall back to its position.
+      const isK = event.key.toLowerCase() === 'k' || (event.code === 'KeyK' && !/^[a-z]$/i.test(event.key))
+      if ((event.metaKey || event.ctrlKey) && isK) {
+        if (document.querySelector('[aria-modal="true"]')) return // the bar sits behind a modal dialog
         event.preventDefault()
         setOpen(true)
         inputRef.current?.focus()
@@ -473,6 +481,8 @@ export default function CommandBar({
           data-bwignore
           data-form-type="other"
           aria-label="Find a case, ask Vigil, or run a command"
+          aria-keyshortcuts={IS_APPLE ? 'Meta+K' : 'Control+K'}
+          aria-describedby={hintId}
           aria-expanded={open}
           aria-controls="vg-command-results"
           aria-activedescendant={open && rows[highlighted] ? rows[highlighted].key : undefined}
@@ -504,7 +514,9 @@ export default function CommandBar({
             <Icon name="close" size={14} />
           </button>
         )}
-        <span className="vg-command-kbd">⌘K</span>
+        {/* The visual hint hides on a narrow screen; this stays for screen readers. */}
+        <span id={hintId} className="rh-sr">Shortcut: {IS_APPLE ? 'Command K' : 'Control K'}</span>
+        <span className="vg-command-kbd" aria-hidden="true">{IS_APPLE ? '⌘K' : 'Ctrl K'}</span>
         <button
           type="button"
           className="vg-command-ask"
