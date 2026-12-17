@@ -234,7 +234,7 @@ class ActionStatus(Enum):
     FAILED = "failed"
     # A person recorded the step as accepted; nothing ran and nothing will.
     ACCEPTED = "accepted"
-    # Still proposed when its case closed (written by the close path, #6482).
+    # Still proposed when its case closed, or filed after that (#6482, #6509).
     NOT_TAKEN = "not_taken"
 
 
@@ -659,8 +659,18 @@ class ApprovalService:
                     reversibility=stored_reversibility(effect_class),
                     idempotency_key=key,
                 )
+                # Lock the cases before the insert commits. A close holds the case
+                # row from its status flush until it settles, so this either
+                # commits while the case is still open (and the close settles
+                # the row) or waits and reads closed.
+                late = None
+                if status == ActionStatus.PENDING.value and not _not_the_cases_ask(row):
+                    late = _late_on_closed(session, row)
                 session.add(row)
                 session.flush()
+                if late is not None:
+                    _mark_arrived_after_close(session, row, late)
+                    status = row.status
                 pending = _row_to_pending(row)
                 if status == ActionStatus.PENDING.value:
                     _trail_request(session, row, effect_class)
@@ -2172,6 +2182,69 @@ def ended_acts() -> List[tuple[str, str]]:
         return [(a, why) for a, why in due if _retry_due(failed.get(a, []), now)]
 
 
+def _lock_case_statuses(session, case_ids: Iterable[str]) -> Dict[str, Optional[str]]:
+    """Status of each case, locked one at a time in id order. None when no row.
+
+    Held to the end of the caller's transaction. A missing id is not closed.
+    """
+    statuses: Dict[str, Optional[str]] = {}
+    for case_id in sorted({one for one in case_ids if one}):
+        statuses[case_id] = session.execute(
+            select(Case.status).where(Case.case_id == case_id).with_for_update()
+        ).scalar_one_or_none()
+    return statuses
+
+
+def _resolved_cases(session, action: PendingAction) -> List[str]:
+    """The action's cases, as ``needs_you`` resolves them, in this session."""
+    runs, investigations, evidence_cases = _case_lookups([action], session)[:3]
+    return _case_ids_for_action(action, runs, investigations, evidence_cases)
+
+
+def _late_on_closed(session, row: ApprovalActionRow) -> Optional[List[str]]:
+    """The row's cases when at least one resolves and every one is closed.
+
+    Locks those rows before reading status. One open case, or an id with no
+    row, leaves the proposal pending. None when it should stay pending.
+    """
+    cases = _resolved_cases(session, _row_to_pending(row))
+    if not cases:
+        return None
+    statuses = _lock_case_statuses(session, cases)
+    if not _cases_closed(statuses, cases):
+        return None
+    return cases
+
+
+def _cases_closed(statuses: Dict[str, Optional[str]], cases: List[str]) -> bool:
+    return bool(cases) and all(statuses.get(one) == CLOSED for one in cases)
+
+
+def _arrived_after_close(cases: List[str]) -> tuple[str, str]:
+    """``(rejection_reason, trail text)`` for a proposal that found its cases closed."""
+    said = (
+        f"arrived after {cases[0]} closed"
+        if len(cases) == 1
+        else "arrived after every case it named closed"
+    )
+    return f"{SETTLED_PREFIX} {said}", said
+
+
+def _mark_arrived_after_close(
+    session, row: ApprovalActionRow, cases: List[str]
+) -> None:
+    reason, said = _arrived_after_close(cases)
+    _mark_not_taken(
+        session,
+        row,
+        cases,
+        reason=reason,
+        actor=SETTLED_BY,
+        principal=None,
+        said=said,
+    )
+
+
 def _mark_not_taken(
     session,
     row: ApprovalActionRow,
@@ -2270,6 +2343,52 @@ def settle_for_close(
     if settled:
         logger.info("Closing %s settled %d unanswered asks", case_id, settled)
     return settled
+
+
+def settle_pending_on_closed() -> int:
+    """Not taken, by ``system``, for each pending case ask whose cases are all closed.
+
+    The expiry tick's pass for a row filed before a late insert was settled,
+    or a late one on a merge target. One query for the asks; not ``expire_action``.
+    Returns how many.
+    """
+    with get_db_manager().session_scope() as session:
+        candidates = [
+            _row_to_pending(row)
+            for row in session.execute(
+                select(ApprovalActionRow)
+                .where(ApprovalActionRow.status == ActionStatus.PENDING.value)
+                .where(ApprovalActionRow.requires_approval.is_(True))
+                .where(ApprovalActionRow.workflow_run_id.is_(None))
+                .where(ApprovalActionRow.action_type.notin_(ROLLOUT_ACTION_TYPES))
+            ).scalars()
+        ]
+        lookups = _case_lookups(candidates, session)[:3]
+        named = {
+            action.action_id: cases
+            for action in candidates
+            if (cases := _case_ids_for_action(action, *lookups))
+        }
+        # Status comes from the locks, not from the lookup. A close that
+        # committed while this was resolving is read as closed.
+        statuses = _lock_case_statuses(
+            session, (one for cases in named.values() for one in cases)
+        )
+        settled = 0
+        for row in _locked(session, named):
+            if row.status != ActionStatus.PENDING.value or _not_the_cases_ask(row):
+                continue
+            cases = _case_ids_for_action(_row_to_pending(row), *lookups)
+            missing = [one for one in cases if one not in statuses]
+            if missing:
+                statuses.update(_lock_case_statuses(session, missing))
+            if not _cases_closed(statuses, cases):
+                continue
+            _mark_arrived_after_close(session, row, cases)
+            settled += 1
+        if settled:
+            logger.info("Settled %d pending asks on closed cases", settled)
+        return settled
 
 
 def still_proposed_elsewhere(session, case_id: str) -> List[tuple[PendingAction, int]]:

@@ -146,10 +146,18 @@ def withdraw_for_run(run_id: str, reason: str, approvals=None) -> int:
 # than deleted, and attributed to "system", so the record distinguishes the queue
 # ageing a question out from an analyst declining it. A case's ask ends Not taken;
 # a run's question or a rollout stays rejected, which the run bridge reads.
+# Before that, a pending case ask whose cases are all closed is settled the
+# same way a close settles one: a row filed before a late insert was, or a
+# late one on a merge target. Age does not decide that pass.
 def expire_stale(older_than_days: int, approvals=None) -> int:
     from datetime import timedelta
 
-    from core.response.approval_service import AlreadyDecided, ApprovalService
+    from core.auth.permissions import builtin_reader
+    from core.response.approval_service import (
+        AlreadyDecided,
+        ApprovalService,
+        settle_pending_on_closed,
+    )
     from core.time import utcnow
 
     if older_than_days < 1:
@@ -162,9 +170,9 @@ def expire_stale(older_than_days: int, approvals=None) -> int:
     service = approvals or ApprovalService()
     cutoff = utcnow() - timedelta(days=older_than_days)
     reason = f"expired: unanswered for more than {older_than_days} days"
+    with builtin_reader():
+        settled = settle_pending_on_closed()
     stale = service.list_stale_pending(cutoff)
-    from core.auth.permissions import builtin_reader
-
     with builtin_reader():
         for action_id in stale:
             with suppress(AlreadyDecided):
@@ -175,4 +183,4 @@ def expire_stale(older_than_days: int, approvals=None) -> int:
             len(stale),
             cutoff.isoformat(),
         )
-    return len(stale)
+    return settled + len(stale)
