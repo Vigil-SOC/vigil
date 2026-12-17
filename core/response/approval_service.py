@@ -41,6 +41,7 @@ from core.response.config import (
     split_decision_rule,
 )
 from core.response.proposal_targets import DONE_STATE
+from core.shared_facts import RUN_OUTCOMES
 from core.storage.connection import get_db_manager
 from core.storage.models import ApprovalAction as ApprovalActionRow
 from core.storage.models import (
@@ -1958,14 +1959,8 @@ _KNOWN_ASKED = frozenset(
 _ALARM_CALLS = frozenset({"malicious", "suspicious"})
 _DISMISSAL_CALLS = frozenset({"benign", "false_positive", "blocked_attempt"})
 _HELD_CHECKS = frozenset({"held", "held_by_cap", "held_by_bar"})
-# Group 2, read from the row. A cancelled run with no outcome was aborted.
-_OUTCOME_LEAD = {
-    "failed": "Run failed",
-    "aborted": "Run aborted",
-    "data_starved": "The run could not see its data",
-    "budget_exhausted": "The run ran out of budget",
-    "abandoned": "The run was abandoned",
-}
+# Group 2, every declared outcome except a run that completed.
+_NOT_SETTLED = frozenset(outcome for outcome in RUN_OUTCOMES if outcome != "completed")
 # sign_in_runs stops a run as this actor. It is not a person, even if a username matches.
 _SYSTEM_STOP = "system"
 _INVESTIGATE = "investigate"
@@ -2013,9 +2008,28 @@ def _call_word(word: str) -> str:
     return word
 
 
+def _outcome_lead(outcome: str) -> str:
+    """The group in plain words for a declared outcome that did not complete."""
+    if outcome == "failed":
+        return "Run failed"
+    if outcome == "aborted":
+        return "Run aborted"
+    if outcome == "data_starved":
+        return "The run could not see its data"
+    if outcome == "budget_exhausted":
+        return "The run ran out of budget"
+    if outcome == "abandoned":
+        return "The run was abandoned"
+    return "Run failed"
+
+
 def _row_outcome(status: str, outcome: Optional[str]) -> Optional[str]:
-    """How the row says the run ended, when that is a group-2 outcome."""
-    if outcome in _OUTCOME_LEAD:
+    """How the row says the run ended, when that is a group-2 outcome.
+
+    A cancelled run with no outcome was aborted. A failed status with none was
+    a failure before the run started.
+    """
+    if outcome in _NOT_SETTLED:
         return outcome
     if status == "failed":
         return "failed"
@@ -2119,7 +2133,7 @@ def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, An
         return pack("not_settled", "not_settled", "Needs review", run.reason)
     outcome = _row_outcome(run.status, run.outcome)
     if outcome:
-        return pack("not_settled", "not_settled", _OUTCOME_LEAD[outcome], run.reason)
+        return pack("not_settled", "not_settled", _outcome_lead(outcome), run.reason)
     if (
         investigate
         and not disposition
