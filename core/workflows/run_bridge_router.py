@@ -120,6 +120,27 @@ class TerminalUpdate(BaseModel):
     # result answers (#5780). Loose like the rest; read by the step score, not stored.
     guide_questions: Optional[Any] = None
     guide_answered: Optional[Any] = None
+    # How a call was held and who stopped the run (#6503). Loose like the rest: a
+    # wrong type is left out of the row's ending, never grounds to refuse the terminal.
+    asked: Optional[Any] = None
+    held_because: Optional[Any] = None
+    stopped_by: Optional[Any] = None
+
+    # The keys the terminal said, as text, for the row's ending; None if none. The
+    # disposition is the terminal's own word, never the asked one.
+    def ending(self) -> Optional[Dict[str, str]]:
+        said = {
+            "disposition": self.disposition,
+            "asked": self.asked,
+            "held_because": self.held_because,
+            "stopped_by": self.stopped_by,
+        }
+        kept = {
+            key: value.strip()[:1_000]
+            for key, value in said.items()
+            if isinstance(value, str) and value.strip()
+        }
+        return kept or None
 
     def standing(self) -> Dict[str, Any]:
         """The three facts, the blind-spot count, the unserved tools and the guide counts; None where unsaid."""
@@ -435,6 +456,7 @@ def _deliver(
         outcome=update.outcome,
         reason=update.reason or None,
         stop_cause=update.stop_cause,
+        ending=update.ending(),
         finished_at=_parse_finished_at(update.finished_at),
         facts=update.facts(),
     )
@@ -1501,6 +1523,9 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
         details["action_ids"] = _required_actions(_run_activities(case_id, run_id))
         closed_text = RESPONSE_CLOSED if details["action_ids"] else IN_FORCE_CLOSED
     try:
+        # Before the close: once closed, a redo returns at _already_closed and a
+        # score that failed after it would never be retried. Stored once, so a redo is safe.
+        _store_step_score(run_id, step_score, {"check": "closed", "bar": passed})
         if _close_by_run(
             case_id,
             run_id,
@@ -1510,7 +1535,6 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
             closed_text,
             details,
         ):
-            _store_step_score(run_id, step_score, {"check": "closed", "bar": passed})
             # A re-sent terminal finds the first one's held score: moved, not kept.
             WorkflowRunService().close_held_score(run_id, passed)
     except Exception:
@@ -1834,12 +1858,11 @@ def _noting_cases(action: Any) -> List[str]:
 def _store_step_score(
     run_id: str, step_score: Optional[Dict[str, Any]], check: Dict[str, Any]
 ) -> None:
-    try:
-        WorkflowRunService().set_step_score(
-            run_id, {**(step_score or {"value": None, "unscored": True}), **check}
-        )
-    except Exception:  # noqa: BLE001 — the close stands either way
-        logger.exception("could not store the step score of %s", run_id)
+    # Raises: the close step then fails and the delivery is redone, rather than a
+    # dismissal that has no score.
+    WorkflowRunService().set_step_score(
+        run_id, {**(step_score or {"value": None, "unscored": True}), **check}
+    )
 
 
 # The Vigil case a handoff opens (see handoff_cases), so the run page can name it too.

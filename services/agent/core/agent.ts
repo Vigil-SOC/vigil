@@ -398,10 +398,12 @@ export async function* streamAgent(harness: Harness<Kinds>, given: AgentOptions)
   const structured = isStructured(options.plugin.conclusion) ? options.plugin.conclusion : null;
   const cited = structured?.citations_field === undefined ? [] : citedRefs(conclusion.value[structured.citations_field]);
   const blind = recordModeOf(options.plugin) === "required" && starved(held, cited, optionalTools(options.plugin, options.spec.tools));
+  const why = heldBecause(review);
   return end(ctx, blind ? "data_starved" : "completed", summaryOf(options.plugin, conclusion, review), {
     proposed: proposalsOf(options.plugin, conclusion, review),
+    ...(why === null || review.guarded === undefined ? {} : { asked: review.guarded.asked, held_because: why }),
     disposition: dispositionOf(options.plugin, conclusion, review),
-    title: heldBecause(review) === null ? titleOf(options.plugin, conclusion) : undefined,
+    title: why === null ? titleOf(options.plugin, conclusion) : undefined,
     confidence: confidenceOf(options.plugin, conclusion),
   });
 }
@@ -1459,7 +1461,7 @@ async function stopped(ctx: PluginContext, directive: DirectivePayload): Promise
   const text = directive.text.trim();
   const reason = text === "" ? "an operator stopped the run" : `an operator stopped the run: ${text}`;
   const summary = await ctx.options.hooks?.stopped?.(ctx, directive);
-  return end(ctx, "aborted", reason, { summary, stop_cause: "operator_stop" });
+  return end(ctx, "aborted", reason, { summary, stop_cause: "operator_stop", stopped_by: directive.actor });
 }
 
 // --- review --------------------------------------------------------------
@@ -1856,13 +1858,16 @@ interface EndFields {
   title?: string | undefined;
   confidence?: Confidence | undefined;
   stop_cause?: StopCause | undefined;
+  asked?: string | undefined;
+  held_because?: string | undefined;
+  stopped_by?: string | undefined;
 }
 
 async function end(
   ctx: PluginContext,
   outcome: RunOutcome,
   reason: string,
-  { summary, handoffs, proposed = [], disposition, title, confidence, stop_cause }: EndFields = {},
+  { summary, handoffs, proposed = [], disposition, title, confidence, stop_cause, asked, held_because, stopped_by }: EndFields = {},
 ): Promise<AgentReport> {
   // Something outside the run may have ended it while a call was in flight. Its
   // terminal stands; a second would give the run two endings.
@@ -1895,6 +1900,9 @@ async function end(
     ...(disposition === undefined ? {} : { disposition }),
     ...(title === undefined ? {} : { title }),
     ...(confidence === undefined ? {} : { confidence }),
+    ...(asked === undefined ? {} : { asked }),
+    ...(held_because === undefined ? {} : { held_because }),
+    ...(stopped_by === undefined || stopped_by === "" ? {} : { stopped_by }),
     ...standing(ctx.options.plugin, events, ctx.options.spec.tools),
   };
   await ctx.harness.state.append(ctx.options.run_id, [event(ctx.options, "terminal", payload)]);

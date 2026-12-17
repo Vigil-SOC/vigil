@@ -232,6 +232,11 @@ export interface TerminalPayload {
   // them, on a run with a conclusion. Older ledgers carry neither.
   guide_questions?: number;
   guide_answered?: number;
+  // For the row's ending (#6503). asked and held_because: only on a held call, the word
+  // asked for and why the guard moved it. stopped_by: the actor of the abort that ended it.
+  asked?: string;
+  held_because?: string;
+  stopped_by?: string;
 }
 
 // How sure a run may say it is of its verdict.
