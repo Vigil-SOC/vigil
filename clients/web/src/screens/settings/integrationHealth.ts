@@ -162,7 +162,9 @@ export function buildRows(i: HealthInput): ServerRow[] {
     ].filter((n, idx, all) => n && all.indexOf(n) === idx && !(idx > 0 && repeatsMissing(n)))
     // waiting on setup or on a first call is a runtime fact, not a health input
     const setup = i.setups?.[name]
-    const waiting = setup ? 'Not set up' : i.statuses[name] === 'on_demand' ? 'Starts on first use' : ''
+    const status = i.statuses[name]
+    const waiting =
+      setup || status === 'not_configured' ? 'Not set up' : status === 'on_demand' ? 'Starts on first use' : ''
     const stopped = !serverless && isEnabled && !waiting && !isRunning
     const mcpWord = waiting || (stopped ? 'Not running' : '')
     const unconfigured = integration && !configured && !extConfigured && !savedBuiltIn ? 'Not set up' : ''
