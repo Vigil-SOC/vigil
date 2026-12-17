@@ -1563,6 +1563,8 @@ export interface LayerBlock {
   unverified?: string
   /** The alert's techniques, when it names several. */
   record_techniques?: string[]
+  /** On a block read from Defender's event data, not an alert (#6452): the program was not matched to the test. */
+  matched?: string
 }
 /** A block on the step's alerts that did not tie to it: its note, and why. */
 export interface LayerBlockBeside extends LayerBlock { note: string; why: string }
@@ -1571,6 +1573,25 @@ export interface LayerBlocks {
   blocked?: LayerBlock[]
   blocks_beside?: LayerBlockBeside[]
   target_alerts?: string[]
+  /** The event-data blocks a WMI step's unknown line rests on (#6452), and what "blocked earlier in this hour" means. */
+  blocks_earlier?: LayerBlock[]
+  blocks_earlier_means?: string
+  /** Every T1047 step of a compose run: whether its Defender blocks without an alert were read. */
+  blocks_read?: BlocksRead
+}
+/** A WMI step's event-data read status, as defender_blocks writes it; every string is the server's. */
+export interface BlocksRead {
+  state: 'read' | 'not_yet_read' | 'not_read'
+  why?: string
+  /** When the pass read it, or failed to. */
+  at?: string
+  /** On a read: the sides whose answer reached the row cap. */
+  in_part?: string[]
+  /** On a not_read: the sides that were read. */
+  read_on?: string[]
+  /** A later pass's failure beside an earlier good read. */
+  retry?: { why: string; at: string }
+  unverified: string
 }
 export type LayerMark = 'tested_missed' | 'shadow' | 'not_observable' | 'tactic_level'
 
