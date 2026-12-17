@@ -1,15 +1,16 @@
 import { Link } from 'react-router-dom'
 import type { CrownJewelPaths as Body, PathResult, PathStep, PathTechnique } from '../../services/api'
 import { UtcTime } from '../../shared/UtcTime'
-import { layerName, plural } from './CoverageByLayer'
+import { BlockLines, countsText, layerName, plural } from './CoverageByLayer'
 
 // One crown jewel's declared administrator paths, as by_layer.crown_jewel answers (#6437, #6438).
 // Nothing here judges a step or sums a score; every state, reason and caveat is the server's.
 
-// The map's state styling: caught, partly caught and missed reuse validated, partial and no_detection.
+// The map's state styling: caught, partly caught, prevented and missed reuse validated, partial, prevented and no_detection.
 const RESULT: Record<PathResult, { label: string; glyph: string; cls: string }> = {
   caught: { label: 'Caught', glyph: '✓', cls: 'validated' },
   partly_caught: { label: 'Partly caught', glyph: '◐', cls: 'partial' },
+  prevented: { label: 'Prevented', glyph: '⊗', cls: 'prevented' },
   alert_seen_technique_not_matched: { label: 'Alert seen, technique not matched', glyph: '≈', cls: 'present' },
   seen_at_tactic_level: { label: 'Seen at tactic level only', glyph: 't', cls: 'present' },
   missed: { label: 'Missed', glyph: '✕', cls: 'no_detection' },
@@ -35,7 +36,7 @@ function StepLine({ s }: { s: PathStep }) {
   return (
     <li className="de-cj-step">
       <div>
-        <Glyph r={s.result} /> {RESULT[s.result].label}
+        <Glyph r={s.result} /> {RESULT[s.result].label}{s.result === 'caught' && s.blocked?.length ? ', blocked' : ''}
         {s.layers?.length ? <> by {s.layers.map(layerName).join(', ')}</> : null}
         {' · '}<span className="x1-mono">{s.technique}</span> from <span className="x1-mono">{s.source ?? 'no host'}</span> to <span className="x1-mono">{s.target ?? 'no target'}</span>
         {' · '}<UtcTime at={s.started_at} utc fallback="no start time" />
@@ -43,6 +44,9 @@ function StepLine({ s }: { s: PathStep }) {
         {s.exit !== undefined && s.exit !== null && <> · exit {s.exit}</>}
         <span className="x1-muted"> · {s.test}</span>
       </div>
+      {/* The block lines come straight after the result, as the server orders them. */}
+      <BlockLines b={{ blocked: s.blocked }} />
+      {s.means && <div className="x1-muted">Prevented: {s.means}</div>}
       {s.reason && <div className="x1-muted">Not checked: {s.reason}</div>}
       {(s.tactic_level_layers?.length ?? 0) > 0 && <div className="x1-muted">At tactic level only by {s.tactic_level_layers!.map(layerName).join(', ')}</div>}
       {(s.fix?.length ?? 0) > 0 && <div className="x1-muted">To match it: {s.fix!.join('; ')}</div>}
@@ -57,6 +61,7 @@ function StepLine({ s }: { s: PathStep }) {
           </ul>
         )
         : <div className="x1-muted">No alert joined it on the source or the target side.</div>}
+      <BlockLines b={{ blocks_beside: s.blocks_beside }} />
     </li>
   )
 }
@@ -70,6 +75,7 @@ function TechniqueRow({ t }: { t: PathTechnique }) {
         <Glyph r={t.state} />
         <span className="x1-mono">{t.technique}</span>
         <b>{RESULT[t.state].label}</b>
+        {t.counts && <span className="de-lay-mark">· {countsText(t.counts)}</span>}
         {t.unchecked > 0 && <span className="de-lay-mark">· {plural(t.unchecked, 'step')} not checked</span>}
         {t.stale && <span className="de-lay-mark">· stale: caught <UtcTime at={t.stale.caught_at} utc />, older than {plural(t.stale.caught_max_days, 'day')}</span>}
         {t.in_progress && <span className="de-lay-mark">· in progress</span>}

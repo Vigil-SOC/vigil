@@ -2,11 +2,12 @@ import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import {
-  configApi, detectionRulesApi, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope, type LayerJudged,
+  configApi, detectionRulesApi, type BlockCounts, type LayerBlocks, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope, type LayerJudged,
   type LayerCell, type LayerComparison, type LayerHistory, type LayerMark, type LayerMoveKind, type LayerPath, type LayerRecord,
   type LayerRun, type LayerRunId, type LayerSetAside, type LayerState, type LayerTechnique,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
+import { UtcTime } from '../../shared/UtcTime'
 import CrownJewelPaths from './CrownJewelPaths'
 import Emulate from './Emulate'
 import RunCampaign from './RunCampaign'
@@ -21,6 +22,8 @@ const STATE: Record<LayerState, { label: string; glyph: string }> = {
   present: { label: 'Present, not validated', glyph: '○' },
   no_detection: { label: 'No detection', glyph: '✕' },
   not_checked: { label: 'Not checked', glyph: '?' },
+  // Combined cell only (#6451): a tool blocked the step; neither validated nor missed.
+  prevented: { label: 'Prevented', glyph: '⊗' },
 }
 const MARK: Record<LayerMark, { label: string; glyph: string }> = {
   tested_missed: { label: 'Tested, missed', glyph: '!' },
@@ -37,9 +40,36 @@ const MOVES: { kind: LayerMoveKind; label: string }[] = [
   { kind: 'regressed', label: 'Regressed' },
   { kind: 'newly_scored', label: 'Newly scored' },
   { kind: 'no_longer_scored', label: 'No longer scored' },
+  { kind: 'changed', label: 'Changed' },
 ]
 const MOVES_SHOWN = 8
 const stateWord = (s: LayerState | null) => (s ? STATE[s].label : 'no cell')
+/** "1 caught, 1 prevented of 2 checked steps": the server's counts behind a prevented or partial state. */
+export const countsText = (c: BlockCounts) => `${c.caught} caught, ${c.prevented} prevented of ${plural(c.checked, 'checked step')}`
+
+/** A step's block lines (#6451): each tied block's evidence, then each untied one with its note and why. */
+export function BlockLines({ b }: { b: LayerBlocks }) {
+  if (!b.blocked?.length && !b.blocks_beside?.length) return null
+  const line = (x: NonNullable<LayerBlocks['blocked']>[number]) => (
+    <>
+      {x.kind ? `${x.kind} ` : ''}<span className="x1-mono">{x.program ?? 'no program named'}</span>
+      {' on '}<span className="x1-mono">{x.device ?? 'no device'}</span>
+      {' · '}<UtcTime at={x.at} utc fallback="no time of its own" />
+      {' · '}{layerName(x.source ?? 'unknown source')}’s word: <b>{x.word ?? '—'}</b>
+      {(x.record_techniques?.length ?? 0) > 0 && <> · its alert names <span className="x1-mono">{x.record_techniques!.join(', ')}</span></>}
+      {x.unverified && <span className="x1-muted"> · Unverified: this reading has {x.unverified}</span>}
+    </>
+  )
+  return (
+    <ul className="de-lay-runs de-lay-blocks">
+      {(b.blocked ?? []).map((x, i) => <li key={`b${i}`} className="de-lay-block"><span className="de-lay-mark">Blocked:</span> {line(x)}</li>)}
+      {(b.blocks_beside ?? []).map((x, i) => (
+        <li key={`s${i}`} className="x1-muted">Beside it, {x.note}: {line(x)} · {x.why}</li>
+      ))}
+      {(b.target_alerts?.length ?? 0) > 0 && <li className="x1-muted">Alerts on the target: <span className="x1-mono">{b.target_alerts!.join(', ')}</span></li>}
+    </ul>
+  )
+}
 // The Evaluate goal names the scope by its word, or the pasted ids, never every id of a scope.
 const SCOPE_GOAL: Record<CoverageScope, string> = {
   all: 'all techniques (scope all)',
@@ -196,6 +226,7 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
         >
           {data.emulation?.error && <p className="de-lay-err">{data.emulation.error}</p>}
           {data.emulation?.note && <p className="de-lay-msg">{data.emulation.note}</p>}
+          {data.emulation?.blocks_not_read && <p className="de-lay-err">{data.emulation.blocks_not_read}</p>}
           {paths.length > 0 && <Paths paths={paths} />}
           {asides.length > 0 && <SetAside runs={asides} />}
           {data.comparison && <Comparison title={<>Now against Day 1 · {formatDateTime(data.comparison.older.recorded_at)}</>} counts={data.comparison.counts} moves={data.comparison.moves} />}
@@ -345,7 +376,7 @@ function Grid({ layers, tactics, rows, sel, onSelect }: { layers: CoverageLayer[
 }
 
 function LayerCellButton({ cell, on, label, onClick }: { cell: LayerCell; on: boolean; label: string; onClick: () => void }) {
-  const words = [STATE[cell.state].label, ...(cell.marks ?? []).map((k) => MARK[k].label.toLowerCase())].join(', ')
+  const words = [STATE[cell.state].label, ...(cell.marks ?? []).map((k) => MARK[k].label.toLowerCase()), ...(cell.counts ? [countsText(cell.counts)] : [])].join(', ')
   return (
     <button type="button" className={`de-cell de-lay-cell ${cell.state}${on ? ' on' : ''}`} aria-pressed={on} aria-label={`${label}: ${words}`} title={cell.reason ? `${words}: ${cell.reason}` : words} onClick={onClick}>
       <span aria-hidden="true">{STATE[cell.state].glyph}{(cell.marks ?? []).map((k) => <span key={k} className="de-lay-mk">{MARK[k].glyph}</span>)}</span>
@@ -427,17 +458,19 @@ export function Paths({ paths, own = false }: { paths: LayerPath[]; own?: boolea
             <PathHead p={p} own={own} />
             <ol className="de-lay-steps">
               {shown.map((s, j) => {
-                const kind = s.unknown !== undefined ? 'unknown' : s.layers?.length ? 'credited' : s.credit ? 'cited' : 'missed'
-                const what = kind === 'unknown' ? `unknown: ${s.unknown}` : kind === 'credited' ? s.layers!.map(layerName).join(', ')
-                  : kind === 'cited' ? (s.cited?.length ? `${plural(s.cited.length, 'finding')} cited, not credited` : 'nothing cited') : 'no layer'
+                const kind = s.prevented ? 'prevented' : s.unknown !== undefined ? 'unknown' : s.layers?.length ? 'credited' : s.credit ? 'cited' : 'missed'
+                const blocked = s.blocked?.length ? `, blocked (${s.blocked.map((b) => `${b.program ?? 'no program'} on ${b.device ?? 'no device'}: ${b.word ?? '—'}`).join('; ')})` : ''
+                const what = (kind === 'prevented' ? `prevented${s.unknown ? ` (${s.unknown})` : ''}` : kind === 'unknown' ? `unknown: ${s.unknown}` : kind === 'credited' ? s.layers!.map(layerName).join(', ')
+                  : kind === 'cited' ? (s.cited?.length ? `${plural(s.cited.length, 'finding')} cited, not credited` : 'nothing cited') : 'no layer') + blocked
+                const beside = s.blocks_beside?.length ? ` · ${plural(s.blocks_beside.length, 'block')} beside it, not tied to this test` : ''
                 const tech = s.technique ?? 'no technique'
                 return (
                   <li
                     key={j} className={`de-lay-step ${kind}${j === p.first_step ? ' first' : ''}`}
-                    title={`${tech}${s.host ? ` on ${s.host}` : ''}${s.started_at ? `, started ${formatDateTime(s.started_at)}` : ', no start time'}: ${what}${s.cited?.length ? ` (${s.cited.join(', ')})` : ''}`}
+                    title={`${tech}${s.host ? ` on ${s.host}` : ''}${s.started_at ? `, started ${formatDateTime(s.started_at)}` : ', no start time'}: ${what}${s.cited?.length ? ` (${s.cited.join(', ')})` : ''}${beside}`}
                   >
                     <span className="x1-mono">{tech}</span>
-                    <span className="de-lay-step-w">{kind === 'unknown' ? '? unknown' : what}</span>
+                    <span className="de-lay-step-w">{kind === 'prevented' ? `${STATE.prevented.glyph} prevented` : kind === 'unknown' ? '? unknown' : kind === 'credited' && s.blocked?.length ? `${s.layers!.map(layerName).join(', ')}, blocked` : what}</span>
                   </li>
                 )
               })}
@@ -475,7 +508,7 @@ export function Comparison({ title, counts, moves: allMoves, children, after }: 
       <b>{title}</b>
       {children}
       <div className="de-lay-measures">
-        {MOVES.map((k) => <span key={k.kind}><b>{counts[k.kind]}</b> {k.label.toLowerCase()}</span>)}
+        {MOVES.map((k) => <span key={k.kind}><b>{counts[k.kind] ?? 0}</b> {k.label.toLowerCase()}</span>)}
         <span><b>{counts.unchanged}</b> unchanged</span>
         <span><b>{counts.not_compared}</b> scored on neither side</span>
       </div>
@@ -532,6 +565,7 @@ function CellPanel({ tech, layer, history, order }: { tech: LayerTechnique; laye
         <Emulate key={`${tech.technique}-${layer}`} className="btn ghost" goal={`Emulate ${tech.technique} (${tech.name}) on a listed host and report which detection layers caught it. By layer, ${layerName(layer)} reads ${STATE[cell.state].label.toLowerCase()}.`} />
       </div>
       {cell.reason && <span className="x1-muted">Not checked: {cell.reason}</span>}
+      {cell.counts && <span>{countsText(cell.counts)} in the newest run.</span>}
       {ev.rules && (ev.rules.length
         ? (
           <table className="de-cov-siems">
@@ -560,11 +594,18 @@ function CellPanel({ tech, layer, history, order }: { tech: LayerTechnique; laye
       {(tech.unknown?.steps ?? 0) > 0 && (
         <div>
           <span className="x1-muted">
-            Not scored · {plural(tech.unknown!.steps, 'step')} scored unknown in the newest run that tried it{tech.unknown!.in_progress && ' (in progress)'}, counted toward nothing ·{' '}
+            Not scored · {plural(tech.unknown!.steps, 'step')} scored unknown in the newest run that tried it{tech.unknown!.in_progress && ' (in progress)'}{(tech.unknown!.reasons ?? []).some((r) => r.combined || r.combined_only) ? '' : ', counted toward nothing'} ·{' '}
             <RunLink run={{ run_id: tech.unknown!.run_id ?? null, restricted: tech.unknown!.restricted, engagement_id: tech.unknown!.engagement_id }} />
           </span>
           <ul className="de-lay-runs">
-            {(tech.unknown!.reasons ?? []).map((r, i) => <li key={i}><span className="x1-mono">{r.technique}</span>{r.host ? ` on ${r.host}` : ''}: {r.reason}</li>)}
+            {(tech.unknown!.reasons ?? []).map((r, i) => (
+              <li key={i}>
+                <span className="x1-mono">{r.technique}</span>{r.host ? ` on ${r.host}` : ''}: {r.reason}
+                {r.combined === 'prevented' && <> · <span className="de-lay-g prevented" aria-hidden="true">{STATE.prevented.glyph}</span> <b>prevented</b> on the layers together{r.means ? `: ${r.means}` : ''}</>}
+                {r.combined_only && <span className="x1-muted"> · not checked on the layers together only; its layers still score it</span>}
+                <BlockLines b={r} />
+              </li>
+            ))}
           </ul>
         </div>
       )}
