@@ -1,0 +1,20 @@
+# The with arm of the entity lookup comparison (#6475): appended to investigate.config.yaml's
+# tools by `run.ts --tools`. Its description and parameters are core/llm/tool_schemas.py's
+# read_entity_facts, as shipped; the answer comes from the case's read_entity_facts rows.
+- id: read_entity_facts
+  kind: remote
+  provides: entity_facts
+  description: >-
+    What is known about Entity Keys (`type:value`): the declared site (zone, crown jewel, owner) first,
+    then source facts with source and age, then what is not known and why. Facts are current. With `at`
+    (ISO 8601), an internal `ip:` key also gets the hosts sources saw holding it near then; two or more
+    means shared or reassigned. External addresses are not known; loopback and link-local are refused.
+    Not known is not 'nothing to worry about', and nothing here changes a verdict.
+  parameters:
+    type: object
+    properties:
+      entities: { type: array, items: { type: string }, description: "Entity Keys as `type:value`" }
+      at: { type: string, description: "Optional ISO 8601 time to answer `ip:` keys for, e.g. 2026-12-17T09:00:00Z; a time with no zone is UTC" }
+    required: [entities]
+  max_rows: 1
+  timeout_ms: 30000

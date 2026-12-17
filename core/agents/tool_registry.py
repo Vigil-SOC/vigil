@@ -75,7 +75,7 @@ MANIFEST: Dict[str, Dict[str, Any]] = {
 
 Args = Dict[str, Any]
 
-# The run-start fact read (#4742): a backend tool in no catalogue, see _entity_facts.
+# The entity fact read: the run-start read (#4742) and the lookup (#6473), see _entity_facts.
 FACTS_TOOL = "read_entity_facts"
 # The site proposal's save (#5229): core/site_proposal.py; not on /mcp.
 SITE_PROPOSAL_TOOL = "save_site_proposal"
@@ -123,7 +123,7 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "lookup_indicators": "findings.read",
     "propose_feed_hunts": "findings.read",
     RECALL_TOOL: "automation.read",
-    FACTS_TOOL: "automation.read",
+    FACTS_TOOL: "findings.read",
     "check_hunt_coverage": "automation.read",
     "list_learning_episodes": "automation.read",
     "export_learning_episodes": "automation.read",
@@ -1543,24 +1543,61 @@ def _recall(args: Args) -> Any:
     return recall_entity(args)
 
 
-# The run-start fact read on a run's trigger Entity Keys (#4742). The harness
-# calls it the way it calls Recall; it is in no catalogue, so no agent is offered
-# it. One mapping, for the same reason as _recall.
+# The entity fact read. The harness's run-start read (#4742) sends entity_keys
+# and gets the journaled read, unchanged; the lookup (#6473) offered to chat,
+# /mcp and agents sends entities and an optional at. Either way the case is the
+# calling run's own, never one an agent names. One mapping, as _recall.
 async def _entity_facts(args: Args) -> Any:
     from core.integrations import entity_facts
+    from core.memory.recall import _run_case
 
-    keys = args.get("entity_keys")
+    lookup = "entities" in args
+    keys = args.get("entities") if lookup else args.get("entity_keys")
+    if isinstance(keys, str) and lookup:
+        keys = [keys]
     if not isinstance(keys, list):
-        raise MCPFailure("invalid_args", "entity_keys must be a list of Entity Keys")
-    case_id = args.get("case_id") or None
-    # declared_only (#5211): the applied site revision's rows alone; no source asked.
+        raise MCPFailure("invalid_args", "entities must be a list of Entity Keys")
+    own = await asyncio.to_thread(_run_case, current_claims())
+    asked = str(args.get("case_id") or "").strip() or None
+    if asked and asked != own:
+        raise MCPFailure(
+            "denied",
+            f"case_id {asked} is not this run's own case; the case is the run's"
+            + (f" ({own})" if own else ", and this call has none"),
+        )
+    at = None
+    if lookup and args.get("at") not in (None, ""):
+        try:
+            at = entity_facts.parse_at(args["at"])
+        except ValueError:
+            raise MCPFailure("invalid_args", "at must be an ISO 8601 time") from None
+    if lookup and await asyncio.to_thread(_investigating, current_claims()):
+        # An investigation holds the address at a time only (#6475); the run-start
+        # read above (entity_keys) is unchanged.
+        refused = [str(k) for k in keys if not str(k).startswith("ip:")]
+        if at is None or refused:
+            why = f"refused: {', '.join(refused)}" if refused else "no `at` given"
+            raise MCPFailure(
+                "invalid_args", f"{entity_facts.INVESTIGATE_SCOPE} ({why})"
+            )
     try:
+        if lookup:
+            return await entity_facts.lookup([str(k) for k in keys], at, own)
+        # declared_only (#5211): the applied site revision's rows alone; no source asked.
         held = await entity_facts.read_keys(
-            [str(k) for k in keys], case_id, args.get("declared_only") is True
+            [str(k) for k in keys], own, args.get("declared_only") is True
         )
     except entity_facts.CaseUnreadable as exc:
         raise MCPFailure("denied", str(exc)) from None
     return held.journaled()
+
+
+# Whether the calling run is an investigation, by the kind it was opened as.
+def _investigating(claims: Any) -> bool:
+    from core.workflows.run_resume import run_kind_of
+
+    run_id = getattr(claims, "run_id", None)
+    return bool(run_id) and run_kind_of(run_id) == "investigate"
 
 
 # Report in, one of three answers out (#903). Reads only; never starts a hunt.

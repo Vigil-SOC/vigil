@@ -8,6 +8,8 @@ vigil:
   search_findings: findings_search
   # Episodic memory is Vigil's own tier: a deployment carries it or has no history.
   recall_entity: entity_recall
+  # The entity lookup (#6473): declared context, facts, and an address at a time.
+  read_entity_facts: entity_facts
   # The case shell (#4199); unbound where no sidecar runs.
   read_case_shell: shell
   get_finding: get_finding
@@ -18,7 +20,32 @@ vigil:
 splunk-selfhosted:
   splunk_execute: telemetry_search
 elastic:
-  elastic_search_logs: telemetry_search
+  # Which hosts held an address near a time (#6473), from the ECS host.ip and
+  # host.name of the documents in the window; never stored. The answer names the
+  # indices searched: the configured default unless the call names one.
+  elastic_search_logs:
+    capability: telemetry_search
+    facts:
+      label: Elastic
+      at:
+        calls:
+          - args:
+              query: '{{"term": {{"host.ip": "{value}"}}}}'
+              time_gte: "{from}"
+              time_lte: "{to}"
+              max_results: 0
+              aggs:
+                hosts:
+                  terms: {field: host.name, size: 50}
+                  aggs:
+                    first: {min: {field: "@timestamp"}}
+                    last: {max: {field: "@timestamp"}}
+        rows: aggregations.hosts.buckets
+        host: key
+        first_seen: [first.value_as_string, first.value]
+        last_seen: [last.value_as_string, last.value]
+        window_minutes: 60
+        target: {arg: index, config: index_pattern, default: .alerts-security.alerts-default}
 # One region per call; a region not allowed answers a pointer, never rows.
 amazon-security-lake:
   security_lake_query: telemetry_search
@@ -274,6 +301,22 @@ microsoft-defender:
     state_read: {tool: mde_get_machine_action, arg: action_id}
     read_state: *mde_action
     undo: mde_release
+  # Which devices held an address near a time (#6474), from DeviceNetworkInfo
+  # over Graph advanced hunting (ThreatHunting.Read.All); never stored. Not
+  # telemetry_search: no general hunting tool is bound.
+  mde_address_devices:
+    capability: host_record
+    facts:
+      label: "Microsoft Defender (unverified: not yet run against a real Microsoft Defender tenant)"
+      at:
+        calls:
+          - args: {ip: "{value}", from: "{from}", to: "{to}"}
+        rows: devices
+        host: device_name
+        first_seen: first_seen
+        last_seen: last_seen
+        window_minutes: 60
+        keeps_days: 30
 carbon-black:
   cb_quarantine:
     act: isolate_host

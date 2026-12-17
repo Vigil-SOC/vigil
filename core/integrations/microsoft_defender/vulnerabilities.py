@@ -51,16 +51,17 @@ _COUNT = (
 
 
 class _Stop(Exception):
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, status: Optional[int] = None):
         super().__init__(reason)
         self.reason = reason
+        self.status = status  # Graph's HTTP status, when it answered one
 
 
-def _failure(exc: MachineReadError) -> str:
+def _failure(exc: MachineReadError, what: str = "vulnerability read") -> str:
     if exc.status_code in (401, 403):
         # Defender's own text: kev_rows.refused stays CrowdStrike's wording.
         return (
-            f"{VENDOR} refused the vulnerability read ({exc.status_code}): the "
+            f"{VENDOR} refused the {what} ({exc.status_code}): the "
             "ThreatHunting.Read.All permission or the module licence may be missing"
         )
     return {
@@ -71,21 +72,26 @@ def _failure(exc: MachineReadError) -> str:
     }.get(exc.kind, f"Microsoft Defender answered HTTP {exc.status_code}")
 
 
-def _query(defender: MicrosoftDefenderIngestion, kql: str, deadline: float) -> list:
+def _query(
+    defender: MicrosoftDefenderIngestion,
+    kql: str,
+    deadline: float,
+    what: str = "vulnerability read",
+) -> list:
     """One query's rows, keys case-folded (Graph writes column names both ways),
     waiting out a stated 429 while the budget allows. Its own loop."""
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
-            raise _Stop("the read ran past its 10-minute budget")
+            raise _Stop("the read ran past its time budget")
         try:
             found = defender.hunting_query(kql, min(_CALL_S, left))
         except MachineReadError as exc:
             if exc.status_code != 429:
-                raise _Stop(_failure(exc)) from None
+                raise _Stop(_failure(exc, what), exc.status_code) from None
             wait = exc.retry_after
             if wait is None or time.monotonic() + wait >= deadline:
-                raise _Stop("rate limited by Microsoft Defender") from None
+                raise _Stop("rate limited by Microsoft Defender", 429) from None
             time.sleep(wait)
             continue
         if not all(isinstance(row, dict) for row in found):
@@ -93,7 +99,11 @@ def _query(defender: MicrosoftDefenderIngestion, kql: str, deadline: float) -> l
         return [{str(k).casefold(): v for k, v in row.items()} for row in found]
 
 
-def _token(defender: MicrosoftDefenderIngestion, timeout: float) -> None:
+def _token(
+    defender: MicrosoftDefenderIngestion,
+    timeout: float,
+    what: str = "vulnerability read",
+) -> None:
     """The Graph token first: a refused app credential is not a refused vulnerability read."""
     try:
         defender.graph_token(timeout)
@@ -101,9 +111,10 @@ def _token(defender: MicrosoftDefenderIngestion, timeout: float) -> None:
         if exc.kind == "http":
             raise _Stop(
                 "Microsoft's sign-in refused the app credential "
-                f"(HTTP {exc.status_code})"
+                f"(HTTP {exc.status_code})",
+                exc.status_code,
             ) from None
-        raise _Stop(_failure(exc)) from None
+        raise _Stop(_failure(exc, what), exc.status_code) from None
 
 
 def _vulns(cves: list[str], parts: int, part: int) -> str:

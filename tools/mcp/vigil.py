@@ -2281,6 +2281,27 @@ def get_entity_facts(limit: Annotated[int, Field(ge=1, le=500)] = 100) -> str:
         return jdump({"error": "Could not read the entity facts"})
 
 
+@tool("Entity facts lookup", reads=True)
+@requires("findings.read")
+async def read_entity_facts(entities: list[str], at: Optional[str] = None) -> str:
+    """What is known about entities given as Entity Keys (``type:value``): what
+    the declared site says (zone, crown jewel, owner), then facts from connected
+    sources with their source and age, then what is not known and why. Facts are
+    current. With ``at`` (ISO 8601), each internal ``ip:`` key also gets the hosts
+    connected sources saw holding it near that time, with each source's window
+    and what it searched; two or more hosts means shared or reassigned. External
+    addresses are not known; loopback and link-local are refused. Not known is
+    not "nothing to worry about", and nothing here changes a verdict. Read only;
+    the address part is never stored."""
+    try:
+        out = await tool_registry._entity_facts(
+            {"entities": entities, **({"at": at} if at else {})}
+        )
+    except MCPFailure as e:
+        return jdump({"error": e.detail or e.kind})
+    return jdump(out)
+
+
 @tool("Audit trail", reads=True)
 @requires("audit.read")
 def list_audit_entries(

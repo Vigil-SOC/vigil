@@ -48,6 +48,8 @@ function StepLine({ s }: { s: PathStep }) {
       <BlockLines b={{ blocked: s.blocked }} />
       {s.means && <div className="x1-muted">Prevented: {s.means}</div>}
       {s.reason && <div className="x1-muted">Not checked: {s.reason}</div>}
+      {/* A WMI step's event-data lines (#6452): on any result that carries them. */}
+      <BlockLines b={{ blocks_earlier: s.blocks_earlier, blocks_earlier_means: s.blocks_earlier_means, blocks_read: s.blocks_read }} />
       {(s.tactic_level_layers?.length ?? 0) > 0 && <div className="x1-muted">At tactic level only by {s.tactic_level_layers!.map(layerName).join(', ')}</div>}
       {(s.fix?.length ?? 0) > 0 && <div className="x1-muted">To match it: {s.fix!.join('; ')}</div>}
       {s.alerts.length > 0

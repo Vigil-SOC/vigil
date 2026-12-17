@@ -1,12 +1,12 @@
 """Two more approval statuses: accepted and not_taken (#6481).
 
-Chains after ``0171_run_event_blocks``.
+Chains after ``0172_defender_address_class``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0172_approval_status_accepted"
-down_revision = "0171_run_event_blocks"
+revision = "0173_approval_status_accepted"
+down_revision = "0172_defender_address_class"
 
 
 def upgrade() -> None:

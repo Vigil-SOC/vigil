@@ -99,6 +99,8 @@ EMULATION = bindings.EMULATION
 INVESTIGATE_CAPABILITIES = (
     "shell",
     "entity_recall",
+    # The entity lookup (#6475), an address at a time only (_investigate_scope).
+    "entity_facts",
     "get_finding",
     "telemetry_search",
     "findings_search",
@@ -190,6 +192,8 @@ CAPABILITY_BOUNDS: Dict[str, Dict[str, int]] = {
     # recall answers with one envelope, and the injected `limit` is in
     # RECALL_IGNORED_ARGS because memory caps each list itself.
     "entity_recall": {"timeout_ms": 30_000, "max_rows": 200},
+    # One answer; the read holds its own few-second budget per part.
+    "entity_facts": {"timeout_ms": 30_000, "max_rows": 1},
     # A first render extracts every attachment (PARSE_TIMEOUT_S, 60s, in
     # parallel), then the command runs to the sidecar's own 30s limit. One
     # answer, so the row cap is only the bounds model's shape.
@@ -268,6 +272,19 @@ def _bound_capabilities(
                 capability,
             )
     return bound
+
+
+# An investigation's entity lookup answers an address at a time only (#6475), and
+# says so; the handler refuses the rest. A copy: the catalogue entry is shared.
+def _investigate_scope(tool: Dict[str, Any]) -> Dict[str, Any]:
+    if tool.get("provides") != "entity_facts":
+        return tool
+    from core.integrations.entity_facts import INVESTIGATE_SCOPE
+
+    return {
+        **tool,
+        "description": f"{tool['description'].rstrip()}\n\n{INVESTIGATE_SCOPE}",
+    }
 
 
 # The needs an operator manifest may not hold: neither a capability nor a tool
@@ -594,7 +611,10 @@ def resolve(
 
     # A lead holds what it asked for; compose grants per phase and has no lead.
     lead = (
-        _bound_capabilities(lead_needs(definition), catalogue)
+        [
+            _investigate_scope(t)
+            for t in _bound_capabilities(lead_needs(definition), catalogue)
+        ]
         if definition.run_kind == "investigate"
         else []
     )
