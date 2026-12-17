@@ -49,12 +49,12 @@ elastic:
 # One region per call; a region not allowed answers a pointer, never rows.
 amazon-security-lake:
   security_lake_query: telemetry_search
+# The official Splunk MCP server; the name is one it reports (its tools are all
+# splunk_ or es_ prefixed, #6500).
+splunk:
+  splunk_run_query: telemetry_search
 # Third-party servers this repo cannot list: each name is a guess, bound only
 # when the server reports it.
-splunk:
-  run_splunk_search: telemetry_search
-  search: telemetry_search
-  oneshot_search: telemetry_search
 azure-sentinel:
   query: telemetry_search
   run_query: telemetry_search
