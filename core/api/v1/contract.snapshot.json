@@ -344,6 +344,12 @@
             ],
             "description": "An isolation or account disable: the id of the stored candidate (parameters.containment.candidates) to act on. May be omitted when there is one.",
             "title": "Candidate"
+          },
+          "record_only": {
+            "default": false,
+            "description": "False (the default) expects Vigil to carry the step out: a step with no carrier is refused with 409, as before. True records an acceptance only, for a step with no carrier: it is set to accepted, nothing runs, and four-eyes and holds do not apply. 409 naming the current carrier state when it does not match what was expected; the row stays pending.",
+            "title": "Record Only",
+            "type": "boolean"
           }
         },
         "title": "ApproveRequest",
@@ -2882,6 +2888,11 @@
             "title": "Closed Today",
             "type": "integer"
           },
+          "idle": {
+            "default": 0,
+            "title": "Idle",
+            "type": "integer"
+          },
           "needs_you": {
             "title": "Needs You",
             "type": "integer"
@@ -2892,6 +2903,11 @@
           },
           "waiting": {
             "title": "Waiting",
+            "type": "integer"
+          },
+          "working": {
+            "default": 0,
+            "title": "Working",
             "type": "integer"
           }
         },
@@ -5277,6 +5293,18 @@
             "description": "That call's arguments, verbatim: approving releases exactly these.",
             "title": "Args"
           },
+          "can_carry_out": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An approval or checkpoint: whether Vigil can carry the step out. False is a recommendation: Accept records it as accepted, not carried out.",
+            "title": "Can Carry Out"
+          },
           "case_id": {
             "anyOf": [
               {
@@ -5337,6 +5365,18 @@
             "description": "'' when nothing recorded when it started waiting.",
             "title": "Created At",
             "type": "string"
+          },
+          "disposition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An approval or checkpoint: always proposed here. None for parked and open_case.",
+            "title": "Disposition"
           },
           "finding_id": {
             "anyOf": [
@@ -5523,6 +5563,18 @@
             ],
             "title": "Approved By"
           },
+          "can_carry_out": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether Vigil can carry the step out: a carrier is bound for it, or its run or rollout acts on the answer.",
+            "title": "Can Carry Out"
+          },
           "confidence": {
             "anyOf": [
               {
@@ -5567,6 +5619,25 @@
               }
             ],
             "title": "Description"
+          },
+          "disposition": {
+            "anyOf": [
+              {
+                "enum": [
+                  "proposed",
+                  "accepted",
+                  "rejected",
+                  "not_taken",
+                  "ended"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What became of the step, read from status and who ended it: proposed (pending); accepted (approved, executed, failed or accepted: an accepted status was recorded and nothing ran); rejected (a person or an agent's reject tool decided it); not_taken (left unanswered at a close or expiry); ended (a run withdrew it or the reason is not stored: read rejection_reason).",
+            "title": "Disposition"
           },
           "evidence": {
             "anyOf": [
@@ -6006,6 +6077,8 @@
           },
           "limit": {
             "default": 100,
+            "maximum": 1000.0,
+            "minimum": 1.0,
             "title": "Limit",
             "type": "integer"
           },
@@ -6025,6 +6098,7 @@
           },
           "offset": {
             "default": 0,
+            "minimum": 0.0,
             "title": "Offset",
             "type": "integer"
           },
@@ -7298,7 +7372,7 @@
         "operationId": "get_api_v1_approvals",
         "parameters": [
           {
-            "description": "Filter by status: pending | approved | rejected | executed | failed.",
+            "description": "Filter by stored status: pending | approved | rejected | executed | failed | accepted | not_taken. accepted is a recorded acceptance nothing ran; not_taken was left unanswered at a close. Each row's disposition reads them together with legacy rejected rows.",
             "in": "query",
             "name": "status",
             "required": false,
@@ -7311,7 +7385,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Filter by status: pending | approved | rejected | executed | failed.",
+              "description": "Filter by stored status: pending | approved | rejected | executed | failed | accepted | not_taken. accepted is a recorded acceptance nothing ran; not_taken was left unanswered at a close. Each row's disposition reads them together with legacy rejected rows.",
               "title": "Status"
             }
           },
@@ -9196,6 +9270,16 @@
             "schema": {
               "default": false,
               "title": "Working",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "idle",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Idle",
               "type": "boolean"
             }
           },

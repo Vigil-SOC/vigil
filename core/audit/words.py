@@ -695,7 +695,9 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.sla.pause": "Paused the SLA",
     "case.sla.resume": "Resumed the SLA",
     "approval.approve": _approve,
-    "approval.reject": "Rejected an action",
+    "approval.accept": "Accepted an action; Vigil did not carry it out",
+    "approval.reject": lambda p: "Rejected an action"
+    + (" through chat" if p.get("via") == "chat" else ""),
     "approval.release": "Released an action the stop was holding",
     "approval.settle": lambda p: "Settled an unanswered "
     + (p.get("kind") if p.get("kind") in ("recommendation", "approval") else "action")

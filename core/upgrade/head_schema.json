@@ -5819,7 +5819,7 @@
  "constraint ai_model_configs.ai_model_configs_provider_id_fkey": "FOREIGN KEY (provider_id) REFERENCES llm_provider_configs(provider_id) ON DELETE RESTRICT",
  "constraint approval_actions.approval_actions_pkey": "PRIMARY KEY (action_id)",
  "constraint approval_actions.approval_actions_reversibility_check": "CHECK (((reversibility)::text = ANY ((ARRAY['reversible'::character varying, 'irreversible'::character varying])::text[])))",
- "constraint approval_actions.approval_actions_status_check": "CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'rejected'::character varying, 'executed'::character varying, 'failed'::character varying])::text[])))",
+ "constraint approval_actions.approval_actions_status_check": "CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'rejected'::character varying, 'executed'::character varying, 'failed'::character varying, 'accepted'::character varying, 'not_taken'::character varying])::text[])))",
  "constraint approval_actions.approval_actions_workflow_run_id_fkey": "FOREIGN KEY (workflow_run_id) REFERENCES workflow_runs(run_id) ON DELETE SET NULL",
  "constraint audit_feed_state.audit_feed_state_id_check": "CHECK ((id = 1))",
  "constraint audit_feed_state.audit_feed_state_pkey": "PRIMARY KEY (id)",
