@@ -2,12 +2,13 @@ import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import {
-  configApi, detectionRulesApi, type BlockCounts, type LayerBlocks, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope, type LayerJudged,
+  configApi, detectionRulesApi, type BlockCounts, type BlocksRead, type LayerBlock, type LayerBlocks, type CoverageByLayer as ByLayer, type CoverageLayer, type CoverageScope, type LayerJudged,
   type LayerCell, type LayerComparison, type LayerHistory, type LayerMark, type LayerMoveKind, type LayerPath, type LayerRecord,
   type LayerRun, type LayerRunId, type LayerSetAside, type LayerState, type LayerTechnique,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
 import { UtcTime } from '../../shared/UtcTime'
+import { utcWhen } from '../../shared/utc'
 import CrownJewelPaths from './CrownJewelPaths'
 import Emulate from './Emulate'
 import RunCampaign from './RunCampaign'
@@ -47,26 +48,58 @@ const stateWord = (s: LayerState | null) => (s ? STATE[s].label : 'no cell')
 /** "1 caught, 1 prevented of 2 checked steps": the server's counts behind a prevented or partial state. */
 export const countsText = (c: BlockCounts) => `${c.caught} caught, ${c.prevented} prevented of ${plural(c.checked, 'checked step')}`
 
-/** A step's block lines (#6451): each tied block's evidence, then each untied one with its note and why. */
+/** A WMI step's read status (#6452) in words, each time written by `t`; every reason is the server's. */
+function readWords<T>(r: BlocksRead, t: (at?: string) => T): (string | T)[] {
+  const out: (string | T)[] = []
+  if (r.state === 'read') {
+    out.push('read at ', t(r.at))
+    if (r.in_part?.length) out.push(` · in part: ${r.in_part.join('; ')}`)
+  } else if (r.state === 'not_yet_read') out.push(r.why ?? 'not read yet')
+  else {
+    out.push(`not read: ${r.why ?? 'no reason given'}`)
+    if (r.read_on?.length) out.push(` · read on ${r.read_on.join(' and ')}`)
+  }
+  if (r.retry) out.push(' · the pass at ', t(r.retry.at), ` failed: ${r.retry.why}`)
+  return out
+}
+const READ_LABEL = 'Defender’s blocks without an alert'
+/** The read status for a chip's title. */
+const readTitle = (r: BlocksRead) => `${READ_LABEL}: ${readWords(r, (at) => `${utcWhen(at) ?? 'no time'} UTC`).join('')} · ${r.unverified}`
+
+/** A step's block lines (#6451): each tied block's evidence, the event-data blocks its unknown line rests on (#6452),
+ * each untied one with its note and why, then whether a WMI step's blocks without an alert were read. */
 export function BlockLines({ b }: { b: LayerBlocks }) {
-  if (!b.blocked?.length && !b.blocks_beside?.length) return null
-  const line = (x: NonNullable<LayerBlocks['blocked']>[number]) => (
+  if (!b.blocked?.length && !b.blocks_beside?.length && !b.blocks_earlier?.length && !b.blocks_read && !b.target_alerts?.length) return null
+  const line = (x: LayerBlock) => (
     <>
       {x.kind ? `${x.kind} ` : ''}<span className="x1-mono">{x.program ?? 'no program named'}</span>
       {' on '}<span className="x1-mono">{x.device ?? 'no device'}</span>
       {' · '}<UtcTime at={x.at} utc fallback="no time of its own" />
       {' · '}{layerName(x.source ?? 'unknown source')}’s word: <b>{x.word ?? '—'}</b>
       {(x.record_techniques?.length ?? 0) > 0 && <> · its alert names <span className="x1-mono">{x.record_techniques!.join(', ')}</span></>}
+      {x.matched && <> · {x.matched}</>}
       {x.unverified && <span className="x1-muted"> · Unverified: this reading has {x.unverified}</span>}
     </>
   )
+  const r = b.blocks_read
   return (
     <ul className="de-lay-runs de-lay-blocks">
       {(b.blocked ?? []).map((x, i) => <li key={`b${i}`} className="de-lay-block"><span className="de-lay-mark">Blocked:</span> {line(x)}</li>)}
+      {(b.blocks_earlier ?? []).map((x, i) => (
+        <li key={`e${i}`} className="de-lay-block"><span className="de-lay-mark">Its unknown line rests on:</span> {line(x)}</li>
+      ))}
+      {b.blocks_earlier_means && <li className="x1-muted">Blocked earlier in this hour: {b.blocks_earlier_means}</li>}
       {(b.blocks_beside ?? []).map((x, i) => (
         <li key={`s${i}`} className="x1-muted">Beside it, {x.note}: {line(x)} · {x.why}</li>
       ))}
       {(b.target_alerts?.length ?? 0) > 0 && <li className="x1-muted">Alerts on the target: <span className="x1-mono">{b.target_alerts!.join(', ')}</span></li>}
+      {r && (
+        <li data-testid="blocks-read">
+          <span className="de-lay-mark">{READ_LABEL}:</span>{' '}
+          {readWords(r, (at) => <UtcTime at={at} utc fallback="no time" />).map((w, i) => <Fragment key={i}>{w}</Fragment>)}
+          <span className="x1-muted"> · {r.unverified}</span>
+        </li>
+      )}
     </ul>
   )
 }
@@ -459,10 +492,12 @@ export function Paths({ paths, own = false }: { paths: LayerPath[]; own?: boolea
             <ol className="de-lay-steps">
               {shown.map((s, j) => {
                 const kind = s.prevented ? 'prevented' : s.unknown !== undefined ? 'unknown' : s.layers?.length ? 'credited' : s.credit ? 'cited' : 'missed'
-                const blocked = s.blocked?.length ? `, blocked (${s.blocked.map((b) => `${b.program ?? 'no program'} on ${b.device ?? 'no device'}: ${b.word ?? '—'}`).join('; ')})` : ''
+                const blocked = s.blocked?.length ? `, blocked (${s.blocked.map((b) => `${b.program ?? 'no program'} on ${b.device ?? 'no device'}: ${b.word ?? '—'}${b.matched ? `, ${b.matched}` : ''}`).join('; ')})` : ''
                 const what = (kind === 'prevented' ? `prevented${s.unknown ? ` (${s.unknown})` : ''}` : kind === 'unknown' ? `unknown: ${s.unknown}` : kind === 'credited' ? s.layers!.map(layerName).join(', ')
                   : kind === 'cited' ? (s.cited?.length ? `${plural(s.cited.length, 'finding')} cited, not credited` : 'nothing cited') : 'no layer') + blocked
-                const beside = s.blocks_beside?.length ? ` · ${plural(s.blocks_beside.length, 'block')} beside it, not tied to this test` : ''
+                const beside = (s.blocks_beside?.length ? ` · ${plural(s.blocks_beside.length, 'block')} beside it, not tied to this test` : '')
+                  + (s.blocks_earlier?.length ? ` · its unknown line rests on ${plural(s.blocks_earlier.length, 'block')}${s.blocks_earlier.some((b) => b.matched) ? `: ${s.blocks_earlier.find((b) => b.matched)!.matched}` : ''}` : '')
+                  + (s.blocks_read ? ` · ${readTitle(s.blocks_read)}` : '')
                 const tech = s.technique ?? 'no technique'
                 return (
                   <li
