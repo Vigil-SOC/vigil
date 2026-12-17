@@ -189,6 +189,92 @@ NetBox ships bound. Any other CMDB or inventory is connected and bound by an ope
 
 **Declared** rows come from no source. When a site is declared (`site/*.md` in the declared directory), each read also carries one row for every zone, crown jewel, owner or blind spot whose selector matches a key the finding or run names, `ip:` keys included: its kind, name, mission or what is unseen, zone, owner (resolved against active teams, or `unassigned: no team named …`), selector, file, line and revision. They are read from the applied revision each time, never stored in `entity_facts`, never counted against a source or the key limit, and a key the read would otherwise leave out joins it only when a declared item matched. A hunt reads these rows only (`read_entity_facts` with `declared_only`), and asks no source.
 
+## The entity lookup, and an address at a time
+
+`read_entity_facts` answers "what is this" for any entity, and "which machine had this address then" for an internal address. It is a chat tool, a tool on `/mcp`, and the `entity_facts` capability under `vigil:` in `core/integrations/bindings.yaml`. It needs `findings.read`. No investigation or hunt holds it yet.
+
+It takes `entities`, a list of Entity Keys (`host:web-01`, `user:alice@corp.com`, `ip:10.0.0.5`), and an optional `at` (ISO 8601; a time with no zone is UTC). The answer, at most 12,000 characters, comes in this order:
+
+1. **declared**: what the applied site revision says about each entity (zone, role, crown jewel, owner), as the Declared rows above;
+2. **facts**: what connected sources say, each with its source, when it was fetched and its age, served and stored as any read (above);
+3. **addresses**, with `at` only: the address answer below, for each `ip:` key;
+4. **not_known**: each source that could not answer, with its reason, and each entity nothing answered. An entity of a kind no source answers reads "not known: no connected source answers for `<kind>`". It is never dropped.
+
+Without `at`, the answer says its facts are current. With `at`, it says the addresses are answered for that time and every other row, such as NetBox's `device` for an address, is current. Anything cut to stay within the size is counted under `left_out`. "Not known" is not "nothing to worry about", and nothing in the answer changes a verdict, closes a case or permits an action. What past investigations concluded is `recall_entity`'s, not this tool's.
+
+**Which case.** The case is the calling run's own (the case it was started on). A call naming any other `case_id` is refused. A call from no run (chat, `/mcp`) reads only rows tied to no case. The harness's start-of-run read goes through the same tool with `entity_keys`, and is unchanged.
+
+### The address answer
+
+For an `ip:` key and a time, every source whose fact read has an `at` part is asked at once, inside the read's budget (`budget_seconds`). Each answer lists:
+
+- **holders**: each host a source saw holding the address in its window, with its source, first seen and last seen. The latest address of a host is never used for a past time;
+- **searched**: per source, the window it searched (`window_minutes` either side of the time) and what it searched (for Elastic, the indices);
+- **answer**: `held by <host>`; `shared or reassigned: N hosts held this address in the window; none is picked`; or `not known:` with every reason.
+
+The reasons for "not known" are: no connected source can answer; no record in the window; older than the `keeps_days` the source keeps; the source failed or refused (named, and the other sources stand); or an external address. An address is internal when it is private, in `100.64.0.0/10`, or covered by the selector of a declared zone, so a site that uses a public range inside can declare it. Loopback and link-local addresses are refused, because they identify no machine.
+
+**Never stored.** Address answers are never written to `entity_facts`, nor cached, nor kept as history. A chat keeps the answer in its own transcript as it keeps any tool result. Address calls are counted against `calls_per_minute` apart from triage's, and a source that fails an address read is paused for address reads only, so a slow address read never spends or pauses the calls triage needs.
+
+**The trail.** Each lookup writes one `entity_facts.read` entry, marked `"via": "lookup"`. Its address part sits under `address`, with the time, the number of addresses, and per source how many it was asked, how many holders it named and its failure kind. The addresses themselves go in the erasable `personal` column, as the other keys do. The hit rate under **Settings › Entity facts** reads `sources` only, so the address part never counts in it.
+
+**Not covered:** address translation (NAT) between networks, VPN address pools, and joining different usernames to one person.
+
+### The `at` part
+
+A fact read may carry an `at` part, with or without `kinds`:
+
+```yaml
+label: Elastic
+at:
+  calls:                          # tool optional, as above
+    - args:
+        query: '{{"term": {{"host.ip": "{value}"}}}}'   # {{ }} is a literal brace
+        time_gte: "{from}"        # the window's start, ISO 8601 UTC
+        time_lte: "{to}"          # the window's end
+        max_results: 0
+        aggs:
+          hosts:
+            terms: {field: host.name, size: 50}
+            aggs:
+              first: {min: {field: "@timestamp"}}
+              last: {max: {field: "@timestamp"}}
+  rows: aggregations.hosts.buckets   # dotted path to the records in the answer
+  host: key                          # paths into each record
+  first_seen: [first.value_as_string, first.value]
+  last_seen: [last.value_as_string, last.value]
+  window_minutes: 60                 # either side of the time; default 60
+  keeps_days: 30                     # optional: older times are not asked
+  target: {arg: index, config: index_pattern, default: .alerts-security.alerts-default}
+```
+
+- `{value}` is the address, `{from}` and `{to}` the window. An argument that is exactly one of them is passed as is; inside a longer template they are filled as `{value}` is above.
+- `target` names the argument that says what the call searched. When the call leaves it out, the answer names the integration's configured field (`config`), else `default`.
+- The `rows`, `host`, `first_seen` and `last_seen` paths go through the never-stored check below. A bare `key`, an aggregation bucket's value, passes it.
+- The tool's class is checked as for facts.
+
+Elastic ships this part on `elastic_search_logs`, which keeps its `telemetry_search` capability. It reads the ECS `host.ip` and `host.name` of the documents in the window. An index without those fields (an alerts-only index, or a pipeline that drops them) answers "no record in the window", so the answer names the indices it searched. Point Vigil's Elastic integration (its index pattern) at the logs that carry them.
+
+No other SIEM ships an `at` part, because the field names there are the site's own. To add one for Splunk, rebind `splunk_execute` (from the Splunk integration) with a copy of its binding plus an `at` part, and adjust the index, sourcetype and fields to what your data holds:
+
+```yaml
+label: Splunk
+at:
+  calls:
+    - args:
+        spl_query: 'search index=main src_ip="{value}" | stats min(_time) as first max(_time) as last by host | eval first=strftime(first, "%Y-%m-%dT%H:%M:%SZ"), last=strftime(last, "%Y-%m-%dT%H:%M:%SZ")'
+        earliest: "{from}"
+        latest: "{to}"
+  rows: results
+  host: host
+  first_seen: first
+  last_seen: last
+  window_minutes: 60
+  keeps_days: 90
+```
+
+Read its argument names and the shape of its answer against your server before you bind it: a field that does not hold the address gives an empty answer that looks like "no record".
+
 ## KEV results beside host facts
 
 Each `host:` key also carries its KEV result from Vigil's own store (`core/reporting/kev_hosts.py`): which entries of Vigil's copy of CISA's Known Exploited Vulnerabilities catalog each set-up source last reported on that host. These rows come from no tool binding. They are never written to `entity_facts`, never counted against a limit, and they rank and inform and settle nothing. Only Vigil's copy decides what is KEV; a vendor's own KEV flag is not read.
@@ -245,7 +331,7 @@ For Falcon, that same API client is also the CrowdStrike tool server's credentia
 - **Cleanup.** The daemon's daily cleanup sweep deletes rows past their time to live and rows whose case has closed, and writes one `entity_facts.sweep` entry with the counts. Between sweeps an expired row can still be held; the Settings view marks it "expired, next sweep".
 - **Row cap: 10,000** (`max_rows`). Past it, the oldest rows go first.
 
-Rows written by triage carry no case. Rows tied to a case will be written by runs on that case (#4742); the view already filters them by the restricted-case rule.
+Rows written by triage carry no case. A run on a case reads and writes rows tied to that case (#4742), and the view filters them by the restricted-case rule.
 
 ## The limits, and raising one
 

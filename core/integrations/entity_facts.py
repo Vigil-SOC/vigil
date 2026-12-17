@@ -34,11 +34,17 @@ Beside them, each ``arn:`` key's failing AWS Security Hub controls (#6150), read
 live per resource while the Security Hub integration is set up, inside the same
 budget, call rate and failed-source skip. Joined like KEV rows: never stored or
 counted, never read by a gate or verdict, and absent from Hunts' Declared-only read.
+
+An address at a time (#6473): ``read_addresses`` asks every source whose fact
+read has an ``at`` part which hosts held an internal address near a time. Live
+each time, never stored, counted and paused apart from triage's calls; the
+lookup's trail entry keeps it under ``address``, apart from ``sources``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import re
@@ -289,6 +295,9 @@ class FactRead:
     counts: Dict[str, Dict[str, int]] = field(default_factory=dict)
     keys: List[str] = field(default_factory=list)
     dropped: int = 0  # keys past max_keys
+    # A lookup's read (#6473): the store and trail entry it left for the caller
+    # to finish, so the lookup's address part joins the one entry.
+    pending: Optional[Tuple[Any, ...]] = None
 
     def fields(self) -> Dict[str, str]:
         """Each fact field by the name a KNOWN line cites, e.g. "Entra: alice@x title".
@@ -748,13 +757,17 @@ def _case_refusal(case_id: str) -> Optional[str]:
 
 
 async def read_keys(
-    keys: List[str], case_id: Optional[str] = None, declared_only: bool = False
+    keys: List[str],
+    case_id: Optional[str] = None,
+    declared_only: bool = False,
+    defer: bool = False,
 ) -> FactRead:
     """The facts for a run's trigger Entity Keys, on ``case_id``'s rows when it
     names one. Raises CaseUnreadable when the caller may not read that Case,
     and never falls back to triage's rows; otherwise as ``read``.
     ``declared_only`` (a hunt's read): the Declared rows alone, no source asked,
-    nothing loaded, stored or put on the trail."""
+    nothing loaded, stored or put on the trail. ``defer`` (a lookup): the store
+    and trail entry are left on ``pending`` for ``finish_lookup``."""
     if declared_only:
         return await _guarded(lambda: [], lambda: key_pairs(keys), {}, None, True)
     if case_id and (why := await asyncio.to_thread(_case_refusal, case_id)):
@@ -764,6 +777,7 @@ async def read_keys(
         lambda: key_pairs(keys),
         {"case_id": case_id},
         case_id,
+        defer=defer,
     )
 
 
@@ -773,6 +787,7 @@ async def _guarded(
     entry: Dict[str, Any],
     case_id: Optional[str],
     declared_only: bool = False,
+    defer: bool = False,
 ) -> FactRead:
     result = FactRead()
     started = time.monotonic()
@@ -790,7 +805,7 @@ async def _guarded(
     )
     if not declared_only:
         try:
-            await _read(asked(), result, entry, case_id)
+            await _read(asked(), result, entry, case_id, defer)
         except Exception as exc:  # noqa: BLE001 - the reader answers with what was read
             logger.exception("entity facts not read")
             result.unavailable["entity facts"] = f"{type(exc).__name__}: {exc}"
@@ -1075,6 +1090,7 @@ async def _read(
     result: FactRead,
     entry: Dict[str, Any],
     case_id: Optional[str],
+    defer: bool = False,
 ) -> None:
     started = time.monotonic()
     if not asked:
@@ -1197,6 +1213,9 @@ async def _read(
             for server, counts in result.counts.items()
         },
     }
+    if defer:
+        result.pending = (rows, limits, entry, list(result.keys), case_id)
+        return
     _spawn(asyncio.to_thread(_finish, rows, limits, entry, list(result.keys), case_id))
 
 
@@ -1215,6 +1234,410 @@ def _finish(
         logger.exception("entity facts not stored")
         entry["store_failed"] = True
     _audit(ACTION_READ, entry, keys)
+
+
+# ---- Address at a time (#6473) ----
+# Which hosts held an internal address near a time, from every source whose fact
+# read carries an ``at`` part. Asked live each time and never stored: no row, no
+# cache, no history. Calls and failure pauses are counted under the source's own
+# "#at" key, so a slow address read never spends or pauses triage's calls.
+
+_SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")  # carrier-grade NAT
+_NOT_SET_UP = ("not_configured", "not_enabled", "no_client")
+_NO_SOURCE = "no connected source can answer which host held an address at a time"
+
+
+def _at_key(server: str) -> str:
+    return f"{server}#at"
+
+
+def _iso(at: datetime) -> str:
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_at(raw: Any) -> datetime:
+    """``raw`` (ISO 8601) as naive UTC; ValueError when it is not a time. A time
+    with no zone is read as UTC."""
+    at = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+    if not 1970 < at.year < 9999:  # room for any window either side
+        raise ValueError("at is out of range")
+    return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
+
+
+def _address_scope(value: str) -> Tuple[str, str]:
+    """("refused" | "external" | "internal" | "invalid", why). Blocking (the
+    applied site, for a declared zone covering a public range): call off the loop."""
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return "invalid", f"{value} is not an IP address"
+    # ::ffff:127.0.0.1 is read as the IPv4 address it carries.
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+        kind = (
+            "loopback"
+            if ip.is_loopback
+            else "link-local" if ip.is_link_local else "unspecified"
+        )
+        return "refused", f"refused: a {kind} address does not identify a machine"
+    if ip.is_private or (ip.version == 4 and ip in _SHARED_SPACE):
+        return "internal", ""
+    from core import site
+    from core.memory.entity_keys import normalise_key
+
+    try:
+        zoned = any(
+            m["kind"] == "zones"
+            for m in site.match([normalise_key(f"ip:{value}")], site.applied_site())
+        )
+    except Exception as exc:  # noqa: BLE001 - read as not declared
+        logger.warning("declared zones not read: %s", type(exc).__name__)
+        zoned = False
+    if zoned:
+        return "internal", ""
+    return "external", (
+        "not known: external address (one public address can stand for many machines)"
+    )
+
+
+def _target(source: Source, args: Dict[str, Any]) -> Optional[str]:
+    """What the call searched, as the at part's ``target`` names it: the argument,
+    else the integration's configured default, else the stated default. Blocking."""
+    target = source.facts["at"].get("target")
+    if not target:
+        return None
+    if args.get(target["arg"]):
+        return str(args[target["arg"]])
+    if target["config"]:
+        from core.integrations._base.config import resolve_fields
+        from core.integrations._base.descriptor import iter_descriptors
+
+        try:
+            for d in iter_descriptors():
+                if source.server in d.mcp_server_names:
+                    # The one field, so no secret is read for it.
+                    held = resolve_fields(d.id, [target["config"]])
+                    if value := held.get(target["config"]):
+                        return str(value)
+                    break
+        except Exception as exc:  # noqa: BLE001 - the stated default stands
+            logger.warning("%s config not read: %s", source.server, type(exc).__name__)
+    return target["default"]
+
+
+async def _ask_at(
+    source: Source,
+    value: str,
+    start: datetime,
+    end: datetime,
+    blocked: Dict[str, Reason],
+    limits: FactLimits,
+    deadline: float,
+) -> Tuple[List[Dict[str, Any]], List[str], Optional[Reason]]:
+    """(holders, targets searched, why the source could not answer) for one address."""
+    from core.agents.mcp_tools import MCPFailure, execute_mcp_tool, row_error
+    from core.integrations import bindings
+
+    at = source.facts["at"]
+    key = _at_key(source.server)
+    tools = [source.tool_of(c) for c in at["calls"]]
+    if why := next((blocked[t] for t in tools if t in blocked), None):
+        return [], [], why
+    if paused := _skipped(key):
+        return [], [], ("skipped", paused)
+    registry, reason = await _connect(source.server, deadline)
+    if registry is None:
+        if reason[0] not in ("not_enabled", "not_configured", "no_client"):
+            _fail(key, reason[1], limits)
+        return [], [], reason
+    missing = [t for t in tools if t not in set(registry.get_tool_names())]
+    if missing:
+        return [], [], ("no_tool", f"does not offer {', '.join(missing)}")
+    holders: List[Dict[str, Any]] = []
+    targets: List[str] = []
+    for call, tool in zip(at["calls"], tools):
+        if not _take_call(key, limits):
+            return (
+                holders,
+                targets,
+                (
+                    "rate_limited",
+                    f"over {limits.calls_per_minute} address calls a minute",
+                ),
+            )
+        args = bindings.at_args(call, value, _iso(start), _iso(end))
+        if target := await asyncio.to_thread(_target, source, args):
+            targets.append(target)
+        try:
+            rows, handled = await execute_mcp_tool(
+                tool, args, max(0.1, _left(deadline)), registry
+            )
+            if error := row_error(rows):
+                raise MCPFailure("backend_error", error[:200])
+        except MCPFailure as exc:
+            if _refused(exc.detail):
+                return holders, targets, ("refused", exc.detail[:200])
+            _fail(key, exc.detail[:200] or exc.kind, limits)
+            return holders, targets, (exc.kind, exc.detail[:200])
+        if not handled:
+            return holders, targets, ("no_tool", f"{tool} could not be called")
+        holders += bindings.at_records(at, rows)
+    return holders, targets, None
+
+
+async def read_addresses(
+    pairs: List[Tuple[str, str]], at: datetime
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Per ``ip:`` key, the hosts the bound ``at`` sources saw holding it near
+    ``at`` (naive UTC), and the trail's address part (counts and reason kinds,
+    no address or host). Every source is asked at once inside the read's budget;
+    one that fails is named and the rest stand. Never stored, never raises."""
+    started = time.monotonic()
+    limits = DEFAULTS
+    try:
+        limits = await asyncio.wait_for(asyncio.to_thread(read_limits), 1.0)
+    except asyncio.TimeoutError:
+        logger.warning("%s not read in time; defaults apply", LIMITS_KEY)
+    deadline = started + limits.budget_seconds
+    try:
+        bound, blocked = await asyncio.wait_for(
+            asyncio.to_thread(_plan), _left(deadline)
+        )
+    except Exception as exc:  # noqa: BLE001 - every address then reads not known
+        logger.warning("address sources not read: %s", type(exc).__name__)
+        bound, blocked = [], {}
+    at_sources = [s for s in bound if s.facts.get("at")]
+    now = utcnow()
+    entry: Dict[str, Any] = {"at": _iso(at), "addresses": 0, "sources": {}}
+    answers: List[Dict[str, Any]] = []
+    asks: Dict[Tuple[int, str], "asyncio.Task[Any]"] = {}
+    for key, value in pairs[: limits.max_keys]:
+        scope, said = await asyncio.to_thread(_address_scope, value)
+        answer: Dict[str, Any] = {"entity": key, "address": value, "at": _iso(at)}
+        answers.append(answer)
+        entry["addresses"] += 1
+        if scope != "internal":
+            answer["answer"] = said
+            entry[scope] = entry.get(scope, 0) + 1
+            continue
+        if not at_sources:
+            answer["answer"] = f"not known: {_NO_SOURCE}"
+            continue
+        answer["searched"], answer["not_known"] = [], []
+        for s in at_sources:
+            window = timedelta(minutes=s.facts["at"]["window_minutes"])
+            keeps = s.facts["at"]["keeps_days"]
+            if keeps and at < now - timedelta(days=keeps):
+                answer["not_known"].append(
+                    f"{s.label}: older than the {keeps} days it keeps"
+                )
+                continue
+            asks[(len(answers) - 1, s.server)] = asyncio.create_task(
+                _ask_at(s, value, at - window, at + window, blocked, limits, deadline)
+            )
+    if asks:
+        await asyncio.wait(asks.values(), timeout=_left(deadline) or 0.1)
+    by_server = {s.server: s for s in at_sources}
+    for (i, server), task in asks.items():
+        s, answer = by_server[server], answers[i]
+        window = timedelta(minutes=s.facts["at"]["window_minutes"])
+        counts = entry["sources"].setdefault(server, {"asked": 0, "holders": 0})
+        counts["asked"] += 1
+        holders: List[Dict[str, Any]] = []
+        targets: List[str] = []
+        why: Optional[Reason]
+        if not task.done() or task.cancelled():
+            task.cancel()
+            why = ("timeout", f"no answer within the {limits.budget_seconds}s budget")
+            _fail(_at_key(server), why[1], limits)
+        elif error := task.exception():
+            logger.error("address read failed: %s", type(error).__name__)
+            why = ("failed", type(error).__name__)
+        else:
+            holders, targets, why = task.result()
+        counts["holders"] += len(holders)
+        searched = {
+            "source": s.label,
+            "from": _iso(at - window),
+            "to": _iso(at + window),
+            **({"target": ", ".join(dict.fromkeys(targets))} if targets else {}),
+        }
+        if why:
+            counts["reason"] = why[0]
+            # A source not set up here is no source, not one that failed.
+            if why[0] not in _NOT_SET_UP:
+                answer["not_known"].append(f"{s.label}: {why[0]}: {why[1]}")
+        else:
+            answer["searched"].append(searched)
+            if not holders:
+                answer["not_known"].append(f"{s.label}: no record in the window")
+        answer.setdefault("holders", []).extend(
+            {**h, "source": s.label} for h in holders
+        )
+    for answer in answers:
+        hosts = {h["host"].lower() for h in answer.get("holders", [])}
+        if len(hosts) > 1:
+            answer["answer"] = (
+                f"shared or reassigned: {len(hosts)} hosts held this address in "
+                "the window; none is picked"
+            )
+        elif hosts:
+            answer["answer"] = f"held by {answer['holders'][0]['host']}"
+        elif "answer" not in answer:
+            answer["answer"] = "not known: " + (
+                "; ".join(answer.get("not_known") or []) or _NO_SOURCE
+            )
+        for part in ("not_known", "searched", "holders"):
+            if not answer.get(part):
+                answer.pop(part, None)
+        # The answer leads; what backs it follows.
+        order = ("entity", "at", "answer", "holders", "searched", "not_known")
+        lead = {k: answer.pop(k) for k in order if k in answer}
+        rest = dict(answer)
+        answer.clear()
+        answer.update(lead, **rest)
+    entry["addresses_dropped"] = max(0, len(pairs) - limits.max_keys)
+    return answers, entry
+
+
+def finish_lookup(
+    read: FactRead, keys: List[str], entry: Dict[str, Any], case_id: Optional[str]
+) -> None:
+    """A lookup's one ``entity_facts.read`` entry (#6473): the fact read's, with
+    the address part under ``address`` where it has one, kept apart from
+    ``sources`` so the held view's hit rate never counts it. Spawned, so the
+    caller has its answer first."""
+    if read.pending is not None:
+        rows, limits, base, held_keys, case = read.pending
+        base = {**base, "via": "lookup", **entry}
+        keys = list(dict.fromkeys([*held_keys, *keys]))
+        _spawn(asyncio.to_thread(_finish, rows, limits, base, keys, case))
+    elif entry:
+        base = {"case_id": case_id, "via": "lookup", **entry}
+        _spawn(asyncio.to_thread(_audit, ACTION_READ, base, keys))
+
+
+# ---- The entity lookup (#6473): read_entity_facts for chat, /mcp and agents ----
+
+LOOKUP_CHARS = 12_000  # the answer's JSON, at most
+LOOKUP_NOTE = (
+    "Not known means no answer was found, never that there is nothing to worry "
+    "about. These facts inform: nothing here changes a verdict, closes a case or "
+    "permits an action."
+)
+
+
+async def lookup(
+    keys: List[str], at: Optional[datetime], case_id: Optional[str]
+) -> Dict[str, Any]:
+    """One short answer for ``keys``: what the site declares, then source facts
+    with their source and age, then what is not known and why. With ``at``,
+    ``ip:`` keys are also answered for that time; every other row is current.
+    Raises CaseUnreadable as ``read_keys``. Nothing of the address part is stored."""
+    if case_id and (why := await asyncio.to_thread(_case_refusal, case_id)):
+        raise CaseUnreadable(why)
+    pairs = key_pairs(keys)
+    ips = [p for p in pairs if _kind(p[0]) == "ip"] if at else []
+    reading = read_keys(keys, case_id, defer=True)
+    if ips:
+        held, (addresses, entry) = await asyncio.gather(
+            reading, read_addresses(ips, at)  # type: ignore[arg-type]
+        )
+    else:
+        held, addresses, entry = await reading, [], {}
+    finish_lookup(held, [k for k, _ in ips], {"address": entry} if ips else {}, case_id)
+    try:
+        answered = {k for s in await asyncio.to_thread(sources) for k in s.kinds}
+    except Exception:  # noqa: BLE001 - every kind then reads as unanswered
+        answered = set()
+
+    now = utcnow()
+    declared = [
+        {"entity": f.key, "applied": _iso(f.fetched_at), "fields": f.facts}
+        for f in held.facts
+        if f.declared
+    ]
+    found = [
+        {
+            "entity": f.key,
+            "source": f.label,
+            # A KEV row's read time is in its fields.
+            **({} if f.kev else {"age": f.age(now), "fetched": _iso(f.fetched_at)}),
+            "fields": f.facts,
+        }
+        for f in held.facts
+        if not f.declared
+    ]
+    not_known: List[Dict[str, str]] = [
+        {"source": label, "reason": f"not known: {why}"}
+        for label, why in held.unavailable.items()
+    ]
+    seen = {f.key for f in held.facts} | {a["entity"] for a in addresses}
+    from core.memory.recall_contract import ENTITY_KEY_TYPES
+
+    for key in dict.fromkeys(keys):
+        kind, _, value = key.partition(":")
+        if kind not in ENTITY_KEY_TYPES or not value.strip():
+            not_known.append(
+                {"entity": key, "reason": "not an Entity Key (type:value): not asked"}
+            )
+    for key, _ in pairs:
+        kind = _kind(key)
+        # A key past the key limit is counted under left_out instead.
+        if key in seen or (kind in answered and key not in held.keys):
+            continue
+        if kind not in answered:
+            why = f"no connected source answers for {kind}"
+        elif held.unavailable:
+            why = "no source answered for it (see the sources not known)"
+        else:
+            why = "no connected source had anything on it"
+        not_known.append({"entity": key, "reason": f"not known: {why}"})
+    out: Dict[str, Any] = {
+        "time": (
+            f"addresses answered for {_iso(at)}; every other row is current, "
+            "not as it was then"
+            if at
+            else "current: as each source answers now (see each row's age)"
+        ),
+        "declared": declared,
+        "facts": found,
+        **({"addresses": addresses} if at else {}),
+        "not_known": not_known,
+        "note": LOOKUP_NOTE,
+    }
+    left = held.dropped + entry.get("addresses_dropped", 0)
+    # Within a fixed size: drop from the end of the least-ranked part first.
+    cut = 0
+    # Room kept for the left_out line itself.
+    while len(json.dumps(out, default=str)) > LOOKUP_CHARS - 200:
+        part = next(
+            (p for p in ("facts", "declared", "not_known", "addresses") if out.get(p)),
+            None,
+        )
+        if part is None:
+            break
+        out[part].pop()
+        cut += 1
+    if left or cut:
+        out["left_out"] = ", ".join(
+            filter(
+                None,
+                [
+                    (
+                        f"{left} more entities not looked up (over the key limit)"
+                        if left
+                        else ""
+                    ),
+                    (
+                        f"{cut} entries left out to keep this answer under {LOOKUP_CHARS} characters"
+                        if cut
+                        else ""
+                    ),
+                ],
+            )
+        )
+    return out
 
 
 # ---- The sweep ----
@@ -1338,7 +1761,8 @@ def held(limit: int = 100) -> Dict[str, Any]:
         trail = read_trail(session, since)
 
     # Every server bound with a fact read, then any other still holding rows.
-    labels = {s.server: s.label for s in sources()}
+    # An address-only source (#6473) stores nothing, so it has no rows to show.
+    labels = {s.server: s.label for s in sources() if s.kinds}
     for server in sorted(set(counts) - set(labels)):
         labels[server] = server
     out = []
