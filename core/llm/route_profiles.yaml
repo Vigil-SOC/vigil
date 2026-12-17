@@ -20,9 +20,9 @@
 # A provider may not declare both the thinking flag and an effort placement:
 # Python would send two contradicting reasoning fields.
 #
-# Only provider facts ship here. Most were evidenced by the code they replaced
-# (wire.ts effortFields/takesCacheMarker, defaults.effort_kwargs and router.py's
-# Ollama switch); Lemonade's by its own API documentation.
+# Only today's provider facts ship here; their evidence is the code they
+# replaced (wire.ts effortFields/takesCacheMarker, defaults.effort_kwargs and
+# router.py's Ollama switch) or the provider documentation a claim names.
 
 - provider: anthropic
   model: "*"
@@ -74,6 +74,5 @@
     forced_tool:
       value: only_tool
       claim: >-
-        llama.cpp-backed Lemonade treats a named-function tool_choice as auto, so
-        the force is silently not honoured; offer only the forced tool
-        (https://lemonade-server.ai/docs/api/openai/).
+        Lemonade's OpenAI API documentation says llama.cpp-backed models treat a
+        named-function tool_choice as auto, so offer only the required tool.

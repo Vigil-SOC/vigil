@@ -35,6 +35,8 @@ function stateOf(a: ApprovalAction): string {
   return resultOf(a).state ?? 'requested'
 }
 
+/** Statuses of a row the backend ran: an accepted row (recorded, nothing ran) is not one. */
+const RAN = new Set(['approved', 'executed', 'failed'])
 const OPEN = new Set(['held', 'running', 'requested'])
 
 /** The containments approved on this case, with their undo (Release, Enable, Unblock) and Run again (#5060, #5234). */
@@ -51,7 +53,7 @@ export function CaseContainments({ caseId, canDecide, refreshKey }: { caseId: st
     const mine = ++ticket.current
     try {
       const res = await approvalsApi.list({ case_id: caseId, limit: 500 })
-      if (mine === ticket.current) setRows(res.data.actions.filter((a) => carried(a) && a.status !== 'pending' && a.status !== 'rejected'))
+      if (mine === ticket.current) setRows(res.data.actions.filter((a) => carried(a) && RAN.has(a.status ?? '')))
     } catch {
       // a failed read keeps what is shown
     }

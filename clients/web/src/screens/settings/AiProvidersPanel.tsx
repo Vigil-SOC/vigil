@@ -54,10 +54,11 @@ import './aiModels.css'
 
 export const KEYS_CARD_ID = 'ai-keys'
 
-// The Lemonade (AMD) preset: models route as lemonade/<model>, and the shipped
-// lemonade/* route profile keys on this name. 13305 is Lemonade's default port.
-const LEMONADE_NAME = 'lemonade'
+// Lemonade is not a Bifrost built-in: the preset fills the custom form with
+// the route-profile name and Lemonade's default Docker-host address.
+const LEMONADE_PROVIDER = 'lemonade'
 const LEMONADE_BASE_URL = 'http://host.docker.internal:13305/v1'
+type AddProviderKind = 'built-in' | 'custom' | 'lemonade'
 
 // Only the two outcomes a check actually decided are a level: routable is
 // Good, rejected is Poor. A probe that could not run is a chip, never Fair,
@@ -137,10 +138,11 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
   }, [addProviderRequested, onAddProviderOpened])
   const [newProvider, setNewProvider] = useState('')
   const [newBaseUrl, setNewBaseUrl] = useState('')
-  const [newCustom, setNewCustom] = useState(false)
+  const [newProviderKind, setNewProviderKind] = useState<AddProviderKind>('built-in')
   const [newKeyLess, setNewKeyLess] = useState(false)
-  // the Lemonade (AMD) preset: a custom provider with its name fixed and its defaults filled
-  const [newLemonade, setNewLemonade] = useState(false)
+  const newCustom = newProviderKind !== 'built-in'
+  const lemonadePreset = newProviderKind === 'lemonade'
+  const lemonadeHeld = providers.some((p) => p.name === LEMONADE_PROVIDER)
   const [editingProvider, setEditingProvider] = useState<BifrostProvider | null>(null)
   const [confirmDel, setConfirmDel] = useState<
     { kind: 'key'; provider: string; key: BifrostKey } | { kind: 'provider'; provider: string } | null
@@ -224,26 +226,25 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
     setAddingProvider(false)
     setNewProvider('')
     setNewBaseUrl('')
-    setNewCustom(false)
+    setNewProviderKind('built-in')
     setNewKeyLess(false)
-    setNewLemonade(false)
   }
 
-  const lemonadeHeld = providers.some((p) => p.name === LEMONADE_NAME)
-  const chooseType = (kind: 'builtin' | 'custom' | 'lemonade') => {
-    const lemonade = kind === 'lemonade'
-    if (lemonade) {
-      setNewProvider(LEMONADE_NAME)
+  const chooseProviderKind = (kind: AddProviderKind) => {
+    if (kind === 'lemonade') {
+      setNewProviderKind(kind)
+      setNewProvider(LEMONADE_PROVIDER)
       setNewBaseUrl(LEMONADE_BASE_URL)
       setNewKeyLess(true)
-    } else if (newLemonade) {
-      // leaving the preset clears what it filled
+      return
+    }
+    if (lemonadePreset && kind === 'built-in') {
+      // The preset's name and host are not a built-in provider's to reuse.
       setNewProvider('')
       setNewBaseUrl('')
       setNewKeyLess(false)
     }
-    setNewLemonade(lemonade)
-    setNewCustom(kind !== 'builtin')
+    setNewProviderKind(kind)
   }
 
   const customName = newProvider.trim().toLowerCase()
@@ -520,48 +521,47 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
         <Field
           label="Type"
           hint={
-            (lemonadeHeld ? `Lemonade (AMD) is unavailable: a provider called ${LEMONADE_NAME} already exists. ` : '') +
-            (newLemonade
-              ? 'AMD Lemonade Server, added as a custom OpenAI-compatible provider. Load a plain tool-calling chat model with enough context, not an Omni or router collection.'
+            lemonadePreset
+              ? 'AMD Lemonade Server on hardware you control, through its OpenAI-compatible API.'
               : newCustom
                 ? 'A server of your own that speaks the OpenAI API (vLLM, LM Studio, a LAN gateway), under a name you choose.'
-                : 'A provider Bifrost already knows by name.')
+                : 'A provider Bifrost already knows by name.'
           }
         >
           <div className="flex flex-wrap gap-1.5">
             {(
               [
-                ['builtin', 'Built-in'],
-                ['custom', 'Custom (OpenAI-compatible)'],
+                ['built-in', 'Built-in'],
                 ['lemonade', 'Lemonade (AMD)'],
+                ['custom', 'Custom (OpenAI-compatible)'],
               ] as const
-            ).map(([kind, label]) => {
-              const on = kind === 'lemonade' ? newLemonade : kind === 'custom' ? newCustom && !newLemonade : !newCustom
-              const held = kind === 'lemonade' && lemonadeHeld
-              return (
-                <button
-                  key={kind}
-                  type="button"
-                  className={`btn ${on ? 'primary' : 'ghost'}`}
-                  disabled={held}
-                  title={held ? `A provider called ${LEMONADE_NAME} already exists.` : undefined}
-                  onClick={() => chooseType(kind)}
-                >
-                  {label}
-                </button>
-              )
-            })}
+            ).map(([kind, label]) => (
+              <button
+                key={kind}
+                type="button"
+                className={`btn ${newProviderKind === kind ? 'primary' : 'ghost'}`}
+                disabled={kind === 'lemonade' && lemonadeHeld}
+                title={
+                  kind === 'lemonade' && lemonadeHeld
+                    ? 'A provider called lemonade already exists.'
+                    : undefined
+                }
+                onClick={() => chooseProviderKind(kind)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </Field>
         <div className="mt-3.5">
           <Field
             label="Provider name"
             hint={
-              newLemonade
-                ? 'Fixed by the preset. Models are routed as lemonade/model.'
+              lemonadePreset
+                ? 'Fixed by the preset: models route as lemonade/model, and the shipped route profile applies to that name.'
                 : newCustom
-                ? 'Lowercase letters, digits and dashes. Models are routed as name/model, and the name cannot be a built-in provider.'
-                : "Bifrost's own identifier for the upstream. It validates the name and reports back if it doesn't know it."
+                  ? 'Lowercase letters, digits and dashes. Models are routed as name/model, and the name cannot be a built-in provider.'
+                  : "Bifrost's own identifier for the upstream. It validates the name and reports back if it doesn't know it."
             }
             error={newCustom && newProvider.trim() && !CUSTOM_PROVIDER_NAME.test(customName)
               ? 'Use lowercase letters, digits and dashes only (40 at most).'
@@ -571,9 +571,9 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
               className="field-input"
               list={newCustom ? undefined : 'bf-providers'}
               value={newProvider}
-              readOnly={newLemonade}
+              disabled={lemonadePreset}
               onChange={(e) => setNewProvider(e.target.value)}
-              placeholder={newCustom ? 'lan-vllm' : 'anthropic'}
+              placeholder={lemonadePreset ? LEMONADE_PROVIDER : newCustom ? 'lan-vllm' : 'anthropic'}
             />
             <datalist id="bf-providers">
               {COMMON_PROVIDERS.filter((n) => !providers.some((p) => p.name === n)).map((n) => (
@@ -588,9 +588,12 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
               value={newBaseUrl}
               onChange={setNewBaseUrl}
               required={newCustom}
-              hint={newLemonade
-                ? "Lemonade's default port on this host. For a LAN or Kubernetes host, replace it with that server's address. Resolved by the gateway, not by your browser."
-                : undefined}
+              hint={
+                lemonadePreset
+                  ? 'Resolved by the gateway, not your browser. The preset host is Lemonade on the Docker host; replace it with a LAN address or Kubernetes service for another host. Lemonade must listen on an interface the gateway can reach.'
+                  : undefined
+              }
+              placeholder={lemonadePreset ? LEMONADE_BASE_URL : undefined}
             />
           </div>
         )}
@@ -598,13 +601,23 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
           <div className="mt-3.5">
             <Field
               label="No API key"
-              hint={newLemonade
-                ? 'Holds only while LEMONADE_API_KEY is unset on the Lemonade server. Set a key there, and add it here, when the server is reachable beyond this host.'
-                : 'The server takes no credential. The provider can route without a key.'}
+              hint={
+                lemonadePreset
+                  ? 'On only when LEMONADE_API_KEY is unset. If it is set, turn this off, add the provider, then add that key. Use a key when Lemonade is reachable beyond this host.'
+                  : 'The server takes no credential. The provider can route without a key.'
+              }
             >
               <Toggle checked={newKeyLess} onChange={setNewKeyLess} label="No API key" />
             </Field>
           </div>
+        )}
+        {lemonadePreset && (
+          <p className="text-xs text-tx-3 mt-3">
+            Use a plain chat model with Lemonade&apos;s tool-calling label, loaded with at least
+            64k context. Avoid Omni/router collections: Vigil should run the tools itself. After
+            adding it, state it self-hosted on its provider card if it runs on hardware you
+            control.
+          </p>
         )}
         <div className="flex justify-end gap-2.5 mt-5">
           <button className="btn ghost" onClick={closeAddProvider}>Cancel</button>
@@ -744,12 +757,14 @@ function BaseUrlField({
   onChange,
   required,
   hint,
+  placeholder,
 }: {
   value: string
   onChange: (v: string) => void
   /** a custom provider has no host of its own to fall back to */
   required?: boolean
   hint?: string
+  placeholder?: string
 }) {
   // The gateway resolves this, and the shipped compose runs it in a container.
   const loopback = urlIsLoopback(value)
@@ -766,7 +781,7 @@ function BaseUrlField({
       <TextInput
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder="https://llm.internal.example:8000/v1"
+        placeholder={placeholder ?? 'https://llm.internal.example:8000/v1'}
         autoComplete="off"
         spellCheck={false}
       />

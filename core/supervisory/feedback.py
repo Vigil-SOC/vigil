@@ -56,7 +56,8 @@ WINDOW_DAYS = 30
 # core cannot import services.daemon.probes. The probe source is this string.
 _PROBE = "probe"
 _NOT_REAL_DATA = (SAMPLE_DATA_SOURCE, _PROBE)
-# A decision a person made: the row left pending either way.
+# A decision a person made: the row left pending either way. Not ``accepted``: a
+# recorded acceptance of a step Vigil cannot carry out says nothing of Vigil's act.
 _DECIDED = ("approved", "rejected", "executed", "failed")
 # The agent runs a person's close of their Case judges. All share one model setting.
 _RUN_KINDS = (

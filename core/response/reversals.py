@@ -176,6 +176,7 @@ def _held_on(rows: list, kind: str) -> Optional[str]:
             continue  # a held undo a person rejected: neither a reversal nor a lift
         if row.status == "rejected" or undoes:
             reversal = row
+        # An accepted row is a recorded acceptance, nothing Vigil ran: not a lift.
         elif row.status in ("approved", "executed", "failed") and reversal is not None:
             reversal = None  # a person approved it since: the lift
     if reversal is None:

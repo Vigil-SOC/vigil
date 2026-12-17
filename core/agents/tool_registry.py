@@ -981,7 +981,19 @@ def update_case(
         return refusal
 
     updates: Args = {}
-    if title:
+    claims = current_claims()
+    # A run's own agent (no principal behind the call) renames through the run's
+    # retitle rule, after the rest is written.
+    run_title = (
+        title
+        if title
+        and not current_caller()
+        and claims
+        and claims.run_id
+        and data.is_using_database()
+        else None
+    )
+    if title and not run_title:
         updates["title"] = title
         # Marked only when a principal stands behind the call (chat, /mcp): a run's
         # own agent renaming the case must not hold off the run's retitle.
@@ -1035,7 +1047,7 @@ def update_case(
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
     with service_session() if change else nullcontext() as session:
-        if not data.update_case(case_id, session=session, **updates):
+        if updates and not data.update_case(case_id, session=session, **updates):
             return {"error": "Failed to update case"}
         if change:
             record_status_change(
@@ -1046,7 +1058,22 @@ def update_case(
                 by_model=change is StatusChange.CLOSE,
                 take_ownership=assignee is None,
             )
-    return {"success": True, "case_id": case_id}
+    result: Args = {"success": True, "case_id": case_id}
+    if run_title:
+        from core.workflows.run_bridge_router import _retitle_case
+
+        try:
+            # After the close commits, so a case this call closed keeps its title.
+            why = _retitle_case(case_id, claims.run_id, run_title)
+        except Exception:  # noqa: BLE001 — the rest of the call is written
+            why = "the title could not be written"
+        result["title_applied"] = why is None
+        result["title_note"] = (
+            "the case was renamed"
+            if why is None
+            else f"the title was not applied: {why}"
+        )
+    return result
 
 
 # Restricting a case and removing readers (#4358). Both narrow, so any caller
@@ -1696,7 +1723,7 @@ async def reject_action(*, action_id: str, reason: str) -> Args:
             return {"error": f"Action {action_id} was not raised by this run"}
     try:
         decided = await decide_reject(
-            _approvals(), action_id, reason, actor(), acting_principal()
+            _approvals(), action_id, reason, actor(), acting_principal(), via="chat"
         )
     except ActionNotFound:
         raise missing("approval action", action_id) from None
