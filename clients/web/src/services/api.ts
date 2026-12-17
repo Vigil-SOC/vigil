@@ -1546,7 +1546,32 @@ export interface CoverageCell {
   siems: Partial<Record<CoverageSiemName, CoverageSiem>>
 }
 
-export type LayerState = 'validated' | 'partial' | 'present' | 'no_detection' | 'not_checked'
+/** prevented reads on the combined cell only (#6451): a tied block and a reported failure, never validated. */
+export type LayerState = 'validated' | 'partial' | 'present' | 'no_detection' | 'not_checked' | 'prevented'
+/** Caught, prevented and checked steps behind a prevented or partial combined cell, or a path's technique. */
+export interface BlockCounts { caught: number; prevented: number; checked: number }
+/** A block a cited alert recorded (#6451), tied to the step: the tool's word, what it blocked, where and when. */
+export interface LayerBlock {
+  source: string | null
+  word: string | null
+  kind: string | null
+  program: string | null
+  device: string | null
+  at: string | null
+  finding_id?: string
+  /** Said while the source's reading is untried against a real tenant. */
+  unverified?: string
+  /** The alert's techniques, when it names several. */
+  record_techniques?: string[]
+}
+/** A block on the step's alerts that did not tie to it: its note, and why. */
+export interface LayerBlockBeside extends LayerBlock { note: string; why: string }
+/** A step's block lines, as the coverage read lists them. */
+export interface LayerBlocks {
+  blocked?: LayerBlock[]
+  blocks_beside?: LayerBlockBeside[]
+  target_alerts?: string[]
+}
 export type LayerMark = 'tested_missed' | 'shadow' | 'not_observable' | 'tactic_level'
 
 /** A compose emulation run in a cell's evidence; run_id is null when it ran on a Case the reader can't read. */
@@ -1579,6 +1604,8 @@ export interface LayerRule {
 export interface LayerCell {
   state: LayerState
   marks?: LayerMark[]
+  /** On a combined cell resting on a prevented step. */
+  counts?: BlockCounts
   reason?: string
   evidence?: {
     rules?: LayerRule[]
@@ -1625,7 +1652,8 @@ export interface LayerRunId {
 export interface LayerUnknown extends Partial<LayerRunId> {
   engagement_id?: string
   steps: number
-  reasons?: { technique: string; host: string | null; reason: string }[]
+  /** combined: prevented checks the step on the combined cell; combined_only: still scored on its layers. */
+  reasons?: ({ technique: string; host: string | null; reason: string; combined?: 'prevented'; means?: string; combined_only?: boolean } & LayerBlocks)[]
   in_progress?: boolean
 }
 
@@ -1649,7 +1677,7 @@ export interface LayerSetAside extends Partial<LayerRunId> {
 }
 
 /** One step on a run's path: a scored step carries the checked layers crediting it, an unknown one its reason. */
-export interface LayerPathStep {
+export interface LayerPathStep extends LayerBlocks {
   /** null on an engagement step with no technique: it counts toward depth, cited, never credited. */
   technique: string | null
   cited?: string[]
@@ -1658,6 +1686,7 @@ export interface LayerPathStep {
   started_at: string | null
   layers?: string[]
   unknown?: string
+  prevented?: boolean
 }
 
 /** emulation.paths (#5395): a run's steps in order of start, how far they ran before a layer credited one, and how long that took. */
@@ -1684,7 +1713,7 @@ export interface LayerPath extends Partial<LayerRunId> {
   not_checked?: Record<string, string>
 }
 
-export type LayerMoveKind = 'improved' | 'regressed' | 'newly_scored' | 'no_longer_scored'
+export type LayerMoveKind = 'improved' | 'regressed' | 'newly_scored' | 'no_longer_scored' | 'changed'
 
 /** A kept Day 1 record with a by-layer body. */
 export interface LayerRecord {
@@ -1696,7 +1725,8 @@ export interface LayerRecord {
 export interface LayerComparison {
   newer: { live: true } | LayerRecord
   older: LayerRecord
-  counts: Record<LayerMoveKind | 'unchanged' | 'not_compared', number>
+  /** changed is absent on a comparison read before #6451. */
+  counts: Record<Exclude<LayerMoveKind, 'changed'> | 'unchanged' | 'not_compared', number> & { changed?: number }
   moves: { technique: string; name: string | null; layer: string; kind: LayerMoveKind; before: LayerState | null; after: LayerState | null }[]
 }
 
@@ -1719,7 +1749,7 @@ export interface CoverageByLayer {
   layers?: CoverageLayer[]
   unlabelled?: string[]
   unresolved_findings?: number
-  emulation?: { runs: number; error?: string; note?: string; set_aside?: LayerSetAside[]; paths?: LayerPath[] }
+  emulation?: { runs: number; error?: string; note?: string; blocks_not_read?: string; set_aside?: LayerSetAside[]; paths?: LayerPath[] }
   techniques?: LayerTechnique[]
   tactics?: string[]
   measures?: {
@@ -1746,8 +1776,8 @@ export interface CoverageByLayer {
 }
 
 /** One step's result on a crown jewel's path, with its evidence; a restricted run is counted, not named. */
-export type PathResult = 'caught' | 'partly_caught' | 'alert_seen_technique_not_matched' | 'seen_at_tactic_level' | 'missed' | 'not_checked'
-export interface PathStep {
+export type PathResult = 'caught' | 'partly_caught' | 'prevented' | 'alert_seen_technique_not_matched' | 'seen_at_tactic_level' | 'missed' | 'not_checked'
+export interface PathStep extends Omit<LayerBlocks, 'target_alerts'> {
   technique: string
   source: string | null
   target: string | null
@@ -1764,12 +1794,16 @@ export interface PathStep {
   layers?: string[]
   tactic_level_layers?: string[]
   reason?: string
+  /** What prevented means, on a prevented step. */
+  means?: string
   fix?: string[]
   alerts: { finding_id: string; data_source: string; seen_on: 'source' | 'target'; credit?: string }[]
 }
 export interface PathTechnique {
   technique: string
   state: PathResult
+  /** On prevented and partly_caught. */
+  counts?: BlockCounts
   unchecked: number
   reason?: string
   steps?: PathStep[]

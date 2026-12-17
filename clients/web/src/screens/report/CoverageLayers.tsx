@@ -54,6 +54,7 @@ const STATE: Record<string, string> = {
   present: 'Present',
   no_detection: 'No detection',
   not_checked: 'Not checked',
+  prevented: 'Prevented',
 }
 const MARK: Record<string, string> = {
   tested_missed: 'tested, missed',
@@ -125,7 +126,7 @@ export function comparisonLine(comparison: Comparison | undefined, comparedAt: s
   const against = comparedAt ? `Against ${reportStamp(comparedAt)}: ` : ''
   if (comparison === 'not_in_compared_run') return `${against}Not in the compared run.`
   const c = comparison.counts
-  return `${against}${c.improved} improved, ${c.regressed} regressed, ${c.unchanged} unchanged${c.not_compared ? `, ${c.not_compared} not compared` : ''}.`
+  return `${against}${c.improved} improved, ${c.regressed} regressed${c.changed ? `, ${c.changed} changed` : ''}, ${c.unchanged} unchanged${c.not_compared ? `, ${c.not_compared} not compared` : ''}.`
 }
 
 // A side with no such cell (newly or no longer scored) reads as an empty cell does.

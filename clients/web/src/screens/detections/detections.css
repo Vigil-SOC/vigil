@@ -467,6 +467,8 @@
 .de-lay-cell.present, .de-lay-g.present { border-color: var(--ac-ln); background: var(--ac-bg); color: var(--ac); }
 .de-lay-cell.no_detection, .de-lay-g.no_detection { border-color: var(--poor-ln); background: var(--poor-bg); color: var(--poor); }
 .de-lay-cell.not_checked, .de-lay-g.not_checked { border-style: dashed; color: var(--tx2); }
+/* Prevented (#6451): a tool blocked the step. Good's line and glyph colour, no tint: apart from validated (filled) and no detection. */
+.de-lay-cell.prevented, .de-lay-g.prevented { border-color: var(--good-ln); background: var(--bg2); color: var(--good); }
 .de-lay-g { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--ln1); font-size: 10.5px; font-weight: 700; }
 .de-lay-mk { display: inline-block; margin-left: 3px; color: var(--tx0); font-weight: 700; }
 .de-cov-legend .de-lay-mk { margin: 0; width: 12px; text-align: center; }
@@ -492,6 +494,10 @@
 
 /* Engagements (#5400) */
 .de-lay-step.cited { border-style: dashed; }
+.de-lay-step.prevented { border-color: var(--good-ln); background: var(--bg2); }
+.de-lay-step.prevented .de-lay-step-w { color: var(--good); }
+.de-lay-blocks { margin: 2px 0 0; }
+.de-lay-block { color: var(--tx0); overflow-wrap: anywhere; }
 .de-lay-step.cited .de-lay-step-w { color: var(--tx2); }
 /* A crown jewel's administrator paths (#6438): one block per entry, the map's state glyphs. */
 .de-cj { gap: 10px; min-width: 0; }
