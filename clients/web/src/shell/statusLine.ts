@@ -51,9 +51,10 @@ export interface StatusReads {
   autoOps?: { enabled?: boolean } | null
 }
 
-/** Not running, and not down either: waiting for its first call, or for the
- * install to set it up (security-detections before its rules are fetched). */
-export const WAITING_MCP_STATUSES = new Set(['on_demand', 'not_set_up'])
+/** Not running, and not down either: waiting for its first call, for the
+ * install to set it up (security-detections before its rules are fetched),
+ * or for the settings it needs (switched on, nothing saved yet). */
+export const WAITING_MCP_STATUSES = new Set(['on_demand', 'not_set_up', 'not_configured'])
 
 /** An enabled MCP server that should be running and is not. */
 export function stoppedMcpServer(read: McpRead | null) {

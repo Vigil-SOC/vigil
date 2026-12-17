@@ -117,6 +117,9 @@ async def get_servers_status(mcp_client=Depends(provide_mcp_client)):
       its first call: every server with eager connect off, and one held back
       for setup until this process next uses it (the fetch may have run in
       another worker). Not down;
+    * ``not_configured`` when its last connect stopped at the credential gate:
+      switched on, waiting for the settings it needs (``missing_credentials``
+      names them). Not down: saving them starts it;
     * ``disconnected`` otherwise. With no MCP client every server is: the
       catalog has no session state of its own.
     """
@@ -129,10 +132,17 @@ async def get_servers_status(mcp_client=Depends(provide_mcp_client)):
     for name in mcp_service.list_servers():
         is_up = bool(connected.get(name))
         needs = None if is_up else mcp_service.setup_required(name)
+        missing = (
+            None
+            if is_up or not mcp_client
+            else mcp_client.get_missing_credentials(name)
+        )
         if is_up:
             status = "running"
         elif needs:
             status = "not_set_up"
+        elif missing:
+            status = "not_configured"
         elif (
             mcp_client
             and not mcp_client.was_dialled(name)
@@ -150,7 +160,6 @@ async def get_servers_status(mcp_client=Depends(provide_mcp_client)):
             row["setup"] = needs
             row["setup_action"] = mcp_service.setup_action(name)
         elif mcp_client and not is_up:
-            missing = mcp_client.get_missing_credentials(name)
             if missing:
                 row["missing_credentials"] = missing
             err = mcp_client.get_last_error(name)
