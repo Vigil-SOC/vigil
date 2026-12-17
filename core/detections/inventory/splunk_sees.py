@@ -49,8 +49,8 @@ from sqlalchemy import and_, select
 
 from core.detections.inventory import readers, sees, splunk
 from core.integrations._base import search_budget
-from core.integrations.splunk.client import split_spl as _split
 from core.integrations.splunk.client import spl_terms as _terms
+from core.integrations.splunk.client import split_spl as _split
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion
 

@@ -210,12 +210,12 @@ def spl_terms(clause: str) -> Dict[str, List[str]]:
     """The index and sourcetype values a clause includes (exclusions dropped)."""
     clause = _NOT_GROUP.sub(" ", clause)
     out: Dict[str, List[str]] = {"index": [], "sourcetype": []}
-    for neg, field, op, value in _TERM.findall(clause):
+    for neg, name, op, value in _TERM.findall(clause):
         if not neg and op == "=":
-            out[field.lower()].append(value.strip('"'))
-    for neg, field, values in _TERM_IN.findall(clause):
+            out[name.lower()].append(value.strip('"'))
+    for neg, name, values in _TERM_IN.findall(clause):
         if not neg:
-            out[field.lower()].extend(
+            out[name.lower()].extend(
                 v.strip().strip('"') for v in values.split(",") if v.strip()
             )
     return {k: sorted(set(v)) for k, v in out.items()}
