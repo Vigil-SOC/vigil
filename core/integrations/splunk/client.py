@@ -428,6 +428,7 @@ class SplunkService:
         latest_time: str = "now",
         max_count: int = 1000,
         all_fields: bool = False,
+        deadline_s: float = SEARCH_DEADLINE_S,
     ) -> SearchResult:
         """
         Execute a search query in Splunk.
@@ -444,6 +445,8 @@ class SplunkService:
             max_count: Maximum number of results to return
             all_fields: Run in verbose mode so rows carry every field Splunk
                 extracts from the event, not just those the SPL names.
+            deadline_s: Wall-clock ceiling for the job, for best-effort reads
+                that must give up sooner than an agent's search.
 
         Returns:
             SearchResult with the rows, Splunk's event count and its warnings.
@@ -460,7 +463,13 @@ class SplunkService:
         session = self.session
         try:
             return self._run_search(
-                session, query, earliest_time, latest_time, max_count, all_fields
+                session,
+                query,
+                earliest_time,
+                latest_time,
+                max_count,
+                all_fields,
+                deadline_s,
             )
         except SplunkSearchError as e:
             logger.error("Splunk search failed: %s", e)
@@ -481,6 +490,7 @@ class SplunkService:
         latest_time: str,
         max_count: int,
         all_fields: bool = False,
+        deadline_s: float = SEARCH_DEADLINE_S,
     ) -> SearchResult:
         if not self.session_key and not self.authenticate():
             raise SplunkSearchError(
@@ -512,7 +522,7 @@ class SplunkService:
         logger.info(f"Created search job: {sid}")
 
         job_url = f"{search_url}/{sid}"
-        deadline = time.monotonic() + SEARCH_DEADLINE_S
+        deadline = time.monotonic() + deadline_s
         while time.monotonic() < deadline:
             status_response = self._request(
                 "GET", job_url, params={"output_mode": "json"}
@@ -562,9 +572,7 @@ class SplunkService:
         # Try to cancel the job. Status is ignored, same as a successful
         # search's cleanup.
         session.delete(job_url)
-        raise SplunkSearchTimeout(
-            f"Splunk search timed out after {SEARCH_DEADLINE_S:.0f}s"
-        )
+        raise SplunkSearchTimeout(f"Splunk search timed out after {deadline_s:.0f}s")
 
     @staticmethod
     def _earliest_from_hours(hours: int) -> str:

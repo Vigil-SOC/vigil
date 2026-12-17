@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -110,14 +111,34 @@ def generate_spl(query: str, indexes=None):
 # comes back empty rather than wrong -- which reads as "no evidence" when it is
 # really "no visibility". In the description rather than as a tool the lead must
 # remember to call: there is no turn to spend on it and no way to skip it.
-_SUMMARY_SPL = (
-    "| tstats count, min(_time) AS earliest, max(_time) AS latest WHERE index=* "
-    "BY index, sourcetype | sort - count | head 200"
+#
+# The index list comes from eventcount and the REST index catalogue, neither of
+# which reads events, so a large estate answers in seconds; a 20-year tstats timed
+# out on one and left the agent no list at all (#6493). Sourcetypes are a second
+# layer from a tstats bounded in window and wall time; when it does not finish, the
+# index list still stands.
+_COUNT_SPL = "| eventcount summarize=false index=*"
+_TYPES_SPL = (
+    "| tstats count WHERE index=* BY index, sourcetype | sort - count | head 200"
 )
-_SUMMARY_ROWS = 200
+_TYPES_ROWS = 200
+_TYPES_DAYS = 7
+_LIST_DEADLINE_S = 20.0
+_TYPES_DEADLINE_S = 30.0
+# A list that could not be read is retried at most this often, so a failing Splunk
+# costs list_tools and the scope note nothing between tries.
+_RETRY_AFTER_S = 60.0
+_TYPES_RETRY_S = 900.0
 # Sourcetypes named per index before the rest are counted rather than listed: this
 # description is charged on every call the tool is offered on.
 _TYPES_NAMED = 12
+_UNREAD = (
+    "\n\nThe index list for this deployment could not be read, so this description "
+    "does not say which indexes hold data. Name an index rather than guessing or "
+    "using index=*: a search over every index is the one most likely to time out, "
+    "and an empty result from a wrong guess reads as no evidence. "
+    "`| eventcount summarize=false index=* | dedup index | table index` lists them."
+)
 # Every accepted form was tried against this path rather than taken from Splunk's
 # docs: the console's own MM/DD/YYYY:HH:MM:SS is silently empty through REST search.
 _WHY_THE_SPAN_MATTERS = (
@@ -169,9 +190,8 @@ def _plain(name: object) -> Optional[str]:
     return name if _NAME.fullmatch(name) else None
 
 
-# tstats reads the index rather than the events, so its totals are right about which
-# sourcetype is large and wrong about how large. Rounded and marked approximate,
-# because relative magnitude is all a query needs and an exact number gets believed.
+# Rounded and marked approximate, because relative magnitude is all a query needs and
+# an exact number gets believed.
 def _approx(count: int) -> str:
     if count >= 1_000_000:
         return f"~{count / 1_000_000:.1f}M"
@@ -181,30 +201,86 @@ def _approx(count: int) -> str:
 
 
 def _day(value: object) -> Optional[str]:
+    # An epoch second (search results) or ISO 8601 with offset (the index catalogue).
     try:
-        return datetime.fromtimestamp(float(value), timezone.utc).strftime("%Y-%m-%d")
+        if isinstance(value, str) and "T" in value:
+            when = datetime.strptime(value, "%Y-%m-%dT%H:%M:%S%z")
+        else:
+            when = datetime.fromtimestamp(float(value), timezone.utc)
+        return when.astimezone(timezone.utc).strftime("%Y-%m-%d")
     except (TypeError, ValueError, OSError):
         return None
 
 
-# Grouped by index, with the span stated once per index rather than once per
-# sourcetype, which repeated one fact forty times on every call.
-def _fold_by_index(rows: list) -> dict:
+def _count(value: object) -> int:
+    try:
+        return int(float(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+# index -> events and date span, for each non-internal index holding events, as
+# index=* would cover them. eventcount names the indexes: it runs on every indexer
+# and honours the role's allowed indexes, where a search head's catalogue lists only
+# its own. The catalogue gives the spans where it holds them, and the whole list when
+# eventcount fails. Raises when neither answers.
+def _read_indexes(service) -> dict:
+    catalogue: dict = {}
+    try:
+        for e in (
+            service._get_json("/services/data/indexes", count=0).get("entry") or []
+        ):
+            c = e.get("content") or {}
+            if str(c.get("disabled")).lower() not in ("1", "true"):
+                catalogue[e.get("name")] = c
+    except Exception as exc:  # noqa: BLE001
+        if not service.session_key:  # login or transport failed: a search would too
+            raise
+        logger.info("Splunk index catalogue unread: %s", exc)
+    try:
+        found = service.search(
+            _COUNT_SPL, "0", "now", 10_000, deadline_s=_LIST_DEADLINE_S
+        ).results
+        rows = [(r.get("index"), r.get("count")) for r in found]
+    except Exception as exc:  # noqa: BLE001
+        if not catalogue:
+            raise
+        logger.info("Splunk eventcount unread (%s); using the catalogue", exc)
+        rows = [(name, c.get("totalEventCount")) for name, c in catalogue.items()]
     held: dict = {}
-    for row in rows:
-        index = _plain(row.get("index"))
-        if not index:
+    for name, count in rows:
+        index = _plain(name)
+        if not index or index.startswith("_") or _count(count) <= 0:
             continue
         at = held.setdefault(index, {"count": 0, "types": [], "days": []})
-        try:
-            count = int(row.get("count") or 0)
-        except (TypeError, ValueError):
-            count = 0
-        at["count"] += count
-        at["types"].append((count, _plain(row.get("sourcetype")) or "?"))
-        edges = (_day(row.get("earliest")), _day(row.get("latest")))
-        at["days"] += [day for day in edges if day]
+        at["count"] += _count(count)  # eventcount answers once per indexer
+        c = catalogue.get(index) or {}
+        at["days"] += [d for d in (_day(c.get("minTime")), _day(c.get("maxTime"))) if d]
     return held
+
+
+# Sourcetypes per index over the last _TYPES_DAYS days, added to ``held``. tstats reads
+# the index rather than the events, so its totals are right about which sourcetype is
+# large and wrong about how large -- hence _approx. Best effort: False when unread.
+def _add_types(service, held: dict) -> bool:
+    try:
+        rows = service.search(
+            _TYPES_SPL,
+            f"-{_TYPES_DAYS}d",
+            "now",
+            _TYPES_ROWS,
+            deadline_s=_TYPES_DEADLINE_S,
+        ).results
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Splunk sourcetypes unread: %s", exc)
+        return False
+    for row in rows:
+        at = held.get(_plain(row.get("index")))
+        if at is not None:
+            at["types"].append(
+                (_count(row.get("count")), _plain(row.get("sourcetype")) or "?")
+            )
+    return True
 
 
 def _render_index(index: str, held: dict) -> str:
@@ -212,9 +288,12 @@ def _render_index(index: str, held: dict) -> str:
     if not days:
         span = ""
     elif days[0] == days[-1]:
-        span = days[0]
+        span = f" {days[0]}"
     else:
-        span = f"{days[0]}..{days[-1]}"
+        span = f" {days[0]}..{days[-1]}"
+    line = f"  index={index} events={_approx(held['count'])}{span}"
+    if not held["types"]:
+        return line
     plain = [t for t in held["types"] if t[1] != "?"]
     withheld = len(held["types"]) - len(plain)
     named = sorted(plain, reverse=True)[:_TYPES_NAMED]
@@ -223,48 +302,70 @@ def _render_index(index: str, held: dict) -> str:
     more = f" +{rest} more sourcetypes" if rest > 0 else ""
     if withheld:
         more += f" +{withheld} sourcetypes with unusual names (not shown)"
-    return f"  index={index} events={_approx(held['count'])} {span}\n    {types}{more}"
+    return f"{line}\n    {types}{more}".rstrip()
 
 
-# Best effort: a summary that cannot be read leaves the plain description rather than
-# failing list_tools. Only a summary that exists is cached -- this server starts before
-# a credential may have been entered, and caching that first failure would leave every
-# hunt for the life of the process with no index map. Retrying costs one tstats.
+# Best effort, but never silent: a list that cannot be read says so (_UNREAD). Only a
+# whole summary is kept for good -- this server starts before a credential may have
+# been entered, and keeping that first failure would leave every hunt for the life of
+# the process with no index map. A failure or an empty Splunk is kept _RETRY_AFTER_S,
+# a summary missing its sourcetypes _TYPES_RETRY_S, so retries stay cheap.
+_cache_until: Optional[float] = None  # None: kept for good
+
+
+def _keep(text: str, for_s: Optional[float] = None) -> str:
+    global _summary_cache, _cache_until
+    _summary_cache = text
+    _cache_until = None if for_s is None else time.monotonic() + for_s
+    return text
+
+
 def _telemetry_summary() -> str:
-    global _summary_cache, _held_indexes
-    if _summary_cache:
+    global _held_indexes
+    if _summary_cache and (_cache_until is None or time.monotonic() < _cache_until):
         return _summary_cache
 
     service = get_splunk_service()
     if service is None:
-        return ""
+        return _UNREAD  # not kept: nothing was tried
     try:
-        rows = service.search(
-            _SUMMARY_SPL, earliest_time="-20y", max_count=_SUMMARY_ROWS
-        ).results
+        by_index = _read_indexes(service)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("could not summarise Splunk telemetry: %s", exc)
-        return ""
-
-    by_index = _fold_by_index(list(rows))
-    if not by_index:
-        return ""
+        logger.warning("could not list Splunk indexes: %s", exc)
+        return _keep(_UNREAD, _RETRY_AFTER_S)
 
     ordered = sorted(by_index.items(), key=lambda pair: -pair[1]["count"])
     _held_indexes = [index for index, _ in ordered]
+    if not ordered:
+        return _keep(
+            "\n\nNo index this Splunk account can see holds events yet.\n\n"
+            + _WHY_THE_SPAN_MATTERS,
+            _RETRY_AFTER_S,
+        )
+    typed = _add_types(service, by_index)
+    if typed:
+        types = (
+            f"then sourcetype:events seen in the last {_TYPES_DAYS} days "
+            "(none listed: none in that window)"
+        )
+    else:
+        types = (
+            "no sourcetypes: they could not be read in time "
+            "(`| metadata type=sourcetypes index=<name>` lists an index's)"
+        )
     body = "\n".join(_render_index(index, held) for index, held in ordered)
-    _summary_cache = (
-        "\n\nWhat this deployment holds (UTC date span, then sourcetype:events, "
-        "counts approximate):\n"
-        f"{body}\n\n{_WHY_THE_SPAN_MATTERS}"
+    return _keep(
+        f"\n\nWhat this deployment holds, per index: events and UTC date span, "
+        f"{types}. Counts approximate.\n"
+        f"{body}\n\n{_WHY_THE_SPAN_MATTERS}",
+        None if typed else _TYPES_RETRY_S,
     )
-    return _summary_cache
 
 
-def _names_no_index(spl: str) -> bool:
-    """Whether the search falls to the role's default indexes: a first clause, or a
-    leading ``| tstats``, naming no index. Macros and eventtypes may carry one, and
-    other generating commands don't read indexes this way, so those count as named."""
+def _first_clause_indexes(spl: str) -> Optional[list]:
+    """The indexes the search's first clause, or a leading ``| tstats``, names: [] when
+    none, so it falls to the role's default indexes. None when a macro, eventtype or
+    other generating command may carry or not read one."""
     from core.integrations.splunk.client import spl_terms, split_spl
 
     parts = split_spl(spl.strip(), "|")
@@ -272,13 +373,36 @@ def _names_no_index(spl: str) -> bool:
     if not clause.strip():
         command = parts[1].strip() if len(parts) > 1 else ""
         if (command.split() or [""])[0].lower() != "tstats":
-            return False
+            return None
         if re.search(r"\bfrom\b", command, re.I):  # a data model or namespace
-            return False
+            return None
         clause = command
     if "`" in clause or re.search(r"(?<![\w.])eventtype\s*=", clause, re.I):
-        return False
-    return not spl_terms(clause)["index"]
+        return None
+    return spl_terms(clause)["index"]
+
+
+def _names_no_index(spl: str) -> bool:
+    return _first_clause_indexes(spl) == []
+
+
+# The window and index scope a timed-out search ran over, without echoing the SPL.
+def _timeout_error(reason: str, spl: str, earliest: str, latest: str) -> str:
+    shown = "0 (all time)" if str(earliest) == _ALL_TIME else earliest
+    text = f"{reason}, searching earliest={shown} to latest={latest} (unless the query sets its own)."
+    indexes = _first_clause_indexes(spl)
+    if indexes == []:
+        scope = "It named no index, so Splunk searched this account's default indexes."
+    elif indexes and "*" in indexes:
+        scope = "It used index=*, so Splunk searched every index this account may read."
+    elif indexes is None:  # a macro, eventtype or data model may name them
+        return f"{text} Narrowing earliest or the indexes it reads is the usual fix."
+    else:
+        return f"{text} It named its indexes; a narrower earliest or a stats/tstats shape is the usual fix."
+    return (
+        f"{text} {scope} Naming specific indexes (listed in this tool's description), "
+        "and narrowing earliest, is the usual fix."
+    )
 
 
 def _in_scope(index: str, patterns: list) -> bool:
@@ -294,7 +418,7 @@ def _scope_note(splunk) -> str:
     """What an index-less search ran against, for an empty result (#6492)."""
     defaults = splunk.default_indexes(splunk.username)
     if _held_indexes is None:
-        _telemetry_summary()  # cached once read, so at most one tstats until it is
+        _telemetry_summary()  # kept once read; a failure is retried at most once a minute
     held = _held_indexes
     if defaults is None or not held:
         return (
@@ -323,7 +447,8 @@ def _scope_note(splunk) -> str:
 
 
 async def handle_list_tools():
-    telemetry = _telemetry_summary()
+    # Blocking REST and search reads: off the MCP loop, as handle_call_tool's search.
+    telemetry = await asyncio.to_thread(_telemetry_summary)
     return [
         types.Tool(
             name="splunk_generate_spl",
@@ -444,7 +569,13 @@ async def handle_call_tool(name: str, arguments: dict | None):
             return result(payload)
         except SplunkSearchTimeout as e:
             # Typed, so it reads as the timeout it is (run_tool carries the kind).
-            return result({"error": str(e), "kind": "timeout"})
+            error = _timeout_error(
+                str(e),
+                spl,
+                args.get("earliest", _ALL_TIME),
+                str(args.get("latest") or "now"),
+            )
+            return result({"error": error, "kind": "timeout"})
         except Exception as e:
             # The SPL is not echoed: the error is the failure's reason, not the query.
             # Typed from the status or transport error it carries (run_tool carries it).
