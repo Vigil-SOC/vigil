@@ -142,6 +142,29 @@ def _open_lift(session, action_id: str) -> Optional[str]:
     return f"{open_id} is already undoing {action_id}" if open_id else None
 
 
+class CarrierMismatch(Exception):
+    """The Accept expected a carrier state the step is not in (#6481).
+
+    Raised after the check, under the row lock; the row stays pending. The
+    message names the current state.
+    """
+
+    def __init__(self, action_id: str, state: str):
+        super().__init__(state)
+        self.action_id = action_id
+
+
+def carrier_state(action: "PendingAction") -> str:
+    """Whether Vigil can carry the step out, in words, from ``_kind_for_action``."""
+    if action.can_carry_out:
+        return "Vigil can carry this step out: a carrier is bound for it"
+    params = action.parameters if isinstance(action.parameters, dict) else {}
+    missing = (params.get("containment") or {}).get("missing")
+    return "Vigil cannot carry this step out: no carrier is bound for it" + (
+        f" ({missing})" if missing else ""
+    )
+
+
 class FourEyesRefused(Exception):
     """The approver proposed the action, or its run acted for them (#2932).
 
@@ -209,6 +232,44 @@ class ActionStatus(Enum):
     REJECTED = "rejected"
     EXECUTED = "executed"
     FAILED = "failed"
+    # A person recorded the step as accepted; nothing ran and nothing will.
+    ACCEPTED = "accepted"
+    # Still proposed when its case closed (written by the close path, #6482).
+    NOT_TAKEN = "not_taken"
+
+
+# The one reading of a row's outcome. ``ended`` is a legacy ``rejected`` row nobody
+# rejected whose reason is unknown: read the stored reason beside it.
+PROPOSED, ACCEPTED, REJECTED, NOT_TAKEN, ENDED = (
+    "proposed",
+    "accepted",
+    "rejected",
+    "not_taken",
+    "ended",
+)
+_ENDED_BY_VIGIL = ("system", "agent")
+_NOT_TAKEN_REASONS = ("settled:", "expired:")
+
+
+def disposition_of(row: Any) -> str:
+    """Proposed, accepted, rejected, not_taken, or ended, for a row or a
+    ``PendingAction``. Stored history is read, not rewritten: a ``rejected`` row is
+    Rejected only when a person or an agent's reject tool decided it; a close or the
+    expiry sweep wrote ``system`` rows that are Not taken, and any other ``system``
+    or ``agent`` row (a run withdrawing its asks) is ended, reason unknown."""
+    status = row.status
+    if status == ActionStatus.PENDING.value:
+        return PROPOSED
+    if status == ActionStatus.NOT_TAKEN.value:
+        return NOT_TAKEN
+    if status != ActionStatus.REJECTED.value:
+        return ACCEPTED  # approved, executed, failed, accepted
+    if row.approved_by not in _ENDED_BY_VIGIL:
+        return REJECTED
+    reason = (row.rejection_reason or "").lstrip()
+    if row.approved_by == "system" and reason.startswith(_NOT_TAKEN_REASONS):
+        return NOT_TAKEN
+    return ENDED
 
 
 def stored_reversibility(effect_class: Optional[str]) -> str:
@@ -258,6 +319,9 @@ class PendingAction:
     # Set at read (#4359): a placeholder for a non-reader, or why it waits.
     restricted: bool = False
     waiting: Optional[str] = None
+    # ``disposition_of`` and whether Vigil can carry the step out, set at read.
+    disposition: str = PROPOSED
+    can_carry_out: bool = True
 
 
 def _proposers(session, row: ApprovalActionRow) -> set[str]:
@@ -334,7 +398,7 @@ def _decider_score(parameters: Any) -> Optional[Dict[str, Any]]:
 
 
 def _row_to_pending(row: ApprovalActionRow) -> PendingAction:
-    return PendingAction(
+    action = PendingAction(
         action_id=row.action_id,
         action_type=row.action_type,
         title=row.title,
@@ -358,7 +422,10 @@ def _row_to_pending(row: ApprovalActionRow) -> PendingAction:
         reversibility=row.reversibility or REVERSIBLE,
         idempotency_key=row.idempotency_key,
         held=bool(row.held),
+        disposition=disposition_of(row),
     )
+    action.can_carry_out = _kind_for_action(action) != "recommendation"
+    return action
 
 
 def _nonfailed_by_key(session, key: str) -> Optional[ApprovalActionRow]:
@@ -690,8 +757,15 @@ class ApprovalService:
         approved_by: str = "analyst",
         approved_by_principal_id: Optional[str] = None,
         call: Optional[tuple[str, str]] = None,
+        record_only: bool = False,
     ) -> Optional[PendingAction]:
         """Approve a pending action. Raises ``AlreadyDecided`` if it is not pending.
+
+        The carrier state is checked under the row lock. A pending step Vigil
+        cannot carry out is refused (``CarrierMismatch``) unless ``record_only``,
+        which sets ``accepted`` and nothing else: no tool runs, and four-eyes and a
+        stop's hold do not apply, as nothing is run. ``record_only`` on a step with
+        a carrier is refused, and applies to pending rows only.
 
         A failed containment may be approved again. ``call`` is the tool and
         JSON arguments the approval runs, set on the row as it is approved.
@@ -704,6 +778,7 @@ class ApprovalService:
             db = get_db_manager()
             decided: Optional[str] = None
             refused = False
+            mismatch: Optional[str] = None
             pending: Optional[PendingAction] = None
             with db.session_scope() as session:
                 # Ceiling first, then the action row: stop locks them in that order.
@@ -713,12 +788,43 @@ class ApprovalService:
                     logger.warning("Action %s not found", action_id)
                     return None
                 _refuse_unreadable(row)
-                retry = row.action_type in CONTAINMENT_TYPES and (
-                    row.status == ActionStatus.FAILED.value
-                    or (row.status == ActionStatus.APPROVED.value and _stale_run(row))
+                retry = (
+                    not record_only
+                    and row.action_type in CONTAINMENT_TYPES
+                    and (
+                        row.status == ActionStatus.FAILED.value
+                        or (
+                            row.status == ActionStatus.APPROVED.value
+                            and _stale_run(row)
+                        )
+                    )
                 )
+                if row.status == ActionStatus.PENDING.value:
+                    now = _row_to_pending(row)
+                    if now.can_carry_out == record_only:
+                        mismatch = carrier_state(now)
                 if row.status != ActionStatus.PENDING.value and not retry:
                     decided = row.status
+                elif mismatch is not None:
+                    pass  # the row stays pending
+                elif record_only:
+                    row.status = ActionStatus.ACCEPTED.value
+                    row.approved_at = utcnow()
+                    row.approved_by = approved_by
+                    row.approved_by_principal_id = approved_by_principal_id
+                    session.flush()
+                    case_trail.append_approval(
+                        session,
+                        action=case_trail.ACCEPT,
+                        principal_id=approved_by_principal_id,
+                        action_id=action_id,
+                        username=approved_by,
+                        operator_text=(
+                            f"{row.title} accepted by {approved_by}, "
+                            "not carried out by Vigil"
+                        ),
+                    )
+                    pending = _row_to_pending(row)
                 elif (
                     four_eyes
                     and approved_by_principal_id is not None
@@ -760,6 +866,11 @@ class ApprovalService:
                     decided,
                 )
                 raise AlreadyDecided(action_id, decided)
+            if mismatch is not None:
+                logger.warning(
+                    "Action %s: carrier state differs: %s", action_id, mismatch
+                )
+                raise CarrierMismatch(action_id, mismatch)
             if refused:
                 logger.warning(
                     "Action %s: four-eyes refused %s", action_id, approved_by
@@ -777,8 +888,12 @@ class ApprovalService:
         reason: str,
         rejected_by: str = "analyst",
         approved_by_principal_id: Optional[str] = None,
+        via: Optional[str] = None,
     ) -> Optional[PendingAction]:
         """Reject a pending action, or an approved one a stop is holding.
+
+        ``via`` is the channel the decision came through (``chat``), recorded on
+        the trail; a caller sets it, never a model's arguments.
 
         Raises ``AlreadyDecided`` when the row is neither.
         """
@@ -813,6 +928,7 @@ class ApprovalService:
                         action_id=action_id,
                         username=rejected_by,
                         operator_text=reason,
+                        via=via,
                     )
                     if row.action_type in CONTAINMENT_TYPES:
                         from core.response.reversals import write_reversal_note
@@ -1162,9 +1278,24 @@ class ApprovalService:
             "failed": len(
                 [a for a in actions if a.status == ActionStatus.FAILED.value]
             ),
+            # Recorded acceptances, which nothing ran, and steps still proposed at close.
+            "accepted": len(
+                [a for a in actions if a.status == ActionStatus.ACCEPTED.value]
+            ),
+            "not_taken": len(
+                [a for a in actions if a.status == ActionStatus.NOT_TAKEN.value]
+            ),
+            "by_disposition": self._count_by_disposition(actions),
             "requires_approval": len([a for a in actions if a.requires_approval]),
             "by_type": self._count_by_type(actions),
         }
+
+    def _count_by_disposition(self, actions: List[PendingAction]) -> Dict[str, int]:
+        """Count actions by ``disposition_of``, the one reader of an outcome."""
+        counts: Dict[str, int] = {}
+        for action in actions:
+            counts[action.disposition] = counts.get(action.disposition, 0) + 1
+        return counts
 
     def _count_by_type(self, actions: List[PendingAction]) -> Dict[str, int]:
         """Count actions by type."""
@@ -1567,6 +1698,8 @@ def _placeholder(action: PendingAction) -> PendingAction:
         reversibility=action.reversibility,
         held=action.held,
         restricted=True,
+        disposition=action.disposition,
+        can_carry_out=action.can_carry_out,
     )
 
 
@@ -1817,6 +1950,8 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         items.append(
             {
                 "kind": kind,
+                "disposition": action.disposition,
+                "can_carry_out": original.can_carry_out,
                 "source_id": action.action_id,
                 "title": action.title,
                 "reason": split_decision_rule(action.reason)[0],

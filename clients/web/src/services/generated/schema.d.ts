@@ -946,6 +946,9 @@ export interface paths {
          *     isolation or account disable names a resolved candidate (``candidate``);
          *     its call runs at once, as the approver, and the action returned says what
          *     the vendor answered. A failed one may be approved again.
+         *
+         *     A step Vigil cannot carry out (``can_carry_out`` false) is refused with 409
+         *     unless ``record_only`` is set, which records it as accepted: nothing runs.
          */
         post: operations["post_api_approvals_action_id_approve"];
         delete?: never;
@@ -10600,6 +10603,9 @@ export interface paths {
          *     isolation or account disable names a resolved candidate (``candidate``);
          *     its call runs at once, as the approver, and the action returned says what
          *     the vendor answered. A failed one may be approved again.
+         *
+         *     A step Vigil cannot carry out (``can_carry_out`` false) is refused with 409
+         *     unless ``record_only`` is set, which records it as accepted: nothing runs.
          */
         post: operations["post_api_v1_approvals_action_id_approve"];
         delete?: never;
@@ -13016,6 +13022,12 @@ export interface components {
              * @description An isolation or account disable: the id of the stored candidate (parameters.containment.candidates) to act on. May be omitted when there is one.
              */
             candidate?: string | null;
+            /**
+             * Record Only
+             * @description False (the default) expects Vigil to carry the step out: a step with no carrier is refused with 409, as before. True records an acceptance only, for a step with no carrier: it is set to accepted, nothing runs, and four-eyes and holds do not apply. 409 naming the current carrier state when it does not match what was expected; the row stays pending.
+             * @default false
+             */
+            record_only: boolean;
         };
         /**
          * AuditEntry
@@ -18905,6 +18917,11 @@ export interface components {
              */
             args?: string | null;
             /**
+             * Can Carry Out
+             * @description An approval or checkpoint: whether Vigil can carry the step out. False is a recommendation: Accept records it as accepted, not carried out.
+             */
+            can_carry_out?: boolean | null;
+            /**
              * Case Id
              * @description The first of case_ids: the case that asked.
              */
@@ -18933,6 +18950,11 @@ export interface components {
              * @description '' when nothing recorded when it started waiting.
              */
             created_at: string;
+            /**
+             * Disposition
+             * @description An approval or checkpoint: always proposed here. None for parked and open_case.
+             */
+            disposition?: string | null;
             /**
              * Finding Id
              * @description The first stored alert the approval's evidence names, so an item with no case can open it.
@@ -19364,6 +19386,11 @@ export interface components {
             /** Approved By */
             approved_by?: string | null;
             /**
+             * Can Carry Out
+             * @description Whether Vigil can carry the step out: a carrier is bound for it, or its run or rollout acts on the answer.
+             */
+            can_carry_out?: boolean | null;
+            /**
              * Confidence
              * @description The step score's value (parameters.step_score.value) on a containment an investigation filed; null on a row without one.
              */
@@ -19374,6 +19401,11 @@ export interface components {
             created_by?: string | null;
             /** Description */
             description?: string | null;
+            /**
+             * Disposition
+             * @description What became of the step, read from status and who ended it: proposed (pending); accepted (approved, executed, failed or accepted: an accepted status was recorded and nothing ran); rejected (a person or an agent's reject tool decided it); not_taken (left unanswered at a close or expiry); ended (a run withdrew it or the reason is not stored: read rejection_reason).
+             */
+            disposition?: ("proposed" | "accepted" | "rejected" | "not_taken" | "ended") | null;
             /** Evidence */
             evidence?: unknown | null;
             /** Executed At */
@@ -25395,7 +25427,7 @@ export interface operations {
     get_api_approvals: {
         parameters: {
             query?: {
-                /** @description Filter by status: pending | approved | rejected | executed | failed. */
+                /** @description Filter by stored status: pending | approved | rejected | executed | failed | accepted | not_taken. accepted is a recorded acceptance nothing ran; not_taken was left unanswered at a close. Each row's disposition reads them together with legacy rejected rows. */
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;
@@ -42752,7 +42784,7 @@ export interface operations {
     get_api_v1_approvals: {
         parameters: {
             query?: {
-                /** @description Filter by status: pending | approved | rejected | executed | failed. */
+                /** @description Filter by stored status: pending | approved | rejected | executed | failed | accepted | not_taken. accepted is a recorded acceptance nothing ran; not_taken was left unanswered at a close. Each row's disposition reads them together with legacy rejected rows. */
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;

@@ -1145,7 +1145,7 @@ APPROVAL_TOOLS = [
     },
     {
         "name": "get_approval_stats",
-        "description": "Get statistics about approval actions including total, pending, approved, rejected, and executed counts.",
+        "description": "Get statistics about approval actions including total, pending, approved, rejected, executed, accepted (recorded, nothing ran) and not_taken counts, and counts by disposition.",
         "input_schema": {"type": "object", "properties": {}},
     },
 ]

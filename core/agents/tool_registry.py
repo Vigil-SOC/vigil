@@ -1696,7 +1696,7 @@ async def reject_action(*, action_id: str, reason: str) -> Args:
             return {"error": f"Action {action_id} was not raised by this run"}
     try:
         decided = await decide_reject(
-            _approvals(), action_id, reason, actor(), acting_principal()
+            _approvals(), action_id, reason, actor(), acting_principal(), via="chat"
         )
     except ActionNotFound:
         raise missing("approval action", action_id) from None

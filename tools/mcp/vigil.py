@@ -1646,7 +1646,8 @@ def list_approval_actions(
 ) -> str:
     """List approval actions.
 
-    ``status`` is one of pending, approved, rejected, executed, failed.
+    ``status`` is one of pending, approved, rejected, executed, failed, accepted (a
+    recorded acceptance: nothing ran), not_taken. Each row's ``disposition`` reads them.
     ``confidence`` is the step score's value and ``step_score`` the score an
     investigation filed with its containment (band, lowest factor, what would
     raise it, factors); both are null on a row without one.
