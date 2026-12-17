@@ -22747,6 +22747,8 @@ export interface components {
         };
         /** TerminalUpdate */
         TerminalUpdate: {
+            /** Asked */
+            asked?: unknown | null;
             /** Blind Spots */
             blind_spots?: unknown | null;
             /** Capped */
@@ -22767,6 +22769,8 @@ export interface components {
             guide_questions?: unknown | null;
             /** Handoffs */
             handoffs?: components["schemas"]["TerminalHandoff"][];
+            /** Held Because */
+            held_because?: unknown | null;
             /** Outcome */
             outcome: string;
             /** Proposed Actions */
@@ -22778,6 +22782,8 @@ export interface components {
             reason: string;
             /** Stop Cause */
             stop_cause?: string | null;
+            /** Stopped By */
+            stopped_by?: unknown | null;
             /**
              * Summary
              * @default

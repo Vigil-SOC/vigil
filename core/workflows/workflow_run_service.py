@@ -291,6 +291,7 @@ class WorkflowRunService:
         outcome: Optional[str] = None,
         reason: Optional[str] = None,
         stop_cause: Optional[str] = None,
+        ending: Optional[Mapping[str, Any]] = None,
         finished_at: Optional[datetime] = None,
         facts: Optional[Mapping[str, Any]] = None,
     ) -> StatusWrite:
@@ -308,6 +309,11 @@ class WorkflowRunService:
 
         ``stop_cause`` always follows the latest terminal: a compose run told
         failed mid-retry can finish clean, and must not keep the old cause.
+
+        ``ending`` is how the run ended (#6503): its disposition, the word it asked
+        for, why it was held, who stopped it, each only when the terminal said it.
+        Given nothing, the row keeps what it has, so a run finalized by its caller
+        (a cancel, a queue refusal) does not wipe it.
 
         ``finished_at`` is the instant the agent sealed the report. Absent, the
         row is stamped when this write lands.
@@ -340,6 +346,8 @@ class WorkflowRunService:
             if reason is not None:
                 row.reason = _clamp_reason(str(reason))
             row.stop_cause = str(stop_cause)[:80] if stop_cause else None
+            if ending:
+                row.ending = dict(ending)
             if facts is not None:
                 row.capped = facts.get("capped")
                 row.citation_count = facts.get("citation_count")
