@@ -738,6 +738,7 @@ class MCPClient:
             logger.info(
                 f"Connected to {server_name}, found {len(self.tools_cache[server_name])} tools"
             )
+            self._warn_unmatched_bindings(server_name)
             return True
 
         except Exception as e:
@@ -748,6 +749,31 @@ class MCPClient:
             self.last_errors[server_name] = _describe(e, server_name)
             logger.error(f"Failed to connect to {server_name}: {e}")
             return False
+
+    def _warn_unmatched_bindings(self, server_name: str) -> None:
+        """Warn when this server has bindings and reports none of their tools
+        (#6500); a server with no bindings stays quiet."""
+        from core.integrations import bindings
+
+        if server_name == bindings.VIGIL:
+            return
+        try:
+            bound = [b for b in bindings.merged().values() if b.server == server_name]
+        except Exception as exc:  # noqa: BLE001 - never fail a connect over this
+            logger.debug("bindings not read for %s: %s", server_name, exc)
+            return
+        if not bound:
+            return
+        tools = self.tools_cache.get(server_name, [])
+        reported = {bindings.catalogue_name(server_name, t["name"]) for t in tools}
+        if not any(b.tool in reported for b in bound):
+            logger.warning(
+                "%s reported %d tools and none of its %d bindings matches one; "
+                "bind its tools in Settings → Limits & autonomy",
+                server_name,
+                len(tools),
+                len(bound),
+            )
 
     def _runner_for(self, server_name: str) -> Optional[RunnerServer]:
         """The runner serving ``server_name``, or None for a stdio child or a
