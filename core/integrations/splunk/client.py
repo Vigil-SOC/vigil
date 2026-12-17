@@ -175,6 +175,52 @@ def _quoted(value: str) -> str:
     return str(value).replace("\\", "\\\\").replace('"', '\\"')
 
 
+# SPL parsing shared by the Sees inventory and splunk_execute's scope note.
+def split_spl(text: str, sep: str) -> List[str]:
+    """``text`` split on ``sep`` outside quotes, brackets and parentheses."""
+    parts, depth, quote, start, i = [], 0, False, 0, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote:
+            i += 2
+            continue
+        if c == '"':
+            quote = not quote
+        elif not quote and c in "[(":
+            depth += 1
+        elif not quote and c in "])":
+            depth = max(depth - 1, 0)
+        elif not quote and depth == 0 and c == sep:
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+_TERM = re.compile(
+    r'(?<![\w.])(NOT\s+)?(index|sourcetype)\s*(!=|=)\s*("(?:[^"\\]|\\.)*"|[^\s()\[\]]+)',
+    re.I,
+)
+_TERM_IN = re.compile(r"(?<![\w.])(NOT\s+)?(index|sourcetype)\s+IN\s*\(([^)]*)\)", re.I)
+_NOT_GROUP = re.compile(r"\bNOT\s*\([^()]*\)", re.I)
+
+
+def spl_terms(clause: str) -> Dict[str, List[str]]:
+    """The index and sourcetype values a clause includes (exclusions dropped)."""
+    clause = _NOT_GROUP.sub(" ", clause)
+    out: Dict[str, List[str]] = {"index": [], "sourcetype": []}
+    for neg, name, op, value in _TERM.findall(clause):
+        if not neg and op == "=":
+            out[name.lower()].append(value.strip('"'))
+    for neg, name, values in _TERM_IN.findall(clause):
+        if not neg:
+            out[name.lower()].extend(
+                v.strip().strip('"') for v in values.split(",") if v.strip()
+            )
+    return {k: sorted(set(v)) for k, v in out.items()}
+
+
 class SplunkSearchError(Exception):
     """A search failed; the message is Splunk's reason where it gave one.
 
