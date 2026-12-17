@@ -22,7 +22,7 @@ from enum import Enum
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Union
 
 from opentelemetry.metrics import Observation
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from core.cases import case_trail
@@ -750,6 +750,38 @@ class ApprovalService:
         except SQLAlchemyError as e:
             logger.error("DB error listing stale pending actions: %s", e)
             return []
+
+    def expire_action(self, action_id: str, reason: str) -> Optional[PendingAction]:
+        """End a pending ask the sweep found unanswered: Not taken, by ``system``,
+        with ``reason``. A run's question or a rollout is rejected as it was, as
+        those runs read ``rejected``. Raises ``AlreadyDecided``."""
+        try:
+            with get_db_manager().session_scope() as session:
+                row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+                if row is None:
+                    return None
+                _refuse_unreadable(row)
+                if row.status != ActionStatus.PENDING.value:
+                    raise AlreadyDecided(action_id, row.status)
+                if not _not_the_cases_ask(row):
+                    row.status = ActionStatus.NOT_TAKEN.value
+                    row.rejection_reason = reason
+                    row.approved_by = row.approved_by_principal_id = SETTLED_BY
+                    row.approved_at = utcnow()
+                    session.flush()
+                    case_trail.append_approval(
+                        session,
+                        action=case_trail.NOT_TAKEN,
+                        principal_id=SETTLED_BY,
+                        action_id=action_id,
+                        username=SETTLED_BY,
+                        operator_text=f"not taken: {reason}",
+                    )
+                    return _row_to_pending(row)
+        except SQLAlchemyError as e:
+            logger.error("DB error expiring action %s: %s", action_id, e)
+            return None
+        return self.reject_action(action_id, reason, rejected_by="system")
 
     def approve_action(
         self,
@@ -1923,7 +1955,7 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         actions = [
             _row_to_pending(row) for row in session.execute(stmt).scalars().all()
         ]
-    runs, investigations, evidence_cases, stored, statuses = _case_lookups(actions)
+    runs, investigations, evidence_cases, stored = _case_lookups(actions)[:4]
     wanted = _text_id(case_id)
     by_action = {
         a.action_id: _case_ids_for_action(a, runs, investigations, evidence_cases)
@@ -1935,13 +1967,6 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         if wanted is not None and wanted not in resolved:
             continue
         kind = _kind_for_action(original)
-        # Closing its cases answers a recommendation; reopening one asks again.
-        if (
-            kind == "recommendation"
-            and resolved
-            and all(statuses.get(one) == CLOSED for one in resolved)
-        ):
-            continue
         if action.restricted:
             # Asked by case, a case the caller can't read has nothing to show.
             if wanted is None:
@@ -2147,9 +2172,48 @@ def ended_acts() -> List[tuple[str, str]]:
         return [(a, why) for a, why in due if _retry_due(failed.get(a, []), now)]
 
 
-def settle_for_close(session, case_id: str) -> int:
-    """Reject, as the system, each pending ask naming ``case_id`` whose every
-    named case is now closed, and end its acts with an end time
+def _mark_not_taken(
+    session,
+    row: ApprovalActionRow,
+    cases: List[str],
+    *,
+    reason: str,
+    actor: str,
+    principal: Optional[str],
+    said: str,
+) -> None:
+    """Write a close's Not taken on a locked pending row and one trail entry per
+    case it names. ``settled_cases`` and the ``settled:`` reason are what
+    ``reopen_settled`` and ``disposition_of`` tell a close from an expiry by."""
+    kind = _kind_for_action(_row_to_pending(row))
+    now = utcnow()
+    row.status = ActionStatus.NOT_TAKEN.value
+    row.rejection_reason = reason
+    row.approved_by = actor
+    row.approved_by_principal_id = principal or actor
+    row.approved_at = now
+    # A new dict: an in-place change to a JSON column is not flushed.
+    row.parameters = {**(row.parameters or {}), "settled_cases": cases}
+    session.flush()
+    for one in cases:
+        case_trail.append_approval(
+            session,
+            action=case_trail.SETTLE,
+            principal_id=row.approved_by_principal_id,
+            action_id=row.action_id,
+            username=actor,
+            operator_text=f"not taken: {said} by {actor} at {now:%Y-%m-%d %H:%M}Z",
+            case_id=one,
+            action_type=row.action_type,
+            kind=kind,
+        )
+
+
+def settle_for_close(
+    session, case_id: str, closer: str, principal: Optional[str] = None
+) -> int:
+    """Mark Not taken, by ``closer``, each pending ask naming ``case_id`` whose
+    every named case is now closed, and end its acts with an end time
     (``_end_for_close``). In the caller's transaction; returns how many asks."""
     _end_for_close(session, case_id)
     candidates = [
@@ -2186,37 +2250,55 @@ def settle_for_close(session, case_id: str) -> int:
     for action_id, cases in resolved.items():
         if not all(statuses.get(one) == CLOSED for one in cases):
             continue
-        row = session.get(ApprovalActionRow, action_id)
-        kind = _kind_for_action(_row_to_pending(row))
         reason = (
             f"{SETTLED_PREFIX} {cases[0]} closed with this unanswered"
             if len(cases) == 1
             else f"{SETTLED_PREFIX} every case it named closed"
         )
-        row.status = ActionStatus.REJECTED.value
-        row.rejection_reason = reason
-        row.approved_by = SETTLED_BY
-        row.approved_by_principal_id = SETTLED_BY
-        row.approved_at = utcnow()
-        # A new dict: an in-place change to a JSON column is not flushed.
-        row.parameters = {**(row.parameters or {}), "settled_cases": cases}
-        session.flush()
-        for one in cases:
-            case_trail.append_approval(
-                session,
-                action=case_trail.SETTLE,
-                principal_id=SETTLED_BY,
-                action_id=action_id,
-                username=SETTLED_BY,
-                operator_text=reason,
-                case_id=one,
-                action_type=row.action_type,
-                kind=kind,
-            )
+        _mark_not_taken(
+            session,
+            session.get(ApprovalActionRow, action_id),
+            cases,
+            reason=reason,
+            actor=closer,
+            principal=principal,
+            said=(
+                f"{cases[0]} closed" if len(cases) == 1 else "its last open case closed"
+            ),
+        )
         settled += 1
     if settled:
         logger.info("Closing %s settled %d unanswered asks", case_id, settled)
     return settled
+
+
+def still_proposed_elsewhere(session, case_id: str) -> List[tuple[PendingAction, int]]:
+    """``(ask, n)`` for each ask still Proposed that names ``case_id`` and ``n``
+    other open cases: "still proposed on <n> other open case(s)" in the closure
+    notes. A plain read; an ask on no other open case is not listed."""
+    candidates = [
+        _row_to_pending(row)
+        for row in session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.status == ActionStatus.PENDING.value)
+            .where(ApprovalActionRow.requires_approval.is_(True))
+            .where(ApprovalActionRow.workflow_run_id.is_(None))
+            .where(ApprovalActionRow.action_type.notin_(ROLLOUT_ACTION_TYPES))
+            .order_by(ApprovalActionRow.created_at.asc())
+        ).scalars()
+    ]
+    *lookups, statuses = _case_lookups(candidates, session)
+    found = []
+    for ask in candidates:
+        cases = _case_ids_for_action(ask, *lookups[:3])
+        if case_id not in cases:
+            continue
+        open_ones = [
+            one for one in cases if one != case_id and statuses.get(one) != CLOSED
+        ]
+        if open_ones:
+            found.append((ask, len(open_ones)))
+    return found
 
 
 def _join_case(session, row: ApprovalActionRow, case_id: str) -> None:
@@ -2234,27 +2316,64 @@ def _join_case(session, row: ApprovalActionRow, case_id: str) -> None:
     row.parameters = params
 
 
+def _settled_by_close():
+    """SQL for what a close ended: Not taken, or a ``system`` rejection stored
+    before Not taken existed, with a ``settled:`` reason. Not an expiry's."""
+    return and_(
+        ApprovalActionRow.rejection_reason.like(f"{SETTLED_PREFIX}%"),
+        or_(
+            ApprovalActionRow.status == ActionStatus.NOT_TAKEN.value,
+            and_(
+                ApprovalActionRow.status == ActionStatus.REJECTED.value,
+                ApprovalActionRow.approved_by == SETTLED_BY,
+            ),
+        ),
+    )
+
+
+def _is_settled_by_close(row: ApprovalActionRow) -> bool:
+    return (row.rejection_reason or "").startswith(SETTLED_PREFIX) and (
+        row.status == ActionStatus.NOT_TAKEN.value
+        or (row.status == ActionStatus.REJECTED.value and row.approved_by == SETTLED_BY)
+    )
+
+
 def reopen_settled(session, case_id: str) -> int:
-    """Return to pending what closing ``case_id`` settled, unless a live ask for
-    the same action and target covers it or it is past the expiry window. In the
+    """Return to pending what closing ``case_id`` made Not taken (or, in rows
+    stored before that, rejected by the system), unless a live ask for the same
+    action and target covers it or it is past the expiry window; the case's trail
+    says which stayed Not taken. An expiry's rows are not restored. In the
     caller's transaction; returns how many."""
     from core.config import get_settings
     from core.response.proposal_targets import undone
 
     ids = session.execute(
         select(ApprovalActionRow.action_id)
-        .where(ApprovalActionRow.status == ActionStatus.REJECTED.value)
-        .where(ApprovalActionRow.approved_by == SETTLED_BY)
-        .where(ApprovalActionRow.rejection_reason.like(f"{SETTLED_PREFIX}%"))
+        .where(_settled_by_close())
         .where(ApprovalActionRow.parameters.contains({"settled_cases": [case_id]}))
     ).scalars()
-    cutoff = utcnow() - timedelta(days=get_settings().daemon_approval_expiry_days)
+    days = get_settings().daemon_approval_expiry_days
+    cutoff = utcnow() - timedelta(days=days)
     restored = 0
+
+    def stays(row: ApprovalActionRow, why: str) -> None:
+        case_trail.append_approval(
+            session,
+            action=case_trail.NOT_TAKEN,
+            principal_id=None,
+            action_id=row.action_id,
+            username=None,
+            operator_text=f"stays not taken on reopen: {why}",
+            case_id=case_id,
+            action_type=row.action_type,
+        )
+
     for row in _locked(session, ids):
-        if row.status != ActionStatus.REJECTED.value:
+        if not _is_settled_by_close(row):
             continue
         # The sweep would expire it on its next tick.
         if row.created_at < cutoff:
+            stays(row, f"proposed more than {days} days ago")
             continue
         # The newest live ask, passing over an executed act undone since.
         live = next(
@@ -2272,6 +2391,7 @@ def reopen_settled(session, case_id: str) -> int:
             None,
         )
         if live is not None:
+            stays(row, "a newer ask for the same action and target covers it")
             # A decided row takes no case; a pending one keeps this case asked.
             if live.status == ActionStatus.PENDING.value:
                 live = _lock_row(session, live.action_id)
@@ -2293,9 +2413,13 @@ def reopen_settled(session, case_id: str) -> int:
     return restored
 
 
-def reparent_for_merge(session, source_case_id: str, target_case_id: str) -> int:
+def reparent_for_merge(
+    session, source_case_id: str, target_case_id: str, merged_by: str = "system"
+) -> int:
     """Move pending asks naming the merged-away case onto the case that survives.
-    In the caller's transaction; returns how many."""
+    Into a closed case, the ones moved whose every case is then closed become Not
+    taken, by ``merged_by``; asks already pending on that case are not touched.
+    In the caller's transaction; returns how many moved."""
     params = ApprovalActionRow.parameters
     ids = session.execute(
         select(ApprovalActionRow.action_id)
@@ -2307,7 +2431,7 @@ def reparent_for_merge(session, source_case_id: str, target_case_id: str) -> int
             )
         )
     ).scalars()
-    moved = 0
+    moved: Dict[str, List[str]] = {}
     for row in _locked(session, ids):
         if row.status != ActionStatus.PENDING.value or _not_the_cases_ask(row):
             continue
@@ -2319,6 +2443,24 @@ def reparent_for_merge(session, source_case_id: str, target_case_id: str) -> int
         new.pop("case_id", None)
         new["case_ids"] = list(dict.fromkeys(cases))
         row.parameters = new
-        moved += 1
+        moved[row.action_id] = new["case_ids"]
     session.flush()
-    return moved
+    statuses = dict(
+        session.query(Case.case_id, Case.status).filter(
+            Case.case_id.in_({one for cases in moved.values() for one in cases})
+        )
+    )
+    if statuses.get(target_case_id) == CLOSED:
+        said = f"merged into closed case {target_case_id}"
+        for action_id, cases in moved.items():
+            if all(statuses.get(one) == CLOSED for one in cases):
+                _mark_not_taken(
+                    session,
+                    session.get(ApprovalActionRow, action_id),
+                    cases,
+                    reason=f"{SETTLED_PREFIX} {said} by {merged_by}",
+                    actor=merged_by,
+                    principal=None,
+                    said=said,
+                )
+    return len(moved)

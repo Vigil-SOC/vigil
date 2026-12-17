@@ -54,6 +54,9 @@ ACCEPT = "approval.accept"
 RELEASE = "approval.release"
 # A close answered an ask nobody had (#5107).
 SETTLE = "approval.settle"
+# An ask nobody answered ended without a decision: expiry, a merge, a reopen that
+# leaves it so (#6482).
+NOT_TAKEN = "approval.not_taken"
 # The case row and its journal (#3403)
 CREATE = "case.create"
 STATUS = "case.status"

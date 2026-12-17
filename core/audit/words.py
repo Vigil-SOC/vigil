@@ -699,9 +699,10 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "approval.reject": lambda p: "Rejected an action"
     + (" through chat" if p.get("via") == "chat" else ""),
     "approval.release": "Released an action the stop was holding",
-    "approval.settle": lambda p: "Settled an unanswered "
+    "approval.settle": lambda p: "Marked an unanswered "
     + (p.get("kind") if p.get("kind") in ("recommendation", "approval") else "action")
-    + " when the case closed",
+    + " not taken when the case closed",
+    "approval.not_taken": "Marked an unanswered action not taken",
     "approval.request": lambda p: "Asked for approval"
     + (f" of {_word(p['action_type'])}" if p.get("action_type") else ""),
     trail.ACTION_FINDING_NOISE_MARK: _noise_mark,

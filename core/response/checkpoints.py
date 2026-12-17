@@ -144,7 +144,8 @@ def withdraw_for_run(run_id: str, reason: str, approvals=None) -> int:
 # these are containment proposals, and approving a weeks-old "isolate host" out
 # of a cluttered queue acts on a reason that stopped being true. Rejected rather
 # than deleted, and attributed to "system", so the record distinguishes the queue
-# ageing a question out from an analyst declining it.
+# ageing a question out from an analyst declining it. A case's ask ends Not taken;
+# a run's question or a rollout stays rejected, which the run bridge reads.
 def expire_stale(older_than_days: int, approvals=None) -> int:
     from datetime import timedelta
 
@@ -167,7 +168,7 @@ def expire_stale(older_than_days: int, approvals=None) -> int:
     with builtin_reader():
         for action_id in stale:
             with suppress(AlreadyDecided):
-                service.reject_action(action_id, reason, rejected_by="system")
+                service.expire_action(action_id, reason)
     if stale:
         logger.info(
             "expired %d approvals unanswered since before %s",
