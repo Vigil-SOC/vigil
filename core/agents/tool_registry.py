@@ -409,13 +409,15 @@ def search_findings(**args: Any) -> Args:
     if counts is None:
         raise MCPFailure("unavailable", "Findings summary unavailable")
     total = counts.pop("total")
-    findings = data.get_findings(
-        limit=limit,
-        offset=offset,
-        sort_by=args.get("sort_by", "anomaly_score"),
-        sort_order=args.get("sort_order", "desc"),
-        **filters,
-    )
+    findings = []
+    if total != 0 or offset < 0:
+        findings = data.get_findings(
+            limit=limit,
+            offset=offset,
+            sort_by=args.get("sort_by", "anomaly_score"),
+            sort_order=args.get("sort_order", "desc"),
+            **filters,
+        )
     return {
         "query": filters["search_query"],
         "total": total,
