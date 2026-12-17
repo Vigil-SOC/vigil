@@ -126,6 +126,8 @@ class QueueItem:
     sla_seconds_left: Optional[float]
     health_status: Optional[str]
     needs_you: bool = False
+    needs_you_reason: Optional[str] = None
+    needs_you_group: Optional[str] = None
     description: Optional[str] = None
     sla_paused: bool = False
     # From core.cases.assignee.owner_states; None when unassigned.
@@ -139,7 +141,13 @@ class QueueItem:
 
 
 def queue_item(
-    row, now: datetime, *, needs_you: bool = False, owner_state: Optional[str] = None
+    row,
+    now: datetime,
+    *,
+    needs_you: bool = False,
+    needs_you_reason: Optional[str] = None,
+    needs_you_group: Optional[str] = None,
+    owner_state: Optional[str] = None,
 ) -> QueueItem:
     """Apply combined state and the 75 / 90 health words to one SQL row."""
     health, seconds_left = sla_clock(
@@ -170,6 +178,8 @@ def queue_item(
         sla_seconds_left=seconds_left,
         health_status=health,
         needs_you=needs_you,
+        needs_you_reason=needs_you_reason,
+        needs_you_group=needs_you_group,
         description=row.description,
         sla_paused=row.is_paused,
         owner_state=owner_state,

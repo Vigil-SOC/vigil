@@ -195,8 +195,9 @@ class NeedsYouItem(BaseModel):
                 "acting in your own tools and closing its case. "
                 "parked: a hunt stopped at a limit, answered with Keep going on its case; "
                 "its source_id is the run id. "
-                "open_case: a demo-mode case that is not closed, answered by opening the case; "
-                "its source_id is the case id."
+                "open_case: a case that waits on a person, answered by opening it, or a "
+                "demo-mode case that is not closed. Its source_id is the case id. "
+                "It offers no approve or reject."
             )
         )
     )
@@ -248,6 +249,13 @@ class NeedsYouItem(BaseModel):
             "A containment an investigation filed: its step score's value, band "
             "('none' when no factor is in force, 'unknown' when value is null), "
             "lowest factor, the line on what would raise it, and the factors."
+        ),
+    )
+    group: Optional[Literal["alarm", "not_settled", "held_dismissal"]] = Field(
+        default=None,
+        description=(
+            "Which wait an open_case run ending is: an alarm, a run that did not "
+            "settle, or a held dismissal. Absent on an ask and on a demo case."
         ),
     )
     restricted: bool = Field(

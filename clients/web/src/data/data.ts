@@ -132,6 +132,8 @@ export interface CaseRow {
   createdTs?: number
   /** True when this queue row is in the same needs-you set that sorted it first. */
   needsYou?: boolean
+  /** The most urgent Needs you item's reason, when the row needs you. */
+  needsReason?: string
 }
 
 /** A case read, not a queue row. `stored` is unformatted, so a display default is never taken for someone's change. */
