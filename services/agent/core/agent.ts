@@ -401,7 +401,7 @@ export async function* streamAgent(harness: Harness<Kinds>, given: AgentOptions)
   return end(ctx, blind ? "data_starved" : "completed", summaryOf(options.plugin, conclusion, review), {
     proposed: proposalsOf(options.plugin, conclusion, review),
     disposition: dispositionOf(options.plugin, conclusion, review),
-    title: titleOf(options.plugin, conclusion),
+    title: heldBecause(review) === null ? titleOf(options.plugin, conclusion) : undefined,
     confidence: confidenceOf(options.plugin, conclusion),
   });
 }
@@ -1709,6 +1709,7 @@ export function dispositionOf(plugin: PluginManifest, conclusion: ConclusionPayl
 }
 
 // The short case title the answer gave, when its plugin names a field for one. Blank is none.
+// The caller sends it only for an answer the review upheld, as for proposals.
 export function titleOf(plugin: PluginManifest, conclusion: Pick<ConclusionPayload, "value">): string | undefined {
   const field = isStructured(plugin.conclusion) ? plugin.conclusion.title_field : undefined;
   const given = field === undefined ? undefined : conclusion.value[field];

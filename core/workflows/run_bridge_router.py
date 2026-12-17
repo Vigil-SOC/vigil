@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
@@ -1175,47 +1176,86 @@ def _record_proposals(case_id: str, run_id: str, action_ids: List[str]) -> None:
 
 
 TITLE_MAX = 200
+TITLE_REFUSED = "agent_run_retitled_refused"
+# Scripts written without spaces between words: whitespace can't count their words.
+UNSPACED = ("CJK UNIFIED", "CJK COMPATIBILITY IDEOGRAPH", "HIRAGANA", "KATAKANA")
+UNSPACED += ("THAI", "LAO", "KHMER", "MYANMAR")
+
+
+# Two words, or two characters of an unspaced script, so a filler like "OK" names
+# nothing and a real title in any language still does.
+def _names_something(title: str) -> bool:
+    if len(title.split()) >= 2:
+        return True
+    return sum(unicodedata.name(c, "").startswith(UNSPACED) for c in title) >= 2
 
 
 # The case is titled once, from its first alert, so after the run it still reads
-# like that alert. A title a person has edited is never replaced, and a closed
-# case keeps the title it was closed under.
-def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> None:
+# like that alert. A run's title, at its end or partway through, passes this one
+# rule: a title a person has edited is never replaced, a closed case keeps the title
+# it was closed under, and a title too short to describe anything is refused, with
+# an entry on the case once per run. Returns why the title was not applied, None
+# when it was or there was nothing to apply.
+def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[str]:
     from core.cases.agent_closure import service_session
     from core.storage.database_data_service import DatabaseDataService
     from core.storage.models import Case
 
     new = " ".join((title or "").split())[:TITLE_MAX]
     if not new:
-        return
+        return "the title was blank"
     try:
         # The case row stays locked from the read to the write, so a person's
         # edit made meanwhile is waited for and then seen, never overwritten.
         with service_session() as session:
             case = session.get(Case, case_id, with_for_update=True)
             if case is None or str(case.status or "").lower() == "closed":
-                return
-            old = str(case.title or "")
-            if new == old:
-                return
+                return "the case is closed"
             activities = list(case.activities or [])
             if any(a.get("activity_type") == TITLE_EDITED for a in activities):
-                return
-            # The title and its activity in one write, so the write is not taken
-            # for a person's edit.
-            activities.append(
-                {
-                    "timestamp": utcnow().isoformat() + "Z",
+                return "a person has edited the title"
+            old = str(case.title or "")
+            if new == old:
+                return None
+            if _names_something(new):
+                # The title and its activity in one write, so the write is not
+                # taken for a person's edit.
+                entry = {
                     "activity_type": "agent_run_retitled",
                     "description": f"Retitled by the investigation: {old} \u2192 {new}",
                     "details": {"run_id": run_id, "from": old, "to": new},
+                }
+                changes: Dict[str, Any] = {"title": new}
+                refusal = None
+            else:
+                refusal = (
+                    "the title is too short to describe the case: use at least two "
+                    "words, or two characters in a script written without spaces"
+                )
+                if any(
+                    a.get("activity_type") == TITLE_REFUSED
+                    and (a.get("details") or {}).get("run_id") == run_id
+                    for a in activities
+                ):
+                    return refusal
+                entry = {
+                    "activity_type": TITLE_REFUSED,
+                    "description": f"The run offered the title {new!r} and it was not applied: {refusal}",
+                    "details": {"run_id": run_id, "title": new, "reason": refusal},
+                }
+                changes = {}
+            activities.append(
+                {
+                    "timestamp": utcnow().isoformat() + "Z",
+                    **entry,
                     **activity_actor(session=session),
                 }
             )
             if not DatabaseDataService().update_case(
-                case_id, session=session, title=new, activities=activities
+                case_id, session=session, activities=activities, **changes
             ):
                 logger.error("could not retitle case %s", case_id)
+            return refusal
     except Exception:
         logger.exception("could not apply the title of %s to case %s", run_id, case_id)
         raise
