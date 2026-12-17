@@ -3163,6 +3163,32 @@
       color: var(--tx);
    }
 
+   /* The close dialog's disposition block. Wraps inside the modal: a long
+      title or a run link breaks rather than widening the dialog. */
+   .closure-dispositions {
+      margin: 0;
+      max-width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
+      padding: 10px 12px;
+      border: 1px solid var(--line-soft);
+      border-radius: 10px;
+      background: var(--bg-2);
+      color: var(--tx-2);
+      font-size: 12.5px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 11rem;
+      overflow-x: hidden;
+      overflow-y: auto;
+   }
+
+   .closure-dispositions a {
+      color: var(--accent);
+      overflow-wrap: anywhere;
+   }
+
    .modal-body {
       padding: 18px;
       overflow-y: auto;

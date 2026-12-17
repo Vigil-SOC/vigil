@@ -3090,6 +3090,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cases/{case_id}/closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Closure Dispositions
+         * @description The disposition block a close now would append, or empty when it would not.
+         *
+         *     The same text ``close_case`` appends, including Not taken for an ask this
+         *     close would settle. Empty when that text is already the latest block.
+         *     Read-only: the record of who accepted what is not a field the closer edits.
+         *     A caller who cannot read the case gets no text. A recommendation on a case
+         *     the caller cannot read is left out; the close itself stores the full list.
+         */
+        get: operations["get_api_cases_case_id_closure-dispositions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/comments": {
         parameters: {
             query?: never;
@@ -11310,6 +11336,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Closure Dispositions
+         * @description The disposition block a close now would append, or empty when it would not.
+         *
+         *     The same text ``close_case`` appends, including Not taken for an ask this
+         *     close would settle. Empty when that text is already the latest block.
+         *     Read-only: the record of who accepted what is not a field the closer edits.
+         *     A caller who cannot read the case gets no text. A recommendation on a case
+         *     the caller cannot read is left out; the close itself stores the full list.
+         */
+        get: operations["get_api_v1_cases_case_id_closure-dispositions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/evidence": {
         parameters: {
             query?: never;
@@ -15148,6 +15200,15 @@ export interface components {
          * @enum {string}
          */
         ClosureCategory: "resolved" | "false_positive" | "duplicate" | "unable_to_resolve" | "unspecified";
+        /**
+         * ClosureDispositionsResponse
+         * @description The disposition block closing this case now would append. Empty when
+         *     there is nothing to record. Not a field the closer edits.
+         */
+        ClosureDispositionsResponse: {
+            /** Text */
+            text: string;
+        };
         /**
          * ClosureInfo
          * @description Close case with metadata.
@@ -29094,6 +29155,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_cases_case_id_closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosureDispositionsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44029,6 +44123,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_cases_case_id_closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosureDispositionsResponse"];
                 };
             };
             /** @description Validation Error */

@@ -354,6 +354,13 @@ class CaseRelationshipsResponse(BaseModel):
     hidden: int = 0
 
 
+class ClosureDispositionsResponse(BaseModel):
+    """The disposition block closing this case now would append. Empty when
+    there is nothing to record. Not a field the closer edits."""
+
+    text: str
+
+
 class CaseCloseResponse(BaseModel):
     success: bool
     closure: CaseClosureInfoSchema
