@@ -55,6 +55,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   together_ai: 'Together AI',
   anthropic: 'Anthropic',
   ollama: 'Ollama',
+  lemonade: 'Lemonade (AMD)',
   gemini: 'Gemini',
   mistral: 'Mistral',
   cohere: 'Cohere',
