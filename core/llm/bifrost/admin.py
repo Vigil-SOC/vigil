@@ -1143,6 +1143,25 @@ def _rate(entry: Dict[str, Any], key: str) -> Optional[float]:
     return float(value)
 
 
+async def _key_alias_names(client: httpx.AsyncClient, provider_type: str) -> set:
+    """Model names the provider's keys alias (Bedrock inference profiles). Empty
+    when the keys cannot be read: the catalogue still stands without them."""
+    try:
+        resp = await client.get(
+            f"{_bifrost_base_url()}/api/providers/{provider_type}/keys"
+        )
+        resp.raise_for_status()
+        keys = resp.json().get("keys") or []
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return set()
+    return {
+        name
+        for k in keys
+        if isinstance(k, dict) and isinstance(k.get("aliases"), dict)
+        for name in k["aliases"]
+    }
+
+
 async def fetch_catalogue_models(provider_type: str) -> Optional[List[Any]]:
     """Return Bifrost's own catalogue for ``provider_type`` as ``ModelMeta``.
 
@@ -1156,11 +1175,25 @@ async def fetch_catalogue_models(provider_type: str) -> Optional[List[Any]]:
         async with httpx.AsyncClient(
             timeout=_DEFAULT_TIMEOUT, auth=management_auth()
         ) as client:
-            resp = await client.get(
-                url, params={"provider": provider_type, "limit": 1000}
-            )
-            resp.raise_for_status()
-            entries = resp.json().get("models") or []
+            # Paged: Bedrock's sheet runs past 1000, and the key aliases an
+            # operator maps to inference profiles sort in after the base ids.
+            entries: List[Dict[str, Any]] = []
+            while True:
+                resp = await client.get(
+                    url,
+                    params={
+                        "provider": provider_type,
+                        "limit": 1000,
+                        "offset": len(entries),
+                    },
+                )
+                resp.raise_for_status()
+                page = resp.json()
+                batch = page.get("models") or []
+                entries.extend(batch)
+                if not batch or len(entries) >= (page.get("total") or 0):
+                    break
+            aliases = await _key_alias_names(client, provider_type)
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         logger.warning("Bifrost catalogue fetch failed for %s: %s", provider_type, exc)
         return None
@@ -1184,7 +1217,10 @@ async def fetch_catalogue_models(provider_type: str) -> Optional[List[Any]]:
             cache_write_cost_per_token=_rate(e, "cache_creation_input_token_cost"),
         )
         for e in entries
-        if _is_chat_catalogue_entry(e, provider_type=provider_type)
+        # An alias to a profile ARN has no datasheet, so no output cap; the
+        # operator named it on a key, which says it is a model to offer.
+        if e.get("name") in aliases
+        or _is_chat_catalogue_entry(e, provider_type=provider_type)
     ]
     if not meta:
         logger.warning(

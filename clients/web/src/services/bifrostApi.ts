@@ -69,6 +69,19 @@ export interface BifrostKey {
     region?: BifrostSecret | string
     auth_credentials?: BifrostSecret | string
   }
+  /** Bedrock: the region reads back unmasked. A key with this block and an
+      empty `value` is a workload key, signed by the gateway's own AWS role. */
+  bedrock_key_config?: {
+    region?: BifrostSecret | string
+    arn?: BifrostSecret | string
+    /** Static AWS keys set outside Vigil; read back masked. */
+    access_key?: BifrostSecret | string
+    secret_key?: BifrostSecret | string
+  }
+  /** Model name -> provider model id (a Bedrock inference profile ID or ARN).
+      Reads back unmasked; the key PUT replaces the whole key, so an edit must
+      send these back or they are lost. */
+  aliases?: Record<string, string>
 }
 
 /** The project/region every Vertex key is scoped by, plus — for a service
@@ -125,6 +138,10 @@ export interface BifrostKeyWrite {
   /** Ollama only — its credential is an endpoint, not a secret. Omit to keep
       the stored URL. */
   ollama_key_config?: { url: string }
+  /** Bedrock only. Sent with `value: ""` it is a workload IAM role key; beside
+      an omitted value, the stored API key is reused only for the same region. */
+  bedrock_key_config?: { region: string; arn?: string }
+  aliases?: Record<string, string>
 }
 
 interface BifrostModelRates {

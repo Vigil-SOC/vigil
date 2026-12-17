@@ -316,7 +316,8 @@ mcpRunner:
   # only, and never raw keys. On EKS, annotate serviceAccount for IRSA or add a
   # Pod Identity association: the webhook injects the token volume and env even
   # with automountServiceAccountToken: false, and serviceAccount is shared with
-  # the backend, whose Settings test runs on the same role. The token is
+  # the backend, whose Settings test runs on the same role. The LLM gateway runs
+  # under its own bifrost.serviceAccount, not this one. The token is
   # projected root-owned 0600 (no fsGroup); the runner copies each file a
   # pointer names into that server's own 0700 HOME, as its uid, and refreshes
   # the copy every 60 s, so no other server's uid can read it.
@@ -611,6 +612,20 @@ bifrost:
   auth:
     existingSecret: ""
     existingSecretKey: BIFROST_ADMIN_PASSWORD
+  # The gateway's own ServiceAccount, apart from the backend/MCP runner one
+  # below, so a Bedrock role reaches the gateway and nothing else. For a Bedrock
+  # key in "Workload IAM role" mode, either annotate it for IRSA:
+  #   annotations:
+  #     eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/<bedrock-role>
+  # or create an EKS Pod Identity association for this account's name (default
+  # <release>-bifrost). The role needs bedrock:InvokeModel* on the models and
+  # inference profiles it calls, and bedrock:ListFoundationModels: the gateway
+  # checks a key by listing, and a key that fails the check is not offered.
+  # Its token is never mounted for the Kubernetes API.
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
   podAnnotations: {}
   nodeSelector: {}
   tolerations: []
