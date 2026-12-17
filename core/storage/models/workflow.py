@@ -322,6 +322,10 @@ class WorkflowRun(Base):
     # The sign-in the run started from (a handoff run inherits its source's), so a
     # compromise ending can find it. Null for schedule and alert runs and old rows.
     sign_in_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # A compose run's WMI steps, read from Defender's event data by the Caught pass
+    # (#6452): the PsExec/WMI rule's block and audit rows, and per step whether the
+    # read ran. Never Findings. Null on a run never searched.
+    event_blocks: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     __table_args__ = (
         Index(

@@ -24,8 +24,9 @@ drops its value (``ip:10.0.0.7`` becomes ``ip:*``), on Verdicts and Gaps alike,
 so the file says what kinds of things were concluded about without naming the
 customer's hosts. Statements, rationale, outcomes and stances are never touched.
 On an emulation episode the same flag drops host, ip, user, command and target
-off its steps (and the address a target-side citation matched) and leaves
-technique ids, verdicts, and citation text.
+off its steps (and the address a target-side citation matched), and the device,
+program and command of each block Defender's event data recorded (#6452), and
+leaves technique ids, verdicts, and citation text.
 """
 
 from __future__ import annotations
@@ -282,6 +283,10 @@ async def _scored(
     unread = [*(notes or {}).get("unread", []), *reconstructed.get("unread", [])]
     if unread:
         payload["unread"] = unread
+    # What Defender's event data recorded on its WMI steps (#6452), from the run.
+    from core.detections.inventory import defender_blocks
+
+    defender_blocks.annotate(payload, run_id)
     return {
         "kind": "emulation",
         "investigation_id": run_id,
@@ -496,6 +501,9 @@ _STRIPPED = (
 )
 
 
+_BLOCK_STRIPPED = ("device", "device_name", "program", "command")
+
+
 def _strip_emulation(episode: Dict[str, Any]) -> Dict[str, Any]:
     """Drop host, ip, user, command and target (and an engagement step's address,
     subject, agent and action) from steps, missed and set-aside steps, and the hosts and handles
@@ -548,6 +556,16 @@ def _strip_emulation(episode: Dict[str, Any]) -> Dict[str, Any]:
         payload["no_technique"] = strip(payload["no_technique"])
     payload.pop("outside_hosts", None)
     payload.pop("unfinished", None)
+    # A block keeps its word, kind and time; its host, program and command go.
+    if isinstance(payload.get("event_blocks"), dict):
+        payload["event_blocks"] = {
+            **payload["event_blocks"],
+            "rows": [
+                {k: v for k, v in row.items() if k not in _BLOCK_STRIPPED}
+                for row in payload["event_blocks"].get("rows") or []
+                if isinstance(row, dict)
+            ],
+        }
     return {**episode, "payload": payload}
 
 

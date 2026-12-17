@@ -5696,6 +5696,11 @@
   "nullable": true,
   "type": "text"
  },
+ "column workflow_runs.event_blocks": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
  "column workflow_runs.finished_at": {
   "default": null,
   "nullable": true,

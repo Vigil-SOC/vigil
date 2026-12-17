@@ -178,6 +178,111 @@ block counts on the map too, so one step can read prevented on the map and
 caught on a path. Verdicts, Caught, rule scores and the gaps run are unchanged,
 and nothing is stored: prevented is worked out when the read runs.
 
+### Blocks without an alert: Defender's PsExec/WMI rule
+
+Defender's attack surface reduction rule "Block process creations originating
+from PSExec and WMI commands" raises no alert. It records each block only in its
+event data. For an emulated WMI step (T1047) of a compose run, Vigil reads that
+record too. No other rule and no other technique is read. This has not yet been
+run against a real Microsoft Defender tenant, and every result from it says
+"unverified: not yet run against a real Microsoft Defender tenant".
+
+**What is read, and the permission.** The hourly Caught pass
+(`core/detections/inventory/defender_blocks.py`) reads it, over compose runs that
+finished in the last day. Each WMI step is read once it ends more than 30 minutes
+ago, and read again on each pass until its run is a day old, so late events are
+not lost. Stop halts the read, and opening the map never calls Defender. Each pass
+makes one Microsoft Graph `runHuntingQuery` call per host. It covers each listed
+emulation host that a WMI step ran on or acted toward (its `target`). The query:
+
+- resolves the host's `DeviceName` (the bare name or its FQDN) to device ids;
+- reads only `DeviceEvents` with `ActionType` `AsrPsexecWmiChildProcessBlocked`
+  or `AsrPsexecWmiChildProcessAudited` and `InitiatingProcessFileName =~
+  "WmiPrvSE.exe"`;
+- covers 7 days and 1 hour before the step's start, through its end.
+
+It needs the Microsoft Graph application permission **ThreatHunting.Read.All**,
+admin-consented: the same one the KEV read uses. Public cloud only. Another
+Microsoft cloud shows a failed sign-in or call.
+
+**Where it is kept.** The rows go in the run's own record (`workflow_runs.event_blocks`),
+never in Findings: a Finding would join the step as an alert. Each row has the
+shape of an alert's `entity_context.blocked` entry (`word` `blocked`, or
+`audited` for an audit-mode row), plus the command line. The record also notes,
+for each WMI step, whether the read ran and when, or why not. The run's
+emulation episode carries both. A redacted export drops each row's device,
+program and command.
+
+**When a block counts.** A `blocked` row is tied to the step by the same rule as
+an alert's block (its host or target, inside the step's window). It must also be
+unusual for the host: this rule did not block or audit the same program on that
+device in the 7 days before. Rows inside the window of an emulated step that
+Vigil holds on that device do not count toward that. Management software that
+uses WMI is blocked again and again, and this filters it out. No runner reports
+which program a test started, so each such result says that Vigil did not match
+the program to the test (`matched`). A program the rule already blocked or
+audited there changes no result. The step reads as before, with a note naming
+the program (`blocks_beside`).
+
+An audit record never makes a step prevented. It does count as earlier activity
+of its program, so a host that has just moved from audit to block does not make
+its routine software look unusual.
+
+After the lines above, a WMI step adds these:
+
+| Step | When |
+|---|---|
+| Unknown: the earlier blocks on this host could not be read | No block is tied, and a `blocked` row in the step's window or the hour before had its 7 days not read in full (the answer reached 10,000 rows) |
+| Unknown: blocked earlier in this hour | No block is tied, and in the hour before the step this rule blocked a WMI-started program that is unusual for the host (`blocks_earlier`) |
+
+Every T1047 step of a compose run carries `blocks_read`. It says one of three
+things: the blocks without an alert were read, and when; they are not read yet;
+or they were not read, and why. The reasons are:
+
+- Microsoft Defender is not connected;
+- Defender refused the search (HTTP 403), so the ThreatHunting.Read.All
+  permission may be missing;
+- the sign-in or the call failed (with its kind: rate limited, timeout,
+  unreachable, an unreadable answer or an HTTP status), tried again on the next
+  pass;
+- the host is not found in Defender, or matches more than one onboarded device;
+- Stop is on;
+- the run is older than the search covers.
+
+Each reason names its side (the step's host or its target), never the host
+itself. A read whose answer reached 10,000 rows says so (`in_part`).
+
+A failed pass after a good one keeps the earlier read and says why the retry
+failed (`retry`). A step never says that nothing was blocked when the read
+failed. Other techniques get no such line.
+
+**Warn mode.** Microsoft's attack surface reduction rules reference describes
+warn mode: the user sees a block and may choose to allow the program. Defender's
+event record may not show that the user allowed it. Vigil may not be able to tell
+a warning from a block.
+
+**Repeat events, and resetting between runs.** Microsoft says that Defender lists
+a repeated block once an hour. Whether that limit applies to each device is
+unverified. A repeat test within the hour may leave no row of its own, which is
+why "blocked earlier in this hour" exists. The operator:
+
+- resets any containment from an earlier test;
+- leaves an hour between runs of the same test, on any host.
+
+Vigil releases nothing itself.
+
+**Not covered:**
+
+- other tools (CrowdStrike, firewall denies), and Defender alerts that reach Vigil
+  through another SIEM;
+- other Defender rules that block without an alert. The LSASS credential-theft
+  rule is left out by name: it also stops many harmless programs from reading
+  that memory, and Defender suppresses its repeated alerts;
+- blocks without an alert for engagement steps;
+- alerts stored before this shipped, and a change Defender makes to an alert
+  after Vigil stored it;
+- Microsoft clouds other than the public one.
+
 ## Engagements: steps an outside attacker reports
 
 An attack Vigil did not start — a red team, a commercial service, an
