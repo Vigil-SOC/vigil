@@ -85,7 +85,7 @@ SECURITY_DETECTION_TOOLS = [
                 },
                 "by_layer": {
                     "type": "boolean",
-                    "description": "The map by detection layer, not catalog counts or a run report. Takes scope or techniques; your own run is read in without passing it.",
+                    "description": "The map by detection layer, not catalog counts or a run report. Takes scope or techniques; your own run is read in without passing it. The combined cell may read prevented (every checked step caught or prevented by a block a cited alert recorded, one at least prevented; never validated or in any measure), with counts.",
                 },
                 "scope": {
                     "type": "string",
@@ -106,7 +106,7 @@ SECURITY_DETECTION_TOOLS = [
                 },
                 "crown_jewel": {
                     "type": "string",
-                    "description": "By-layer path: a declared crown jewel's name. Adds crown_jewel: for each entry of its administered_by, T1021.002, T1047 and T1021.001 as caught, partly_caught, alert_seen_technique_not_matched, seen_at_tactic_level, missed or not_checked (with the reason), each step's source, target, time, run and alerts; summary; test_next (not checked, then missed, then partly caught, each naming a listed source and target, needs_person when the crown-jewel hold refuses it); cannot_test (what must change first); could_not_read. An unknown name lists the declared crown jewels. Implies by_layer; nothing starts.",
+                    "description": "By-layer path: a declared crown jewel's name. Adds crown_jewel: for each entry of its administered_by, T1021.002, T1047 and T1021.001 as caught, prevented, partly_caught, alert_seen_technique_not_matched, seen_at_tactic_level, missed or not_checked (with the reason), each step's source, target, time, run and alerts, and the blocks a cited alert recorded (blocked, tied to the step; blocks_beside, not tied; prevented: a tied block and a reported failure; from Defender, not yet run against a real tenant); summary; test_next (not checked, then missed, then partly caught, each naming a listed source and target, needs_person when the crown-jewel hold refuses it); cannot_test (what must change first); could_not_read. An unknown name lists the declared crown jewels. Implies by_layer; nothing starts.",
                 },
                 "engagement_id": {
                     "type": "string",

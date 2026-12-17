@@ -124,8 +124,8 @@ address listed for it into a separate `target_citations` field; one whose
 source (`src_ip`, `src_ips`) names neither an address of the step's host nor of
 the target is left out. Only a crown jewel's path read (`crown_jewel` on
 `GET /api/detection-rules/coverage`, `get_detection_coverage` and
-`analyze_coverage`) reads that field: verdicts, citations, Caught, the gaps run
-and the map never do. For a step that acts toward another host, list addresses
+`analyze_coverage`) reads that field for credit: verdicts, citations, Caught,
+the gaps run and the map never do. The map reads it only for blocks (below). For a step that acts toward another host, list addresses
 for both hosts. The redacted learning export (`identified: false`) drops
 `target` and `unlisted_target` from every step, and the matched address from
 each target-side citation, as it drops the host.
@@ -141,6 +141,42 @@ before their window and ended at or after its start. A stored end that does not
 parse, or is earlier than the `timestamp`, is ignored and the Finding joins on
 its `timestamp` alone, as does one with no stored end. There is no cap on a
 span's length, so one long Finding can be cited by every step it overlaps.
+
+### Blocks: a step the security tool stopped
+
+A Microsoft Defender alert keeps each process or file Defender marks `blocked`
+or `prevented` in `entity_context.blocked`: Defender's own word, whether it is
+a process or a file, the program, the device (the `deviceDnsName` of the
+evidence's `mdeDeviceId`, or none) and, for a process, its start. `detected`,
+other values and `remediationStatus` are never read; alerts stored before this
+have no list, and nothing is backfilled. This reading has not yet been run
+against a real Microsoft Defender tenant.
+
+When the coverage map or a crown jewel's path is read, a block on an alert a
+step cites, on its host or its target, is tied to the step when its device is
+the step's host or target, its time is inside the step's window (with no time,
+the alert's whole activity is), and the alert names the step's technique
+exactly. A block with no device ties to nothing; an untied block is shown
+beside the step as "a block was recorded on this host, not tied to this test"
+and changes nothing. The first that fits decides:
+
+| Step | When |
+|---|---|
+| Caught, and blocked | An alert is credited as the map or the path credits it, and a block is tied |
+| Prevented | A block is tied and the runner reported a failure: a non-zero or null `exit` |
+| Unknown: a block was recorded, but the step is not reported as failed | A block is tied, and `exit` is 0 or the step gives none |
+| As before | Otherwise |
+
+Prevented means the tool blocked at least part of the step and the runner did
+not report success. It shows on the map's combined row (a technique whose
+checked steps are all caught or prevented, one at least prevented, reads
+`prevented`, with counts) and on a path (`prevented`, or `partly_caught` with
+counts); a layer's own cell is unchanged. Prevented never counts as validated,
+in any measure, or as missed, a path never lists it under what to test next,
+and a Day 1 comparison names a move to or from it `changed`. A target-side
+block counts on the map too, so one step can read prevented on the map and
+caught on a path. Verdicts, Caught, rule scores and the gaps run are unchanged,
+and nothing is stored: prevented is worked out when the read runs.
 
 ## Engagements: steps an outside attacker reports
 

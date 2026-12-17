@@ -2454,8 +2454,10 @@ async def get_detection_coverage(
     ``by_layer`` adds ``by_layer``: which detection layer catches each technique,
     shown by attack. Rows are layers (each SIEM with rules, each alert source
     that labels techniques, LogLM when present) and a combined row; each cell is
-    validated, partial, present (not validated), no_detection or not_checked,
-    with marks tested_missed, not_observable, shadow and tactic_level (some
+    validated, partial, present (not validated), no_detection or not_checked
+    (the combined cell also prevented: every checked step caught or prevented
+    by a block a cited alert recorded, one at least prevented, with counts;
+    never validated or in any measure), with marks tested_missed, not_observable, shadow and tactic_level (some
     credited step rests only on a cited alert or LogLM finding naming one of
     the technique's tactics, not the technique), and its evidence
     (declaring rules and their checks, each with caught, caught_at and stale:
@@ -2499,8 +2501,9 @@ async def get_detection_coverage(
     with techniques) instead of the live read. ``compare_to``, an older Day 1
     record id, adds ``by_layer.comparison``: its cells against the newer side
     (the live read, or ``record_id``), each moved cell improved, regressed,
-    newly_scored (the older side lacked or could not check it) or
-    no_longer_scored, with counts (and unchanged, not_compared). ``history``
+    newly_scored (the older side lacked or could not check it),
+    no_longer_scored or changed (to or from prevented on the combined row),
+    with counts (and unchanged, not_compared). ``history``
     adds ``by_layer.history``: each technique's state per layer in the 10
     newest records with a by-layer body, lists in ``records`` order (newest
     first, each with record_id and recorded_at; null where a record has no
@@ -2511,9 +2514,11 @@ async def get_detection_coverage(
     refused the same way whether or not the name exists) adds
     ``by_layer.crown_jewel``: for each entry of its declared administered_by,
     T1021.002, T1047 and T1021.001 read from the same runs: caught,
-    partly_caught, alert_seen_technique_not_matched, seen_at_tactic_level,
+    prevented (a block tied to the step and a reported failure), partly_caught, alert_seen_technique_not_matched, seen_at_tactic_level,
     missed or not_checked with the reason, each step's source and target host,
-    time, run and the alerts seen on either; a summary in counts; test_next
+    time, run and the alerts seen on either, and the blocks those alerts
+    recorded (blocked, tied; blocks_beside, not tied; from Defender, not yet
+    run against a real tenant); a summary in counts; test_next
     (not checked, missed, partly caught, each with a listed source and target,
     needs_person when the crown-jewel hold would refuse it); cannot_test (what
     must change first); could_not_read. An unknown name lists the declared ones.
@@ -2743,7 +2748,8 @@ async def get_engagement(
     counts toward depth and credits nothing (cited, not credited: no technique);
     an unknown step sits in place and counts toward nothing. ``compare_to``,
     another engagement's id, adds ``comparison``: each cell against that
-    engagement's (improved, regressed, newly_scored, no_longer_scored),
+    engagement's (improved, regressed, newly_scored, no_longer_scored,
+    changed),
     ``scopes_equal`` with a line saying whether the scope selectors match, and
     both sides' path figures side by side. Nothing about it is stored."""
     from core.detections import engagements
