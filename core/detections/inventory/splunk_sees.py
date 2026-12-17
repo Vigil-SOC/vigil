@@ -49,6 +49,8 @@ from sqlalchemy import and_, select
 
 from core.detections.inventory import readers, sees, splunk
 from core.integrations._base import search_budget
+from core.integrations.splunk.client import spl_terms as _terms
+from core.integrations.splunk.client import split_spl as _split
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion
 
@@ -108,28 +110,6 @@ def _unknown(reason: str, data_source: Optional[str] = None) -> Dict[str, Any]:
     return {"result": "unknown", "reason": reason, "data_source": data_source}
 
 
-def _split(text: str, sep: str) -> List[str]:
-    """``text`` split on ``sep`` outside quotes, brackets and parentheses."""
-    parts, depth, quote, start, i = [], 0, False, 0, 0
-    while i < len(text):
-        c = text[i]
-        if c == "\\" and quote:
-            i += 2
-            continue
-        if c == '"':
-            quote = not quote
-        elif not quote and c in "[(":
-            depth += 1
-        elif not quote and c in "])":
-            depth = max(depth - 1, 0)
-        elif not quote and depth == 0 and c == sep:
-            parts.append(text[start:i])
-            start = i + 1
-        i += 1
-    parts.append(text[start:])
-    return parts
-
-
 def _macro_table(entries: List[Mapping[str, Any]]) -> Dict[str, List[Mapping]]:
     table: Dict[str, List[Mapping]] = {}
     for e in entries:
@@ -183,29 +163,6 @@ def expand(search: str, table: Dict[str, List[Mapping]], app: Optional[str]) -> 
             return search
         search = MACRO.sub(one, search)
     raise _Unread(f"macros nest deeper than {MAX_DEPTH}")
-
-
-TERM = re.compile(
-    r'(?<![\w.])(NOT\s+)?(index|sourcetype)\s*(!=|=)\s*("(?:[^"\\]|\\.)*"|[^\s()\[\]]+)',
-    re.I,
-)
-TERM_IN = re.compile(r"(?<![\w.])(NOT\s+)?(index|sourcetype)\s+IN\s*\(([^)]*)\)", re.I)
-NOT_GROUP = re.compile(r"\bNOT\s*\([^()]*\)", re.I)
-
-
-def _terms(clause: str) -> Dict[str, List[str]]:
-    """The index and sourcetype values a clause includes (exclusions dropped)."""
-    clause = NOT_GROUP.sub(" ", clause)
-    out: Dict[str, List[str]] = {"index": [], "sourcetype": []}
-    for neg, field, op, value in TERM.findall(clause):
-        if not neg and op == "=":
-            out[field.lower()].append(value.strip('"'))
-    for neg, field, values in TERM_IN.findall(clause):
-        if not neg:
-            out[field.lower()].extend(
-                v.strip().strip('"') for v in values.split(",") if v.strip()
-            )
-    return {k: sorted(set(v)) for k, v in out.items()}
 
 
 def _dataset(value: str) -> Tuple[str, Optional[str]]:

@@ -1,4 +1,5 @@
 import asyncio
+import fnmatch
 import json
 import logging
 import os
@@ -153,6 +154,8 @@ _ALL_TIME = "0"
 _ALL_TIME_HOURS = 876_000
 
 _summary_cache: Optional[str] = None
+# The indexes the summary found holding data, cached with it (#6492).
+_held_indexes: Optional[list] = None
 
 # Index and sourcetype names come from whoever sends events (a HEC token holder can pick
 # any sourcetype), and this description is read as Vigil's own documentation. Only names
@@ -228,7 +231,7 @@ def _render_index(index: str, held: dict) -> str:
 # a credential may have been entered, and caching that first failure would leave every
 # hunt for the life of the process with no index map. Retrying costs one tstats.
 def _telemetry_summary() -> str:
-    global _summary_cache
+    global _summary_cache, _held_indexes
     if _summary_cache:
         return _summary_cache
 
@@ -248,6 +251,7 @@ def _telemetry_summary() -> str:
         return ""
 
     ordered = sorted(by_index.items(), key=lambda pair: -pair[1]["count"])
+    _held_indexes = [index for index, _ in ordered]
     body = "\n".join(_render_index(index, held) for index, held in ordered)
     _summary_cache = (
         "\n\nWhat this deployment holds (UTC date span, then sourcetype:events, "
@@ -255,6 +259,67 @@ def _telemetry_summary() -> str:
         f"{body}\n\n{_WHY_THE_SPAN_MATTERS}"
     )
     return _summary_cache
+
+
+def _names_no_index(spl: str) -> bool:
+    """Whether the search falls to the role's default indexes: a first clause, or a
+    leading ``| tstats``, naming no index. Macros and eventtypes may carry one, and
+    other generating commands don't read indexes this way, so those count as named."""
+    from core.integrations.splunk.client import spl_terms, split_spl
+
+    parts = split_spl(spl.strip(), "|")
+    clause = parts[0]
+    if not clause.strip():
+        command = parts[1].strip() if len(parts) > 1 else ""
+        if (command.split() or [""])[0].lower() != "tstats":
+            return False
+        if re.search(r"\bfrom\b", command, re.I):  # a data model or namespace
+            return False
+        clause = command
+    if "`" in clause or re.search(r"(?<![\w.])eventtype\s*=", clause, re.I):
+        return False
+    return not spl_terms(clause)["index"]
+
+
+def _in_scope(index: str, patterns: list) -> bool:
+    # As can_search_index: ``*`` covers no internal (``_``) index.
+    return any(
+        fnmatch.fnmatchcase(index, p)
+        and not (index.startswith("_") and not p.startswith("_"))
+        for p in patterns
+    )
+
+
+def _scope_note(splunk) -> str:
+    """What an index-less search ran against, for an empty result (#6492)."""
+    defaults = splunk.default_indexes(splunk.username)
+    if _held_indexes is None:
+        _telemetry_summary()  # cached once read, so at most one tstats until it is
+    held = _held_indexes
+    if defaults is None or not held:
+        return (
+            "The search named no index, so Splunk ran it against this account's "
+            "default search indexes, which could not be read. An empty result may "
+            "mean the data is outside that scope: name an index to be sure."
+        )
+    searched = [i for i in held if _in_scope(i, defaults)]
+    missed = [i for i in held if i not in searched]
+    scope = ", ".join(defaults) or "none"
+    if not searched:
+        return (
+            f"The search named no index, so Splunk ran it against this account's "
+            f"default search indexes [{scope}], which hold none of the indexes with "
+            f"data [{', '.join(held)}]. Name an index (e.g. index={held[0]}) to "
+            "search them; this result does not mean there was no such activity."
+        )
+    note = (
+        f"The search named no index, so Splunk ran it against this account's "
+        f"default search indexes [{scope}], which cover these indexes with data: "
+        f"[{', '.join(searched)}]."
+    )
+    if missed:
+        note += f" Not searched: [{', '.join(missed)}]; name an index to search them."
+    return note
 
 
 async def handle_list_tools():
@@ -369,6 +434,13 @@ async def handle_call_tool(name: str, arguments: dict | None):
             }
             if found.warnings:
                 payload["warnings"] = found.warnings
+            if not found.event_count and _names_no_index(spl):
+                try:
+                    payload["index_scope"] = await asyncio.to_thread(
+                        _scope_note, splunk
+                    )
+                except Exception as exc:  # noqa: BLE001 -- a note, never an error
+                    logger.info("Splunk index scope unread: %s", exc)
             return result(payload)
         except SplunkSearchTimeout as e:
             # Typed, so it reads as the timeout it is (run_tool carries the kind).
