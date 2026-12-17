@@ -301,6 +301,22 @@ microsoft-defender:
     state_read: {tool: mde_get_machine_action, arg: action_id}
     read_state: *mde_action
     undo: mde_release
+  # Which devices held an address near a time (#6474), from DeviceNetworkInfo
+  # over Graph advanced hunting (ThreatHunting.Read.All); never stored. Not
+  # telemetry_search: no general hunting tool is bound.
+  mde_address_devices:
+    capability: host_record
+    facts:
+      label: "Microsoft Defender (unverified: not yet run against a real Microsoft Defender tenant)"
+      at:
+        calls:
+          - args: {ip: "{value}", from: "{from}", to: "{to}"}
+        rows: devices
+        host: device_name
+        first_seen: first_seen
+        last_seen: last_seen
+        window_minutes: 60
+        keeps_days: 30
 carbon-black:
   cb_quarantine:
     act: isolate_host

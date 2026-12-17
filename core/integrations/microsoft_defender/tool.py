@@ -9,8 +9,11 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 import asyncio
+import ipaddress
 import json
 import logging
+import time
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 import httpx
@@ -143,6 +146,21 @@ async def handle_list_tools():
             },
         ),
         types.Tool(
+            name="mde_address_devices",
+            description="Which devices Defender recorded holding an IP address "
+            "between two times (DeviceNetworkInfo): each device's first and last "
+            "record in the window. Needs ThreatHunting.Read.All",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "ip": {"type": "string"},
+                    "from": {"type": "string", "description": "ISO 8601"},
+                    "to": {"type": "string", "description": "ISO 8601"},
+                },
+                "required": ["ip", "from", "to"],
+            },
+        ),
+        types.Tool(
             name="mde_get_machine_action",
             description="Read a machine action (e.g. an isolate or release): its "
             "type and status (Pending, InProgress, Succeeded, Failed...)",
@@ -181,7 +199,69 @@ async def handle_list_tools():
     ]
 
 
+def kql_time(raw) -> str:
+    """An ISO 8601 time as a KQL datetime literal (UTC); no zone reads as UTC."""
+    at = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+    at = at.astimezone(timezone.utc) if at.tzinfo else at
+    return f"datetime({at.strftime('%Y-%m-%dT%H:%M:%SZ')})"
+
+
+def address_devices(args: dict) -> dict:
+    """Devices whose DeviceNetworkInfo listed the address between from and to,
+    through Graph runHuntingQuery (#6474). Failures read as refusal() does."""
+    from core.integrations.microsoft_defender import vulnerabilities as vulns
+    from core.integrations.microsoft_defender.ingestion import (
+        MicrosoftDefenderIngestion,
+    )
+
+    try:
+        ip = str(ipaddress.ip_address(str(args.get("ip") or "").strip()))
+        start, end = kql_time(args.get("from")), kql_time(args.get("to"))
+    except ValueError:
+        return {
+            "error": "ip must be an IP address, from and to ISO 8601 times",
+            "kind": "invalid_args",
+        }
+    if start > end:
+        return {"error": "from is after to", "kind": "invalid_args"}
+    # The address goes in only as a validated, quoted string literal.
+    kql = (
+        f"DeviceNetworkInfo | where Timestamp between ({start} .. {end})"
+        " | mv-expand IPAddresses"
+        f" | where tostring(IPAddresses.IPAddress) == {json.dumps(ip)}"
+        " | summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp)"
+        " by DeviceId, DeviceName"
+    )
+    defender = MicrosoftDefenderIngestion()
+    what = "address read"
+    try:
+        vulns._token(defender, 30.0, what)
+        rows = vulns._query(defender, kql, time.monotonic() + 60.0, what)
+    except vulns._Stop as stop:
+        # Typed, so the caller reads Defender's reason, not the raw payload.
+        return {"error": stop.reason, "status": stop.status, "kind": "backend_error"}
+    devices = [
+        {
+            "device_name": r.get("devicename"),
+            "device_id": r.get("deviceid"),
+            "first_seen": r.get("firstseen"),
+            "last_seen": r.get("lastseen"),
+        }
+        for r in rows
+        if r.get("devicename")
+    ]
+    return {"count": len(devices), "devices": devices, "note": vulns.UNVERIFIED}
+
+
 async def handle_call_tool(name: str, arguments: dict | None):
+    if name == "mde_address_devices":
+        # Graph advanced hunting, on the ingestion client's own token.
+        if not all(
+            resolve(MICROSOFT_DEFENDER).get(k)
+            for k in ("tenant_id", "client_id", "client_secret")
+        ):
+            return result({"error": "Microsoft Defender not configured"})
+        return result(await asyncio.to_thread(address_devices, arguments or {}))
     try:
         token = get_token(GRAPH_SCOPE if name == "mde_get_alerts" else DEFENDER_SCOPE)
     except TokenError as exc:
