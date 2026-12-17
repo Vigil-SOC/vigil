@@ -190,6 +190,8 @@ CAPABILITY_BOUNDS: Dict[str, Dict[str, int]] = {
     # recall answers with one envelope, and the injected `limit` is in
     # RECALL_IGNORED_ARGS because memory caps each list itself.
     "entity_recall": {"timeout_ms": 30_000, "max_rows": 200},
+    # One answer; the read holds its own few-second budget per part.
+    "entity_facts": {"timeout_ms": 30_000, "max_rows": 1},
     # A first render extracts every attachment (PARSE_TIMEOUT_S, 60s, in
     # parallel), then the command runs to the sidecar's own 30s limit. One
     # answer, so the row cap is only the bounds model's shape.

@@ -1230,6 +1230,37 @@ MEMORY_TOOLS = [
         ),
         "input_schema": RECALL_PARAMETERS,
     },
+    # The entity lookup (#6473); the harness's run-start read takes the same tool
+    # with entity_keys instead (core/agents/tool_registry.py, _entity_facts).
+    {
+        "name": "read_entity_facts",
+        "description": (
+            "What is known about Entity Keys (`type:value`): the declared site "
+            "(zone, crown jewel, owner) first, then source facts with source and "
+            "age, then what is not known and why. Facts are current. With `at` "
+            "(ISO 8601), an internal `ip:` key also gets the hosts sources saw "
+            "holding it near then; two or more means shared or reassigned. "
+            "External addresses are not known; loopback and link-local are "
+            "refused. Not known is not 'nothing to worry about', and nothing "
+            "here changes a verdict."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "entities": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Entity Keys as `type:value`",
+                },
+                "at": {
+                    "type": "string",
+                    "description": "Optional ISO 8601 time to answer `ip:` keys "
+                    "for, e.g. 2026-12-17T09:00:00Z; a time with no zone is UTC",
+                },
+            },
+            "required": ["entities"],
+        },
+    },
     {
         "name": "check_hunt_coverage",
         "description": (

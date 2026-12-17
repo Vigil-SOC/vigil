@@ -51,6 +51,8 @@ CAPABILITY_NAMES: Tuple[str, ...] = (
     "identity_lookup",
     # The record of a host or an address in a system of record or an EDR (#5421).
     "host_record",
+    # Vigil's entity lookup (#6473): declared context, facts, an address at a time.
+    "entity_facts",
     "sandbox_hash_lookup",
     "sandbox_report",
     "topology_graph",
@@ -568,7 +570,8 @@ def state_reads() -> Tuple[Dict[str, Any], ...]:
 
 # ---- Fact reads (#5422) -----------------------------------------------------
 # How entity facts reads a capability binding's tool; the form is
-# docs/entity-facts.md. {label, kinds: {kind: [call]}}; each call is
+# docs/entity-facts.md. {label, kinds: {kind: [call]}, list?, grants?, at?};
+# kinds may be left out beside at. Each call is
 # {tool?, args, rows?, optional?, while_none?, fields: {label: path | [paths] |
 # {path, map, each, unless}}}. The fields are the allowlist: nothing else a
 # source answers is stored.
@@ -659,13 +662,13 @@ def _fact_field(label: Any, raw: Any, before: List[str], where: str) -> Dict[str
     return {"path": paths, "map": mapped, "each": each, "unless": unless}
 
 
-def _template(value: Any, where: str) -> None:
+def _template(value: Any, where: str, names: Tuple[str, ...] = ("value",)) -> None:
     if isinstance(value, dict):
         for k, v in value.items():
-            _template(v, f"{where}.{k}")
+            _template(v, f"{where}.{k}", names)
     elif isinstance(value, list):
         for i, v in enumerate(value):
-            _template(v, f"{where}[{i}]")
+            _template(v, f"{where}[{i}]", names)
     elif isinstance(value, str):
         import string
 
@@ -673,12 +676,14 @@ def _template(value: Any, where: str) -> None:
             parts = list(string.Formatter().parse(value))
         except ValueError as exc:
             raise InvalidBinding(f"{where} has an unmatched brace") from exc
-        # {value} alone: no other field, attribute, index, conversion or format.
+        # {value} (and an at call's {from}, {to}) alone: no other field,
+        # attribute, index, conversion or format.
         if any(
-            f is not None and (f, spec, conv) != ("value", "", None)
+            f is not None and (f not in names or spec or conv)
             for _, f, spec, conv in parts
         ):
-            raise InvalidBinding(f"{where} has a field besides {{value}}")
+            shown = ", ".join(f"{{{n}}}" for n in names)
+            raise InvalidBinding(f"{where} has a field besides {shown}")
     elif value is not None and not isinstance(value, (bool, int, float)):
         raise InvalidBinding(f"{where} is not an argument value")
 
@@ -724,16 +729,19 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         return None
     if not isinstance(raw, dict):
         raise InvalidBinding("a fact read is an object: label and kinds")
-    unknown = set(raw) - {"label", "kinds", "list", "grants"}
+    unknown = set(raw) - {"label", "kinds", "list", "grants", "at"}
     if unknown:
         raise InvalidBinding(
-            f"the fact read has {sorted(unknown)[0]!r}; label, kinds, list or grants"
+            f"the fact read has {sorted(unknown)[0]!r}; label, kinds, list, grants or at"
         )
     label = raw.get("label")
     if not isinstance(label, str) or not label.strip():
         raise InvalidBinding("the fact read needs a label, how the prompt names it")
     kinds = raw.get("kinds")
-    if not isinstance(kinds, dict) or not kinds:
+    # A fact read with an at part (#6473) may answer addresses at a time alone.
+    if kinds in (None, {}) and raw.get("at") is not None:
+        kinds = {}
+    elif not isinstance(kinds, dict) or not kinds:
         raise InvalidBinding("the fact read needs kinds: Entity Key kind to calls")
     out: Dict[str, List[Dict[str, Any]]] = {}
     for kind, calls in kinds.items():
@@ -747,6 +755,8 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
     read: Dict[str, Any] = {"label": label.strip(), "kinds": out}
     if raw.get("list") is not None:
         read["list"] = _fact_list(raw["list"])
+    if raw.get("at") is not None:
+        read["at"] = _fact_at(raw["at"])
     grants = raw.get("grants")
     if grants is not None:
         # The fields that are grants (#5806): labels some call already declares.
@@ -840,10 +850,120 @@ def _fact_list(raw: Any) -> Dict[str, Any]:
     return out
 
 
+def _fact_at(raw: Any) -> Dict[str, Any]:
+    """The address-at-a-time part (#6473): which hosts held an address near a
+    time. {calls: [{tool?, args}], rows, host, first_seen, last_seen,
+    window_minutes?, keeps_days?, target?}. Args fill {value} (the address),
+    {from} and {to} (the window, ISO 8601 UTC); rows is a dotted path to the
+    records in the answer; host, first_seen and last_seen are paths into each
+    record; target names the argument that says what was searched, with the
+    integration config field (and a default) read when the call leaves it out."""
+    where = "at"
+    parts = {"calls", "rows", "host", "first_seen", "last_seen"}
+    if not isinstance(raw, dict):
+        raise InvalidBinding(f"at is an object: {', '.join(sorted(parts))}")
+    unknown = set(raw) - parts - {"window_minutes", "keeps_days", "target"}
+    if unknown:
+        raise InvalidBinding(f"at has {sorted(unknown)[0]!r}")
+    calls = raw.get("calls")
+    if not isinstance(calls, list) or not calls:
+        raise InvalidBinding("at needs calls: each asks the source for one window")
+    out_calls = []
+    for i, call in enumerate(calls):
+        here = f"at.calls[{i}]"
+        if not isinstance(call, dict) or set(call) - {"tool", "args"}:
+            raise InvalidBinding(f"{here} is {{tool?, args}}")
+        tool = call.get("tool")
+        if tool is not None and not _name(tool):
+            raise InvalidBinding(f"{here}: tool must be a bare tool name of the server")
+        args = call.get("args") or {}
+        if not isinstance(args, dict):
+            raise InvalidBinding(f"{here}: args must map argument names to values")
+        _template(args, f"{here}.args", ("value", "from", "to"))
+        out_calls.append({"tool": tool, "args": args})
+    if not _name(raw.get("rows")):
+        raise InvalidBinding(f"{where}.rows must be a dotted path to the records")
+    out: Dict[str, Any] = {"calls": out_calls, "rows": raw["rows"]}
+    for part in ("host", "first_seen", "last_seen"):
+        out[part] = _paths(raw.get(part), f"{where}.{part}")
+    for text in [raw["rows"], *out["host"], *out["first_seen"], *out["last_seen"]]:
+        # A bare "key" is an aggregation bucket's value (Elastic's terms), not a key.
+        if text != "key" and (word := never_stored(text)):
+            raise InvalidBinding(
+                f"{where} names {text!r}, and entity facts never stores {word}"
+            )
+    for part, default in (("window_minutes", 60), ("keeps_days", None)):
+        v = raw.get(part, default)
+        if v is not None and (
+            not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 100_000
+        ):
+            raise InvalidBinding(f"{where}.{part} is a whole number from 1")
+        out[part] = v
+    target = raw.get("target")
+    if target is not None:
+        if not isinstance(target, dict) or not _name(target.get("arg")):
+            raise InvalidBinding(f"{where}.target is {{arg, config?, default?}}")
+        if set(target) - {"arg", "config", "default"} or not all(
+            v is None or _name(v) for v in target.values()
+        ):
+            raise InvalidBinding(f"{where}.target is {{arg, config?, default?}}")
+        target = {k: target.get(k) for k in ("arg", "config", "default")}
+    out["target"] = target
+    return out
+
+
+def at_args(call: Dict[str, Any], value: str, start: str, end: str) -> Dict[str, Any]:
+    """An at call's arguments with the address and window filled in, as
+    ``fact_args`` fills ``{value}``."""
+    filled = {"value": value, "from": start, "to": end}
+
+    def fill(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: fill(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [fill(x) for x in v]
+        if isinstance(v, str):
+            whole = v[1:-1] if v.startswith("{") and v.endswith("}") else None
+            if whole in filled:
+                return filled[whole]
+            return v.format(**{k: _quoted(x) for k, x in filled.items()})
+        return v
+
+    return fill(call["args"])
+
+
+def at_records(at: Dict[str, Any], rows: Any) -> List[Dict[str, Any]]:
+    """(host, first seen, last seen) of each record an at answer holds; a record
+    with no host is left out."""
+    head = rows[0] if isinstance(rows, list) and rows else rows
+    records = _at(head, at["rows"]) if isinstance(head, dict) else None
+
+    def first(record: Any, paths: List[str]) -> Any:
+        for path in paths:
+            v = _kept(_at(record, path))
+            if v not in (None, "", []):
+                return v
+        return None
+
+    out = []
+    for record in records if isinstance(records, list) else []:
+        host = first(record, at["host"])
+        if host is not None and not isinstance(host, list):
+            out.append(
+                {
+                    "host": str(host),
+                    "first_seen": first(record, at["first_seen"]),
+                    "last_seen": first(record, at["last_seen"]),
+                }
+            )
+    return out
+
+
 def fact_tools(facts: Dict[str, Any], tool: str) -> List[str]:
     """Every bare tool ``facts`` calls, the bound ``tool`` for a call naming none."""
     calls = [c for cs in facts["kinds"].values() for c in cs]
     calls += (facts.get("list") or {}).get("calls", [])
+    calls += (facts.get("at") or {}).get("calls", [])
     return list(dict.fromkeys(c["tool"] or tool for c in calls))
 
 

@@ -844,7 +844,8 @@ def not_evaluated(registry=None) -> List[Dict[str, str]]:
                     "reason": f"not connected: {b.server} is not connected",
                 }
                 for b in tools_for(capability)
-                if b.server and b.facts and b.tool not in catalogue
+                # An address-only read (#6473) makes no source of record.
+                if b.server and (b.facts or {}).get("kinds") and b.tool not in catalogue
             ]
             continue
         if capability in CAPABILITY_NAMES:
