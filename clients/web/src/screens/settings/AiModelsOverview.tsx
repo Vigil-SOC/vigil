@@ -55,6 +55,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   together_ai: 'Together AI',
   anthropic: 'Anthropic',
   ollama: 'Ollama',
+  lemonade: 'Lemonade (AMD)',
   gemini: 'Gemini',
   mistral: 'Mistral',
   cohere: 'Cohere',
@@ -66,7 +67,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   parasail: 'Parasail',
   replicate: 'Replicate',
 }
-// stock providers have a display name; a custom one keeps the name it was typed with, as the Keys table shows it
+// stock and preset providers have a display name; another custom one keeps the name it was typed with, as the Keys table shows it
 const providerLabel = (name: string) => PROVIDER_LABELS[name] || name
 
 /** The gateway provider behind the chat_default assignment. Assignments name an

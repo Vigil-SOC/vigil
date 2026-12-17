@@ -22,7 +22,7 @@
 #
 # Only today's provider facts ship here; their evidence is the code they
 # replaced (wire.ts effortFields/takesCacheMarker, defaults.effort_kwargs and
-# router.py's Ollama switch).
+# router.py's Ollama switch) or the provider documentation a claim names.
 
 - provider: anthropic
   model: "*"
@@ -68,3 +68,11 @@
       claim: >-
         Ollama's OpenAI API reads reasoning_effort; omitted, a reasoning model may
         think implicitly and spend the reply's budget before answering.
+- provider: lemonade
+  model: "*"
+  shapes:
+    forced_tool:
+      value: only_tool
+      claim: >-
+        Lemonade's OpenAI API documentation says llama.cpp-backed models treat a
+        named-function tool_choice as auto, so offer only the required tool.
