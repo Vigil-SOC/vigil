@@ -17,6 +17,7 @@ import {
   type Skill,
 } from './appData'
 import type { IconName } from '../shared/icons'
+import { isNeedsYouGroup } from '../shared/NeedsYouGroup'
 import { techniqueTactic } from './mitre'
 import type { TerminalState } from '../shared/findingState'
 import { spanText } from '../shared/duration'
@@ -132,6 +133,7 @@ interface QueueCase {
   health_status?: string | null
   needs_you?: boolean | null
   needs_you_reason?: string | null
+  needs_you_group?: 'alarm' | 'not_settled' | 'held_dismissal' | null
   sla_paused?: boolean | null
   mitre_techniques?: string[] | null
 }
@@ -206,6 +208,7 @@ export function mapQueueCase(c: QueueCase): CaseRow {
     comments: c.comment_count ?? undefined,
     needsYou: c.needs_you === true,
     needsReason: c.needs_you_reason || undefined,
+    needsGroup: isNeedsYouGroup(c.needs_you_group) ? c.needs_you_group : undefined,
   }
 }
 

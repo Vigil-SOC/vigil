@@ -35,6 +35,7 @@ import { ConfirmDialog } from '../../shared/ui'
 import { RECORD_ACCEPT_BODY, recordAcceptTitle } from '../../shared/disposition'
 import './home.css'
 import { caseLabel } from '../../shared/caseLabel'
+import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
 import { rangeWhen } from '../../shared/countRange'
 import { fmtPercent } from '../../shared/percent'
 
@@ -288,7 +289,7 @@ const KIND_LABEL: Record<NeedsYouItem['kind'], string> = {
   open_case: 'Case',
 }
 
-// A parked hunt and a demo case are answered on the case, not approved from this card.
+// A parked hunt and an open case are answered on the case, not approved from this card.
 function answersOnCase(item: NeedsYouItem): boolean {
   return item.kind === 'parked' || item.kind === 'open_case'
 }
@@ -308,8 +309,8 @@ const SETUP_TIP = {
 }
 
 const NEEDS_TIP = {
-  source: 'Pending approvals, checkpoints and hunts stopped at a limit',
-  calculation: 'Oldest first, top four shown',
+  source: 'Open cases waiting on a person, pending approvals, checkpoints and hunts stopped at a limit',
+  calculation: 'Counted by case, plus one for an item with no case. The server orders them; Home shows the top four.',
 }
 
 const FIRST_RUN_HEADLINE = 'Nothing is connected yet, so nothing needs you'
@@ -317,8 +318,8 @@ const FIRST_RUN_HEADLINE = 'Nothing is connected yet, so nothing needs you'
 function headline(count: number, autoOpsOff: boolean): string {
   const rest = autoOpsOff ? 'AutoOps is off, so no alert is being worked.' : 'Everything else is running.'
   if (count === 0) return autoOpsOff ? 'Board clear. AutoOps is off, so no alert is being worked.' : 'Board clear.'
-  if (count === 1) return `1 decision waits on you. ${rest}`
-  return `${count} decisions wait on you. ${rest}`
+  if (count === 1) return `Needs you: 1. ${rest}`
+  return `Needs you: ${count}. ${rest}`
 }
 
 // Same form as the parked-runs banner above it (spanText)
@@ -376,14 +377,17 @@ function DecisionCard({
   const [confirming, setConfirming] = useState(false)
   const caseId = item.case_id
   const asking = item.case_ids?.length ?? 0
+  const openCase = item.kind === 'open_case'
+  const group = openCase && isNeedsYouGroup(item.group) ? item.group : null
   // On a restricted case you can't read: only its readers see it or decide it.
   const restricted = Boolean(item.restricted)
   const meta = restricted
     ? 'Only the readers of its case can see or decide it'
-    : [caseId && caseLabel(caseId), asking > 1 && `requested by ${asking} cases`, item.waiting || item.reason]
+    : [caseId && caseLabel(caseId), asking > 1 && `requested by ${asking} cases`, openCase ? item.waiting : item.waiting || item.reason]
         .filter(Boolean)
         .join(' · ')
-  const ask = cardAsk(item)
+  // An open case's reason is already the full sentence. A demo case has no group; its reason is the description.
+  const ask = openCase ? { text: item.reason || item.title, full: item.reason || item.title } : cardAsk(item)
   // An isolation or disable acts on a resolved vendor record: none, and there is nothing to approve.
   // A step Vigil can't carry out is recorded instead: Accept stays available with no carrier.
   const containment = restricted ? null : containmentOf(item.containment)
@@ -399,9 +403,11 @@ function DecisionCard({
     <article className="home-card">
       <div className="home-card-top">
         <span className="home-waited">{waited(item.created_at)}</span>
-        <span className="home-kind">{KIND_LABEL[item.kind]}</span>
+        <span className="home-kind">
+          {group ? <NeedsYouGroup group={group} /> : KIND_LABEL[item.kind]}
+        </span>
       </div>
-      <h3 title={visibleText(ask.full)}>{visibleText(ask.text)}</h3>
+      <h3 className={openCase ? 'home-card-reason' : undefined} title={visibleText(ask.full)}>{visibleText(ask.text)}</h3>
       <CallArgs tool={item.tool} args={item.args} />
       {containment && <ContainmentTargets containment={containment} picked={picked} onPick={setPicked} group={item.source_id} />}
       {meta && (
@@ -454,13 +460,14 @@ function DecisionCard({
           <Link
             className={linkClass}
             to={`/cases?case=${encodeURIComponent(caseId)}`}
+            aria-label={openCase ? `Open case ${caseLabel(caseId)}` : undefined}
             onClick={(event) => {
               if (event.metaKey || event.ctrlKey || event.shiftKey) return // new tab or window
               event.preventDefault()
               onOpenCase(caseId)
             }}
           >
-            View case
+            {openCase ? 'Open case' : 'View case'}
           </Link>
         )}
         {!caseId && item.finding_id && (
@@ -497,7 +504,8 @@ function DecisionCard({
 export default function HomeScreen({ openCase, startTour, fillCommand, onCommandHost, goSettings }: ConsoleScreenProps) {
   const autoOpsOff = useAutoOpsOff()
   const [items, setItems] = useState<NeedsYouItem[]>([])
-  const [loaded, setLoaded] = useState(false)
+  // The server's case count, the same field the bell stores. Null until the first read lands.
+  const [needsCount, setNeedsCount] = useState<number | null>(null)
   const [share, setShare] = useState<Pickup | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -637,8 +645,8 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       setError(errorText(needsResult.err, 'Could not load what needs you'))
       return
     }
-    setItems(needsResult.data.items)
-    setLoaded(true)
+    setItems(needsResult.data.items ?? [])
+    setNeedsCount(needsResult.data.count)
     setError(null)
   }, [])
 
@@ -751,9 +759,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
     }
   }
 
-  // cards whose fuse is running stay out of the list and the count, so a poll can't bring them back
+  // A card whose fuse is running drops out of the list. The number stays the server's count.
   const shown = items.filter((it) => !pending.includes(it.source_id))
-  const shownCount = loaded ? shown.length : null
+  const shownCount = needsCount
   const visible = showAll ? shown : shown.slice(0, VISIBLE)
   const rest = shown.slice(visible.length)
   const moreWaiting = rest.length
@@ -788,7 +796,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   )
   // Later commands stay in the palette. A trailing space is the bar's signal to open that command's preview.
   const shownChips = fillCommand ? LIVE_COMMANDS : []
-  const boardClear = shownCount !== null && !error && shown.length === 0 && !noAlerts
+  const boardClear = shownCount === 0 && shown.length === 0 && !error && !noAlerts
 
   const openDeclare = () => {
     setDeclareError(null)
@@ -891,7 +899,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
         {(shownCount !== null || share !== null || shownChips.length > 0 || onCommandHost) && (
           <div className="home-top">
             {shownCount !== null && (setup !== null || setupError !== null) && (
-              <p className="home-headline">{noAlerts ? FIRST_RUN_HEADLINE : headline(shownCount, autoOpsOff === true)}</p>
+              <p className="home-headline">
+                {noAlerts && shownCount === 0 ? FIRST_RUN_HEADLINE : headline(shownCount, autoOpsOff === true)}
+              </p>
             )}
             {onCommandHost && <div ref={onCommandHost} className="home-command-host" />}
             {(share !== null || shownChips.length > 0) && (
@@ -931,9 +941,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
         <section aria-label="Needs your attention">
           {sectionHead(
             'Needs your attention',
-            noAlerts || shownCount === null
+            shownCount === null
               ? null
-              : `${shownCount} open · oldest first${moreWaiting > 0 ? ` · showing ${VISIBLE}` : ''}`,
+              : `${shownCount} waiting${moreWaiting > 0 ? ` · showing ${VISIBLE}` : ''}`,
             <InfoTip label="How Needs your attention is calculated" align="start" {...NEEDS_TIP} />,
             <Link to="/cases">Cases →</Link>,
           )}

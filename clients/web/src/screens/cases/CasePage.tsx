@@ -27,6 +27,7 @@ import { StepScore } from '../../shared/StepScore'
 import { canApprove, chosenCandidate, containmentOf, undoable, type Containment } from '../../shared/containmentRead'
 import { CaseRecommendations } from './CaseContainments'
 import { isCaseAskItem } from './caseAsks'
+import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
 import { RunModal, type RunSeed } from '../workflows/WorkflowsScreen'
 import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
@@ -255,11 +256,18 @@ function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: Hypo
 /** A paused run's question, or a hunt stopped at a limit: each gets the full block. */
 const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'parked'
 
-/** What's waiting, in a line: a paused run's ask, else the one proposal, else how many there are. */
+/** What's waiting, in a line: a paused run's ask, else the one proposal, else how many there are.
+ *  An open case is not an ask: with nothing else waiting, the line is why it waits. */
 function needsAsk(items: NeedsYouItem[]): string | undefined {
   const paused = items.find(blocks)
-  if (paused || items.length < 2) return (paused ?? items[0])?.title
-  return `${items.length} proposed actions`
+  if (paused) return paused.title
+  const rest = items.filter((it) => it.kind !== 'open_case')
+  if (rest.length === 0) {
+    const open = items.find((it) => it.kind === 'open_case')
+    return open?.reason || open?.title
+  }
+  if (rest.length === 1) return rest[0].title
+  return `${rest.length} proposed actions`
 }
 
 /** Stands in for a run's checkpoint until the approvals queue serves it; answered through the queue. */
@@ -338,18 +346,25 @@ function CaseNeeds({
 }) {
   const [showAll, setShowAll] = useState(false)
   if (items.length === 0) return null
+  // An open case is why the case waits. It is not a proposal, so it is not in the action rows.
+  const openCases = items.filter((it) => it.kind === 'open_case')
+  const decisions = items.filter((it) => it.kind !== 'open_case')
   // Checkpoints and parked hunts keep the full card. With none, the first of the rest does; the others collapse.
-  const fullCards = items.filter(blocks)
-  const rest = items.filter((it) => !blocks(it))
+  const fullCards = decisions.filter(blocks)
+  const rest = decisions.filter((it) => !blocks(it))
   const lead = fullCards.length > 0 ? fullCards : rest.slice(0, 1)
   const rows = fullCards.length > 0 ? rest : rest.slice(1)
   const visible = showAll ? rows : rows.slice(0, ROWS_SHOWN)
+  const openFirst = items[0]?.kind === 'open_case'
+  const openBlock = openCases.map((item) => <OpenCaseNeed key={item.source_id} item={item} />)
+  const decisionBlock = lead.map((item) => (
+    <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
+  ))
   return (
     <section className="case-needs" aria-label="Needs you">
       {error && <p role="alert">{error}</p>}
-      {lead.map((item) => (
-        <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
-      ))}
+      {openFirst ? openBlock : decisionBlock}
+      {openFirst ? decisionBlock : openBlock}
       {rows.length > 0 && (
         <div className="needs-more">
           <h3>{lead[0]?.kind === 'approval' ? 'More proposed actions' : 'Proposed actions'} · {rows.length}</h3>
@@ -438,6 +453,27 @@ function RejectForm({ item, busy, onReject }: NeedProps) {
   )
 }
 
+/** Why this case waits. Nothing to approve: opening it is the answer. A demo case has no group. */
+function OpenCaseNeed({ item }: { item: NeedsYouItem }) {
+  const group = isNeedsYouGroup(item.group) ? item.group : null
+  const reason = item.reason || item.title
+  return (
+    <article>
+      <span className="needs-head">
+        <span className="needs-dot" aria-hidden="true" />
+        Needs you
+        {group && (
+          <>
+            {' · '}
+            <NeedsYouGroup group={group} />
+          </>
+        )}
+      </span>
+      {reason && <p className="needs-why">{reason}</p>}
+    </article>
+  )
+}
+
 function CaseNeed(props: NeedProps) {
   const { item, busy, board = [] } = props
   const [rejecting, setRejecting] = useState(false)
@@ -446,6 +482,7 @@ function CaseNeed(props: NeedProps) {
   const approving = approvedRows(item, board)
   const containment = containmentOf(item.containment)
 
+  if (item.kind === 'open_case') return <OpenCaseNeed item={item} />
   if (item.kind === 'parked') return <ParkedNeed item={item} waited={waited} fold={props.foldOf?.(item.run_id || item.source_id) ?? null} onTab={props.onTab ?? (() => {})} />
   return (
     <article>
@@ -1883,6 +1920,9 @@ export function CasePage({
   const decisions = served.filter((it) => !isCaseAskItem(it))
   const shownNeeds = awaitingQueue && runCheckpoint ? [fromRun(runCheckpoint, id, runId), ...decisions] : decisions
   const needsShown = shownNeeds.length + proposedAsks.length
+  // An open case keeps the Needs you pill on. It is not a decision, so it does not offer Decide on Summary.
+  const toDecide = shownNeeds.filter((it) => it.kind !== 'open_case')
+  const decideCount = toDecide.length + proposedAsks.length
   const waiting = [...shownNeeds, ...proposedAsks]
   const hypotheses = foldRecord(fold)?.hypotheses ?? []
   const citations = caseCitations(fold, linkedFindings)
@@ -2101,7 +2141,7 @@ export function CasePage({
         />
       </div>
 
-      {needsShown > 0 && tab !== 'Summary' && <NeedsStrip ask={needsAsk(waiting)} onDecide={() => setTab('Summary')} />}
+      {decideCount > 0 && tab !== 'Summary' && <NeedsStrip ask={needsAsk([...toDecide, ...proposedAsks])} onDecide={() => setTab('Summary')} />}
 
       <div className="case-stage">
         <div className="detail-body" key={tab}>
