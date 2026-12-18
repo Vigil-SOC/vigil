@@ -332,6 +332,13 @@
   -webkit-line-clamp: unset;
 }
 
+.home-screen .home-card-note {
+  margin: 0;
+  color: var(--tx1);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
 .home-screen .home-actions {
   margin-top: auto;
   padding-top: 6px;

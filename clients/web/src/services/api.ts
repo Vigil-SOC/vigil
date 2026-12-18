@@ -177,9 +177,16 @@ export const approvalsApi = {
       ? api.get<{ count: number; items: NeedsYouItem[] }>('/approvals/needs-you', { params: { case_id: caseId } })
       : coalesce('needs-you', () => api.get<{ count: number; items: NeedsYouItem[] }>('/approvals/needs-you')),
 
-  /** An isolation or account disable names the resolved candidate it acts on when there are several. */
-  approve: (actionId: string, candidate?: string) =>
-    afterWrite('needs-you', api.post(`/approvals/${actionId}/approve`, candidate ? { candidate } : {})),
+  /** An isolation or account disable names the resolved candidate it acts on when there are several.
+   *  `recordOnly` records an acceptance Vigil will not carry out, and is sent only then. */
+  approve: (actionId: string, candidate?: string, recordOnly?: boolean) =>
+    afterWrite(
+      'needs-you',
+      api.post(`/approvals/${actionId}/approve`, {
+        ...(candidate ? { candidate } : {}),
+        ...(recordOnly ? { record_only: true } : {}),
+      }),
+    ),
 
   /** Release an executed isolation or enable a disabled account (#5060): runs at once, as you.
    *  The reason goes into an analyst note the next run reads (#5273). */
