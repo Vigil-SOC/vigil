@@ -4836,6 +4836,116 @@
   "nullable": true,
   "type": "text"
  },
+ "column site_traffic_reads.day": {
+  "default": null,
+  "nullable": false,
+  "type": "date"
+ },
+ "column site_traffic_reads.detail": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column site_traffic_reads.read_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column site_traffic_reads.reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column site_traffic_reads.source": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column site_traffic_reads.state": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column site_traffic_totals.connections": {
+  "default": null,
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column site_traffic_totals.day": {
+  "default": null,
+  "nullable": false,
+  "type": "date"
+ },
+ "column site_traffic_totals.direction_known": {
+  "default": "true",
+  "nullable": false,
+  "type": "boolean"
+ },
+ "column site_traffic_totals.first_seen": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column site_traffic_totals.folded": {
+  "default": "0",
+  "nullable": false,
+  "type": "integer"
+ },
+ "column site_traffic_totals.from_end": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column site_traffic_totals.from_fingerprint": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column site_traffic_totals.from_machines": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
+ },
+ "column site_traffic_totals.id": {
+  "default": "nextval('site_traffic_totals_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column site_traffic_totals.last_seen": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column site_traffic_totals.outcome": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column site_traffic_totals.port": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column site_traffic_totals.source": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column site_traffic_totals.to_end": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column site_traffic_totals.to_fingerprint": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column site_traffic_totals.to_machines": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
+ },
  "column sketch_mappings.case_id": {
   "default": null,
   "nullable": true,
@@ -6037,6 +6147,11 @@
  "constraint sign_ins.sign_ins_mfa_met_check": "CHECK (((mfa_met)::text = ANY ((ARRAY['provider_mfa'::character varying, 'provider_phr'::character varying, 'vigil_factor'::character varying, 'step_down'::character varying, 'none'::character varying])::text[])))",
  "constraint sign_ins.sign_ins_pkey": "PRIMARY KEY (sign_in_id)",
  "constraint sign_ins.sign_ins_principal_id_fkey": "FOREIGN KEY (principal_id) REFERENCES principals(principal_id) ON DELETE RESTRICT",
+ "constraint site_traffic_reads.site_traffic_reads_pkey": "PRIMARY KEY (day, source)",
+ "constraint site_traffic_reads.site_traffic_reads_reason_check": "CHECK ((reason = ANY (ARRAY['cut_off'::text, 'source_failed'::text, 'no_records'::text, 'no_network_index'::text])))",
+ "constraint site_traffic_reads.site_traffic_reads_state_check": "CHECK ((state = ANY (ARRAY['read'::text, 'first_pass_only'::text, 'not_read'::text])))",
+ "constraint site_traffic_totals.site_traffic_totals_outcome_check": "CHECK ((outcome = ANY (ARRAY['blocked'::text, 'not_blocked'::text])))",
+ "constraint site_traffic_totals.site_traffic_totals_pkey": "PRIMARY KEY (id)",
  "constraint sketch_mappings.sketch_mappings_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint sketch_mappings.sketch_mappings_finding_id_fkey": "FOREIGN KEY (finding_id) REFERENCES findings(finding_id) ON DELETE CASCADE",
  "constraint sketch_mappings.sketch_mappings_pkey": "PRIMARY KEY (id)",
@@ -6485,6 +6600,7 @@
  "index investigations_pkey": "CREATE UNIQUE INDEX investigations_pkey ON public.investigations USING btree (investigation_id)",
  "index ip_exclusions_pkey": "CREATE UNIQUE INDEX ip_exclusions_pkey ON public.ip_exclusions USING btree (exclusion_id)",
  "index ix_ai_decision_logs_agent_id": "CREATE INDEX ix_ai_decision_logs_agent_id ON public.ai_decision_logs USING btree (agent_id)",
+ "index ix_site_traffic_totals_day": "CREATE INDEX ix_site_traffic_totals_day ON public.site_traffic_totals USING btree (day, source)",
  "index llm_interaction_logs_interaction_id_key": "CREATE UNIQUE INDEX llm_interaction_logs_interaction_id_key ON public.llm_interaction_logs USING btree (interaction_id)",
  "index llm_interaction_logs_pkey": "CREATE UNIQUE INDEX llm_interaction_logs_pkey ON public.llm_interaction_logs USING btree (id)",
  "index llm_provider_configs_pkey": "CREATE UNIQUE INDEX llm_provider_configs_pkey ON public.llm_provider_configs USING btree (provider_id)",
@@ -6504,6 +6620,8 @@
  "index shared_iocs_pkey": "CREATE UNIQUE INDEX shared_iocs_pkey ON public.shared_iocs USING btree (id)",
  "index siem_searches_pkey": "CREATE UNIQUE INDEX siem_searches_pkey ON public.siem_searches USING btree (id)",
  "index sign_ins_pkey": "CREATE UNIQUE INDEX sign_ins_pkey ON public.sign_ins USING btree (sign_in_id)",
+ "index site_traffic_reads_pkey": "CREATE UNIQUE INDEX site_traffic_reads_pkey ON public.site_traffic_reads USING btree (day, source)",
+ "index site_traffic_totals_pkey": "CREATE UNIQUE INDEX site_traffic_totals_pkey ON public.site_traffic_totals USING btree (id)",
  "index sketch_mappings_pkey": "CREATE UNIQUE INDEX sketch_mappings_pkey ON public.sketch_mappings USING btree (id)",
  "index skill_installs_pkey": "CREATE UNIQUE INDEX skill_installs_pkey ON public.skill_installs USING btree (skill_name)",
  "index skill_reads_pkey": "CREATE UNIQUE INDEX skill_reads_pkey ON public.skill_reads USING btree (id)",
@@ -9037,6 +9155,66 @@
    false
   ],
   "sequence": null
+ },
+ "relation site_traffic_reads": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation site_traffic_totals": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation site_traffic_totals_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
  },
  "relation sketch_mappings": {
   "acl": [
