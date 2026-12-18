@@ -561,7 +561,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           secretsSet={addingInstance ? {} : intCfg.secrets_set[wizardFor.id] || {}}
           lastTest={addingInstance ? undefined : intCfg.last_test[wizardFor.id]}
           health={addingInstance ? undefined : wizardRow?.level}
-          category={categoryOf(addingInstance ? serverForIntegration(wizardFor.id) : base(wizardRow?.name ?? ''))}
+          // a server-less integration not saved yet has no row: its own id places it
+          category={categoryOf(addingInstance || !wizardRow ? serverForIntegration(wizardFor.id) : base(wizardRow.name))}
           // a saved integration's own drawer offers another instance, or says why it can't
           managedBy={addingInstance ? undefined : (managedBy.get(wizardFor.id) ?? managedBy.get(wizardRow?.name ?? ''))?.file}
           instancesAllowed={!addingInstance && !instances[wizardFor.id] && intCfg.integrations[wizardFor.id] ? instancesAllowed[wizardFor.id] : undefined}

@@ -56,15 +56,6 @@
       }
     },
 
-    "azure-sentinel": {
-      "command": "npx",
-      "args": ["-y", "mcp-remote@0.18.1", "https://sentinelmcp.microsoft.com/v1/mcp"],
-      "env": {
-        "_setup_note": "Microsoft Sentinel MCP (GA Nov 2025). Requires: (1) Onboarding to Microsoft Sentinel data lake, (2) Microsoft Entra OAuth. See: https://learn.microsoft.com/en-us/azure/sentinel/datalake/sentinel-mcp-get-started",
-        "_security_note": "mcp-remote pinned to exactly 0.18.1. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
-      }
-    },
-
     "splunk": {
       "url": "${SPLUNK_MCP_URL}",
       "headers": {
@@ -306,7 +297,7 @@
       "args": ["core/integrations/microsoft_defender/tool.py"],
       "cwd": "${workspaceFolder}",
       "env": {
-        "_note": "Partially covered by Microsoft Sentinel MCP (shared Defender data lake). Evaluate if azure-sentinel entry above can replace this."
+        "_note": "Kept as custom tool: Defender XDR alerts and machines through Microsoft Graph and the Defender API, with the saved app registration."
       }
     },
 
@@ -321,7 +312,7 @@
       "args": ["core/integrations/azure_ad/tool.py"],
       "cwd": "${workspaceFolder}",
       "env": {
-        "_note": "Microsoft Entra (Azure AD rebrand) may be accessible via Sentinel MCP or Okta MCP for identity use cases. Evaluate."
+        "_note": "Kept as custom tool: Microsoft Entra (Azure AD rebrand) users, groups and sign-ins through Microsoft Graph."
       }
     },
 
