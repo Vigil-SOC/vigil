@@ -362,6 +362,27 @@ microsoft-defender:
         last_seen: last_seen
         window_minutes: 60
         keeps_days: 30
+      # The day's connections between declared ends (#6518), from
+      # DeviceNetworkEvents through mde_network_traffic: onboarded devices'
+      # connections only, oriented opener to answerer by the tool. Defender
+      # documents no blocked ActionType there, so none reads blocked.
+      traffic:
+        first:
+          - tool: mde_network_traffic
+            args: {from: "{from}", to: "{to}", limit: "{limit}", addresses: "{addresses}", ports: "{ports}"}
+        second:
+          - tool: mde_network_traffic
+            args: {from: "{from}", to: "{to}", limit: "{limit}"}
+        rows: connections
+        source: source
+        destination: destination
+        port: port
+        count: count
+        outcome: action
+        first_seen: first_seen
+        last_seen: last_seen
+        direction: {path: direction, opened: [opened]}
+        limit: 10000
 carbon-black:
   cb_quarantine:
     act: isolate_host
