@@ -5308,8 +5308,14 @@ export interface paths {
          *     adds each technique's state per layer in the 10 newest kept records. A run
          *     id on a Case the reader can't read is withheld. ``crown_jewel`` (a declared
          *     name) adds ``by_layer.crown_jewel``: each declared administrator path's
-         *     techniques tested, caught, missed or not checked, what to test next. It
-         *     needs platform.read too, checked before the site is read. Read-only.
+         *     techniques tested, caught, missed or not checked, what to test next, and
+         *     ``weak_points``: its weak points in a fixed order (silent sensor or blind
+         *     spot from the newest Day 1 record, known-exploited flaw, tested and not
+         *     caught, then a count not tested or not checked), each with its evidence,
+         *     date, owners and one next step, plus strengths, when each source was last
+         *     read and what was not checked. It needs platform.read too, checked before
+         *     the site is read; flaw items need findings.read, else that kind reads
+         *     "needs findings.read" with no count. Read-only.
          */
         get: operations["get_api_detection-rules_coverage"];
         put?: never;

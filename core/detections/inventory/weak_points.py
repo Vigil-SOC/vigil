@@ -73,12 +73,10 @@ def _route_rank(route: str) -> int:
     return ROUTES.index(route)
 
 
-def _newest_first(
-    items: List[Dict[str, Any]], extra=lambda i: ()
-) -> List[Dict[str, Any]]:
+def _newest_first(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     # Two stable sorts: newest evidence first, then route order on top.
     items = sorted(items, key=lambda i: i.get("at") or "", reverse=True)
-    return sorted(items, key=lambda i: (_route_rank(i["route"]), *extra(i)))
+    return sorted(items, key=lambda i: _route_rank(i["route"]))
 
 
 def _owners(found: Optional[List[str]]) -> Any:
