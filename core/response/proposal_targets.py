@@ -21,7 +21,11 @@ REASON_SENTENCES = {
     "reason_missing": "no reason was given",
     "target_is_placeholder": "the target is a placeholder, not a value",
     "target_too_long": "the target is longer than the action allows",
-    "target_not_a_host": "the target is not a host name, address or device id",
+    "target_not_a_host": "the target is not a host name or device id",
+    "target_is_an_address": (
+        "an address names no one machine (the EDR knows only the last machine to"
+        " hold it): name the host the evidence names, or block_ip for the address"
+    ),
     "target_not_an_address": "the target is not an address or network",
     "target_not_a_domain": (
         "the target is not a domain name (a machine name belongs in isolate_host,"
@@ -86,8 +90,9 @@ def _is_ip(value: str) -> bool:
 
 
 def _host(t: str) -> Optional[str]:
+    # An address moves between machines; isolation acts on the machine.
     if _is_ip(t):
-        return None
+        return "target_is_an_address"
     # A name carries a letter, so a malformed address is not read as one.
     if _HOST.fullmatch(t) and re.search(r"[A-Za-z]", t):
         return None
