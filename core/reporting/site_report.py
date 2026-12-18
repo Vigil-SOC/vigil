@@ -515,29 +515,39 @@ def _evaluate(
     )
 
     # Which hosts (by index) each declared item matches; a crown jewel's
-    # dependency (#5840) by (crown jewel, selector). administered_by is not read.
+    # dependency (#5840) by (crown jewel, selector), and an administrator the
+    # same way: every entry a host matches, as administrators feed no check.
     hits: dict[tuple[str, int], list[int]] = {}
     dep_hits: dict[tuple[tuple[str, int], str], list[int]] = {}
+    admin_hits: dict[tuple[tuple[str, int], str], list[int]] = {}
+
+    def add(into: dict, key: Any, index: int) -> None:
+        mine = into.setdefault(key, [])
+        if index not in mine:
+            mine.append(index)
+
     for index, host in enumerate(hosts):
         for found in site.match(host["keys"], row):
-            mine = hits.setdefault(_id(found), [])
-            if index not in mine:
-                mine.append(index)
+            add(hits, _id(found), index)
         for found in site.jewel_relations(host["keys"], row):
             if found["relation"] == "depends_on":
-                mine = dep_hits.setdefault((_id(found), found["selector"]), [])
-                if index not in mine:
-                    mine.append(index)
+                add(dep_hits, (_id(found), found["selector"]), index)
+        for found in site.jewel_relations(host["keys"], row, every=True):
+            if found["relation"] == "administered_by":
+                add(admin_hits, (_id(found), found["selector"]), index)
 
     def seen(index: int) -> bool:
         at = hosts[index]["heard"]
         return at is not None and now - at <= _HEARD_WITHIN
 
-    def state(item: dict, *, spots_apply: bool = True) -> dict[str, Any]:
+    def state(
+        item: dict, *, spots_apply: bool = True, found: Optional[list[int]] = None
+    ) -> dict[str, Any]:
+        """``found`` gives an entry's own hits; else the item's by file:line."""
         reason = why or _unread_reason(item, spots if spots_apply else [])
         if reason:
             return {"state": NOT_EVALUATED, "reason": reason}
-        mine = hits.get(_id(item), [])
+        mine = hits.get(_id(item), []) if found is None else found
         behind = list(dict.fromkeys(hosts[i]["source"] for i in mine)) or read
         body: dict[str, Any] = {
             "state": MATCHED if mine else NOT_OBSERVED,
@@ -585,6 +595,7 @@ def _evaluate(
                 if body["place"] in ("inside", "outside"):
                     place_count += 1
         listed.append(_item("crown_jewel", jewel["name"], jewel, body, view))
+        listed.extend(_entries(jewel, view, state, seen, admin_hits, dep_hits, why))
 
     # Each crown jewel's dependencies, counted as the crown jewel itself is.
     deps = deps_unseen = 0
@@ -793,6 +804,37 @@ def _owners_of(item: dict, view: Optional[dict]) -> list[dict]:
         if _id(listed) == _id(item):
             return listed.get("owners") or []
     return []
+
+
+_BY_ACCOUNT = "not checked: declared by account"
+
+
+def _entries(jewel, view, state, seen, admin_hits, dep_hits, why) -> list[dict]:
+    """A crown jewel's administrator and dependency entries (#6524), each with
+    its own heard-from state. Evidence only: no check reads them. Only the
+    declared selector is kept, never what a sensor listed."""
+    teams = None
+    if view is not None:
+        teams = [o for o in view.get("owners") or [] if o.get("resolved")]
+    out: list[dict[str, Any]] = []
+    for kind, relation, found in (
+        ("administrator", "administered_by", admin_hits),
+        ("dependency", "depends_on", dep_hits),
+    ):
+        for selector in jewel.get(relation) or []:
+            entry = {"selectors": [selector]}
+            if not why and selector.partition(":")[0] == "user":
+                body: dict[str, Any] = {"state": NOT_EVALUATED, "reason": _BY_ACCOUNT}
+            else:
+                mine = found.get((_id(jewel), selector), [])
+                body = state(entry, found=mine)
+                if body["state"] != NOT_EVALUATED:
+                    body["seen"] = any(seen(i) for i in mine)
+            item = {**_item(kind, jewel["name"], jewel, body), "selector": selector}
+            if teams is not None:
+                item["owners"] = [o["resolved"] for o in teams if _overlaps(entry, o)]
+            out.append(item)
+    return out
 
 
 def _item(

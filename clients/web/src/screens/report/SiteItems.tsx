@@ -16,8 +16,10 @@ type Source = {
   nothing_to_match?: number
 }
 type Item = {
-  kind: 'zone' | 'crown_jewel' | 'owner' | 'blind_spot'
+  kind: 'zone' | 'crown_jewel' | 'owner' | 'blind_spot' | 'administrator' | 'dependency'
   name?: string | null
+  // An administrator or dependency entry (#6524): its declared selector; name is its crown jewel's.
+  selector?: string
   file?: string
   line?: number
   state: 'matched' | 'declared_not_observed' | 'not_evaluated'
@@ -88,7 +90,11 @@ const KIND_WORD: Record<Item['kind'], string> = {
   crown_jewel: 'Crown jewel',
   owner: 'Owner',
   blind_spot: 'Blind spot',
+  administrator: 'Administrator of',
+  dependency: 'Dependency of',
 }
+
+const ENTRY = new Set<Item['kind']>(['administrator', 'dependency'])
 
 const STATE_WORD: Record<Item['state'], string> = {
   matched: 'Matched',
@@ -132,7 +138,8 @@ function sourceLine(source: Source): string {
 }
 
 function itemFacts(item: Item): string {
-  const parts = [STATE_WORD[item.state] ?? item.state]
+  const parts = item.selector ? [item.selector] : []
+  parts.push(STATE_WORD[item.state] ?? item.state)
   if (item.reason) parts.push(item.reason.replace(/^not checked: /, ''))
   if (item.source) parts.push(item.source)
   if (item.heard_at) parts.push(`Last heard ${reportStamp(item.heard_at)}`)
@@ -142,6 +149,8 @@ function itemFacts(item: Item): string {
     else if (item.place === 'outside') parts.push('Outside its zone')
     else if (item.place && item.seen) parts.push(`Place ${item.place}`)
   }
+  if (ENTRY.has(item.kind) && item.state !== 'not_evaluated')
+    parts.push(item.seen ? 'Heard within 7 days' : 'Not heard within 7 days')
   if (item.owners) parts.push(item.owners.length > 0 ? `Owner ${item.owners.join(', ')}` : 'No active owner')
   if (item.file) parts.push(`${item.file}:${item.line ?? ''}`)
   return parts.join(' · ')
@@ -335,7 +344,7 @@ export function SiteItems({ evidence }: { evidence: unknown }) {
           <p className="d1-sub">Declared items</p>
           <div className="d1-rows">
             {items.map((item) => (
-              <div className="d1-row" key={`${item.kind}-${item.file}-${item.line}`}>
+              <div className="d1-row" key={`${item.kind}-${item.file}-${item.line}-${item.selector ?? ''}`}>
                 <p>
                   <b>{KIND_WORD[item.kind] ?? item.kind}</b>
                   {item.name ? ` ${item.name}` : ''}
