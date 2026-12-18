@@ -10,7 +10,6 @@ crowdstrike:
     reads: isolate_host
     lookup_arg: filter
     template: "hostname:'{target}'"
-    address_template: "local_ip:'{target}'"
     rows: results
     name: hostname
     state:

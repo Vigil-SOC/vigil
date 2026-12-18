@@ -201,7 +201,7 @@ conclusion:
             action_type:
               type: string
               enum: [isolate_host, block_ip, block_domain, quarantine_file, disable_user, revoke_session, block_agent, slow_agent, block_tool, custom]
-            target: { type: string, description: "The host, IP, domain, file or account the action acts on: a bare value, no URL scheme or placeholder. For block_agent and slow_agent, the agent's Entity Key with its prefix (agent:<name>), never a pattern. For block_tool, tool:<server>/<tool> for one MCP tool or tool:<server>/* for every tool on that server, optionally followed by @agent:<name> to deny it to that declared agent only; <server> is the MCP server or gateway target name and <tool> the tool's own name, case kept. Behind a gateway with several targets the agent sees <target>_<tool>: write tool:<target>/<tool>." }
+            target: { type: string, description: "The host, IP, domain, file or account the action acts on: a bare value, no URL scheme or placeholder. For isolate_host, the host name or device id the evidence names, never an address. For block_agent and slow_agent, the agent's Entity Key with its prefix (agent:<name>), never a pattern. For block_tool, tool:<server>/<tool> for one MCP tool or tool:<server>/* for every tool on that server, optionally followed by @agent:<name> to deny it to that declared agent only; <server> is the MCP server or gateway target name and <tool> the tool's own name, case kept. Behind a gateway with several targets the agent sees <target>_<tool>: write tool:<target>/<tool>." }
             reason: { type: string, description: Why the evidence calls for it. }
 
 # Dismissing a case is cheap to say and expensive to say wrongly: a run that

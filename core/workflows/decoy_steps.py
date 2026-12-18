@@ -72,6 +72,8 @@ def reader_of(key: str) -> Tuple[str, str]:
     if kind == "agent":
         return "agent", key
     if kind == "ip":
+        # check_target refuses an address for isolate_host, so this falls to
+        # watch with the reason: a vendor knows only an address's last machine.
         return "host", value
     return "account", value
 

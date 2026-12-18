@@ -41,9 +41,11 @@ from core.response.approval_service import (
 from core.response.ceiling import IRREVERSIBLE, REVERSIBLE, STOPPED, tool_classes
 from core.response.proposal_targets import (
     DONE_STATE,
+    REASON_SENTENCES,
     UNDO_VERBS,
     UNDONE_LOOKUP,
     UNDONE_STATE,
+    _is_ip,
     tool_target,
 )
 from core.time import utcnow
@@ -342,6 +344,23 @@ def agent_identities(
     return out, None
 
 
+def _ran_on(action: PendingAction) -> str:
+    """What to look an executed row's machine up by: its target, or for an
+    address the candidate's name, as an address is never looked up."""
+    if not _is_ip(action.target):
+        return action.target
+    result = action.execution_result or {}
+    stored = (action.parameters or {}).get("containment") or {}
+    return next(
+        (
+            c["name"]
+            for c in stored.get("candidates") or []
+            if c.get("vendor_id") == result.get("vendor_id") and c.get("name")
+        ),
+        action.target,
+    )
+
+
 def _note(action: PendingAction) -> str:
     return f"Vigil {action.action_id}: {action.title}"[:500]
 
@@ -399,6 +418,10 @@ async def resolve(action: PendingAction, registry) -> PendingAction:
                 candidates.append(
                     _candidate(entry, action, action.target, action.target, None)
                 )
+            continue
+        if _is_ip(action.target):
+            # A vendor knows only the last machine to hold an address.
+            refusals.append(REASON_SENTENCES["target_is_an_address"])
             continue
         lookup = _flat(entry, "lookup")
         answer, error = await _call(
@@ -513,6 +536,9 @@ async def in_force(action_type: str, target: str, registry) -> Optional[Dict[str
     fields its state is read from."""
     done = DONE_STATE.get(action_type)
     if done is None or action_type not in CONTAINMENT_TYPES:
+        return None
+    # The machine that holds an address now may not be the one that acted.
+    if _is_ip(target):
         return None
     seen: List[Dict[str, Any]] = []
     for entry in _state_lookups(action_type, registry):
@@ -718,7 +744,9 @@ async def read_state(action: PendingAction, registry) -> PendingAction:
         state = _as_state(action, bindings.read(entry["read_state"], answer or {}))
     else:
         answer, error = await _call(
-            registry, _flat(entry, "lookup"), bindings.lookup_args(entry, action.target)
+            registry,
+            _flat(entry, "lookup"),
+            bindings.lookup_args(entry, _ran_on(action)),
         )
         if error:
             logger.info("state of %s not read: %s", action.action_id, error)
