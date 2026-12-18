@@ -11,6 +11,9 @@ shipped one for that tool; `{}` binds nothing.
 
 The ceiling, the crown-jewel hold, a person's reversal hold, the hourly cap and
 a workflow's step bar key on the act, never on the server that carries it.
+The crown-jewel hold matches a declared crown jewel's selectors, patterns
+(`host:dc*`) included: a run no person started leaves an act on a value a
+pattern matches for a person, and the hold's reason names the pattern.
 
 ## The carrier
 

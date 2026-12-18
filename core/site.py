@@ -539,8 +539,9 @@ def crown_jewel(
 
     A value is an Entity Key or a bare string, tried as a host, a user and,
     when it parses, an address; a range names a crown jewel whose ``ip:`` or
-    ``cidr:`` selector it overlaps. ``exact`` skips selectors holding ``*``,
-    so a name chosen to fit a pattern does not count (outside calls).
+    ``cidr:`` selector it overlaps; ``matched_by`` is the selector that matched.
+    ``exact`` skips selectors holding ``*``, so a name chosen to fit a pattern
+    does not count (a grant's rating).
     """
     row = applied_site() if row is None else row
     if not declared(row):
@@ -552,15 +553,26 @@ def crown_jewel(
             selectors = [
                 s for s in jewel.get("selectors") or [] if not (exact and "*" in s)
             ]
-            if any(selector_matches(s, k) for s in selectors for k in keys if k) or (
-                cidr
-                and any(
-                    selectors_overlap(s, cidr)
+            selector = next(
+                (s for s in selectors for k in keys if k and selector_matches(s, k)),
+                None,
+            ) or next(
+                (
+                    s
                     for s in selectors
-                    if s.startswith(("cidr:", "ip:"))
-                )
-            ):
-                return {**jewel, "value": value, "revision": row.get("revision")}
+                    if cidr
+                    and s.startswith(("cidr:", "ip:"))
+                    and selectors_overlap(s, cidr)
+                ),
+                None,
+            )
+            if selector:
+                return {
+                    **jewel,
+                    "value": value,
+                    "matched_by": selector,
+                    "revision": row.get("revision"),
+                }
     return None
 
 
