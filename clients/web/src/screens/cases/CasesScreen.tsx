@@ -41,6 +41,7 @@ import { LATER_RELEASE } from '../../shared/later'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { falseCloseText } from '../../shared/autonomy'
 import { withDrawer } from '../../shell/drawerCase'
+import { NeedsYouGroup, needsYouGroupWord } from '../../shared/NeedsYouGroup'
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
@@ -81,8 +82,8 @@ const TIME_LEFT_TIP = {
 }
 // what the status cards count (strip in core/storage/case_repository.py, read by get_cases in cases_router.py)
 const NEEDS_YOU_TIP = {
-  source: 'Pending approvals and stopped hunts that wait on a person, matched to their cases.',
-  calculation: 'Open cases holding at least one of them. A case whose run awaits approval or is paused is also counted under Waiting.',
+  source: 'Open cases waiting on a person — an alarm, a run that did not settle, or a held dismissal — plus pending approvals and hunts stopped at a limit, matched to their cases.',
+  calculation: 'Open cases in that set. A case counts once. A case whose run awaits approval or is paused is also counted under Waiting.',
   limit: 'Counts cases on the teams in the team filter. Only the alerts-from filter narrows it further.',
 }
 const WAITING_TIP = {
@@ -691,9 +692,14 @@ function CasesTable({
                       <input type="checkbox" className="cg-check" disabled aria-label={`Select case ${c.id}`} />
                     </span>
                     <span role="cell" className="cg-id" title={c.id}>{c.id}</span>
-                    <span role="cell" className="cg-what" title={c.needsReason || c.desc || c.title}>
+                    <span role="cell" className="cg-what" title={[c.needsGroup && needsYouGroupWord(c.needsGroup), c.needsReason || c.desc || c.title].filter(Boolean).join(' · ')}>
                       <span className="cg-title">{c.title}</span>
-                      {c.needsReason && <span className="cg-why" title={c.needsReason}>{c.needsReason}</span>}
+                      {(c.needsGroup || c.needsReason) && (
+                        <span className="cg-why">
+                          {c.needsGroup && <NeedsYouGroup group={c.needsGroup} />}
+                          {c.needsReason && <span className="cg-why-text" title={c.needsReason}>{c.needsReason}</span>}
+                        </span>
+                      )}
                       <span className="cg-sub">
                         {c.restricted && <><RestrictedMark names={readerNames(c.readers, c.readerTeams)} limit={2} />{' · '}</>}
                         {metaLine(c)}

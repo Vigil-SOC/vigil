@@ -180,6 +180,13 @@
   overflow-wrap: anywhere;
 }
 
+.case-needs .needs-why {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .case-needs .needs-facts {
   margin: 0;
   display: grid;
@@ -1753,9 +1760,26 @@
 }
 .cg-title { font-size: 13px; font-weight: 650; color: var(--tx0); }
 .cg-sub { color: var(--tx2); }
-/* The state pill's reason, 12px tx2, in the flexible column. It wraps so a sentence
-   stays in the cell instead of widening the row. */
-.cg-why { font-size: 12px; color: var(--tx2); white-space: normal; overflow-wrap: anywhere; }
+/* The group's mark and the reason, 12px tx2, in the flexible column. The reason
+   wraps and stops at two lines; Enter on the row opens the case, which has the rest. */
+.cg-why {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: 12px;
+  color: var(--tx2);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cg-why-text {
+  min-width: 0;
+  flex: 1 1 12em;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 
 .cg-owner { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .cg-owner-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

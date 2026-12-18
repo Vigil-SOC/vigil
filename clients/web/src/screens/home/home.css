@@ -316,6 +316,14 @@
   overflow-wrap: anywhere;
 }
 
+/* An open case's reason is the sentence. Two lines here; the case page has the rest. */
+.home-screen .home-card h3.home-card-reason {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
 .home-screen .home-card-meta {
   margin: 0;
   color: var(--tx1);
