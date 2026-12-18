@@ -72,9 +72,12 @@ LABEL = {
     "telemetry": "name",
     "agents": "name",
     "roles": "name",
+    # A link has no name: links from one end compare as a group.
+    "links": "from",
 }
 # Lists whose items only a person can state. An agent rests on a cited call too.
-PERSON_ONLY = frozenset({"crown_jewels", "owners", "blind_spots"})
+# Links too until the agent's narrower rule lands (#6519, epic #6515 decision 7).
+PERSON_ONLY = frozenset({"crown_jewels", "owners", "blind_spots", "links"})
 
 ADDED, CHANGED, REMOVED = "added", "changed", "removed"
 OPEN, APPLIED, OUTDATED, DISCARDED = "open", "applied", "outdated", "discarded"

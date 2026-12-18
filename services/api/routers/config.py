@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model
 from sqlalchemy import exists, select, text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -2627,6 +2627,20 @@ class SiteBlindSpot(BaseModel):
     line: int
 
 
+class SiteLink(BaseModel):
+    """An expected link (#6517): two ends and a service; it forbids nothing."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    # zone:<name> | crown_jewel:<name> | administrators:<crown jewel> | internet
+    from_: str = Field(alias="from")
+    to: str
+    # A port, an admin-type service name, or "any".
+    service: Union[int, str]
+    file: str
+    line: int
+
+
 class SiteTelemetry(BaseModel):
     name: str
     covers: str
@@ -2806,6 +2820,8 @@ class SiteContextResponse(BaseModel):
     grants_unread: Optional[str] = None
     # What entities are (#5839), and the shipped preferred names; others are accepted.
     roles: list[SiteRole] = Field(default_factory=list)
+    # Expected links between declared ends (#6517).
+    links: list[SiteLink] = Field(default_factory=list)
     role_names: list[SiteRoleName] = Field(default_factory=list)
     files: list[SiteFile] = Field(default_factory=list)
     # The latest Day 1 Report's site checks and evidence; None before one ran.

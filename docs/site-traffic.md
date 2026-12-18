@@ -1,6 +1,6 @@
 # Site traffic
 
-Once a day, Vigil reads connected sources for the connections between the zones and crown jewels the site declares (`site/*.md`), and keeps totals only. No address, machine name or record from the traffic is stored, and none is logged. The totals inform only: nothing here raises an alert, opens a case, sends a notice, changes a verdict or permits an action. The Day 1 Report's site section reads them (#6515).
+Once a day, Vigil reads connected sources for the connections between the zones and crown jewels the site declares (`site/*.md`), and keeps totals only. No address, machine name or record from the traffic is stored, and none is logged. The totals inform only: nothing here raises an alert, opens a case, sends a notice, changes a verdict or permits an action. The Day 1 Report's site section reads them ([below](#in-the-day-1-report)).
 
 ## The daily read
 
@@ -182,6 +182,53 @@ traffic:
 
 As with Splunk, this first pass reads admin-type ports only.
 
+## In the Day 1 Report
+
+The site module reads the kept totals and read states, never a source. It reads the closed days of the report's window: the recurring interval, or the last 7 days for a run a person starts, capped at 90 days (the section then says so).
+
+### Expected links
+
+The site files declare which links are expected, in a `links` list (#6517):
+
+```yaml
+links:
+  - from: zone:office           # zone:<name> | crown_jewel:<name> |
+    to: zone:control            # administrators:<crown jewel> | internet
+    service: rdp                # rdp | ssh | smb | winrm | rpc | vnc | a port | any
+```
+
+`administrators:<crown jewel>` is only a from end, toward `crown_jewel:<that crown jewel>`: the read counts administrators apart only there. An end that names no declared zone or crown jewel, a crown jewel name that fits two items, a link from an end to itself, an `administrators:` end used anywhere else, or an unknown service refuses the whole revision with its file and line, and the last good revision stays. Links appear on `GET /api/config/site`, `/mcp` `get_site_context` and in Settings' site card. A link never becomes expected because it keeps appearing; a site proposal that adds or changes one must rest on a person's answer.
+
+A port an expected link names is counted on its own. Other ports with no standard service read "other services", with how many ports.
+
+### What the section shows
+
+- **Per source**, how many days of the window it read ("read 6 of 7 days"), how many were first pass only (only crown jewel traffic and admin-type access were read), and why the rest were not read.
+- **The links**, one per from end, to end and service, each with its state:
+  - *Declared administrator*: a crown jewel's declared administrators reaching it.
+  - *Expected*: a declared link with the same two ends and the service (or `any`). A link between zones never covers admin-type access to a crown jewel: only its administrators, or a link naming that crown jewel and the service (not `any`), do. Traffic from a crown jewel's address also counts in that address's zone (or `undeclared`), so a link from one crown jewel to another covers the crown jewel line only.
+  - *Not declared*: anything else.
+- Each link keeps each source's counts apart: days seen, connections, and the machines on each end on its busiest single day. Seen by two sources, it reads "may overlap" and nothing is added. Links that touch a crown jewel, and admin-type access, also show first and last seen. A declared blind spot whose selectors overlap an end is named beside it.
+- **What changed.** A link is *new* when no earlier kept day of that source holds it, and the section names its first day. When an earlier kept day of that source was not read, or read first pass only, it reads "first seen, but earlier days were not all read". A link whose first day was read first pass only is never compared with a fully read day. A link whose end was declared differently on a kept day (its stored fingerprint differs from the applied site's) reads "not compared". With no day kept before the window, the section says it has nothing to compare with.
+- **The order:** admin-type access to a crown jewel that nobody declared, then new links not declared, then other links not declared, then expected and declared ones. New undeclared links from one end to three or more others are one line. The list stops at 40 and says how many it left out.
+- **Blocked attempts** are listed apart. They are never new and fail nothing.
+- **Each expected link** reads *seen*; *not seen* when its days were read and it was absent; *not read* when they were not (a link the first pass does not cover needs a fully read day); or *cannot be checked from traffic* when an end has no `ip:` or `cidr:` selector to match.
+- With no `links` declared, the links and what changed still show.
+
+The section holds declared names, services, days and counts. No address or machine name is read or stored.
+
+### The check: `site.admin_access`
+
+It fails only on admin-type access (RDP, SSH, SMB, WinRM, RPC, VNC) to a crown jewel that is not from its declared administrators and not covered by an expected link naming that crown jewel and the service (epic #6515, decision 8). It cites NIST SP 800-53 AC-17 and CSF 2.0 PR.AA-05 and DE.CM-01.
+
+- A crown jewel with no `administered_by` reads "not checked": its access is listed and fails nothing.
+- An empty `administered_by: []` says nobody administers it, so any such access fails.
+- If any declared administrator has no address to match (a `host:` or `user:` selector), the access is listed and fails nothing, because it could be that administrator.
+- A blocked attempt, or a link whose direction the source cannot tell, fails nothing.
+- It is not checked when no source read any day in the window, or when no crown jewel is declared.
+
+The coverage map and decoy coverage still read an empty `administered_by` as not declared. This check reads it as "nobody".
+
 ## Not covered
 
 - **Roles as ends.** Many roles are declared by machine name, which would add a third way to count each connection.
@@ -189,3 +236,4 @@ As with Splunk, this first pass reads admin-type ports only.
 - **Ends declared only by host name**, unless the record names the machine. An address at a time (the `at` part) is too slow for a day of traffic.
 - **The true sender behind address translation.** It can appear in the zone of the firewall.
 - **Which machine is behind a link.** The totals name the source, the day and the port, so a person or an agent can search there.
+- **A declared dependency that was not seen.** `depends_on` holds selectors, and the read places no `dependencies:` end, so nothing kept says whether a crown jewel talked to one. Left for a later issue against the read.

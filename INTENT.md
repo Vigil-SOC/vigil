@@ -237,7 +237,8 @@ nothing, so no key is managed.
 
 Beside `INTENT.md`, a `site/` folder states what Vigil cannot discover about
 the site. Each `site/*.md` is Markdown with YAML front matter; the body is
-prose for people. Any file may hold any of four lists, and only these keys:
+prose for people. Any file may hold any of these lists, and only these keys
+(see `core/site.py` for every list):
 
 ```yaml
 ---
@@ -257,8 +258,18 @@ owners:
 blind_spots:
   - selectors: ["host:ot-*"]
     what: No EDR on the OT hosts
+links:                              # expected links (#6517); they forbid nothing
+  - from: zone:office               # zone:<name>, crown_jewel:<name>,
+    to: zone:core                   # administrators:<crown jewel> or internet
+    service: rdp                    # rdp, ssh, smb, winrm, rpc, vnc, a port, or any
 ---
 ```
+
+A link names two ends and a service. `administrators:<crown jewel>` is only a
+from end, toward that crown jewel. An end naming nothing declared, a crown
+jewel name two items share, a link from an end to itself, or an unknown service
+refuses the revision with file and line. The Day 1 Report reads links against
+the kept site traffic; see [Site traffic](docs/site-traffic.md#in-the-day-1-report).
 
 A selector is `cidr:<range>` (matches `ip:` keys) or an Entity Key of kind
 `ip`, `domain`, `host`, `url`, `email`, `hash`, `arn`, `aws_key`, `user` or

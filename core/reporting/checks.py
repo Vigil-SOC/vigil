@@ -1065,6 +1065,12 @@ CHECKS: tuple[ReportCheck, ...] = (
         "Every declared decoy is confirmed: a read tied to it within 90 days, and its reporter on the decoy lead list. Not checked when no decoys are declared. A fail gives counts only, never a name.",
     ),
     ReportCheck(
+        "site.admin_access",
+        SITE.id,
+        SITE.permission,
+        "Admin-type access (RDP, SSH, SMB, WinRM, RPC, VNC) to a crown jewel, in the kept site traffic over the report's window, came only from its declared administrators or an expected link naming the crown jewel and the service. A crown jewel that does not say who administers it, or one with an administrator declared by no address, is listed and fails nothing; so are blocked attempts and links whose direction is not known. Not checked when no source read any day in the window. Names declared items, never an address.",
+    ),
+    ReportCheck(
         "deployment.environment",
         DEPLOYMENT.id,
         DEPLOYMENT.permission,

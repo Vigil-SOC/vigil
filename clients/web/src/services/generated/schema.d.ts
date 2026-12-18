@@ -21424,6 +21424,8 @@ export interface components {
             grants_unread?: string | null;
             /** Hash */
             hash?: string | null;
+            /** Links */
+            links?: components["schemas"]["SiteLink"][];
             /** Owners */
             owners?: components["schemas"]["SiteOwner"][];
             proposal?: components["schemas"]["SiteProposalResponse"] | null;
@@ -21505,6 +21507,22 @@ export interface components {
             file: string;
             /** Text */
             text: string;
+        };
+        /**
+         * SiteLink
+         * @description An expected link (#6517): two ends and a service; it forbids nothing.
+         */
+        SiteLink: {
+            /** File */
+            file: string;
+            /** From */
+            from: string;
+            /** Line */
+            line: number;
+            /** Service */
+            service: number | string;
+            /** To */
+            to: string;
         };
         /**
          * SiteNotEvaluated
