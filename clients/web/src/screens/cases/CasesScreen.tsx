@@ -36,7 +36,7 @@ import { CasePage } from './CasePage'
 import { MoveCaseDialog, type MoveTeam } from './MoveCaseDialog'
 import { ReaderPicker, RestrictCaseDialog, RestrictHelp, RestrictedMark, useNamedTeams, useReaderNames } from './RestrictCase'
 import { caseConflicts, errorDetail, OWNER_CANNOT_READ_NOTE, STALE_OWNER_NOTE } from './caseFormat'
-import { ClosureFields, closurePayload, closureProblem, type ClosureCategory, type ClosureChoice } from './ClosureFields'
+import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, type ClosureCategory, type ClosureChoice } from './ClosureFields'
 import { LATER_RELEASE } from '../../shared/later'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { falseCloseText } from '../../shared/autonomy'
@@ -1296,6 +1296,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
         </div>
       )}
       {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
+      {closing && <ClosureDispositionNote caseId={c.id} active={closing} />}
       <div className="flex justify-end gap-2.5">
         <button className="btn ghost" onClick={onClose}>Cancel</button>
         <button className="btn primary" onClick={() => void save(values, seen)} disabled={busy || conflicts.length > 0 || (closing && !category)}>{busy ? 'Saving…' : 'Save changes'}</button>

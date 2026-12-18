@@ -2815,6 +2815,17 @@ def _mark_not_taken(
         )
 
 
+def settled_close_reason(cases: List[str]) -> str:
+    """The reason a close stores on an ask it marks Not taken.
+
+    The closure block's preview says this before the close has written it, so
+    the two cannot drift.
+    """
+    if len(cases) == 1:
+        return f"{SETTLED_PREFIX} {cases[0]} closed with this unanswered"
+    return f"{SETTLED_PREFIX} every case it named closed"
+
+
 def settle_for_close(
     session, case_id: str, closer: str, principal: Optional[str] = None
 ) -> int:
@@ -2856,11 +2867,7 @@ def settle_for_close(
     for action_id, cases in resolved.items():
         if not all(statuses.get(one) == CLOSED for one in cases):
             continue
-        reason = (
-            f"{SETTLED_PREFIX} {cases[0]} closed with this unanswered"
-            if len(cases) == 1
-            else f"{SETTLED_PREFIX} every case it named closed"
-        )
+        reason = settled_close_reason(cases)
         _mark_not_taken(
             session,
             session.get(ApprovalActionRow, action_id),

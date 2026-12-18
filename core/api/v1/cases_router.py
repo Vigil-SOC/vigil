@@ -64,6 +64,7 @@ from core.cases.case_status import (
     status_change,
 )
 from core.cases.closure import PERSON_CHANNELS, ClosureCategory, FalsePositiveCause
+from core.cases.closure_block import preview_closure_block
 from core.cases.combined_state import queue_item
 from core.cases.linked_entities import finding_entities
 from core.deps import provide_workflows
@@ -102,6 +103,7 @@ from core.storage.schemas.case_api import (
     CaseSearchResponse,
     CaseSuccessResponse,
     CaseSummaryResponse,
+    ClosureDispositionsResponse,
 )
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -1404,6 +1406,32 @@ def export_iocs(case_id: str, format: str = "json"):
     else:
         content = ioc_service.export_iocs_json(case_id)
         return {"format": "json", "content": content}
+
+
+@router.get(
+    "/{case_id}/closure-dispositions",
+    response_model=ClosureDispositionsResponse,
+    openapi_extra=_BETA["openapi_extra"],
+)
+def closure_dispositions(
+    case_id: str,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
+    """The disposition block a close now would append, or empty when it would not.
+
+    The same text ``close_case`` appends, including Not taken for an ask this
+    close would settle. Empty when that text is already the latest block.
+    Read-only: the record of who accepted what is not a field the closer edits.
+    A caller who cannot read the case gets no text. A recommendation on a case
+    the caller cannot read is left out; the close itself stores the full list.
+    """
+    case = session.get(Case, case_id)
+    if case is None or not may_read_case(case):
+        raise HTTPException(status_code=404, detail="Case not found")
+    return {
+        "text": preview_closure_block(session, case_id, closer=current_user.username)
+    }
 
 
 @router.post(
