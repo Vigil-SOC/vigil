@@ -371,6 +371,18 @@
 * **desktop:** Bifrost's runtime settings (provider keys, virtual keys, budgets, rate limits) now persist in a `bifrost_data` named volume, so they survive quitting the app ([#1452](https://github.com/Vigil-SOC/vigil/issues/1452)). Earlier versions kept them in an anonymous volume that every quit orphaned; those are not migrated, so re-enter any Bifrost settings made in its UI once. Providers seeded from environment variables come back on their own. Reclaim the orphaned volumes with `docker volume prune`.
 * **compose:** Bifrost's request log (`logs.db`) now lives in the `bifrost_data` volume, so gateway log history, cost time series and `recalculate-cost` survive a container recreate ([#1454](https://github.com/Vigil-SOC/vigil/issues/1454)). It was written to `/app/logs.db` in the container's writable layer. Applies to the server and desktop standalone stacks. The config store is untouched, so no volume reset is needed. History already in `/app/logs.db` is not migrated: the first recreate drops it, as every recreate did before. Snapshots still leave `logs.db` out, and a restore moves the live one aside into `.pre-restore-<stamp>` in the Bifrost data directory rather than restoring it.
 
+## 1.4.1 (2026-12-18)
+
+## What's Changed
+* Backport #6457: Release PRs take two approvals to merge: add the release-approvals check by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6465
+* Backport #6460: Audit trail: a refusal written after the request has appended no longer stalls the trail by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6466
+* Backport #6462: Ask Vigil: list_cases reads a blank status, priority or severity as unset by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6477
+* Backport #6520: Isolate a machine by its name, never by an address by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6523
+* Backport #6527: Hold an unattended act on a crown jewel declared by a pattern by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6532
+
+
+**Full Changelog**: https://github.com/Vigil-SOC/vigil/compare/v1.4.0...v1.4.1
+
 ## 1.4.0 (2026-12-16)
 
 ## What's Changed
