@@ -367,12 +367,8 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
         rows = raw.get("rows")
         if rows is not None and not _name(rows):
             raise InvalidBinding("rows must name the list the lookup answers in")
-        address_arg = raw.get("address_arg")
-        if address_arg is not None and not _name(address_arg):
-            raise InvalidBinding("address_arg must be an argument name")
         out.update(
             lookup_arg=need("lookup_arg"),
-            address_arg=address_arg,
             rows=rows,
             id=need("id"),
             name=need("name"),
@@ -392,7 +388,6 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
             )
         out.update(
             lookup_arg=None,
-            address_arg=None,
             rows=None,
             id=None,
             name=None,
@@ -482,14 +477,10 @@ def refusal(found: Dict[str, Any], target: str) -> Optional[str]:
 
 
 def lookup_args(found: Dict[str, Any], target: str) -> Dict[str, str]:
-    """The lookup's arguments: the address argument for an address, when named;
-    else the lookup argument, filled into the lookup's template when it has one."""
-    from core.response.proposal_targets import _is_ip
-
-    address = _is_ip(target)
-    if found["address_arg"] and address:
-        return {found["address_arg"]: target}
-    template = found.get("address_template" if address else "template")
+    """The lookup argument, filled into the lookup's template when it has one.
+    Never called with an address: a vendor knows only the last machine to hold
+    one, so containment refuses it before any lookup."""
+    template = found.get("template")
     if template:
         return {found["lookup_arg"]: template.format(target=_quoted(target))}
     return {found["lookup_arg"]: target}
@@ -536,7 +527,7 @@ def state_reads() -> Tuple[Dict[str, Any], ...]:
             if rows is not None and not _name(rows):
                 raise InvalidBinding(f"{where}: rows must name the list it answers in")
             templates = {}
-            for part in ("template", "address_template"):
+            for part in ("template",):
                 value = raw.get(part)
                 if value is not None and (
                     not isinstance(value, str) or "{target}" not in value
@@ -556,7 +547,6 @@ def state_reads() -> Tuple[Dict[str, Any], ...]:
                     "act": raw["reads"],
                     "lookup": tool,
                     "lookup_arg": raw["lookup_arg"],
-                    "address_arg": None,
                     **templates,
                     "rows": rows,
                     "name": raw["name"],
@@ -988,6 +978,8 @@ class BindingBody(BaseModel):
     scope_arg: Optional[str] = None
     lookup: Optional[str] = None
     lookup_arg: Optional[str] = None
+    # Accepted so a carrier declared with it still loads, and ignored: an
+    # address names no one machine, so no lookup is ever made by one.
     address_arg: Optional[str] = None
     rows: Optional[str] = None
     id: Optional[str] = None

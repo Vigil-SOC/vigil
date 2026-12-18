@@ -39,7 +39,7 @@ A target the vendor knows by its own ID is **looked up** first:
 |---|---|---|
 | `lookup` | string | The lookup tool. |
 | `lookup_arg` | string | Its argument for the target. |
-| `address_arg` | string | Optional. Its argument for the target when the target is an address. |
+| `address_arg` | string | Ignored. An address is never looked up: the vendor knows only the last machine to hold it, so a lookup carrier refuses an address target. |
 | `rows` | string | Optional. The list the lookup answers in. Omitted, the answer is one record, or none when it says `found: false`. |
 | `id` | string | Each record's vendor ID, passed to the act as `id_arg`. |
 | `name` | string | Each record's name, shown to the person choosing. |
@@ -210,8 +210,8 @@ every record found reads as done, nothing is filed and the case notes what the
 vendor reported; when any record is not done, or a lookup can't tell, the
 proposal is filed for a person.
 
-A state lookup takes the same reading as a carrier. Its `template` and
-`address_template` fill the lookup argument with the target quoted, as in
+A state lookup takes the same reading as a carrier. Its `template` fills the
+lookup argument with the target quoted, as in
 `hostname:'{target}'`. Falcon matches the name exactly: a short name against
 a host Falcon knows by its full name finds nothing, and the proposal is filed.
 A state lookup is never called to act.
