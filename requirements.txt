@@ -99,8 +99,13 @@ taxii2-client>=2.3.0
 
 # Microsoft Sentinel: credential check, incident ingestion and analytics-rule
 # inventory all sign in and read through these.
-azure-identity>=1.19.0
+azure-identity>=1.27.1
 azure-mgmt-securityinsight>=1.0.0
+# Their transitive deps, floored above known advisories: azure-core < 1.38.0
+# (GHSA-jm66-cg57-jjv5), oauthlib < 4.0.1 via msrest (GHSA-3jp2-3mrg-2vxc).
+azure-core>=1.41.0
+msal>=1.40.0
+oauthlib>=4.0.1
 
 # Monitoring & Observability
 sentry-sdk>=3.1.0

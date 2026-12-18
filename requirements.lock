@@ -40,6 +40,7 @@ azure-common==1.1.28
     # via azure-mgmt-securityinsight
 azure-core==1.41.0
     # via
+    #   -r requirements.txt
     #   azure-identity
     #   azure-mgmt-core
     #   msrest
@@ -185,6 +186,7 @@ mcp-types==2.3.0
     # via mcp
 msal==1.40.0
     # via
+    #   -r requirements.txt
     #   azure-identity
     #   msal-extensions
 msal-extensions==1.3.1
@@ -200,7 +202,9 @@ multidict==6.7.1
 numpy==2.5.5
     # via -r requirements.txt
 oauthlib==4.0.1
-    # via requests-oauthlib
+    # via
+    #   -r requirements.txt
+    #   requests-oauthlib
 openai==3.3.1
     # via -r requirements.txt
 opentelemetry-api==1.45.2
