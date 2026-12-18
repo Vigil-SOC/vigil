@@ -25,14 +25,14 @@ import {
   openSetupSteps,
   readSetupHidden,
 } from './setupHidden'
-import { errorText } from '../../shared/errorText'
+import { errorText, responseStatus } from '../../shared/errorText'
 import { spanText } from '../../shared/duration'
 import { parseUtc } from '../../shared/utc'
 import { useAuth } from '../../contexts/AuthContext'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { reportStamp } from '../report/stamp'
-import { CloseCaseDialog } from '../cases/ClosureFields'
-import { closesOnCase } from '../../shared/closesOnCase'
+import { ConfirmDialog } from '../../shared/ui'
+import { RECORD_ACCEPT_BODY, recordAcceptTitle } from '../../shared/disposition'
 import './home.css'
 import { caseLabel } from '../../shared/caseLabel'
 import { rangeWhen } from '../../shared/countRange'
@@ -360,19 +360,20 @@ function DecisionCard({
   onApprove,
   onReject,
   onOpenCase,
-  onCloseCase,
+  notice,
 }: {
   item: NeedsYouItem
   busy: boolean
-  onApprove: (item: NeedsYouItem, fused: boolean, candidate?: string) => void
+  onApprove: (item: NeedsYouItem, fused: boolean, candidate?: string, recordOnly?: boolean) => void
   onReject: (item: NeedsYouItem, reason: string) => void
   onOpenCase: (id: string) => void
-  /** Set when Close case answers this card. */
-  onCloseCase?: (id: string) => void
+  /** A carrier mismatch: the step, with the current state, for another decision. */
+  notice?: string
 }) {
   const [rejecting, setRejecting] = useState(false)
   const [reason, setReason] = useState('')
   const [picked, setPicked] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
   const caseId = item.case_id
   const asking = item.case_ids?.length ?? 0
   // On a restricted case you can't read: only its readers see it or decide it.
@@ -383,16 +384,16 @@ function DecisionCard({
         .filter(Boolean)
         .join(' · ')
   const ask = cardAsk(item)
-  const advice = item.kind === 'recommendation'
-  // Nothing executes a recommendation: no Approve, and Reject only clears one with no case to close.
   // An isolation or disable acts on a resolved vendor record: none, and there is nothing to approve.
+  // A step Vigil can't carry out is recorded instead: Accept stays available with no carrier.
   const containment = restricted ? null : containmentOf(item.containment)
-  const decidable = !restricted && !answersOnCase(item) && !advice
-  const approvable = decidable && !(containment && containment.candidates.length === 0)
-  const ready = !busy && canApprove(containment, picked)
-  const candidate = chosenCandidate(containment, picked)
-  const rejectable = !restricted && (decidable || (advice && !caseId))
-  const linkClass = answersOnCase(item) || advice ? 'home-btn primary' : 'home-btn ghost'
+  const recording = item.can_carry_out === false && (item.kind === 'approval' || item.kind === 'recommendation')
+  const decidable = !restricted && !answersOnCase(item)
+  const approvable = decidable && (recording || !(containment && containment.candidates.length === 0))
+  const ready = !busy && (recording || canApprove(containment, picked))
+  const candidate = recording ? undefined : chosenCandidate(containment, picked)
+  const verb = recording || item.kind !== 'checkpoint' ? 'Accept' : 'Approve'
+  const linkClass = answersOnCase(item) ? 'home-btn primary' : 'home-btn ghost'
 
   return (
     <article className="home-card">
@@ -408,16 +409,21 @@ function DecisionCard({
           {meta}
         </p>
       )}
+      {notice && <p className="home-card-note" role="alert">{notice}</p>}
       <div className="home-actions">
         {/* A hunt stopped at a limit is answered with Keep going on its case, not approved here. */}
-        {!approvable ? null : item.reversibility === 'reversible' ? (
-          <button type="button" className="home-btn primary" disabled={!ready} onClick={() => onApprove(item, true, candidate)}>
-            Approve
+        {!approvable ? null : recording ? (
+          <button type="button" className="home-btn primary" aria-label={`${verb} ${ask.text}`} disabled={!ready} onClick={() => setConfirming(true)}>
+            {verb}
+          </button>
+        ) : item.reversibility === 'reversible' ? (
+          <button type="button" className="home-btn primary" aria-label={`${verb} ${ask.text}`} disabled={!ready} onClick={() => onApprove(item, true, candidate)}>
+            {verb}
           </button>
         ) : (
-          <HoldButton label="Approve" disabled={!ready} onConfirm={() => onApprove(item, false, candidate)} />
+          <HoldButton label={verb} name={`${verb} ${ask.text}`} disabled={!ready} onConfirm={() => onApprove(item, false, candidate)} />
         )}
-        {!rejectable ? null : rejecting ? (
+        {!decidable ? null : rejecting ? (
           <form
             className="home-reject"
             onSubmit={(event) => {
@@ -440,7 +446,7 @@ function DecisionCard({
             </button>
           </form>
         ) : (
-          <button type="button" className="home-btn secondary" disabled={busy} onClick={() => setRejecting(true)}>
+          <button type="button" className="home-btn secondary" aria-label={`Reject ${ask.text}`} disabled={busy} onClick={() => setRejecting(true)}>
             Reject
           </button>
         )}
@@ -457,12 +463,6 @@ function DecisionCard({
             View case
           </Link>
         )}
-        {/* Closing is the step you can't undo, so it comes after looking and is the quiet one. */}
-        {caseId && onCloseCase && (
-          <button type="button" className="home-btn ghost" aria-label={`Close case for ${ask.text}`} disabled={busy} onClick={() => onCloseCase(caseId)}>
-            Close case
-          </button>
-        )}
         {!caseId && item.finding_id && (
           <Link className={linkClass} to={`/overview?alert=${encodeURIComponent(item.finding_id)}`}>
             Open alert
@@ -477,6 +477,19 @@ function DecisionCard({
           </Link>
         )}
       </div>
+      <ConfirmDialog
+        open={confirming}
+        title={recordAcceptTitle(visibleText(ask.text))}
+        body={RECORD_ACCEPT_BODY}
+        confirmLabel="Accept"
+        danger={false}
+        busy={busy}
+        onConfirm={() => {
+          setConfirming(false)
+          onApprove(item, false, undefined, true)
+        }}
+        onClose={() => setConfirming(false)}
+      />
     </article>
   )
 }
@@ -500,7 +513,6 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const loadTicket = useRef(0)
   const { notify, pending, settled } = useToast()
   const { hasPermission } = useAuth()
-  const canClose = hasPermission('cases.write')
   const canRunReport = hasPermission('platform.write')
   const canUploadTickets = hasPermission('findings.write')
   const [reportLine, setReportLine] = useState<Schema<'Day1Status'> | null>(null)
@@ -515,13 +527,13 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const [declareAt, setDeclareAt] = useState('')
   const [declaring, setDeclaring] = useState(false)
   const [declareError, setDeclareError] = useState<string | null>(null)
-  const [closing, setClosing] = useState<string | null>(null)
   const [parallel, setParallel] = useState<Schema<'ParallelRunStatus'> | null>(null)
   const [parallelError, setParallelError] = useState<string | null>(null)
   const [parallelForm, setParallelForm] = useState<'start' | 'extend' | null>(null)
   const [parallelDays, setParallelDays] = useState('')
   const [parallelBusy, setParallelBusy] = useState(false)
   const [parallelRefusal, setParallelRefusal] = useState<string | null>(null)
+  const [notices, setNotices] = useState<Record<string, string>>({})
 
   const load = useCallback(async () => {
     const ticket = ++loadTicket.current
@@ -688,10 +700,26 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   }
 
   // Reversible approve and every reject commit through the toast's undo fuse, shared with the case
-  // page's decision block. A held (irreversible) approve commits at once.
-  const fused = useFusedDecision(decisionFailText)
+  // page's decision block. A held (irreversible) approve commits at once. A recorded accept
+  // (nothing for Vigil to run) commits when its confirmation closes.
+  const failText = useCallback((err: unknown, sourceId: string) => {
+    const text = decisionFailText(err)
+    if (responseStatus(err) === 409) setNotices((held) => ({ ...held, [sourceId]: text }))
+    return text
+  }, [])
+  const fused = useFusedDecision(failText)
 
-  const approve = (item: NeedsYouItem, fuse: boolean, candidate?: string) => {
+  const approve = (item: NeedsYouItem, fuse: boolean, candidate?: string, recordOnly?: boolean) => {
+    setNotices((held) => {
+      if (!(item.source_id in held)) return held
+      const next = { ...held }
+      delete next[item.source_id]
+      return next
+    })
+    if (recordOnly) {
+      void run(item.source_id, () => approvalsApi.approve(item.source_id, undefined, true), `Accepted: ${item.title}`)
+      return
+    }
     if (fuse) return fused.approve(item, candidate)
     void run(item.source_id, () => approvalsApi.approve(item.source_id, candidate), (res) => {
       // An isolation or disable runs on approval: say what the vendor answered.
@@ -709,7 +737,14 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       notify('ok', typeof doneText === 'string' ? doneText : doneText(res))
       await load()
     } catch (err) {
-      setError(errorText(err, 'Could not update that decision'))
+      const text = errorText(err, 'Could not update that decision')
+      // A carrier mismatch names the current state and the step is decided again. Any other
+      // refusal, including four-eyes, stays the page alert it was. Re-read either way, so a
+      // step someone else already decided is not still offered.
+      const mismatch = responseStatus(err) === 409
+      if (mismatch) setNotices((held) => ({ ...held, [id]: text }))
+      await load()
+      if (!mismatch) setError(text)
     } finally {
       busyRef.current = null
       setBusy(null)
@@ -1014,7 +1049,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                   onApprove={approve}
                   onReject={fused.reject}
                   onOpenCase={openCase}
-                  onCloseCase={canClose && closesOnCase(item, items) ? setClosing : undefined}
+                  notice={notices[item.source_id]}
                 />
               ))}
               {moreWaiting > 0 && (
@@ -1289,7 +1324,6 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
           </section>
         )}
       </div>
-      <CloseCaseDialog open={closing !== null} id={closing ?? ''} onClose={() => setClosing(null)} onClosed={() => void load()} />
     </div>
   )
 }

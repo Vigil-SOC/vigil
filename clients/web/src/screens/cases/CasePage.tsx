@@ -25,7 +25,8 @@ import { HoldButton } from '../../shared/HoldButton'
 import { ContainmentTargets } from '../../shared/containment'
 import { StepScore } from '../../shared/StepScore'
 import { canApprove, chosenCandidate, containmentOf, undoable, type Containment } from '../../shared/containmentRead'
-import { CaseContainments } from './CaseContainments'
+import { CaseRecommendations } from './CaseContainments'
+import { isCaseAskItem } from './caseAsks'
 import { RunModal, type RunSeed } from '../workflows/WorkflowsScreen'
 import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
@@ -254,25 +255,12 @@ function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: Hypo
 /** A paused run's question, or a hunt stopped at a limit: each gets the full block. */
 const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'parked'
 
-/** Advice nothing in Vigil executes: answered in the analyst's own tools, then by closing the case. */
-const advice = (it: NeedsYouItem) => it.kind === 'recommendation'
-
-/** Paused runs first, then proposed approvals, then recommendations, each kind in the order served. */
-function byWeight(items: NeedsYouItem[]): NeedsYouItem[] {
-  return [...items.filter(blocks), ...items.filter((it) => !blocks(it) && !advice(it)), ...items.filter(advice)]
-}
-
-/** What's waiting, in a line: a paused run's ask, else the one proposal, else how many there are; recommendations only when nothing else waits. */
+/** What's waiting, in a line: a paused run's ask, else the one proposal, else how many there are. */
 function needsAsk(items: NeedsYouItem[]): string | undefined {
   const paused = items.find(blocks)
-  const decisions = items.filter((it) => !advice(it))
-  const pool = decisions.length > 0 ? decisions : items
-  if (paused || pool.length < 2) return (paused ?? pool[0])?.title
-  return decisions.length > 0 ? `${pool.length} proposed actions` : `${pool.length} recommended actions`
+  if (paused || items.length < 2) return (paused ?? items[0])?.title
+  return `${items.length} proposed actions`
 }
-
-/** Nothing waiting is a decision: only recommendations. */
-const onlyAdvice = (items: NeedsYouItem[]) => items.length > 0 && items.every(advice)
 
 /** Stands in for a run's checkpoint until the approvals queue serves it; answered through the queue. */
 const FROM_RUN = 'run-checkpoint:'
@@ -314,13 +302,13 @@ function approvedRows(item: NeedsYouItem, board: HypothesisRow[]): ApprovedRow[]
 }
 
 /** Under the tabs on every tab but Summary while a decision waits; the decision itself is on Summary. */
-function NeedsStrip({ ask, advising, onDecide }: { ask?: string; advising: boolean; onDecide: () => void }) {
+function NeedsStrip({ ask, onDecide }: { ask?: string; onDecide: () => void }) {
   return (
     <div className="case-needs-strip">
       <span className="strip-dot" aria-hidden="true" />
       <b>Needs you</b>
       {ask && <span className="strip-ask">{ask}</span>}
-      <button type="button" onClick={onDecide}>{advising ? 'Review on Summary' : 'Decide on Summary'}</button>
+      <button type="button" onClick={onDecide}>Decide on Summary</button>
     </div>
   )
 }
@@ -350,22 +338,21 @@ function CaseNeeds({
 }) {
   const [showAll, setShowAll] = useState(false)
   if (items.length === 0) return null
-  // Every paused run gets the full block; with none, the first proposal does. Other proposals wait without blocking, so they collapse.
-  // A recommendation is never a decision, so it never takes the block.
-  const ordered = byWeight(items).filter((it) => !advice(it))
-  const recommended = items.filter(advice)
-  const full = ordered.length > 0 ? Math.max(1, ordered.filter(blocks).length) : 0
-  const rows = ordered.slice(full)
+  // Checkpoints and parked hunts keep the full card. With none, the first of the rest does; the others collapse.
+  const fullCards = items.filter(blocks)
+  const rest = items.filter((it) => !blocks(it))
+  const lead = fullCards.length > 0 ? fullCards : rest.slice(0, 1)
+  const rows = fullCards.length > 0 ? rest : rest.slice(1)
   const visible = showAll ? rows : rows.slice(0, ROWS_SHOWN)
   return (
     <section className="case-needs" aria-label="Needs you">
       {error && <p role="alert">{error}</p>}
-      {ordered.slice(0, full).map((item) => (
+      {lead.map((item) => (
         <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
       ))}
       {rows.length > 0 && (
         <div className="needs-more">
-          <h3>{ordered[0].kind === 'approval' ? 'More proposed actions' : 'Proposed actions'} · {rows.length}</h3>
+          <h3>{lead[0]?.kind === 'approval' ? 'More proposed actions' : 'Proposed actions'} · {rows.length}</h3>
           <ul aria-label="Proposed actions">
             {visible.map((item) => (
               <CaseNeedRow key={item.source_id} item={item} busy={busy} onApprove={onApprove} onReject={onReject} />
@@ -377,27 +364,6 @@ function CaseNeeds({
               <button type="button" className="btn neutral" onClick={() => setShowAll(true)}>Show all</button>
             </div>
           )}
-        </div>
-      )}
-      {recommended.length > 0 && (
-        <div className="needs-more">
-          <h3>Recommended actions · {recommended.length}</h3>
-          <p className="needs-note">{recommended.length === 1 ? 'Vigil cannot carry this out. Do it' : 'Vigil cannot carry these out. Do them'} in your own tools, then close the case.</p>
-          <ul aria-label="Recommended actions">
-            {recommended.map((item) => (
-              <li key={item.source_id}>
-                <div className="needs-row">
-                  <span className="needs-row-title">{item.title}</span>
-                </div>
-                {item.reason && <p className="needs-row-reason">{item.reason}</p>}
-                {containmentOf(item.containment) ? (
-                  <ContainmentTargets containment={containmentOf(item.containment)!} picked={null} onPick={() => {}} group={item.source_id} />
-                ) : (
-                  <p className="contain-missing">Vigil has no executor for this kind of action.</p>
-                )}
-              </li>
-            ))}
-          </ul>
         </div>
       )}
     </section>
@@ -1033,7 +999,7 @@ function Doors({ counts: n, lines, onOpen }: { counts: Record<Tab, number>; line
     <section className="case-doors" aria-label="Audit doors">
       {TABS.filter((name) => name !== 'Summary').map((name) => (
         <button key={name} type="button" className="case-door" onClick={() => onOpen(name)}>
-          <span className="door-label">{name}<span aria-hidden="true">›</span></span>
+          <span className="door-label"><span className="door-name">{name}</span><span aria-hidden="true">›</span></span>
           <span className="door-count">{n[name]}</span>
           <span className="door-sub">{lines[name as Exclude<Tab, 'Summary'>]}</span>
         </button>
@@ -1912,8 +1878,12 @@ export function CasePage({
 
   // items whose fuse is running stay out of the block, the ask and the count, so a poll can't bring them back
   const served = needsItems.filter((it) => !pending.includes(it.source_id))
-  const shownNeeds = awaitingQueue && runCheckpoint ? [fromRun(runCheckpoint, id, runId), ...served] : served
-  const needsShown = Math.max(0, needsCount - (needsItems.length - served.length)) + (shownNeeds.length - served.length)
+  // A case's asks are the recommendations list, so they leave this block and are not shown twice.
+  const proposedAsks = served.filter(isCaseAskItem)
+  const decisions = served.filter((it) => !isCaseAskItem(it))
+  const shownNeeds = awaitingQueue && runCheckpoint ? [fromRun(runCheckpoint, id, runId), ...decisions] : decisions
+  const needsShown = shownNeeds.length + proposedAsks.length
+  const waiting = [...shownNeeds, ...proposedAsks]
   const hypotheses = foldRecord(fold)?.hypotheses ?? []
   const citations = caseCitations(fold, linkedFindings)
   const citeById = new Map(citations.map((cite) => [cite.id, cite]))
@@ -1985,7 +1955,7 @@ export function CasePage({
   const running = runId !== null && !closed && !stopped && !ended && !answeredHere && tone !== 'needs'
   // Reason after the pill: the ask, where a live run stands (its directive is in the Now card), or who closed it.
   const reason =
-    tone === 'needs' ? needsAsk(shownNeeds) : answeredHere ? '' : tone === 'live' ? runSentence(fold) : closed ? closedLine(closure) : stopped ? '' : ended?.reason ?? ''
+    tone === 'needs' ? needsAsk(waiting) : answeredHere ? '' : tone === 'live' ? runSentence(fold) : closed ? closedLine(closure) : stopped ? '' : ended?.reason ?? ''
   // Why root cause did not run, in the activity's own words (rows are newest first).
   const rootCauseNotStarted = rows.find((row) => row.source === 'case_activities' && row.kind === 'agent_run_root_cause_not_started') ?? null
   // Newest run first, which is not `runs` order (primary first).
@@ -2018,7 +1988,7 @@ export function CasePage({
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
-  const containBlock = <CaseContainments key={`contain-${id}`} caseId={id} canDecide={hasPermission('ai_decisions.approve')} refreshKey={needsCount} />
+  const containBlock = <CaseRecommendations key={`recs-${id}`} caseId={id} canDecide={hasPermission('ai_decisions.approve')} refreshKey={needsCount} />
 
   return (
     <div className="detail-pane case-page">
@@ -2131,7 +2101,7 @@ export function CasePage({
         />
       </div>
 
-      {needsShown > 0 && tab !== 'Summary' && <NeedsStrip ask={needsAsk(shownNeeds)} advising={onlyAdvice(shownNeeds)} onDecide={() => setTab('Summary')} />}
+      {needsShown > 0 && tab !== 'Summary' && <NeedsStrip ask={needsAsk(waiting)} onDecide={() => setTab('Summary')} />}
 
       <div className="case-stage">
         <div className="detail-body" key={tab}>

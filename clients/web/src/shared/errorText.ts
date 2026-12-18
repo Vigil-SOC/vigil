@@ -1,5 +1,10 @@
 import { stepUpDetailOf } from '../services/stepUp'
 
+export function responseStatus(error: unknown): number | undefined {
+  const status = (error as { response?: { status?: number } })?.response?.status
+  return typeof status === 'number' ? status : undefined
+}
+
 /** The API's `detail` or `error` string, else the error's own message, else the fallback. */
 export function errorText(error: unknown, fallback: string): string {
   // a cancelled "Confirm it's you": the caller's message, not axios's "status code 403"
