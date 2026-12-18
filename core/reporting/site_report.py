@@ -28,8 +28,10 @@ import asyncio
 import ipaddress
 import logging
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
+
+from sqlalchemy import text
 
 from core import site
 from core.integrations._base.config import missing, resolve
@@ -52,6 +54,13 @@ from core.reporting.estate import (
     _wazuh_call,
     _wazuh_service,
 )
+from core.site_traffic import (
+    ADMIN_PORTS,
+    CLOSED_FOR,
+    KEEP_DAYS,
+    SERVICES,
+    Placer,
+)
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -63,7 +72,17 @@ UNDECLARED = "site.undeclared"
 ROLE = "site.role"
 DECOY_COVERAGE = "site.decoy_coverage"
 DECOY_CONFIRMED = "site.decoy_confirmed"
-CHECK_IDS = (SEEN, PLACE, OWNER, UNDECLARED, ROLE, DECOY_COVERAGE, DECOY_CONFIRMED)
+ADMIN_ACCESS = "site.admin_access"
+CHECK_IDS = (
+    SEEN,
+    PLACE,
+    OWNER,
+    UNDECLARED,
+    ROLE,
+    DECOY_COVERAGE,
+    DECOY_CONFIRMED,
+    ADMIN_ACCESS,
+)
 
 PASS = "pass"
 FAIL = "fail"
@@ -79,6 +98,7 @@ _HEARD_WITHIN = timedelta(days=7)
 # Selector kinds the sources' host lists can match: names and addresses.
 _READ_KINDS = frozenset({"host", "ip", "cidr"})
 _NAMED = 10  # items a reason names before "and N more"
+WINDOW_DAYS = 7  # site traffic read by a run a person starts
 
 _CSF = (
     "https://csrc.nist.gov/pubs/cswp/29/the-nist-cybersecurity-framework-csf-20/final"
@@ -86,6 +106,7 @@ _CSF = (
 _SP53 = "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final"
 _CHECKED = "2026-11-26"
 _DECOYS_CHECKED = "2026-12-16"
+_TRAFFIC_CHECKED = "2026-12-18"
 _CSF_NAME = "NIST CSF 2.0"
 _SP53_NAME = "NIST SP 800-53 Rev. 5"
 
@@ -118,6 +139,15 @@ CITATIONS = {
     DECOY_CONFIRMED: {
         **_cite((_SP53_NAME, "SC-26", _SP53)),
         "date_checked": _DECOYS_CHECKED,
+    },
+    # AC-17 (Remote Access) is what an undeclared admin-type path to a crown jewel breaks.
+    ADMIN_ACCESS: {
+        **_cite(
+            (_SP53_NAME, "AC-17", _SP53),
+            (_CSF_NAME, "PR.AA-05", _CSF),
+            (_CSF_NAME, "DE.CM-01", _CSF),
+        ),
+        "date_checked": _TRAFFIC_CHECKED,
     },
 }
 
@@ -155,10 +185,14 @@ def _check(
 
 
 def produce(
-    sources: Optional[list], health_failed: bool, listings: Optional[list] = None
+    sources: Optional[list],
+    health_failed: bool,
+    listings: Optional[list] = None,
+    window_days: int = WINDOW_DAYS,
 ) -> tuple[list, dict]:
-    """The module's seven checks and its evidence body. ``listings`` is
-    :func:`read_listings`' answer, read on the event loop."""
+    """The module's checks and its evidence body. ``listings`` is
+    :func:`read_listings`' answer, read on the event loop; ``window_days`` the
+    days of kept site traffic the links section reads."""
     stamp = _stamp(utcnow())
     row = site.applied_site(fresh=True)
     if not site.declared(row):
@@ -187,7 +221,15 @@ def produce(
         why = _no_source(read_sources)
     if why == _UNKNOWN_SOURCES or why == _NONE_ON:
         logger.error("day1 site read: %s", why)
-    return _evaluate(row, hosts, why, stamp, read_sources, listings or [])
+    checks, evidence = _evaluate(row, hosts, why, stamp, read_sources, listings or [])
+    try:
+        check, evidence["traffic"] = traffic_section(row, window_days, utcnow())
+    except Exception as exc:  # noqa: BLE001 - the rest of the module stands
+        logger.error("day1 site traffic: %s", type(exc).__name__)
+        reason = "not checked: could not read the kept site traffic"
+        check = _check(ADMIN_ACCESS, NOT_CHECKED, reason, {"checked_at": stamp})
+        evidence["traffic"] = {"not_checked": reason}
+    return [*checks, check], evidence
 
 
 def _no_source(read_sources: list[dict]) -> Optional[str]:
@@ -1074,6 +1116,518 @@ def _undeclared_check(
         FAIL if count else PASS,
         f"Hosts in no declared zone: {counts}.{manager}{match}{tail}",
         evidence,
+    )
+
+
+# --- Site traffic: links between declared ends (#6517) -----------------------
+# Reads the totals the daily read keeps (``core.site_traffic``); never a source.
+
+_LINK_LIMIT = 40  # link lines listed before "and N more"
+_FAN_OUT = 3  # new undeclared links from one end to this many others are one line
+_ADMIN_NAMES = frozenset(ADMIN_PORTS.values())
+# Service names two ports share: a port an expected link names is kept apart.
+_SHARED = frozenset(
+    n for n in set(SERVICES.values()) if list(SERVICES.values()).count(n) > 1
+)
+_ADDRESS_KINDS = ("ip:", "cidr:")
+
+
+def _window(window_days: int, now: datetime) -> list[date]:
+    """The closed days the section reads, oldest first, capped at KEEP_DAYS."""
+    last = (now - CLOSED_FOR).date() - timedelta(days=1)
+    n = max(1, min(window_days, KEEP_DAYS))
+    return [last - timedelta(days=i) for i in range(n - 1, -1, -1)]
+
+
+def _label(port: Optional[int], expected_ports: set[int]) -> str:
+    """The service a row counts under; unnamed ports fold into "other"."""
+    if port is None:
+        return "other"
+    name = SERVICES.get(port)
+    if port in expected_ports:
+        return f"{name} {port}" if name in _SHARED else (name or f"port {port}")
+    return name or "other"
+
+
+def _kept(first: date, last: date) -> tuple[list, list, list]:
+    """(every kept read state up to ``last``, the window's totals, the earlier
+    totals grouped with the first day each was seen)."""
+    from core.storage.unit_of_work import unit_of_work
+
+    with unit_of_work() as session:
+        reads = session.execute(
+            text(
+                "SELECT day, source, state, reason FROM site_traffic_reads "
+                "WHERE day <= :last"
+            ),
+            {"last": last},
+        ).all()
+        rows = session.execute(
+            text(
+                "SELECT day, source, from_end, to_end, port, folded, outcome, "
+                "direction_known, connections, from_machines, to_machines, "
+                "first_seen, last_seen, from_fingerprint, to_fingerprint "
+                "FROM site_traffic_totals WHERE day BETWEEN :first AND :last"
+            ),
+            {"first": first, "last": last},
+        ).all()
+        earlier = session.execute(
+            text(
+                "SELECT source, from_end, to_end, port, outcome, from_fingerprint, "
+                "to_fingerprint, min(day) AS day FROM site_traffic_totals "
+                "WHERE day < :first GROUP BY 1, 2, 3, 4, 5, 6, 7"
+            ),
+            {"first": first},
+        ).all()
+    return reads, rows, earlier
+
+
+def _service_matches(service: Any, label: str, expected_ports: set[int]) -> bool:
+    if service == "any":
+        return True
+    if isinstance(service, int):
+        return _label(service, expected_ports) == label
+    return label.partition(" ")[0] == service
+
+
+def _end_selectors(end: str, row: dict) -> Optional[list[str]]:
+    """A declared end's selectors; None for ``internet`` and ``undeclared``."""
+    kind, _, name = end.partition(":")
+    items = row.get("items") or {}
+    if kind == "zone":
+        found = [z for z in items.get("zones") or [] if z["name"] == name]
+        return (found[0].get("selectors") or []) if found else []
+    jewels = [j for j in items.get("crown_jewels") or [] if j["name"] == name]
+    if kind == "crown_jewel":
+        return (jewels[0].get("selectors") or []) if jewels else []
+    if kind == "administrators":
+        return (jewels[0].get("administered_by") or []) if jewels else []
+    return None
+
+
+def _spots_for(ends: tuple[str, str], row: dict) -> list[str]:
+    """The declared blind spots an end's selectors overlap, by what and file:line."""
+    out = []
+    for spot in (row.get("items") or {}).get("blind_spots") or []:
+        for end in ends:
+            selectors = _end_selectors(end, row)
+            if selectors and _overlaps({"selectors": selectors}, spot):
+                out.append(f"{spot.get('what')} ({_where(spot)})")
+                break
+    return out
+
+
+def _admin_verdict(jewel: Optional[dict]) -> Optional[str]:
+    """None when undeclared admin-type access to ``jewel`` fails; else why not."""
+    if jewel is None:
+        return "not checked: the crown jewel is no longer declared"
+    if "administered_by" not in jewel:
+        return "not checked: the crown jewel does not say who administers it"
+    if any(not s.startswith(_ADDRESS_KINDS) for s in jewel["administered_by"]):
+        return (
+            "not checked: a declared administrator has no address to match, and "
+            "this could be it"
+        )
+    return None
+
+
+def traffic_section(
+    row: dict, window_days: int, now: datetime
+) -> tuple[dict, dict[str, Any]]:
+    """The ``site.admin_access`` check and the links section, from kept totals.
+
+    A link is one (from end, to end, service, blocked) with each source's counts
+    kept apart. No address or machine name is read here: the store holds none.
+    """
+    stamp = _stamp(now)
+    days = _window(window_days, now)
+    first, last = days[0], days[-1]
+    items = row.get("items") or {}
+    jewels = items.get("crown_jewels") or []
+    declared = items.get("links") or []
+    expected_ports = {
+        link["service"] for link in declared if isinstance(link["service"], int)
+    }
+    reads, rows, earlier = _kept(first, last)
+    fingerprints = Placer(row).fingerprints
+
+    # Per source: each kept day's state, and the window's tally.
+    state: dict[str, dict[date, str]] = {}
+    for r in reads:
+        state.setdefault(r.source, {})[r.day] = r.state
+    sources = []
+    for name in sorted(state):
+        mine = state[name]
+        got = [d for d in days if mine.get(d) in ("read", "first_pass_only")]
+        unread: dict[str, int] = {}
+        for r in reads:
+            if r.source == name and first <= r.day <= last and r.state == "not_read":
+                unread[r.reason or "not_read"] = (
+                    unread.get(r.reason or "not_read", 0) + 1
+                )
+        missing = len(days) - len(got) - sum(unread.values())
+        if missing:
+            unread["no_read_yet"] = missing
+        sources.append(
+            {
+                "source": name,
+                "read": len(got),
+                "of": len(days),
+                "first_pass_only": sum(
+                    1 for d in days if mine.get(d) == "first_pass_only"
+                ),
+                "not_read": unread,
+            }
+        )
+    any_read = any(s["read"] for s in sources)
+    compared_before = any(d < first for mine in state.values() for d in mine)
+
+    # An end declared differently on a kept day is not compared.
+    changed = set()
+    for r in [*rows, *earlier]:
+        for end, fp in ((r.from_end, r.from_fingerprint), (r.to_end, r.to_fingerprint)):
+            if fp != fingerprints.get(end):
+                changed.add(end)
+
+    seen_before: dict[tuple, date] = {}
+    for r in earlier:
+        key = (
+            r.source,
+            r.from_end,
+            r.to_end,
+            _label(r.port, expected_ports),
+            r.outcome == "blocked",
+        )
+        seen_before[key] = min(r.day, seen_before.get(key, r.day))
+
+    # (from, to, service, blocked) -> source -> its tally over the window.
+    links: dict[tuple, dict[str, dict[str, Any]]] = {}
+    for r in rows:
+        key = (
+            r.from_end,
+            r.to_end,
+            _label(r.port, expected_ports),
+            r.outcome == "blocked",
+        )
+        per = links.setdefault(key, {}).setdefault(
+            r.source,
+            {
+                "days": set(),
+                "connections": 0,
+                "by_day": {},
+                "ports": {},
+                "known": False,
+            },
+        )
+        per["days"].add(r.day)
+        per["connections"] += r.connections
+        top = per["by_day"].setdefault(r.day, [0, 0])
+        top[0], top[1] = max(top[0], r.from_machines), max(top[1], r.to_machines)
+        per["known"] = per["known"] or r.direction_known
+        if key[2] == "other":
+            per["ports"][r.day] = per["ports"].get(r.day, 0) + (r.folded or 1)
+        for at, pick in (("first_seen", min), ("last_seen", max)):
+            value = getattr(r, at)
+            if value is not None:
+                per[at] = pick(value, per.get(at, value))
+
+    jewel_by_name = {j["name"]: j for j in jewels}
+
+    def covered(a: str, b: str, service: str, admin: bool) -> bool:
+        # Admin-type access to a crown jewel needs the service named, not "any".
+        return any(
+            link["from"] == a
+            and link["to"] == b
+            and not (admin and link["service"] == "any")
+            and _service_matches(link["service"], service, expected_ports)
+            for link in declared
+        )
+
+    def change(key: tuple, source: str, seen: set[date]) -> tuple[str, Optional[date]]:
+        a, b, _service, blocked = key
+        if blocked:
+            return "blocked", None
+        if a in changed or b in changed:
+            return "not_compared", None
+        before = seen_before.get((source, *key))
+        if before is not None:
+            return "seen_before", before
+        day = min(seen)
+        kept = sorted(d for d in state.get(source, {}) if d < day)
+        if not kept:
+            return "nothing_to_compare", day
+        if state[source].get(day) == "first_pass_only":
+            return "first_seen_partial", day
+        span = (kept[0] + timedelta(days=i) for i in range((day - kept[0]).days))
+        if any(state[source].get(d) != "read" for d in span):
+            return "first_seen_partial", day
+        return "new", day
+
+    lines, blocked_lines, failing, unchecked = [], [], [], []
+    for key, per_source in links.items():
+        a, b, service, blocked = key
+        jewel_name = b.partition(":")[2] if b.startswith("crown_jewel:") else None
+        admin = jewel_name is not None and service.partition(" ")[0] in _ADMIN_NAMES
+        line: dict[str, Any] = {"from": a, "to": b, "service": service}
+        # Direction is not known only when no source could tell it on any day.
+        known = any(p["known"] for p in per_source.values())
+        if a == f"administrators:{jewel_name}":
+            line["state"] = "declared"
+        elif covered(a, b, service, admin):
+            line["state"] = "expected"
+        else:
+            line["state"] = "undeclared"
+        if admin:
+            line["admin"] = True
+        if not known:
+            line["direction_known"] = False
+        out_sources, changes = [], []
+        for source, per in sorted(per_source.items()):
+            what, day = change(key, source, per["days"])
+            changes.append(what)
+            entry: dict[str, Any] = {
+                "source": source,
+                "days": len(per["days"]),
+                "connections": per["connections"],
+                # The highest single day, never a sum of days.
+                "from_machines": max(v[0] for v in per["by_day"].values()),
+                "to_machines": max(v[1] for v in per["by_day"].values()),
+                "change": what,
+            }
+            if what == "seen_before":
+                entry["first_kept"] = day.isoformat()
+            elif day is not None:
+                entry["first_day"] = day.isoformat()
+            if per["ports"]:
+                entry["other_ports"] = max(per["ports"].values())
+            if jewel_name or admin or service.partition(" ")[0] in _ADMIN_NAMES:
+                for at in ("first_seen", "last_seen"):
+                    if per.get(at):
+                        entry[at] = _stamp(per[at].replace(tzinfo=timezone.utc))
+            out_sources.append(entry)
+        line["sources"] = out_sources
+        if len(out_sources) > 1:
+            line["may_overlap"] = True
+        # New only when no source kept it earlier; any source not compared says so.
+        for what in ("not_compared", "seen_before"):
+            if what in changes:
+                break
+        else:
+            what = next(
+                (
+                    w
+                    for w in ("new", "first_seen_partial", "nothing_to_compare")
+                    if w in changes
+                ),
+                None,
+            )
+        if what and what != "seen_before":
+            line["change"] = what
+        spots = _spots_for((a, b), row)
+        if spots:
+            line["blind_spots"] = spots
+        if blocked:
+            line.pop("change", None)
+            blocked_lines.append(line)
+            continue
+        if admin and line["state"] == "undeclared":
+            label = f"{jewel_name} from {a} over {service}"
+            if not known:
+                line["fails"] = False
+                line["why"] = "direction not known"
+                unchecked.append(f"{label}: direction not known")
+            else:
+                why = _admin_verdict(jewel_by_name.get(jewel_name))
+                line["fails"] = why is None
+                if why:
+                    line["why"] = why
+                    unchecked.append(f"{label}: {why.removeprefix('not checked: ')}")
+                else:
+                    jewel = jewel_by_name[jewel_name]
+                    seen = ", ".join(
+                        f"{s['source']} {s['days']} days" for s in out_sources
+                    )
+                    failing.append(
+                        f"{jewel_name} ({_where(jewel)}) from {a} over {service} ({seen})"
+                    )
+        lines.append(line)
+
+    def rank(line: dict) -> tuple:
+        group = {"undeclared": 0, "expected": 1, "declared": 2}[line["state"]]
+        if group == 0:
+            group = 0 if line.get("admin") else 1 if line.get("change") == "new" else 2
+        else:
+            group += 2
+        return (group, not line.get("fails"), line["from"], line["to"], line["service"])
+
+    lines.sort(key=rank)
+    # New undeclared links from one end to many others are one line.
+    fans: dict[str, list[dict]] = {}
+    for line in lines:
+        if (
+            line["state"] == "undeclared"
+            and not line.get("admin")
+            and line.get("change") == "new"
+        ):
+            fans.setdefault(line["from"], []).append(line)
+    merged = []
+    done: set[int] = set()
+    for line in lines:
+        if id(line) in done:
+            continue
+        group = fans.get(line["from"]) if line in fans.get(line["from"], []) else None
+        if group and len({g["to"] for g in group}) >= _FAN_OUT:
+            done.update(id(g) for g in group)
+            merged.append(
+                {
+                    "from": line["from"],
+                    "to_many": sorted({g["to"] for g in group}),
+                    "services": sorted({g["service"] for g in group}),
+                    "state": "undeclared",
+                    "change": "new",
+                    "sources": sorted(
+                        {s["source"] for g in group for s in g["sources"]}
+                    ),
+                }
+            )
+            continue
+        merged.append(line)
+
+    expected = [
+        _expected_state(link, links, state, days, row, expected_ports)
+        for link in declared
+    ]
+    section: dict[str, Any] = {
+        "window": {
+            "first": first.isoformat(),
+            "last": last.isoformat(),
+            "days": len(days),
+        },
+        "sources": sources,
+        "links": merged[:_LINK_LIMIT],
+        "blocked": blocked_lines[:_LINK_LIMIT],
+        "expected": expected,
+        "checked_at": stamp,
+    }
+    if window_days > KEEP_DAYS:
+        section["window"]["capped_from"] = window_days
+    if len(merged) > _LINK_LIMIT:
+        section["left_out"] = len(merged) - _LINK_LIMIT
+    if len(blocked_lines) > _LINK_LIMIT:
+        section["blocked_left_out"] = len(blocked_lines) - _LINK_LIMIT
+    if not compared_before:
+        section["nothing_to_compare"] = True
+    if not declared:
+        section["no_expected"] = True
+    if not sources:
+        section["not_checked"] = "not checked: no source has read site traffic yet"
+    return _admin_check(jewels, failing, unchecked, any_read, len(days), stamp), section
+
+
+def _expected_state(
+    link: dict,
+    links: dict[tuple, dict],
+    state: dict[str, dict[date, str]],
+    days: list[date],
+    row: dict,
+    expected_ports: set[int],
+) -> dict[str, Any]:
+    """One declared link: seen, not seen (read and absent), not read, or cannot
+    be checked from traffic (an end with no address to match)."""
+    out: dict[str, Any] = {
+        "from": link["from"],
+        "to": link["to"],
+        "service": link["service"],
+        "file": link["file"],
+        "line": link["line"],
+    }
+    spots = _spots_for((link["from"], link["to"]), row)
+    if spots:
+        out["blind_spots"] = spots
+    for end in (link["from"], link["to"]):
+        selectors = _end_selectors(end, row)
+        if selectors is not None and not any(
+            s.startswith(_ADDRESS_KINDS) for s in selectors
+        ):
+            out["state"] = "cannot_check"
+            out["why"] = f"{end} has no address to match"
+            return out
+    seen = {
+        source: len(per["days"])
+        for (a, b, service, blocked), per_source in links.items()
+        if a == link["from"]
+        and b == link["to"]
+        and not blocked
+        and _service_matches(link["service"], service, expected_ports)
+        for source, per in per_source.items()
+    }
+    if seen:
+        out.update(
+            state="seen",
+            sources=[{"source": s, "days": n} for s, n in sorted(seen.items())],
+        )
+        return out
+    # The first pass reads crown jewel and admin-type traffic only.
+    first_pass = (
+        any(
+            e.startswith(("crown_jewel:", "administrators:"))
+            for e in (link["from"], link["to"])
+        )
+        or link["service"] in _ADMIN_NAMES
+        or link["service"] in ADMIN_PORTS
+    )
+    counted = ("read", "first_pass_only") if first_pass else ("read",)
+    read = [
+        {"source": s, "days": n, "of": len(days)}
+        for s, mine in sorted(state.items())
+        if (n := sum(1 for d in days if mine.get(d) in counted))
+    ]
+    out.update(state="not_seen" if read else "not_read", sources=read)
+    return out
+
+
+def _admin_check(
+    jewels: list, failing: list, unchecked: list, any_read: bool, days: int, stamp: str
+) -> dict:
+    """Fails only on admin-type access to a crown jewel from no declared
+    administrator and no expected link naming it and the service (decision 8)."""
+    evidence = {"failing": len(failing), "window_days": days, "checked_at": stamp}
+    tail = f" Not checked: {_named(unchecked)}." if unchecked else ""
+    if not any_read:
+        return _check(
+            ADMIN_ACCESS,
+            NOT_CHECKED,
+            f"not checked: no source read site traffic on any of the last {days} days",
+            {"window_days": days, "checked_at": stamp},
+        )
+    if not jewels:
+        return _check(
+            ADMIN_ACCESS, NOT_CHECKED, "not checked: no crown jewel is declared", {}
+        )
+    if failing:
+        return _check(
+            ADMIN_ACCESS,
+            FAIL,
+            f"Admin-type access to a crown jewel from no declared administrator: "
+            f"{_named(failing)}.{tail}",
+            evidence,
+        )
+    checkable = [j for j in jewels if _admin_verdict(j) is None]
+    if not checkable:
+        return _check(
+            ADMIN_ACCESS,
+            NOT_CHECKED,
+            "not checked: no crown jewel declares its administrators by address"
+            + (f". {_named(unchecked)}" if unchecked else ""),
+            evidence,
+        )
+    return _check(
+        ADMIN_ACCESS,
+        PASS,
+        f"Admin-type access to crown jewels came only from declared administrators "
+        f"or expected links: {len(checkable)} of {len(jewels)} crown jewels checked "
+        f"over {days} days.{tail}",
+        {**evidence, "checked": len(checkable)},
     )
 
 

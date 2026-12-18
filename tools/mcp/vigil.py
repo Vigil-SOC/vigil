@@ -2245,6 +2245,7 @@ def get_site_context() -> str:
     degraded or none), any refusal with file and line, each zone, crown jewel,
     owner, blind spot and role with its selectors, file, line and resolved
     owner, each crown jewel's ``depends_on`` and ``administered_by`` selectors,
+    each expected ``links`` entry (from, to, service, file, line),
     ``role_names`` (the shipped preferred role names with their MITRE D3FEND
     class; other names are accepted), the applied files' text, and the latest Day 1 Report's site checks and item
     states. ``agents`` lists every AI agent declared or sighted: state (seen,

@@ -34,6 +34,12 @@ Each file's YAML front matter may hold seven lists:
   entity matches applies. Preferred names, with their MITRE D3FEND class, ship
   in ``core/site_roles.yaml`` (:func:`role_names`); any other name is accepted.
 
+- ``links``: ``from``, ``to``, ``service`` (#6517) -- an expected link between
+  two ends, each ``zone:<name>``, ``crown_jewel:<name>``,
+  ``administrators:<crown jewel>`` or ``internet``, over an admin-type service
+  name, a port, or ``any``. Read only by the Day 1 Report's site traffic
+  section; it describes what should be there and forbids nothing.
+
 A Selector is ``cidr:<range>`` (matches ``ip:`` keys) or an Entity Key whose
 type is in ``ENTITY_KEY_TYPES``, normalised as ``normalise_key`` mints it,
 where ``*`` in the value matches any run of characters. No other wildcard and
@@ -94,6 +100,7 @@ KINDS: Dict[str, Dict[str, bool]] = {
         "grants": False,
     },
     "roles": {"name": True, "selectors": True, "also": False, "description": False},
+    "links": {"from": True, "to": True, "service": True},
 }
 SELECTOR_LISTS = (
     "selectors",
@@ -316,6 +323,13 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                             )
                         selectors.append(parsed)
                     item[field] = list(dict.fromkeys(selectors))
+                elif kind == "links":
+                    try:
+                        item[field] = _link_value(field, value)
+                    except ValueError as exc:
+                        raise SiteRejected(
+                            name, where, f"links.{field}: {exc}"
+                        ) from None
                 elif field in TEXT_LISTS:
                     if not isinstance(value, list):
                         raise SiteRejected(
@@ -348,6 +362,83 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                 _check_telemetry(name, at, item["name"])
             items[kind].append({**item, "file": name, "line": at})
     return items
+
+
+LINK_ENDS = ("zone", "crown_jewel", "administrators")
+
+
+def _link_value(field: str, value: Any) -> Any:
+    """A link's end as ``<kind>:<name>`` or ``internet``; its service as a port,
+    an admin-type name, or ``any``. Names are resolved in :func:`parse_site`."""
+    if field == "service":
+        from core.site_traffic import ADMIN_PORTS
+
+        if isinstance(value, str) and value.strip().isdigit():
+            value = int(value.strip())
+        if isinstance(value, int) and not isinstance(value, bool):
+            if 0 < value < 65536:
+                return value
+            raise ValueError(f"port {value} is not 1 to 65535")
+        names = sorted(set(ADMIN_PORTS.values()))
+        if isinstance(value, str) and value.strip().lower() in (*names, "any"):
+            return value.strip().lower()
+        raise ValueError(f"{value!r} is not a port, any, or one of {', '.join(names)}")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{value!r} is not text")
+    raw = value.strip()
+    if raw.lower() == "internet":
+        return "internet"
+    kind, sep, end = raw.partition(":")
+    kind = kind.strip().lower()
+    if not sep or kind not in LINK_ENDS or not end.strip():
+        raise ValueError(
+            f"{raw!r} is not internet, zone:<name>, crown_jewel:<name> or "
+            "administrators:<crown jewel>"
+        )
+    return f"{kind}:{end.strip()}"
+
+
+def _where_at(item: Dict[str, Any]) -> str:
+    return f"{item['file']}:{item['line']}"
+
+
+def _check_links(items: Dict[str, List[Dict[str, Any]]]) -> None:
+    """Each link end names exactly one declared item; an end to itself is refused."""
+    zones = {z["name"] for z in items["zones"]}
+    jewels: Dict[str, List[Dict[str, Any]]] = {}
+    for j in items["crown_jewels"]:
+        jewels.setdefault(j["name"], []).append(j)
+    for link in items["links"]:
+        for field in ("from", "to"):
+            kind, _, end = link[field].partition(":")
+            if kind == "zone" and end not in zones:
+                problem = f"zone {end!r}, which no file declares"
+            elif kind in ("crown_jewel", "administrators") and end not in jewels:
+                problem = f"crown jewel {end!r}, which no file declares"
+            elif kind in ("crown_jewel", "administrators") and len(jewels[end]) > 1:
+                where = " and ".join(_where_at(j) for j in jewels[end][:2])
+                problem = f"{end!r}, which fits two crown jewels, at {where}"
+            else:
+                continue
+            raise SiteRejected(
+                link["file"], link["line"], f"links.{field} names {problem}"
+            )
+        # The read counts administrators only toward their own crown jewel.
+        admins = [f for f in ("from", "to") if link[f].startswith("administrators:")]
+        jewel = link["from"].partition(":")[2]
+        if admins and (admins != ["from"] or link["to"] != f"crown_jewel:{jewel}"):
+            raise SiteRejected(
+                link["file"],
+                link["line"],
+                "links: administrators:<crown jewel> is only a from end, with "
+                "crown_jewel:<that crown jewel> as the to end",
+            )
+        if link["from"] == link["to"]:
+            raise SiteRejected(
+                link["file"],
+                link["line"],
+                f"links: {link['from']} to itself is not a link",
+            )
 
 
 def _check_telemetry(file: str, at: int, telemetry: str) -> None:
@@ -422,6 +513,7 @@ def parse_site(files: Sequence[Tuple[str, str]]) -> Dict[str, List[Dict[str, Any
                 f"crown jewel {jewel['name']!r} names zone {jewel['zone']!r}, "
                 "which no file declares",
             )
+    _check_links(items)
     return items
 
 
@@ -758,6 +850,7 @@ def _site_items_view(row: Dict[str, Any], *, report: bool) -> Dict[str, Any]:
         "telemetry": list(items.get("telemetry") or []),
         "agents": [owned(a) for a in items.get("agents") or []],
         "roles": list(items.get("roles") or []),
+        "links": list(items.get("links") or []),
         "role_names": list(role_names()),
     }
 

@@ -715,6 +715,7 @@ export default function SiteContextCard({
   const blind = site.blind_spots ?? []
   const telemetry = site.telemetry ?? []
   const roles = site.roles ?? []
+  const links = site.links ?? []
   // A shipped name carries its D3FEND class; any other name is the operator's own.
   const d3fend = new Map((site.role_names ?? []).map((r) => [r.name, r.d3fend]))
   const files = site.files ?? []
@@ -832,6 +833,21 @@ export default function SiteContextCard({
             {blind.map((b) => (
               <Item key={`${b.file}:${b.line}`} head={<span className="text-tx">{b.what}</span>} at={b}>
                 <Selectors selectors={b.selectors} />
+              </Item>
+            ))}
+          </Group>
+          <Group title="Expected links" count={links.length}>
+            {links.map((l) => (
+              <Item
+                key={`${l.file}:${l.line}`}
+                head={
+                  <span className="text-tx font-medium">
+                    {l.from} → {l.to}
+                  </span>
+                }
+                at={l}
+              >
+                <span>Service: {typeof l.service === 'number' ? `port ${l.service}` : l.service}</span>
               </Item>
             ))}
           </Group>
