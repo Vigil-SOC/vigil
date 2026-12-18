@@ -1339,8 +1339,9 @@ SITE_TOOLS = [
             "commits it. Pass every file in files. Each item added, changed or "
             "removed needs a provenance entry by kind and item, with ref (an "
             "earlier successful call) or answer (the person's quoted words); "
-            "crown jewels, owners and blind spots need an answer. Open points "
-            "go in questions."
+            "crown jewels, owners and blind spots need an answer, as do links "
+            "with an internet end or admin-type service to a crown jewel. Open "
+            "points go in questions."
         ),
         "input_schema": {
             "type": "object",
@@ -1376,11 +1377,12 @@ SITE_TOOLS = [
                                     "crown_jewels",
                                     "owners",
                                     "blind_spots",
+                                    "links",
                                 ],
                             },
                             "item": {
                                 "type": "string",
-                                "description": "The item's name (zones, roles, crown_jewels), team (owners) or what (blind_spots)",
+                                "description": "The item's name (zones, roles, crown_jewels), team (owners), what (blind_spots) or from end (links: one entry covers every link from that end)",
                             },
                             "ref": {
                                 "type": "string",

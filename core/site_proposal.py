@@ -9,7 +9,9 @@ folder and commits it; Vigil applies it as any revision (``core/site.py``).
 Every item the folder adds, changes or removes against the applied revision
 rests on provenance: a cited call on the calling run's own ledger, or a
 person's answer in a chat turn. Crown jewels, owners and blind spots rest only
-on a person's answer. Status and the diff are computed on read.
+on a person's answer, as does a link with an ``internet`` end or an admin-type
+link to a crown jewel (:func:`person_only_link`). Status and the diff are
+computed on read.
 
 Site questions are computed on read and stored nowhere: what the SOC's runs
 keep touching that the declaration does not cover. Parsing, matching and
@@ -38,6 +40,7 @@ from core.site import (
     match,
     parse_site,
 )
+from core.site_traffic import ADMIN_PORTS
 from core.tarball import tar_gz
 from core.time import utcnow
 
@@ -76,8 +79,49 @@ LABEL = {
     "links": "from",
 }
 # Lists whose items only a person can state. An agent rests on a cited call too.
-# Links too until the agent's narrower rule lands (#6519, epic #6515 decision 7).
-PERSON_ONLY = frozenset({"crown_jewels", "owners", "blind_spots", "links"})
+PERSON_ONLY = frozenset({"crown_jewels", "owners", "blind_spots"})
+_ADMIN_NAMES = frozenset(ADMIN_PORTS.values())
+
+
+def person_only_link(link: Dict[str, Any]) -> bool:
+    """A link only a person can state (epic #6515 decision 7): an ``internet``
+    end, or an admin-type service to a crown jewel or from its administrators.
+    ``any`` is not admin-type, as in ``site.admin_access``."""
+    ends = (link.get("from"), link.get("to"))
+    if "internet" in ends:
+        return True
+    service = link.get("service")
+    admin = service in _ADMIN_NAMES or (
+        isinstance(service, int) and service in ADMIN_PORTS
+    )
+    return admin and (
+        str(ends[1]).startswith("crown_jewel:")
+        or str(ends[0]).startswith("administrators:")
+    )
+
+
+def _changed_person_only_link(
+    label: str, proposed: Dict[str, Any], applied: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """The first person-only link from ``label`` added, removed or edited.
+
+    Links compare as a group by their from end, so the group's provenance must
+    be a person's answer when any link that differs in it is person-only.
+    """
+
+    def bodies(items: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+        out = {}
+        for link in (items or {}).get("links") or []:
+            if str(link.get("from")) == label:
+                body = {k: v for k, v in link.items() if k not in ("file", "line")}
+                out[json.dumps(body, sort_keys=True)] = body
+        return out
+
+    new, old = bodies(proposed), bodies(applied)
+    differ = [b for k, b in new.items() if k not in old]
+    differ += [b for k, b in old.items() if k not in new]
+    return next((b for b in differ if person_only_link(b)), None)
+
 
 ADDED, CHANGED, REMOVED = "added", "changed", "removed"
 OPEN, APPLIED, OUTDATED, DISCARDED = "open", "applied", "outdated", "discarded"
@@ -367,7 +411,8 @@ def _store(named, items, given, questions, claims, skipped) -> Dict[str, Any]:
             f"{', '.join(dropped)} is in the applied revision: keep it, emptied to "
             "'---' and '---' if it should declare nothing"
         )
-    changes = diff(items, _applied_items(row))
+    applied = _applied_items(row)
+    changes = diff(items, applied)
     if not changes:
         raise ProposalRefused(
             f"the folder matches applied revision {row.get('revision')}: nothing to propose"
@@ -395,10 +440,22 @@ def _store(named, items, given, questions, claims, skipped) -> Dict[str, Any]:
                     f"{what} has no provenance: cite the call it rests on, or a "
                     "person's answer"
                 )
-            if change["kind"] in PERSON_ONLY and prov.get("source") != "answer":
-                raise ProposalRefused(
-                    f"{what} rests only on a person's answer, not a cited call"
+            if prov.get("source") != "answer":
+                if change["kind"] in PERSON_ONLY:
+                    raise ProposalRefused(
+                        f"{what} rests only on a person's answer, not a cited call"
+                    )
+                link = (
+                    _changed_person_only_link(change["item"], items, applied)
+                    if change["kind"] == "links"
+                    else None
                 )
+                if link:
+                    raise ProposalRefused(
+                        f"{what} rests only on a person's answer, not a cited call: "
+                        f"{link.get('from')} -> {link.get('to')} over "
+                        f"{link.get('service')}"
+                    )
             stored[_pkey(*key)] = {**prov, "change": change["change"]}
         unused = sorted(
             f"{k} {i!r}"
