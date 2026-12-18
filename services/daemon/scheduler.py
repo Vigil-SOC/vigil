@@ -91,6 +91,8 @@ class TaskScheduler:
 
         # Services (lazy loaded)
         self._data_service = None
+        # The site traffic read in progress, if any (#6516).
+        self._site_traffic: Optional[asyncio.Task] = None
 
         # Stats
         self.stats = {
@@ -181,6 +183,16 @@ class TaskScheduler:
             ScheduledTask(
                 name="mfa_coverage",
                 func=self._run_mfa_coverage,
+                interval=3600,
+            )
+        )
+
+        # Hourly tick; each source's due days, read once closed two hours, are
+        # inside (#6516), under an advisory lock across replicas.
+        self._tasks.append(
+            ScheduledTask(
+                name="site_traffic",
+                func=self._run_site_traffic,
                 interval=3600,
             )
         )
@@ -495,14 +507,20 @@ class TaskScheduler:
 
         bodies = await asyncio.to_thread(expire_bodies)
 
+        # Site traffic totals and read states past their 90 days (#6516).
+        from core.site_traffic import expire as expire_traffic
+
+        traffic = await asyncio.to_thread(expire_traffic)
+
         logger.info(
             "Cleanup complete: expired %d unanswered approvals, removed %d "
             "episodic read log rows, removed %d entity facts, cleared the "
-            "bodies of %d model calls",
+            "bodies of %d model calls, removed %d site traffic rows",
             expired,
             reads,
             sum(facts.values()),
             bodies,
+            traffic,
         )
 
         return {
@@ -511,6 +529,7 @@ class TaskScheduler:
             "read_log_removed": reads,
             "entity_facts_removed": facts,
             "call_bodies_cleared": bodies,
+            "site_traffic_removed": traffic,
         }
 
     async def _run_end_acts(self):
@@ -543,6 +562,23 @@ class TaskScheduler:
 
         if await asyncio.to_thread(record_daily):
             logger.info("Recorded today's count of people without MFA")
+
+    async def _run_site_traffic(self):
+        """The daily site traffic totals between declared ends (#6516). Started in
+        the background: a read can take minutes and must not hold the loop."""
+        from core.site_traffic import run
+
+        if self._site_traffic is not None and not self._site_traffic.done():
+            return
+
+        async def read():
+            try:
+                if done := await run():
+                    logger.info("Site traffic read: %s", done)
+            except Exception as exc:  # noqa: BLE001 - the next tick asks again
+                logger.error("Site traffic read failed: %s", type(exc).__name__)
+
+        self._site_traffic = asyncio.create_task(read())
 
     async def _run_jira_readback(self):
         """Read back the Jira issues exported cases have (#6223)."""

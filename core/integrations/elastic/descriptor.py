@@ -21,6 +21,9 @@ ELASTIC = register_descriptor(
             IntegrationField("password", secret=True),
             IntegrationField("kibana_url"),
             IntegrationField("index_pattern"),
+            # The index of ECS network records the daily site traffic read
+            # searches (#6516). No default: unset, no traffic is read.
+            IntegrationField("network_index"),
             IntegrationField("min_rule_level", value_type="int"),
             IntegrationField("verify_ssl", value_type="bool"),
             IntegrationField("ca_cert_path"),

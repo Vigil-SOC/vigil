@@ -110,6 +110,7 @@ from core.storage.models.parallel_run import (
 )
 from core.storage.models.recheck_review import RecheckReview
 from core.storage.models.report import ReportRecord, ReportRun
+from core.storage.models.site_traffic import SiteTrafficRead, SiteTrafficTotal
 from core.storage.models.skill import SkillInstall, SkillRead, SkillScan
 from core.storage.models.supervisory import (
     SupervisoryHistory,
@@ -184,6 +185,8 @@ __all__ = [
     "DetectionRuleStage",
     "DetectionRuleVersion",
     "EntityFact",
+    "SiteTrafficRead",
+    "SiteTrafficTotal",
     "EpisodicCoverageEntry",
     "EpisodicDistilFailure",
     "EpisodicDistilMarker",

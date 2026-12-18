@@ -708,6 +708,14 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         helpText: 'Dot-prefixed Elastic alert indices must start with .alerts-, .internal.alerts-, or .siem-signals-. For a Wazuh indexer use wazuh-alerts-4.x-* and leave Kibana URL blank.',
       },
       {
+        name: 'network_index',
+        label: 'Network Index',
+        type: 'text',
+        required: false,
+        placeholder: 'logs-network_traffic-*',
+        helpText: 'The index (or pattern) of ECS network records: source.ip, destination.ip, destination.port and event.outcome. Vigil reads it once a day for site traffic totals between declared zones and crown jewels. Leave blank to read no traffic.',
+      },
+      {
         name: 'min_rule_level',
         label: 'Minimum Rule Level (Wazuh)',
         type: 'number',

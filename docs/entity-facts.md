@@ -277,6 +277,10 @@ at:
 
 Read its argument names and the shape of its answer against your server before you bind it: a field that does not hold the address gives an empty answer that looks like "no record".
 
+### The `traffic` part
+
+A fact read may also carry a `traffic` part, with or without `kinds`. Entity facts does not use it: the daily site traffic read does, and keeps totals between declared zones and crown jewels, never an address. Elastic ships one, reading the integration's Network Index. See [Site traffic](site-traffic.md).
+
 ## KEV results beside host facts
 
 Each `host:` key also carries its KEV result from Vigil's own store (`core/reporting/kev_hosts.py`): which entries of Vigil's copy of CISA's Known Exploited Vulnerabilities catalog each set-up source last reported on that host. These rows come from no tool binding. They are never written to `entity_facts`, never counted against a limit, and they rank and inform and settle nothing. Only Vigil's copy decides what is KEV; a vendor's own KEV flag is not read.

@@ -719,17 +719,20 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         return None
     if not isinstance(raw, dict):
         raise InvalidBinding("a fact read is an object: label and kinds")
-    unknown = set(raw) - {"label", "kinds", "list", "grants", "at"}
+    unknown = set(raw) - {"label", "kinds", "list", "grants", "at", "traffic"}
     if unknown:
         raise InvalidBinding(
-            f"the fact read has {sorted(unknown)[0]!r}; label, kinds, list, grants or at"
+            f"the fact read has {sorted(unknown)[0]!r}; "
+            "label, kinds, list, grants, at or traffic"
         )
     label = raw.get("label")
     if not isinstance(label, str) or not label.strip():
         raise InvalidBinding("the fact read needs a label, how the prompt names it")
     kinds = raw.get("kinds")
-    # A fact read with an at part (#6473) may answer addresses at a time alone.
-    if kinds in (None, {}) and raw.get("at") is not None:
+    # A fact read with an at part (#6473), or a traffic part (#6516), needs no kinds.
+    if kinds in (None, {}) and (
+        raw.get("at") is not None or raw.get("traffic") is not None
+    ):
         kinds = {}
     elif not isinstance(kinds, dict) or not kinds:
         raise InvalidBinding("the fact read needs kinds: Entity Key kind to calls")
@@ -747,6 +750,8 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         read["list"] = _fact_list(raw["list"])
     if raw.get("at") is not None:
         read["at"] = _fact_at(raw["at"])
+    if raw.get("traffic") is not None:
+        read["traffic"] = _fact_traffic(raw["traffic"])
     grants = raw.get("grants")
     if grants is not None:
         # The fields that are grants (#5806): labels some call already declares.
@@ -949,11 +954,223 @@ def at_records(at: Dict[str, Any], rows: Any) -> List[Dict[str, Any]]:
     return out
 
 
+# A traffic part's placeholders (#6516). The first pass reads crown jewels and
+# admin-type access, so only it may name the addresses and ports.
+TRAFFIC_FIRST = ("from", "to", "limit", "addresses", "ports")
+TRAFFIC_SECOND = ("from", "to", "limit")
+
+
+def _stored_path(text: str) -> Optional[str]:
+    """``never_stored`` for a path into an aggregation bucket: a leading ``key``
+    (the bucket's value, or a composite bucket's object) and ``doc_count`` pass."""
+    if text in ("key", "doc_count"):
+        return None
+    return never_stored(text[4:] if text.startswith("key.") else text)
+
+
+def _fact_traffic(raw: Any) -> Dict[str, Any]:
+    """The daily traffic part (#6516): totals between declared ends.
+    {first, second, rows, source, destination, port, count?, outcome?, blocked?,
+    first_seen?, last_seen?, direction?, limit?, target?}. first and second are
+    call lists; each call's args fill {from}, {to} (the day, ISO 8601 UTC) and
+    {limit} (the row limit plus one), and the first pass's {addresses} (the
+    crown jewels' cidr:/ip: selectors) and {ports} (the admin-type ports). rows
+    is a dotted path to the records; the rest are paths into each record, read
+    in memory and never stored. target is {arg, config}: the integration field
+    that names what is searched, with no default."""
+    where = "traffic"
+    parts = {"first", "second", "rows", "source", "destination", "port"}
+    if not isinstance(raw, dict):
+        raise InvalidBinding(f"traffic is an object: {', '.join(sorted(parts))}")
+    optional = {"count", "outcome", "blocked", "first_seen", "last_seen"}
+    unknown = set(raw) - parts - optional - {"direction", "limit", "target"}
+    if unknown:
+        raise InvalidBinding(f"traffic has {sorted(unknown)[0]!r}")
+    out: Dict[str, Any] = {}
+    for part, names in (("first", TRAFFIC_FIRST), ("second", TRAFFIC_SECOND)):
+        calls = raw.get(part)
+        if not isinstance(calls, list) or not calls:
+            raise InvalidBinding(f"traffic needs {part}: the calls of that pass")
+        out[part] = []
+        for i, call in enumerate(calls):
+            here = f"traffic.{part}[{i}]"
+            if not isinstance(call, dict) or set(call) - {"tool", "args"}:
+                raise InvalidBinding(f"{here} is {{tool?, args}}")
+            tool = call.get("tool")
+            if tool is not None and not _name(tool):
+                raise InvalidBinding(
+                    f"{here}: tool must be a bare tool name of the server"
+                )
+            args = call.get("args") or {}
+            if not isinstance(args, dict):
+                raise InvalidBinding(f"{here}: args must map argument names to values")
+            text = json.dumps(args)
+            if part == "second" and ("{addresses}" in text or "{ports}" in text):
+                raise InvalidBinding(
+                    f"{here}: the second pass reads all traffic; "
+                    "{addresses} and {ports} are the first pass's"
+                )
+            _template(args, f"{here}.args", names)
+            out[part].append({"tool": tool, "args": args})
+    if not _name(raw.get("rows")):
+        raise InvalidBinding(f"{where}.rows must be a dotted path to the records")
+    out["rows"] = raw["rows"]
+    for part in ("source", "destination", "port"):
+        out[part] = _paths(raw.get(part), f"{where}.{part}")
+    for part in ("count", "outcome", "first_seen", "last_seen"):
+        v = raw.get(part)
+        out[part] = None if v is None else _paths(v, f"{where}.{part}")
+    blocked = raw.get("blocked")
+    if blocked is not None and (
+        out["outcome"] is None
+        or not isinstance(blocked, list)
+        or not blocked
+        or any(_key(b) is None for b in blocked)
+    ):
+        raise InvalidBinding(
+            f"{where}.blocked lists the outcome values that mean blocked"
+        )
+    out["blocked"] = [_key(b) for b in blocked or []]
+    direction = raw.get("direction")
+    if direction is not None:
+        if (
+            not isinstance(direction, dict)
+            or set(direction) - {"path", "opened", "replies"}
+            or not _name(direction.get("path"))
+            or not all(
+                isinstance(direction.get(k, []), list)
+                and all(_key(v) is not None for v in direction.get(k, []))
+                for k in ("opened", "replies")
+            )
+        ):
+            raise InvalidBinding(
+                f"{where}.direction is {{path, opened?, replies?}}: a path and the "
+                "values meaning the source side opened it, or the row is a reply"
+            )
+        direction = {
+            "path": [direction["path"]],
+            **{
+                k: [_key(v) for v in direction.get(k, [])]
+                for k in ("opened", "replies")
+            },
+        }
+    out["direction"] = direction
+    paths = [out["rows"]]
+    for part in (
+        "source",
+        "destination",
+        "port",
+        "count",
+        "outcome",
+        "first_seen",
+        "last_seen",
+    ):
+        paths += out[part] or []
+    paths += direction["path"] if direction else []
+    for text in paths:
+        if word := _stored_path(text):
+            raise InvalidBinding(
+                f"{where} names {text!r}, and entity facts never stores {word}"
+            )
+    limit = raw.get("limit", 10_000)
+    if (
+        not isinstance(limit, int)
+        or isinstance(limit, bool)
+        or not 1 <= limit <= 60_000
+    ):
+        raise InvalidBinding(f"{where}.limit is a whole number from 1 to 60000")
+    out["limit"] = limit
+    target = raw.get("target")
+    if target is not None:
+        if (
+            not isinstance(target, dict)
+            or set(target) != {"arg", "config"}
+            or not all(_name(v) for v in target.values())
+        ):
+            raise InvalidBinding(f"{where}.target is {{arg, config}}, with no default")
+        target = dict(target)
+    out["target"] = target
+    return out
+
+
+def traffic_args(call: Dict[str, Any], filled: Dict[str, Any]) -> Dict[str, Any]:
+    """A traffic call's arguments filled: an argument that is one placeholder
+    alone takes the value itself (a list stays a list); inside a longer string a
+    list or number is written as JSON and text as ``at_args`` writes it."""
+
+    def text(x: Any) -> str:
+        return _quoted(x) if isinstance(x, str) else json.dumps(x)
+
+    def fill(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: fill(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [fill(x) for x in v]
+        if isinstance(v, str):
+            whole = v[1:-1] if v.startswith("{") and v.endswith("}") else None
+            if whole in filled:
+                return filled[whole]
+            return v.format(**{k: text(x) for k, x in filled.items()})
+        return v
+
+    return fill(call["args"])
+
+
+def traffic_records(traffic: Dict[str, Any], rows: Any) -> List[Dict[str, Any]]:
+    """Each record a traffic answer holds, read in memory: source, destination,
+    port, count, blocked (None when no outcome is read), first and last seen,
+    and direction ("opened", "reply" or None for not known). Nothing is kept."""
+    head = rows[0] if isinstance(rows, list) and rows else rows
+    records = _at(head, traffic["rows"]) if isinstance(head, dict) else None
+
+    def first(record: Any, paths: Optional[List[str]]) -> Any:
+        for path in paths or []:
+            v = _kept(_at(record, path))
+            if v not in (None, "", []) and not isinstance(v, list):
+                return v
+        return None
+
+    out = []
+    for record in records if isinstance(records, list) else []:
+        count = first(record, traffic["count"])
+        outcome = first(record, traffic["outcome"])
+        direction = None
+        if traffic["direction"]:
+            said = _key(first(record, traffic["direction"]["path"]))
+            direction = (
+                "reply"
+                if said in traffic["direction"]["replies"]
+                else "opened" if said in traffic["direction"]["opened"] else None
+            )
+        out.append(
+            {
+                "source": first(record, traffic["source"]),
+                "destination": first(record, traffic["destination"]),
+                "port": first(record, traffic["port"]),
+                # A row with no count stands for one connection; SQL and SPL
+                # answers carry counts as text.
+                "count": int(count) if str(count).isdigit() else 1,
+                "blocked": (
+                    None
+                    if traffic["outcome"] is None
+                    else _key(outcome) in traffic["blocked"]
+                ),
+                "first_seen": first(record, traffic["first_seen"]),
+                "last_seen": first(record, traffic["last_seen"]),
+                # Without a direction path the source side is the one that opened it.
+                "direction": direction if traffic["direction"] else "opened",
+            }
+        )
+    return out
+
+
 def fact_tools(facts: Dict[str, Any], tool: str) -> List[str]:
     """Every bare tool ``facts`` calls, the bound ``tool`` for a call naming none."""
     calls = [c for cs in facts["kinds"].values() for c in cs]
     calls += (facts.get("list") or {}).get("calls", [])
     calls += (facts.get("at") or {}).get("calls", [])
+    traffic = facts.get("traffic") or {}
+    calls += traffic.get("first", []) + traffic.get("second", [])
     return list(dict.fromkeys(c["tool"] or tool for c in calls))
 
 

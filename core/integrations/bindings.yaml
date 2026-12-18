@@ -46,6 +46,52 @@ elastic:
         last_seen: [last.value_as_string, last.value]
         window_minutes: 60
         target: {arg: index, config: index_pattern, default: .alerts-security.alerts-default}
+      # The day's connections between declared ends (#6516), as ECS records them:
+      # source.* opened the connection, so no direction path. One composite bucket
+      # per source, destination, port and outcome; read in memory, never stored.
+      # The first pass is crown jewels and admin-type ports, with first/last seen.
+      # The index is the integration's network_index only: unset reads "not read".
+      traffic:
+        first:
+          - args:
+              query: '{{"bool": {{"should": [{{"terms": {{"source.ip": {addresses}}}}}, {{"terms": {{"destination.ip": {addresses}}}}}, {{"terms": {{"destination.port": {ports}}}}}], "minimum_should_match": 1}}}}'
+              time_gte: "{from}"
+              time_lte: "{to}"
+              max_results: 0
+              aggs:
+                flows:
+                  composite:
+                    size: "{limit}"
+                    sources: &flow_sources
+                      - src: {terms: {field: source.ip}}
+                      - dst: {terms: {field: destination.ip}}
+                      - port: {terms: {field: destination.port, missing_bucket: true}}
+                      - outcome: {terms: {field: event.outcome, missing_bucket: true}}
+                  aggs:
+                    first: {min: {field: "@timestamp"}}
+                    last: {max: {field: "@timestamp"}}
+        second:
+          - args:
+              query: '{{"exists": {{"field": "destination.ip"}}}}'
+              time_gte: "{from}"
+              time_lte: "{to}"
+              max_results: 0
+              aggs:
+                flows:
+                  composite:
+                    size: "{limit}"
+                    sources: *flow_sources
+        rows: aggregations.flows.buckets
+        source: key.src
+        destination: key.dst
+        port: key.port
+        count: doc_count
+        outcome: key.outcome
+        blocked: [failure]
+        first_seen: [first.value_as_string, first.value]
+        last_seen: [last.value_as_string, last.value]
+        limit: 10000
+        target: {arg: index, config: network_index}
 # One region per call; a region not allowed answers a pointer, never rows.
 amazon-security-lake:
   security_lake_query: telemetry_search
