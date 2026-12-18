@@ -144,7 +144,7 @@ function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNe
     <li className="de-cj-weak">
       <div>
         {tested && w.state && <><Glyph r={w.state} /> </>}
-        <b>{w.kind === 'sensor' ? 'Silent sensor' : w.kind === 'flaw' ? `Known-exploited flaw${w.ransomware ? ', used by ransomware' : ''}` : w.state ? RESULT[w.state].label : w.kind}</b>
+        <b>{w.kind === 'sensor' ? (w.blind_spot ? 'Declared blind spot' : 'Silent sensor') : w.kind === 'flaw' ? `Known-exploited flaw${w.ransomware ? ', used by ransomware' : ''}` : w.state ? RESULT[w.state].label : w.kind}</b>
         {' on '}<span className="x1-mono">{w.entry}</span> <span className="x1-muted">({ROUTE[w.route]})</span>
         {w.technique && <> · <span className="x1-mono">{w.technique}</span></>}
         {w.unverified && <span className="de-lay-mark"> · {w.unverified}</span>}
@@ -180,7 +180,7 @@ function WeakPointsList({ wp }: { wp: WeakPoints }) {
         : <p className="de-lay-msg">{wp.none_found}{wp.not_checked.length > 0 ? ', and these were not checked:' : '.'}</p>}
       {wp.not_tested.count > 0 && (
         <details className="de-eng-details">
-          <summary>{plural(wp.not_tested.count, 'technique')} not tested in the last 30 days, or not checked: {wp.not_tested.items.map((w) => w.technique).join(', ')}</summary>
+          <summary>{plural(wp.not_tested.count, 'technique')} not tested in the last 30 days, or not checked: {[...new Set(wp.not_tested.items.map((w) => w.technique))].join(', ')}</summary>
           <ol className="de-cj-weaks">{wp.not_tested.items.map((w, i) => <WeakLine key={i} w={w} />)}</ol>
         </details>
       )}
@@ -207,6 +207,7 @@ function WeakPointsList({ wp }: { wp: WeakPoints }) {
                   ? <>Heard from: <span className="x1-mono">{s.entry}</span> ({ROUTE[s.route]}) at <UtcTime at={s.at ?? null} utc fallback="no time" />, in the Day 1 record of <UtcTime at={s.record_at ?? null} utc /></>
                   : <>Tested and {s.state === 'prevented' ? 'prevented' : 'caught'}: <span className="x1-mono">{s.technique}</span> from <span className="x1-mono">{s.entry}</span> on <span className="x1-mono">{(s.hosts ?? []).join(', ') || 'no host'}</span>, <UtcTime at={s.at ?? null} utc fallback="no time" /></>}
                 {s.stale && <span className="de-lay-mark"> · {s.stale}</span>}
+                {s.unverified && <span className="de-lay-mark"> · {s.unverified}</span>}
               </li>
             ))}
           </ul>
@@ -252,6 +253,7 @@ export default function CrownJewelPaths({ body }: { body: Body }) {
       {body.note && <p className="de-lay-msg">{body.note}</p>}
       {body.declared && <span>Declared: {body.declared.length ? <span className="x1-mono">{body.declared.join(', ')}</span> : 'none'}</span>}
       {body.weak_points && <WeakPointsList wp={body.weak_points} />}
+      {body.weak_points_not_read && <div className="de-lay-err" role="alert">{body.weak_points_not_read}</div>}
       {body.summary && <p className="de-cj-summary">{body.summary}</p>}
       {paths.map((p) => (
         <div key={p.entry} className="de-cj-path">

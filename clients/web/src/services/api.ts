@@ -1865,6 +1865,8 @@ export interface CrownJewelPaths {
   cannot_test?: { entry: string; technique: string; reason: string; must_change: string | string[] }[]
   /** On a found crown jewel (#6525): its weak points in a fixed order, read live. */
   weak_points?: WeakPoints
+  /** Why weak_points is absent on a found crown jewel. */
+  weak_points_not_read?: string
 }
 
 export type CrownJewelTestNext = NonNullable<CrownJewelPaths['test_next']>[number]
@@ -1877,6 +1879,8 @@ export interface WeakNext {
 /** One weak point; fields beyond kind, route and entry depend on the kind. */
 export interface WeakPoint {
   kind: 'sensor' | 'flaw' | 'tested_not_caught' | 'not_tested' | string
+  /** On a sensor item: a declared blind spot, not a sensor gone quiet. */
+  blind_spot?: boolean
   route: WeakRoute
   entry: string
   /** Team names, or "no owner" / "owners not read". */
@@ -1909,6 +1913,8 @@ export interface WeakStrength {
   hosts?: string[]
   stale?: string
   stale_since?: string
+  owners?: string[] | string
+  unverified?: string
   evidence?: string
   source?: string
   record_at?: string

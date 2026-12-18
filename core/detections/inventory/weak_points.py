@@ -247,6 +247,7 @@ def _sensor(
                 {
                     **base,
                     "kind": SENSOR,
+                    "blind_spot": True,
                     "at": when,
                     "at_means": "record date",
                     "evidence": f"{found['reason'].removeprefix('not checked: ')}, in the record of {_when(when)}",
@@ -465,6 +466,7 @@ def _paths(
                         "hosts": {"from": path["sources"], "to": path["targets"]},
                         **({"reason": row["reason"]} if row.get("reason") else {}),
                         **({"next": {"test": tests[key]}} if key in tests else {}),
+                        **({"must_change": first[key]} if key in first else {}),
                     }
                 )
             elif state == "not_checked" and row.get("reason") != could_not:
@@ -579,14 +581,15 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
             jewel_owners if route == "crown_jewel" else entry_owners.get((route, entry))
         )
         # A silent entry's other items, and a path whose target (the crown jewel) is silent.
-        if item["kind"] in (FLAW, NOT_CAUGHT) and (
-            entry in silent or (item["kind"] == NOT_CAUGHT and jewel["name"] in silent)
+        on_path = item["kind"] in (NOT_CAUGHT, NOT_TESTED, "tested_and_caught")
+        if item["kind"] != SENSOR and (
+            entry in silent or (on_path and jewel["name"] in silent)
         ):
             item["unverified"] = UNVERIFIED
-        if item["kind"] != NOT_TESTED:
-            item.setdefault(
-                "next", _hunt(route, entry, jewel["name"], selectors[(route, entry)])
-            )
+        if item["kind"] in (SENSOR, FLAW, NOT_CAUGHT) and "must_change" not in item:
+            # The site may have changed since the path read: the entry is its own selector.
+            subjects = selectors.get((route, entry), [entry])
+            item.setdefault("next", _hunt(route, entry, jewel["name"], subjects))
         return item
 
     items = [finish(i) for i in [*_newest_first(sensor), *flaw, *_newest_first(missed)]]
@@ -600,7 +603,7 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
         "order": ORDER,
         "items": items,
         "not_tested": {"count": len(untested), "items": untested},
-        "strengths": _newest_first(strong) + _newest_first(heard),
+        "strengths": [finish(i) for i in _newest_first(strong)] + _newest_first(heard),
         "sources": [
             day1,
             *kev_lines,

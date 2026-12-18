@@ -2639,7 +2639,13 @@ async def by_layer(
     if jewel and jewel.get("found"):
         from core.detections.inventory import weak_points
 
-        jewel["weak_points"] = await asyncio.to_thread(weak_points.read, jewel, flaws)
+        try:
+            jewel["weak_points"] = await asyncio.to_thread(
+                weak_points.read, jewel, flaws
+            )
+        except Exception as exc:  # noqa: BLE001 -- said, the paths still read
+            logger.warning("Crown jewel weak points not read: %s", exc)
+            jewel["weak_points_not_read"] = f"the weak points could not be read: {exc}"
     return {**head, **body, "source": LAYER_SOURCE}
 
 
