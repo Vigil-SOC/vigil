@@ -1,6 +1,9 @@
-import { Link } from 'react-router-dom'
-import type { CrownJewelPaths as Body, PathResult, PathStep, PathTechnique } from '../../services/api'
+import { useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import type { CrownJewelPaths as Body, PathResult, PathStep, PathTechnique, WeakNext, WeakPoint, WeakPoints, WeakRoute } from '../../services/api'
 import { UtcTime } from '../../shared/UtcTime'
+import { useAuth } from '../../contexts/AuthContext'
+import { RunModal } from '../workflows/WorkflowsScreen'
 import { BlockLines, countsText, layerName, plural } from './CoverageByLayer'
 
 // One crown jewel's declared administrator paths, as by_layer.crown_jewel answers (#6437, #6438).
@@ -107,6 +110,134 @@ const restrictedSteps = (b: Body) => new Set(
     .filter((s) => s.restricted).map((s) => `${s.technique}|${s.source}|${s.target}|${s.started_at}`),
 ).size
 
+const ROUTE: Record<WeakRoute, string> = { crown_jewel: 'crown jewel', administrator: 'administrator', dependency: 'dependency' }
+const HUNT_WF = { id: 'threat-hunt', name: 'Threat hunt', huntLike: true, runKind: 'hunt' }
+const SOURCE_NAME: Record<string, string> = { day1_site: 'Day 1 site module', kev: 'Known-exploited list', paths: 'Administrator paths', traffic: 'Traffic' }
+const owned = (o: string[] | string) => (Array.isArray(o) ? `owner ${o.join(', ')}` : o)
+
+/** The one next step, offered: a hunt opens the hunt start prefilled; a test reads as the view gives it. */
+function NextStep({ next, onHunt }: { next?: WeakNext | null; onHunt?: (h: NonNullable<WeakNext['hunt']>) => void }) {
+  if (next?.test) {
+    const t = next.test
+    return (
+      <div className="x1-muted">
+        Next: test <span className="x1-mono">{t.technique}</span> from <span className="x1-mono">{t.source}</span> to <span className="x1-mono">{t.target}</span>
+        {t.needs_person && <> · needs a person to start it: {t.needs_person}</>}
+      </div>
+    )
+  }
+  if (next?.hunt) {
+    const h = next.hunt
+    return (
+      <div className="x1-muted de-cj-next">
+        Next: a hunt on {h.subjects.length ? <span className="x1-mono">{h.subjects.join(', ')}</span> : 'the entry'}
+        {onHunt && <button type="button" className="btn ghost" onClick={() => onHunt(h)}>Start a hunt…</button>}
+      </div>
+    )
+  }
+  return null
+}
+
+function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNext['hunt']>) => void }) {
+  const tested = w.kind === 'tested_not_caught' || w.kind === 'not_tested'
+  return (
+    <li className="de-cj-weak">
+      <div>
+        {tested && w.state && <><Glyph r={w.state} /> </>}
+        <b>{w.kind === 'sensor' ? (w.blind_spot ? 'Declared blind spot' : 'Silent sensor') : w.kind === 'flaw' ? `Known-exploited flaw${w.ransomware ? ', used by ransomware' : ''}` : w.state ? RESULT[w.state].label : w.kind}</b>
+        {' on '}<span className="x1-mono">{w.entry}</span> <span className="x1-muted">({ROUTE[w.route]})</span>
+        {w.technique && <> · <span className="x1-mono">{w.technique}</span></>}
+        {w.unverified && <span className="de-lay-mark"> · {w.unverified}</span>}
+      </div>
+      {w.evidence && <div>{w.evidence}</div>}
+      {w.entries && <div className="x1-mono">{w.entries.map((e) => `${e.cve}${e.ransomware ? ' (ransomware: Known)' : ''}`).join(', ')}</div>}
+      {w.hosts && <div className="x1-muted">From <span className="x1-mono">{w.hosts.from.join(', ') || 'no listed host'}</span> to <span className="x1-mono">{w.hosts.to.join(', ') || 'no listed host'}</span></div>}
+      {w.reason && <div className="x1-muted">{w.kind === 'not_tested' ? 'Not checked: ' : ''}{w.reason}</div>}
+      {w.must_change && <div className="x1-muted">First: {Array.isArray(w.must_change) ? w.must_change.join('; ') : w.must_change}</div>}
+      <div className="x1-muted">
+        {w.source && <>{w.source} · </>}
+        {w.at && <>{w.at_means ?? 'on'} <UtcTime at={w.at} utc /> · </>}
+        {owned(w.owners)}
+        {w.unverified_source && <> · {w.unverified_source}</>}
+      </div>
+      <NextStep next={w.next} onHunt={onHunt} />
+    </li>
+  )
+}
+
+/** The weak points above the paths (#6525): the server's fixed order, each item as it answers it. */
+function WeakPointsList({ wp }: { wp: WeakPoints }) {
+  const { hasPermission } = useAuth()
+  const navigate = useNavigate()
+  const [hunt, setHunt] = useState<NonNullable<WeakNext['hunt']> | null>(null)
+  const onHunt = hasPermission('ai_chat.use') ? setHunt : undefined
+  return (
+    <div className="de-cj-wp" data-testid="crown-jewel-weak-points">
+      <span className="de-cj-h">Weak points</span>
+      <span className="x1-muted">In a fixed order: {wp.order.map((o) => o.label).join('; ')}.</span>
+      {wp.items.length > 0
+        ? <ol className="de-cj-weaks">{wp.items.map((w, i) => <WeakLine key={i} w={w} onHunt={onHunt} />)}</ol>
+        : <p className="de-lay-msg">{wp.none_found}{wp.not_checked.length > 0 ? ', and these were not checked:' : '.'}</p>}
+      {wp.not_tested.count > 0 && (
+        <details className="de-eng-details">
+          <summary>{plural(wp.not_tested.count, 'technique')} not tested in the last 30 days, or not checked: {[...new Set(wp.not_tested.items.map((w) => w.technique))].join(', ')}</summary>
+          <ol className="de-cj-weaks">{wp.not_tested.items.map((w, i) => <WeakLine key={i} w={w} />)}</ol>
+        </details>
+      )}
+      {wp.not_checked.length > 0 && (
+        <div>
+          <span className="de-cj-h">Not checked</span>
+          <ul className="de-lay-runs">
+            {wp.not_checked.map((n, i) => (
+              <li key={i}>
+                {n.entry ? <><span className="x1-mono">{n.entry}</span> ({n.route && ROUTE[n.route]})</> : n.what}: {n.reason}
+                {n.since ? <span className="x1-muted"> · not checked since <UtcTime at={n.since} utc /></span> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {wp.strengths.length > 0 && (
+        <div>
+          <span className="de-cj-h">Strengths</span>
+          <ul className="de-lay-runs">
+            {wp.strengths.map((s, i) => (
+              <li key={i}>
+                {s.kind === 'heard_from'
+                  ? <>Heard from: <span className="x1-mono">{s.entry}</span> ({ROUTE[s.route]}) at <UtcTime at={s.at ?? null} utc fallback="no time" />, in the Day 1 record of <UtcTime at={s.record_at ?? null} utc /></>
+                  : <>Tested and {s.state === 'prevented' ? 'prevented' : 'caught'}: <span className="x1-mono">{s.technique}</span> from <span className="x1-mono">{s.entry}</span> on <span className="x1-mono">{(s.hosts ?? []).join(', ') || 'no host'}</span>, <UtcTime at={s.at ?? null} utc fallback="no time" /></>}
+                {s.stale && <span className="de-lay-mark"> · {s.stale}</span>}
+                {s.unverified && <span className="de-lay-mark"> · {s.unverified}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="x1-muted">
+        Sources:
+        <ul className="de-lay-runs">
+          {wp.sources.map((s) => (
+            <li key={s.source}>
+              {SOURCE_NAME[s.source] ?? s.label ?? s.source}: {s.state}
+              {s.read_at && s.read_at !== 'live' && <>, last read <UtcTime at={s.read_at} utc /></>}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <span className="x1-muted">Not read by this list: {wp.not_read.replace(/ are not read by this list$/, '')}.</span>
+      {hunt && (
+        <RunModal
+          wf={HUNT_WF}
+          seed={{ hypothesis: hunt.hypothesis, subjects: hunt.subjects.length ? { [hunt.hypothesis]: hunt.subjects } : undefined }}
+          onStarted={() => setHunt(null)}
+          onWatch={(id) => navigate(`/workflows?run=${encodeURIComponent(id)}`)}
+          onClose={() => setHunt(null)}
+        />
+      )}
+    </div>
+  )
+}
+
 export default function CrownJewelPaths({ body }: { body: Body }) {
   const restricted = restrictedSteps(body)
   const paths = body.paths ?? []
@@ -121,6 +252,8 @@ export default function CrownJewelPaths({ body }: { body: Body }) {
       )}
       {body.note && <p className="de-lay-msg">{body.note}</p>}
       {body.declared && <span>Declared: {body.declared.length ? <span className="x1-mono">{body.declared.join(', ')}</span> : 'none'}</span>}
+      {body.weak_points && <WeakPointsList wp={body.weak_points} />}
+      {body.weak_points_not_read && <div className="de-lay-err" role="alert">{body.weak_points_not_read}</div>}
       {body.summary && <p className="de-cj-summary">{body.summary}</p>}
       {paths.map((p) => (
         <div key={p.entry} className="de-cj-path">

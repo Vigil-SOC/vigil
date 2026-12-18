@@ -2549,7 +2549,14 @@ async def get_detection_coverage(
     (not checked, missed, partly caught, each with a listed source and target,
     needs_person when the crown-jewel hold would refuse it); cannot_test (what
     must change first); could_not_read. An unknown name lists the declared ones.
-    Nothing is stored and nothing starts a run."""
+    ``weak_points`` lists its weak points in a fixed order: a silent sensor or
+    declared blind spot (newest Day 1 record with the site module, dated), a
+    known-exploited flaw (KEV rows matched through host: selectors, ransomware
+    first; needs findings.read, else "needs findings.read" with no count),
+    tested and not caught, then not_tested as a count with its items; each with
+    evidence, date, owners and one next step (a hunt, or the test_next item);
+    strengths, sources with when each was last read, not_checked with reasons.
+    Traffic is not read yet. Nothing is stored and nothing starts a run."""
     from core.detections.inventory import coverage
     from core.reporting.day1 import KeptRecordError
 
@@ -2568,6 +2575,8 @@ async def get_detection_coverage(
                 record_id,
                 history,
                 (crown_jewel or "").strip() or None,
+                flaws=crown_jewel is not None
+                and permission_refusal("findings.read") is None,
             )
         )
     except (KeptRecordError, ValueError) as exc:

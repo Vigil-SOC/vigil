@@ -140,7 +140,9 @@ class SecurityDetectionsTools:
         counts mixed into the same rows. ``engagement_id`` reads that engagement's
         result (``engagements.result``); compare_to then names another engagement.
         ``crown_jewel`` (a declared name) implies the by-layer map and adds its
-        administrator paths, names included: the agents already read crown jewels.
+        administrator paths, names included: the agents already read crown jewels,
+        and its weak_points in a fixed order, flaw items included (agents read an
+        alert's hosts' KEV entries at triage already).
         """
         if engagement_id:
             from core.detections import engagements
