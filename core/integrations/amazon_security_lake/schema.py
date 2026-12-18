@@ -1,4 +1,4 @@
-"""Glue column types as a tree, and the leaf paths under each column.
+"""Glue column types as a tree, and the dot paths an agent can name in them.
 
 Discovery reads a table's columns from Glue as name and type strings, such as
 ``struct<region:string,provider:string>``. This module turns a type string into
@@ -78,15 +78,6 @@ class Node:
     item: Optional["Node"] = None
     key: Optional["Node"] = None
     value: Optional["Node"] = None
-
-
-@dataclass(frozen=True)
-class Listing:
-    """The leaf paths of a table, in Glue's column order then depth first, and
-    how many names were left out because they cannot be shown."""
-
-    leaves: Tuple[Tuple[str, str], ...]
-    hidden: int = 0
 
 
 class _Unparsed(Exception):
@@ -360,51 +351,3 @@ def unresolved(
             return Unresolved(CHILD, parent, children, listed)
         node = child
     return Unresolved(RESOLVES)
-
-
-def flatten(
-    columns: Sequence[Tuple[str, Optional[str]]],
-    partitions: Sequence[Tuple[str, Optional[str]]],
-    scrub: Callable[[str], str],
-) -> Listing:
-    """Every leaf path of a table with its type, from ``(name, Glue type)`` pairs.
-
-    A struct field extends the path with a dot (``api.operation``). An array of
-    structs adds ``[]`` before its fields (``resources[].uid``); any other array
-    is a leaf. A map is a leaf, and a struct inside a map is not opened. A
-    partition key's type ends with the word ``partition``.
-
-    A name is listed only when it can be used as it is shown: it is a plain
-    identifier, and ``scrub`` leaves it unchanged. ``scrub`` is the server's own
-    (``lake.scrub``) and is not optional, so no listing skips it. Any other name
-    is counted in ``hidden`` and left out with everything under it, and the
-    fields beside it stay. A part Athena reserves is shown in double quotes, as
-    SQL needs it (``"end".line``).
-    """
-    leaves: List[Tuple[str, str]] = []
-    hidden = 0
-
-    def usable(name: str) -> bool:
-        return _usable(name, scrub)
-
-    def walk(path: str, node: Node, suffix: str) -> None:
-        nonlocal hidden
-        if node.kind == STRUCT:
-            for name, child in node.fields:
-                if usable(name):
-                    walk(f"{path}.{sql_name(name)}", child, suffix)
-                else:
-                    hidden += 1
-        elif node.kind == ARRAY and node.item is not None and node.item.kind == STRUCT:
-            walk(f"{path}[]", node.item, suffix)
-        else:
-            leaves.append((path, type_text(node) + suffix))
-
-    for group, suffix in ((columns, ""), (partitions, " partition")):
-        for name, glue_type in group:
-            lowered = name.lower() if isinstance(name, str) else ""
-            if usable(lowered):
-                walk(sql_name(lowered), parse(glue_type), suffix)
-            else:
-                hidden += 1
-    return Listing(tuple(leaves), hidden)
