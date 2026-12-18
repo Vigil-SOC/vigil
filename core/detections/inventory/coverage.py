@@ -1946,7 +1946,7 @@ def _crown_jewel(
             if ceiling is None:
                 item["needs_person"] = "the autonomy ceiling could not be read"
             elif held := crown_jewel_held(
-                [sources[0], ends[0], r["technique"]], ceiling[0], exact=True
+                [sources[0], ends[0], r["technique"]], ceiling[0]
             ):
                 item["needs_person"] = held
             test_next.append(item)

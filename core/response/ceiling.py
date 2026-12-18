@@ -350,9 +350,12 @@ def crown_jewel_held(
         return f"declared crown jewels could not be checked ({type(exc).__name__})"
     if jewel is None:
         return None
+    # A pattern match still holds, but says so: a person judges a fitted name.
+    selector = jewel.get("matched_by") or ""
+    by = f", matched by pattern {selector}" if "*" in selector else ""
     return (
         f"{jewel['name']} is a declared crown jewel "
-        f"({jewel.get('file')}:{jewel.get('line')}, revision {jewel.get('revision')})"
+        f"({jewel.get('file')}:{jewel.get('line')}, revision {jewel.get('revision')}{by})"
     )
 
 
@@ -1835,8 +1838,9 @@ def unattended_refusal(
         if not read:
             return "the run's workflow could not be read"
         if effective_act(stored, effect, workflow):
-            # Exact selectors only: a name fitted to a pattern can't shield a host.
-            if jewel := crown_jewel_held(lambda: _act_values(args), stored, exact=True):
+            # Patterns hold too: a fitted name only waits for a person, never
+            # blocks the act, while skipping them would release it unattended.
+            if jewel := crown_jewel_held(lambda: _act_values(args), stored):
                 return jewel
             # A person's undo or rejection of this act on this target holds it (#5273).
             from core.response.reversals import reversal_held
