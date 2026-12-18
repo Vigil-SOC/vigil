@@ -2454,9 +2454,11 @@ export interface paths {
          * @description One page of the case queue, plus the strip.
          *
          *     Default is cases that are not closed. One ``needs_you()`` read supplies
-         *     the case ids that sort first; then resolution time left ascending, rows
-         *     with no SLA last, then last activity descending. The same set marks
-         *     ``needs_you`` on each row. Page size defaults to the repository limit.
+         *     the case ids, in that list's order, which sort first; then resolution time
+         *     left ascending, rows with no SLA last, then last activity descending. The
+         *     same read marks ``needs_you`` on each row and, from its most urgent item,
+         *     ``needs_you_reason`` and ``needs_you_group``. Page size defaults to the
+         *     repository limit.
          *     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
@@ -10918,9 +10920,11 @@ export interface paths {
          * @description One page of the case queue, plus the strip.
          *
          *     Default is cases that are not closed. One ``needs_you()`` read supplies
-         *     the case ids that sort first; then resolution time left ascending, rows
-         *     with no SLA last, then last activity descending. The same set marks
-         *     ``needs_you`` on each row. Page size defaults to the repository limit.
+         *     the case ids, in that list's order, which sort first; then resolution time
+         *     left ascending, rows with no SLA last, then last activity descending. The
+         *     same read marks ``needs_you`` on each row and, from its most urgent item,
+         *     ``needs_you_reason`` and ``needs_you_group``. Page size defaults to the
+         *     repository limit.
          *     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
@@ -14209,6 +14213,10 @@ export interface components {
              * @default false
              */
             needs_you: boolean;
+            /** Needs You Group */
+            needs_you_group?: ("alarm" | "not_settled" | "held_dismissal") | null;
+            /** Needs You Reason */
+            needs_you_reason?: string | null;
             /** Owner Cannot Read */
             owner_cannot_read?: boolean | null;
             /** Owner On Team */
@@ -18961,13 +18969,18 @@ export interface components {
              */
             finding_id?: string | null;
             /**
+             * Group
+             * @description Which wait an open_case run ending is: an alarm, a run that did not settle, or a held dismissal. Absent on an ask and on a demo case.
+             */
+            group?: ("alarm" | "not_settled" | "held_dismissal") | null;
+            /**
              * Hypotheses
              * @description A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.
              */
             hypotheses?: components["schemas"]["NeedsYouHypothesis"][];
             /**
              * Kind
-             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a demo-mode case that is not closed, answered by opening the case; its source_id is the case id.
+             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
              * @enum {string}
              */
             kind: "approval" | "checkpoint" | "recommendation" | "parked" | "open_case";

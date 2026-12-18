@@ -74,7 +74,7 @@ from core.findings.source_link import resolve_source_link
 from core.integrations.elastic.ingestion import ElasticIngestion, elastic_alert_status
 from core.memory.entity_keys import finding_entity_keys
 from core.reporting.recheck_review import case_recheck
-from core.response.approval_service import needs_you_case_ids
+from core.response.approval_service import needs_you
 from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
 from core.storage.case_repository import PAGE_LIMIT, CaseRepository, first_finding_id
 from core.storage.database_data_service import DatabaseDataService
@@ -478,6 +478,26 @@ def _blank(value: Optional[str]) -> Optional[str]:
     return value or None
 
 
+def _needs_you_rows(
+    items: list,
+) -> tuple[list[str], dict[str, tuple[str, Optional[str]]]]:
+    """Case ids in list order, and each case's most urgent item.
+
+    The list is already oldest-within-kind. The first item that names a case
+    is the one the row shows.
+    """
+    order: list[str] = []
+    detail: dict[str, tuple[str, Optional[str]]] = {}
+    for item in items:
+        ids = [one for one in item.get("case_ids") or [] if one]
+        for case_id in ids:
+            if case_id in detail:
+                continue
+            detail[case_id] = (item.get("reason") or "", item.get("group"))
+            order.append(case_id)
+    return order, detail
+
+
 def _empty_queue(limit: int, offset: int) -> dict:
     """A database that is not connected has nothing to page."""
     return {
@@ -527,9 +547,11 @@ def get_cases(
     """One page of the case queue, plus the strip.
 
     Default is cases that are not closed. One ``needs_you()`` read supplies
-    the case ids that sort first; then resolution time left ascending, rows
-    with no SLA last, then last activity descending. The same set marks
-    ``needs_you`` on each row. Page size defaults to the repository limit.
+    the case ids, in that list's order, which sort first; then resolution time
+    left ascending, rows with no SLA last, then last activity descending. The
+    same read marks ``needs_you`` on each row and, from its most urgent item,
+    ``needs_you_reason`` and ``needs_you_group``. Page size defaults to the
+    repository limit.
     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
     latest investigation ran a workflow of that ``run_kind`` (none when no
     workflow has it); both compose with the other filters. ``working=true``
@@ -584,7 +606,9 @@ def get_cases(
         return _empty_queue(limit, offset)
 
     now = utcnow()
-    needs_you_ids = needs_you_case_ids()
+    # One read: the queue order, the id set, and each row's reason and group.
+    needs_you_order, needs_you_detail = _needs_you_rows(needs_you()["items"])
+    needs_you_ids = set(needs_you_order)
     kind = _blank(kind)
     workflow_ids = (
         {w["id"] for w in workflows.list_workflows() if w.get("run_kind") == kind}
@@ -615,6 +639,7 @@ def get_cases(
             closed=closed,
             now=now,
             needs_you_ids=needs_you_ids,
+            needs_you_order=needs_you_order,
             needs_you_only=needs_you_only,
             workflow_ids=workflow_ids,
             working=working,
@@ -632,16 +657,20 @@ def get_cases(
             counted_span=counted_span,
             team_ids=team_ids,
         )
-        cases = [
-            asdict(
-                queue_item(
-                    row,
-                    now,
-                    needs_you=row.case_id in needs_you_ids,
+        cases = []
+        for row in rows:
+            reason, group = needs_you_detail.get(row.case_id, (None, None))
+            cases.append(
+                asdict(
+                    queue_item(
+                        row,
+                        now,
+                        needs_you=row.case_id in needs_you_ids,
+                        needs_you_reason=reason,
+                        needs_you_group=group,
+                    )
                 )
             )
-            for row in rows
-        ]
         # owner_state and owner_on_team, from one membership lookup.
         with_owner_state(session, cases)
     return {

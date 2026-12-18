@@ -691,8 +691,9 @@ function CasesTable({
                       <input type="checkbox" className="cg-check" disabled aria-label={`Select case ${c.id}`} />
                     </span>
                     <span role="cell" className="cg-id" title={c.id}>{c.id}</span>
-                    <span role="cell" className="cg-what" title={c.desc || c.title}>
+                    <span role="cell" className="cg-what" title={c.needsReason || c.desc || c.title}>
                       <span className="cg-title">{c.title}</span>
+                      {c.needsReason && <span className="cg-why" title={c.needsReason}>{c.needsReason}</span>}
                       <span className="cg-sub">
                         {c.restricted && <><RestrictedMark names={readerNames(c.readers, c.readerTeams)} limit={2} />{' · '}</>}
                         {metaLine(c)}

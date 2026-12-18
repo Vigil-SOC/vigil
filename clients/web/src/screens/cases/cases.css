@@ -1743,6 +1743,9 @@
 }
 .cg-title { font-size: 13px; font-weight: 650; color: var(--tx0); }
 .cg-sub { color: var(--tx2); }
+/* The state pill's reason, 12px tx2, in the flexible column. It wraps so a sentence
+   stays in the cell instead of widening the row. */
+.cg-why { font-size: 12px; color: var(--tx2); white-space: normal; overflow-wrap: anywhere; }
 
 .cg-owner { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .cg-owner-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

@@ -131,6 +131,7 @@ interface QueueCase {
   sla_seconds_left?: number | null
   health_status?: string | null
   needs_you?: boolean | null
+  needs_you_reason?: string | null
   sla_paused?: boolean | null
   mitre_techniques?: string[] | null
 }
@@ -204,6 +205,7 @@ export function mapQueueCase(c: QueueCase): CaseRow {
     budgetHealth: c.budget_health,
     comments: c.comment_count ?? undefined,
     needsYou: c.needs_you === true,
+    needsReason: c.needs_you_reason || undefined,
   }
 }
 
