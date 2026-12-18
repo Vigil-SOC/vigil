@@ -37,6 +37,7 @@ from botocore.exceptions import (
 )
 
 from core.integrations._base.failure_kind import failure_kind
+from core.integrations.amazon_security_lake import schema
 
 # A little under the 120 s telemetry_search bound, as splunk/client.SEARCH_DEADLINE_S.
 SEARCH_DEADLINE_S = 110.0
@@ -171,6 +172,10 @@ class Source:
     ocsf_version: str
     columns: Tuple[str, ...]
     partitions: Tuple[str, ...]
+    # Glue's type string for each column and partition key, in the same order.
+    # Glue may give a column no type. Empty when discovery kept none.
+    column_types: Tuple[Optional[str], ...] = ()
+    partition_types: Tuple[Optional[str], ...] = ()
 
 
 @dataclass
@@ -205,18 +210,17 @@ def discover_region(session: boto3.Session, region: str) -> RegionState:
                     match = _TABLE.match(table["Name"])
                     if not match or match["source"] in sources:
                         continue
-                    descriptor = table.get("StorageDescriptor") or {}
+                    columns = (table.get("StorageDescriptor") or {}).get("Columns", [])
+                    keys = table.get("PartitionKeys", [])
                     sources[match["source"]] = Source(
                         name=match["source"],
                         database=database,
                         table=table["Name"],
                         ocsf_version=_ocsf_version(match["major"], match["minor"]),
-                        columns=tuple(
-                            c["Name"].lower() for c in descriptor.get("Columns", [])
-                        ),
-                        partitions=tuple(
-                            k["Name"].lower() for k in table.get("PartitionKeys", [])
-                        ),
+                        columns=tuple(c["Name"].lower() for c in columns),
+                        partitions=tuple(k["Name"].lower() for k in keys),
+                        column_types=tuple(c.get("Type") for c in columns),
+                        partition_types=tuple(k.get("Type") for k in keys),
                     )
     except ClientError as exc:
         code = describe_exc(exc)
@@ -604,12 +608,20 @@ class QueryContext:
     start: Optional[datetime] = None
     end: Optional[datetime] = None
     sources: List[Source] = field(default_factory=list)
+    # One SELECT word, no WITH and no JOIN: the only shape in which a name
+    # Athena could not resolve can be walked through one source's columns.
+    plain: bool = False
+    # The one struct the statement puts left of a LIKE, as a dot path, or "".
+    like_struct: str = ""
 
 
 _output_checked: Dict[Tuple[str, str], bool] = {}
-# Queries this server started, by id: (region, start, end, source names). Collect
-# accepts only these, so another principal's query in the workgroup is never read.
-_started: Dict[str, Tuple[str, str, str, List[str]]] = {}
+# Queries this server started, by id: (region, start, end, source names, plain,
+# like_struct). Collect accepts only these, so another principal's query in the
+# workgroup is never read. ``plain`` and ``like_struct`` are worked out when the
+# query starts and kept here, not the SQL, so a failure reads the same whether it
+# arrives now or by query_id.
+_started: Dict[str, Tuple[str, str, str, List[str], bool, str]] = {}
 _lock = threading.Lock()
 
 
@@ -657,13 +669,13 @@ def _failure(ctx: QueryContext, query_id: str, status: Mapping[str, Any]) -> Lak
             "until the access is granted.",
             "unavailable",
         )
+    # Keyed on the reason's own words. Athena's numeric error type is shared with
+    # other failures, such as a mismatched column alias list.
     column = re.search(r"Column '([^']+)' cannot be resolved", reason)
     if column:
-        versions = "; ".join(f"{s.name} is OCSF {s.ocsf_version}" for s in ctx.sources)
-        return LakeError(
-            f"Column {column.group(1)!r} does not exist in {ctx.region}'s source "
-            f"({versions or 'version unknown'}). Ask again without it (query {query_id})."
-        )
+        return LakeError(_unresolved(ctx, query_id, column.group(1)))
+    if _STRUCT_LIKE in reason:
+        return LakeError(_struct_like(ctx, query_id))
     kind = error.get("ErrorType") or error.get("ErrorCategory") or "unknown"
     # Athena's own category: 1 system, 2 user (the query), 3 other.
     typed = {1: "backend_error", 2: "invalid_args"}.get(error.get("ErrorCategory"))
@@ -672,6 +684,200 @@ def _failure(ctx: QueryContext, query_id: str, status: Mapping[str, Any]) -> Lak
         f"{reason[:400] or 'no reason given'}",
         typed,
     )
+
+
+# A name from Athena's reason that may be shown: dotted plain identifiers only.
+_ECHOED = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
+_MESSAGE_LIMIT = 300
+# The two paths the tool's description taught before it listed real columns.
+_OLD_ACCOUNT_PATHS = ("cloud.account", "cloud.account.uid")
+# Athena's words when the left side of a LIKE is a struct, which it calls a row.
+# Recorded on failed queries: WHERE query LIKE '...' against route53, and WHERE
+# http_request.url LIKE '...' against waf.
+_STRUCT_LIKE = "Left side of LIKE expression must evaluate to a varchar (actual: row("
+
+
+def typed_columns(source: Source) -> Optional[Tuple[Tuple[str, schema.Node], ...]]:
+    """A source's columns and partition keys that can be shown, with their parsed
+    types, in Glue's order. None when discovery kept no types for it."""
+    names = (*source.columns, *source.partitions)
+    types_ = (*source.column_types, *source.partition_types)
+    if not names or len(types_) != len(names):
+        return None
+    shown, _hidden = schema.columns(list(zip(names, types_)), scrub)
+    return shown
+
+
+def is_plain(sql: str) -> bool:
+    """Whether the agent's SQL is one SELECT with no WITH and no JOIN."""
+    try:
+        words = [t.value.lower() for t in tokenize(sql) if t.kind == "word"]
+    except LakeError:
+        return False
+    return words.count("select") == 1 and "with" not in words and "join" not in words
+
+
+def like_struct(sql: str, sources: List[Source]) -> str:
+    """The one struct the agent's SQL puts left of a LIKE, as a dot path, or "".
+
+    Athena says that a struct stood left of a LIKE, not which one. It is named
+    only when the statement leaves no other candidate: the statement is plain and
+    binds one source, the left side of every LIKE is a dot path of plain names
+    that the source's columns resolve, and exactly one distinct path among them
+    is a struct. Anything else, such as an alias, a quoted name, a function call
+    or a path the catalogue does not have, gives "".
+    """
+    columns = typed_columns(sources[0]) if len(sources) == 1 else None
+    if not columns or not is_plain(sql):
+        return ""
+    tokens = tokenize(sql)
+    top = dict(columns)
+    structs = set()
+    for at, token in enumerate(tokens):
+        if token.kind != "word" or token.value.lower() != "like":
+            continue
+        end = at - 1
+        if (
+            end >= 0
+            and tokens[end].kind == "word"
+            and tokens[end].value.lower() == "not"
+        ):
+            end -= 1
+        parts: List[str] = []
+        while end >= 0 and tokens[end].kind == "word":
+            parts.insert(0, tokens[end].value.lower())
+            if (
+                end >= 1
+                and tokens[end - 1].kind == "punct"
+                and tokens[end - 1].value == "."
+            ):
+                end -= 2
+                continue
+            end -= 1
+            break
+        else:
+            # The path does not start at a plain name: "x".y, f(x).y, a[1].y.
+            return ""
+        if not parts or not all(schema.plain(p) and scrub(p) == p for p in parts):
+            return ""
+        node = schema.field(top.get(parts[0]), *parts[1:])
+        if node is None:
+            return ""
+        if node.kind == schema.STRUCT:
+            structs.add(".".join(parts))
+    return structs.pop() if len(structs) == 1 else ""
+
+
+def _struct_like(ctx: QueryContext, query_id: str) -> str:
+    """What to tell an agent whose query put a struct left of a LIKE.
+
+    Only catalogue facts: nothing of Athena's reason and nothing of the agent's
+    SQL. The struct is named, with its fields, only when ``like_struct`` found
+    exactly one. The fix comes first, the query id and region last, and a list
+    of fields is cut short before the message passes the limit.
+    """
+    tail = f"Query {query_id} in {ctx.region}."
+    general = (
+        "A struct was compared with a string. Compare a field inside the struct "
+        f"by its dot path. {tail}"
+    )
+    columns = typed_columns(ctx.sources[0]) if len(ctx.sources) == 1 else None
+    if not (ctx.like_struct and ctx.allowed and ctx.plain and columns):
+        return general
+    parts = ctx.like_struct.split(".")
+    node = schema.field(dict(columns).get(parts[0]), *parts[1:])
+    if node is None or node.kind != schema.STRUCT:
+        return general
+    fields = [
+        schema.sql_name(name)
+        for name, _child in node.fields
+        if schema.plain(name) and scrub(name) == name
+    ]
+    path = schema.sql_path(ctx.like_struct)
+    named = (
+        f"{path} is a struct in {ctx.sources[0].name}, and LIKE takes strings. "
+        "Compare a field inside it."
+    )
+    candidates = []
+    for keep in range(min(8, len(fields)), 0, -1):
+        more = ", ..." if keep < len(fields) else ""
+        candidates.append(
+            f"{named} {path} has: {', '.join(fields[:keep])}{more}. {tail}"
+        )
+    candidates += [f"{named} {tail}", general]
+    return next((m for m in candidates if len(m) <= _MESSAGE_LIMIT), general)
+
+
+def _unresolved(ctx: QueryContext, query_id: str, reported: str) -> str:
+    """What to tell an agent whose query named something Athena could not resolve.
+
+    Only catalogue facts, and the name Athena reported when it is a plain dotted
+    identifier: no other part of Athena's reason, no position, and nothing of the
+    agent's SQL. A field is said to be missing only when the query binds one
+    source, is plain, and that source's columns show it.
+
+    The fix comes first, the query id and region last. Every form is held to the
+    same limit: a list of fields is cut short, then a suggestion is dropped
+    whole, and the query id and region are the last thing to go.
+    """
+    tail = f"Query {query_id} in {ctx.region}."
+    name = reported.lower()
+    shown = bool(_ECHOED.fullmatch(name)) and len(name) <= 128 and scrub(name) == name
+    listed = ", ".join(s.name for s in ctx.sources) or "this region"
+    general = [
+        f"A column could not be resolved (Athena names '{name}'). The tool "
+        f"description lists the columns of: {listed}. {tail}",
+        f"A column could not be resolved. The tool description lists the columns "
+        f"of: {listed}. {tail}",
+        f"A column could not be resolved. {tail}",
+    ]
+    if not shown:
+        general = general[1:]
+
+    def fitting(*candidates: str) -> str:
+        """The first message inside the limit, most detailed first."""
+        ordered = [*candidates, *general]
+        return next((m for m in ordered if len(m) <= _MESSAGE_LIMIT), ordered[-1])
+
+    columns = typed_columns(ctx.sources[0]) if len(ctx.sources) == 1 else None
+    if not (shown and ctx.allowed and ctx.plain and columns):
+        return fitting()
+    source = ctx.sources[0]
+    table = f"{source.name} (OCSF {source.ocsf_version})"
+    found = schema.unresolved(columns, name, scrub)
+    # As SQL takes it: a reserved part of the path in double quotes.
+    path = schema.sql_path(name)
+    if found.kind == schema.RESOLVES:
+        return fitting(
+            f"Athena could not resolve {path}, though the catalogue lists it in "
+            f"{source.name}. Check that the name is in scope where it is used, and "
+            f"that a reserved word is in double quotes. {tail}"
+        )
+    if found.kind == schema.DEEPER:
+        paths = [deeper for deeper, _type in found.listed]
+        return fitting(
+            *(
+                f"{path} is not a column of {table}. A field of that name: "
+                f"{', '.join(paths[:keep])}. {tail}"
+                for keep in range(len(paths), 0, -1)
+            )
+        )
+    if found.kind != schema.CHILD:
+        return fitting()
+    extra = ""
+    if name in _OLD_ACCOUNT_PATHS and "accountid" in dict(columns):
+        # Not the actor's account, which the catalogue also lists.
+        extra = " The event account is in accountid."
+    elif found.listed:
+        other, type_word = found.listed[0]
+        extra = f" The catalogue lists {other} ({type_word})."
+    missing = f"{path} is not a field of {table}."
+    with_fields = []
+    for keep in range(min(8, len(found.children)), 0, -1):
+        has = ", ".join(found.children[:keep])
+        more = ", ..." if keep < len(found.children) else ""
+        with_fields.append(f"{missing} {found.parent} has: {has}{more}.{extra} {tail}")
+    return fitting(*with_fields, f"{missing}{extra} {tail}", f"{missing} {tail}")
 
 
 def _wait(
@@ -804,6 +1010,8 @@ def run_query(
 ) -> Dict[str, Any]:
     assert ctx.start and ctx.end
     final_sql, ctx.sources = build_sql(sql, region_sources, ctx.start, ctx.end)
+    ctx.plain = is_plain(sql)
+    ctx.like_struct = like_struct(sql, ctx.sources)
     athena = client(session, "athena", ctx.region, _QUERY_CONFIG)
     check_workgroup(athena, ctx.region, ctx.workgroup)
     query_id = athena.start_query_execution(
@@ -815,6 +1023,8 @@ def run_query(
             ctx.start.isoformat(),
             ctx.end.isoformat(),
             [s.name for s in ctx.sources],
+            ctx.plain,
+            ctx.like_struct,
         )
     if not ctx.allowed:
         return withheld(ctx, query_id)
@@ -851,6 +1061,8 @@ def collect(
     ctx.start = datetime.fromisoformat(known[1])
     ctx.end = datetime.fromisoformat(known[2])
     ctx.sources = [region_sources[n] for n in known[3] if n in region_sources]
+    ctx.plain = known[4]
+    ctx.like_struct = known[5]
     if not ctx.allowed:
         return withheld(ctx, query_id)
     athena = client(session, "athena", ctx.region, _QUERY_CONFIG)
