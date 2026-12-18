@@ -101,10 +101,6 @@ splunk:
   splunk_run_query: telemetry_search
 # Third-party servers this repo cannot list: each name is a guess, bound only
 # when the server reports it.
-azure-sentinel:
-  query: telemetry_search
-  run_query: telemetry_search
-  search: telemetry_search
 gcp-secops:
   search_security_events: telemetry_search
   search: telemetry_search

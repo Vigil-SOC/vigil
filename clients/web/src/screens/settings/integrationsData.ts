@@ -20,7 +20,7 @@ export const baseServerOf = (serverName: string, instances?: Instances) =>
   instances?.[serverName] ? serverForIntegration(instances[serverName]) : serverName
 
 /** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch. */
-const SERVERLESS = new Set(['metrics-endpoint', 'http-feed', 'http-push'])
+const SERVERLESS = new Set(['metrics-endpoint', 'http-feed', 'http-push', 'azure-sentinel'])
 export const isServerless = (name: string, instances?: Instances) => SERVERLESS.has(instances?.[name] ?? name)
 
 /** A row's title; an instance reads `<integration> · <label>`. */
@@ -107,7 +107,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   'amazon-security-lake': 'Search Amazon Security Lake\'s OCSF sources with Athena SQL, one region per call. Read-only. Only the regions you allow return rows; the others answer with a query id and no rows or counts.',
   opencti: 'Look up observables, indicators, threat actors, malware and attack patterns in OpenCTI and walk their relationships. Read-only. Requires the platform URL and an API token.',
   wazuh: 'Read the Wazuh manager\'s rules and agents\' log collection, and test a rule against a sample event. Read-only. Requires the manager API URL and username/password. Optional for the Day 1 Report: read access to all Wazuh agents, and, for its Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x, an indexer user that can read wazuh-states-vulnerabilities-*. Alerts reach Vigil through the Elastic or OpenSearch integration.',
-  'azure-sentinel': 'Query Microsoft Sentinel via KQL for security logs, incidents, and custom detection rules.',
+  'azure-sentinel': 'Collect Microsoft Sentinel incidents as findings and list its analytics rules, with a service principal that can read the workspace.',
   'gcp-secops': 'Query Google SecOps (Chronicle) for UDM security events, detection rules, and threat investigation.',
   'cribl-stream': 'Manage Cribl Stream data pipelines — inspect routes, check data flow, and troubleshoot ingestion.',
   virustotal: 'Look up file hashes, URLs, domains, and IPs against VirusTotal for malware and reputation data.',
