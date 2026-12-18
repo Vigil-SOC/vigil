@@ -97,6 +97,11 @@ aiokafka>=0.15.0
 # TAXII threat-intel feed ingestion for the Cloudforce One integration.
 taxii2-client>=2.3.0
 
+# Microsoft Sentinel: credential check, incident ingestion and analytics-rule
+# inventory all sign in and read through these.
+azure-identity>=1.19.0
+azure-mgmt-securityinsight>=1.0.0
+
 # Monitoring & Observability
 sentry-sdk>=3.1.0
 prometheus-client>=0.19.0
