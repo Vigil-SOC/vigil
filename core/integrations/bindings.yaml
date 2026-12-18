@@ -28,10 +28,6 @@ splunk:
   run_splunk_search: telemetry_search
   search: telemetry_search
   oneshot_search: telemetry_search
-azure-sentinel:
-  query: telemetry_search
-  run_query: telemetry_search
-  search: telemetry_search
 gcp-secops:
   search_security_events: telemetry_search
   search: telemetry_search
