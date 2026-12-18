@@ -89,6 +89,8 @@ def isolation_state(actions: list[dict]) -> dict:
 DEFENDER_SCOPE = "https://api.securitycenter.microsoft.com/.default"
 GRAPH_SCOPE = "https://graph.microsoft.com/.default"
 GRAPH_ALERTS = "https://graph.microsoft.com/v1.0/security/alerts_v2"
+# The traffic read's default rows: the binding's limit plus one.
+TRAFFIC_LIMIT = 10_001
 
 
 def get_token(scope: str = DEFENDER_SCOPE):
@@ -161,6 +163,26 @@ async def handle_list_tools():
             },
         ),
         types.Tool(
+            name="mde_network_traffic",
+            description="Connections Defender's onboarded devices recorded between "
+            "two times (DeviceNetworkEvents), summarized from the side that opened "
+            "each to the side that answered: source, destination, port, ActionType, "
+            "count and first/last seen. Optional addresses (IPs or CIDRs) and ports "
+            "keep rows touching either. Takes no query text. Needs "
+            "ThreatHunting.Read.All",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "from": {"type": "string", "description": "ISO 8601"},
+                    "to": {"type": "string", "description": "ISO 8601"},
+                    "limit": {"type": "integer", "default": TRAFFIC_LIMIT},
+                    "addresses": {"type": "array", "items": {"type": "string"}},
+                    "ports": {"type": "array", "items": {"type": "integer"}},
+                },
+                "required": ["from", "to"],
+            },
+        ),
+        types.Tool(
             name="mde_get_machine_action",
             description="Read a machine action (e.g. an isolate or release): its "
             "type and status (Pending, InProgress, Succeeded, Failed...)",
@@ -199,11 +221,17 @@ async def handle_list_tools():
     ]
 
 
-def kql_time(raw) -> str:
-    """An ISO 8601 time as a KQL datetime literal (UTC); no zone reads as UTC."""
+def kql_time(raw, ms: bool = False) -> str:
+    """An ISO 8601 time as a KQL datetime literal (UTC); no zone reads as UTC.
+    ms keeps milliseconds, so a day's last millisecond stays inside it."""
     at = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
     at = at.astimezone(timezone.utc) if at.tzinfo else at
-    return f"datetime({at.strftime('%Y-%m-%dT%H:%M:%SZ')})"
+    text = (
+        at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+        if ms
+        else at.strftime("%Y-%m-%dT%H:%M:%S")
+    )
+    return f"datetime({text}Z)"
 
 
 def address_devices(args: dict) -> dict:
@@ -253,15 +281,133 @@ def address_devices(args: dict) -> dict:
     return {"count": len(devices), "devices": devices, "note": vulns.UNVERIFIED}
 
 
+# DeviceNetworkEvents action types where the device opened the connection; an
+# accepted inbound one was opened by the remote side. Any other reads not known.
+_OPENED_HERE = (
+    "ConnectionSuccess",
+    "ConnectionFailed",
+    "ConnectionRequest",
+    "ConnectionAttempt",
+)
+
+
+def _whole(v, low: int, high: int) -> int:
+    """A whole number from low to high; anything else is a ValueError."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v):
+        raise ValueError
+    if not low <= v <= high:
+        raise ValueError
+    return int(v)
+
+
+def _traffic_filter(args: dict) -> str:
+    """The first pass's filter: either end in an address or range, or the port
+    in the list. Each value is validated and written only as a literal."""
+    addresses, ports = args.get("addresses"), args.get("ports")
+    if addresses is None and ports is None:
+        return ""
+    addresses = [] if addresses is None else addresses
+    ports = [] if ports is None else ports
+    if not isinstance(addresses, list) or not isinstance(ports, list):
+        raise ValueError
+    nets = [ipaddress.ip_network(str(a).strip(), strict=False) for a in addresses]
+    nums = [_whole(p, 0, 65535) for p in ports]
+    clauses = []
+    for version, fn in ((4, "ipv4_is_in_any_range"), (6, "ipv6_is_in_any_range")):
+        ranges = json.dumps([str(n) for n in nets if n.version == version])
+        if ranges != "[]":
+            clauses += [
+                f"{fn}({end}, dynamic({ranges}))" for end in ("Source", "Destination")
+            ]
+    if nums:
+        clauses.append(f"Port in ({', '.join(map(str, sorted(set(nums))))})")
+    return f" | where {' or '.join(clauses) or 'false'}"
+
+
+def network_traffic(args: dict) -> dict:
+    """DeviceNetworkEvents between from and to, one row per opener, answerer,
+    port and ActionType, through Graph runHuntingQuery (#6518)."""
+    from core.integrations.microsoft_defender import vulnerabilities as vulns
+    from core.integrations.microsoft_defender.ingestion import (
+        MicrosoftDefenderIngestion,
+    )
+
+    try:
+        start = kql_time(args.get("from"), ms=True)
+        end = kql_time(args.get("to"), ms=True)
+        limit = args.get("limit")
+        # Advanced hunting returns at most 100,000 rows.
+        limit = TRAFFIC_LIMIT if limit is None else _whole(limit, 1, 100_000)
+        where = _traffic_filter(args)
+    except (TypeError, ValueError, OverflowError):
+        return {
+            "error": "from and to must be ISO 8601 times, limit a whole number "
+            "from 1 to 100000, "
+            "addresses IPs or CIDRs and ports whole numbers from 0 to 65535",
+            "kind": "invalid_args",
+        }
+    if start > end:
+        return {"error": "from is after to", "kind": "invalid_args"}
+    opened = ", ".join(json.dumps(a) for a in _OPENED_HERE)
+    # Rows are the device's side; an IPv4-mapped IPv6 address reads as IPv4.
+    kql = (
+        # to is a day's last millisecond; Timestamp is finer, so end before the next.
+        f"DeviceNetworkEvents | where Timestamp >= {start} and Timestamp < {end} + 1ms"
+        ' | where ActionType != "ListeningConnectionCreated" and isnotempty(RemoteIP)'
+        ' | extend Inbound = ActionType == "InboundConnectionAccepted"'
+        ' | extend Local = replace_regex(LocalIP, @"^::ffff:", ""),'
+        ' Remote = replace_regex(RemoteIP, @"^::ffff:", "")'
+        " | extend Source = iff(Inbound, Remote, Local),"
+        " Destination = iff(Inbound, Local, Remote),"
+        " Port = iff(Inbound, LocalPort, RemotePort),"
+        f' Direction = iff(Inbound or ActionType in ({opened}), "opened", "not known")'
+        f"{where}"
+        " | summarize Connections = count(), FirstSeen = min(Timestamp),"
+        " LastSeen = max(Timestamp) by Source, Destination, Port, ActionType, Direction"
+        f" | take {limit}"
+    )
+    defender = MicrosoftDefenderIngestion()
+    what = "traffic read"
+    try:
+        vulns._token(defender, 30.0, what)
+        rows = vulns._query(defender, kql, time.monotonic() + 240.0, what)
+    except vulns._Stop as stop:
+        return {"error": stop.reason, "status": stop.status, "kind": "backend_error"}
+    connections = [
+        {
+            "source": r.get("source"),
+            "destination": r.get("destination"),
+            "port": r.get("port"),
+            "action": r.get("actiontype"),
+            "direction": r.get("direction"),
+            "count": r.get("connections"),
+            "first_seen": r.get("firstseen"),
+            "last_seen": r.get("lastseen"),
+        }
+        for r in rows
+    ]
+    return {
+        "count": len(connections),
+        "connections": connections,
+        "note": vulns.UNVERIFIED,
+    }
+
+
+# Graph advanced hunting, on the ingestion client's own token.
+_HUNTING_TOOLS = {
+    "mde_address_devices": address_devices,
+    "mde_network_traffic": network_traffic,
+}
+
+
 async def handle_call_tool(name: str, arguments: dict | None):
-    if name == "mde_address_devices":
-        # Graph advanced hunting, on the ingestion client's own token.
+    if name in _HUNTING_TOOLS:
         if not all(
             resolve(MICROSOFT_DEFENDER).get(k)
             for k in ("tenant_id", "client_id", "client_secret")
         ):
             return result({"error": "Microsoft Defender not configured"})
-        return result(await asyncio.to_thread(address_devices, arguments or {}))
+        return result(await asyncio.to_thread(_HUNTING_TOOLS[name], arguments or {}))
     try:
         token = get_token(GRAPH_SCOPE if name == "mde_get_alerts" else DEFENDER_SCOPE)
     except TokenError as exc:

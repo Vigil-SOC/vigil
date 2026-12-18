@@ -100,6 +100,18 @@ Elastic ships this part on `elastic_search_logs`. It reads the ECS `source.ip`, 
 
 Its index is the Elastic integration's **Network Index** (`network_index`), under Settings › Integrations › Elastic. Name the index or pattern of ECS network records. The alert index pattern is not used. Until it is set, every day reads "not read: no network index named".
 
+### Microsoft Defender (unverified)
+
+Defender ships this part on its `mde_address_devices` binding, beside the `at` part: a server's first fact read is its only one. Both passes call `mde_network_traffic`, one fixed advanced-hunting query over `DeviceNetworkEvents` through Microsoft Graph `runHuntingQuery`, on the same app credential and the **ThreatHunting.Read.All** permission as the address read. It takes no query text. The first pass's addresses (IPs or CIDRs) and ports are validated, then written into the query only as literals.
+
+- **What it sees.** Only the connections Defender's onboarded devices recorded, not every connection on the site. Traffic between two machines with no sensor is not read. Advanced hunting keeps 30 days.
+- **Direction.** Defender writes each row from the device's side. The tool turns each row around so its source is the side that opened the connection: `InboundConnectionAccepted` is the remote address to the device's port, and `ConnectionSuccess`, `ConnectionFailed`, `ConnectionRequest` and `ConnectionAttempt` are the device to the remote port. Any other action type keeps the device's side as the source and reads direction not known. `ListeningConnectionCreated` and rows with no remote address are left out. An IPv4-mapped IPv6 address reads as IPv4.
+- **Blocked.** The outcome is the `ActionType`. `DeviceNetworkEvents` documents no action type that means blocked, and `ConnectionFailed` is a failure, so no row reads blocked.
+- **The first pass** keeps rows with either end in a crown jewel's address or range, or on an admin-type port, with first and last seen. Each pass ends at `{limit}` rows.
+- **Failures.** A 401 or 403 answers "Microsoft Defender refused the traffic read (<status>): the ThreatHunting.Read.All permission or the module licence may be missing". The daily read keeps only "not read: the source failed", and the other sources' days still read.
+
+**Unverified: not yet run against a real Microsoft Defender tenant.** Its label says so.
+
 ### A Splunk binding (unverified)
 
 Splunk ships none, because the index and field names are the site's own. To add one, rebind `splunk_execute` (Settings › Limits & autonomy) with a copy of its binding plus a `traffic` part, and adjust the index and fields. This reads CIM Network Traffic field names. **Unverified: not yet run against a real Splunk.**
