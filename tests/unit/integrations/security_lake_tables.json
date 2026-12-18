@@ -1,0 +1,617 @@
+{
+  "_about": "Shaped like the TableList of a Glue GetTables response, names and types only. Built from Athena DESCRIBE output of five source-version-2 Security Lake tables, normalized to Hive syntax. Not a recording: it has not been compared with the GetTables entry a query account receives. The region in the table names is a placeholder.",
+  "TableList": [
+    {
+      "Name": "amazon_security_lake_table_eu_central_1_cloud_trail_mgmt_2_0",
+      "StorageDescriptor": {
+        "Columns": [
+          {
+            "Name": "metadata",
+            "Type": "struct<product:struct<version:string,name:string,vendor_name:string,feature:struct<name:string>>,event_code:string,uid:string,profiles:array<string>,version:string>"
+          },
+          {
+            "Name": "time",
+            "Type": "bigint"
+          },
+          {
+            "Name": "time_dt",
+            "Type": "timestamp"
+          },
+          {
+            "Name": "cloud",
+            "Type": "struct<region:string,provider:string>"
+          },
+          {
+            "Name": "api",
+            "Type": "struct<response:struct<error:string,message:string,data:string>,operation:string,version:string,service:struct<name:string>,request:struct<data:string,uid:string>>"
+          },
+          {
+            "Name": "dst_endpoint",
+            "Type": "struct<svc_name:string>"
+          },
+          {
+            "Name": "actor",
+            "Type": "struct<user:struct<type:string,name:string,uid_alt:string,uid:string,account:struct<uid:string>,credential_uid:string>,session:struct<created_time_dt:timestamp,is_mfa:boolean,issuer:string>,invoked_by:string,idp:struct<name:string>>"
+          },
+          {
+            "Name": "http_request",
+            "Type": "struct<user_agent:string>"
+          },
+          {
+            "Name": "src_endpoint",
+            "Type": "struct<uid:string,ip:string,domain:string>"
+          },
+          {
+            "Name": "session",
+            "Type": "struct<uid:string,uid_alt:string,credential_uid:string,issuer:string>"
+          },
+          {
+            "Name": "policy",
+            "Type": "struct<uid:string>"
+          },
+          {
+            "Name": "resources",
+            "Type": "array<struct<uid:string,owner:struct<account:struct<uid:string>>,type:string>>"
+          },
+          {
+            "Name": "class_name",
+            "Type": "string"
+          },
+          {
+            "Name": "class_uid",
+            "Type": "int"
+          },
+          {
+            "Name": "category_name",
+            "Type": "string"
+          },
+          {
+            "Name": "category_uid",
+            "Type": "int"
+          },
+          {
+            "Name": "severity_id",
+            "Type": "int"
+          },
+          {
+            "Name": "severity",
+            "Type": "string"
+          },
+          {
+            "Name": "user",
+            "Type": "struct<uid_alt:string,uid:string,name:string>"
+          },
+          {
+            "Name": "activity_name",
+            "Type": "string"
+          },
+          {
+            "Name": "activity_id",
+            "Type": "int"
+          },
+          {
+            "Name": "type_uid",
+            "Type": "bigint"
+          },
+          {
+            "Name": "type_name",
+            "Type": "string"
+          },
+          {
+            "Name": "status",
+            "Type": "string"
+          },
+          {
+            "Name": "is_mfa",
+            "Type": "boolean"
+          },
+          {
+            "Name": "unmapped",
+            "Type": "map<string,string>"
+          },
+          {
+            "Name": "accountid",
+            "Type": "string"
+          },
+          {
+            "Name": "region",
+            "Type": "string"
+          },
+          {
+            "Name": "asl_version",
+            "Type": "string"
+          },
+          {
+            "Name": "observables",
+            "Type": "array<struct<name:string,value:string,type:string,type_id:int>>"
+          }
+        ]
+      },
+      "PartitionKeys": []
+    },
+    {
+      "Name": "amazon_security_lake_table_eu_central_1_route53_2_0",
+      "StorageDescriptor": {
+        "Columns": [
+          {
+            "Name": "metadata",
+            "Type": "struct<product:struct<version:string,name:string,feature:struct<name:string>,vendor_name:string>,profiles:array<string>,version:string>"
+          },
+          {
+            "Name": "cloud",
+            "Type": "struct<account:struct<uid:string>,region:string,provider:string>"
+          },
+          {
+            "Name": "src_endpoint",
+            "Type": "struct<vpc_uid:string,ip:string,port:int,instance_uid:string>"
+          },
+          {
+            "Name": "time",
+            "Type": "bigint"
+          },
+          {
+            "Name": "time_dt",
+            "Type": "timestamp"
+          },
+          {
+            "Name": "query",
+            "Type": "struct<hostname:string,type:string,class:string>"
+          },
+          {
+            "Name": "answers",
+            "Type": "array<struct<type:string,rdata:string,class:string>>"
+          },
+          {
+            "Name": "connection_info",
+            "Type": "struct<protocol_name:string,direction:string,direction_id:int>"
+          },
+          {
+            "Name": "dst_endpoint",
+            "Type": "struct<instance_uid:string,interface_uid:string>"
+          },
+          {
+            "Name": "firewall_rule",
+            "Type": "struct<uid:string>"
+          },
+          {
+            "Name": "severity_id",
+            "Type": "int"
+          },
+          {
+            "Name": "severity",
+            "Type": "string"
+          },
+          {
+            "Name": "class_name",
+            "Type": "string"
+          },
+          {
+            "Name": "class_uid",
+            "Type": "int"
+          },
+          {
+            "Name": "category_name",
+            "Type": "string"
+          },
+          {
+            "Name": "category_uid",
+            "Type": "int"
+          },
+          {
+            "Name": "activity_id",
+            "Type": "int"
+          },
+          {
+            "Name": "activity_name",
+            "Type": "string"
+          },
+          {
+            "Name": "type_uid",
+            "Type": "bigint"
+          },
+          {
+            "Name": "type_name",
+            "Type": "string"
+          },
+          {
+            "Name": "rcode_id",
+            "Type": "int"
+          },
+          {
+            "Name": "rcode",
+            "Type": "string"
+          },
+          {
+            "Name": "disposition",
+            "Type": "string"
+          },
+          {
+            "Name": "action",
+            "Type": "string"
+          },
+          {
+            "Name": "action_id",
+            "Type": "int"
+          },
+          {
+            "Name": "unmapped",
+            "Type": "map<string,string>"
+          },
+          {
+            "Name": "accountid",
+            "Type": "string"
+          },
+          {
+            "Name": "region",
+            "Type": "string"
+          },
+          {
+            "Name": "asl_version",
+            "Type": "string"
+          },
+          {
+            "Name": "observables",
+            "Type": "array<struct<name:string,value:string,type:string,type_id:int>>"
+          }
+        ]
+      },
+      "PartitionKeys": []
+    },
+    {
+      "Name": "amazon_security_lake_table_eu_central_1_sh_findings_2_0",
+      "StorageDescriptor": {
+        "Columns": [
+          {
+            "Name": "metadata",
+            "Type": "struct<log_version:string,product:struct<feature:struct<uid:string,name:string>,uid:string,name:string,vendor_name:string,version:string>,processed_time_dt:timestamp,profiles:array<string>,version:string,extensions:array<struct<name:string,uid:string,version:string>>>"
+          },
+          {
+            "Name": "time",
+            "Type": "bigint"
+          },
+          {
+            "Name": "time_dt",
+            "Type": "timestamp"
+          },
+          {
+            "Name": "confidence_score",
+            "Type": "int"
+          },
+          {
+            "Name": "message",
+            "Type": "string"
+          },
+          {
+            "Name": "cloud",
+            "Type": "struct<account:struct<uid:string>,region:string,provider:string>"
+          },
+          {
+            "Name": "resource",
+            "Type": "struct<type:string,uid:string,cloud_partition:string,region:string,labels:array<string>,data:string,criticality:string>"
+          },
+          {
+            "Name": "finding_info",
+            "Type": "struct<created_time_dt:timestamp,uid:string,desc:string,title:string,modified_time_dt:timestamp,first_seen_time_dt:timestamp,last_seen_time_dt:timestamp,related_events:array<struct<product_uid:string,uid:string>>,types:array<string>,src_url:string>"
+          },
+          {
+            "Name": "remediation",
+            "Type": "struct<desc:string,references:array<string>>"
+          },
+          {
+            "Name": "compliance",
+            "Type": "struct<standards:array<string>,requirements:array<string>,control:string,status:string,status_detail:string,status_code:string>"
+          },
+          {
+            "Name": "vulnerabilities",
+            "Type": "array<struct<remediation:struct<desc:string,references:array<string>>,cve:struct<cvss:array<struct<base_score:decimal(3,1),vector_string:string,version:string>>,uid:string,epss:struct<score:string>,references:array<string>,created_time_dt:timestamp,modified_time_dt:timestamp>,references:array<string>,related_vulnerabilities:array<string>,vendor_name:string,affected_packages:array<struct<architecture:string,epoch:int,path:string,fixed_in_version:string,name:string,package_manager:string,release:string,remediation:struct<desc:string>,version:string>>,cwe:struct<uid:string>,affected_code:array<struct<end_line:int,file:struct<name:string,path:string,uid:string,type_id:int>,start_line:int>>,is_fix_available:boolean,is_exploit_available:boolean>>"
+          },
+          {
+            "Name": "resources",
+            "Type": "array<struct<type:string,uid:string,cloud_partition:string,region:string,labels:array<string>,data:string,criticality:string,owner:struct<account:struct<uid:string>>>>"
+          },
+          {
+            "Name": "evidences",
+            "Type": "array<struct<data:string,actor:struct<process:struct<created_time_dt:timestamp,name:string,pid:int,uid:string,user:struct<name:string,uid:string>,cmd_line:string,parent_process:struct<uid:string>,file:struct<path:string,name:string,type_id:int,hashes:array<struct<value:string,algorithm_id:int,algorithm:string>>>,euid:int>>,process:struct<created_time_dt:timestamp,name:string,pid:int,uid:string,user:struct<name:string,uid:string>,cmd_line:string,parent_process:struct<uid:string>,file:struct<path:string,name:string,type_id:int,hashes:array<struct<value:string,algorithm_id:int,algorithm:string>>>,euid:int>,api:struct<operation:string,response:struct<error:string,code:int>,service:struct<name:string>>,src_endpoint:struct<ip:string,location:struct<country:string,city:string,coordinates:array<decimal(9,6)>>,port:int>,connection_info:struct<protocol_name:string,direction_id:int,direction:string>,dst_endpoint:struct<ip:string,port:int,location:struct<city:string,country:string,coordinates:array<decimal(9,6)>>>,query:struct<hostname:string>>>"
+          },
+          {
+            "Name": "class_name",
+            "Type": "string"
+          },
+          {
+            "Name": "class_uid",
+            "Type": "int"
+          },
+          {
+            "Name": "category_name",
+            "Type": "string"
+          },
+          {
+            "Name": "category_uid",
+            "Type": "int"
+          },
+          {
+            "Name": "severity_id",
+            "Type": "int"
+          },
+          {
+            "Name": "severity",
+            "Type": "string"
+          },
+          {
+            "Name": "activity_name",
+            "Type": "string"
+          },
+          {
+            "Name": "activity_id",
+            "Type": "int"
+          },
+          {
+            "Name": "type_uid",
+            "Type": "bigint"
+          },
+          {
+            "Name": "type_name",
+            "Type": "string"
+          },
+          {
+            "Name": "status",
+            "Type": "string"
+          },
+          {
+            "Name": "unmapped",
+            "Type": "map<string,string>"
+          },
+          {
+            "Name": "accountid",
+            "Type": "string"
+          },
+          {
+            "Name": "region",
+            "Type": "string"
+          },
+          {
+            "Name": "asl_version",
+            "Type": "string"
+          },
+          {
+            "Name": "observables",
+            "Type": "array<struct<name:string,value:string,type:string,type_id:int>>"
+          }
+        ]
+      },
+      "PartitionKeys": []
+    },
+    {
+      "Name": "amazon_security_lake_table_eu_central_1_vpc_flow_2_0",
+      "StorageDescriptor": {
+        "Columns": [
+          {
+            "Name": "metadata",
+            "Type": "struct<product:struct<version:string,name:string,feature:struct<name:string>,vendor_name:string>,profiles:array<string>,version:string>"
+          },
+          {
+            "Name": "cloud",
+            "Type": "struct<account:struct<uid:string>,region:string,zone:string,provider:string>"
+          },
+          {
+            "Name": "src_endpoint",
+            "Type": "struct<port:int,svc_name:string,ip:string,intermediate_ips:array<string>,interface_uid:string,vpc_uid:string,instance_uid:string,subnet_uid:string>"
+          },
+          {
+            "Name": "dst_endpoint",
+            "Type": "struct<port:int,svc_name:string,ip:string,intermediate_ips:array<string>,interface_uid:string,vpc_uid:string,instance_uid:string,subnet_uid:string>"
+          },
+          {
+            "Name": "connection_info",
+            "Type": "struct<protocol_num:int,tcp_flags:int,protocol_ver:string,boundary_id:int,boundary:string,direction_id:int,direction:string>"
+          },
+          {
+            "Name": "traffic",
+            "Type": "struct<packets:bigint,bytes:bigint>"
+          },
+          {
+            "Name": "time",
+            "Type": "bigint"
+          },
+          {
+            "Name": "time_dt",
+            "Type": "timestamp"
+          },
+          {
+            "Name": "start_time_dt",
+            "Type": "timestamp"
+          },
+          {
+            "Name": "end_time_dt",
+            "Type": "timestamp"
+          },
+          {
+            "Name": "status_code",
+            "Type": "string"
+          },
+          {
+            "Name": "severity_id",
+            "Type": "int"
+          },
+          {
+            "Name": "severity",
+            "Type": "string"
+          },
+          {
+            "Name": "class_name",
+            "Type": "string"
+          },
+          {
+            "Name": "class_uid",
+            "Type": "int"
+          },
+          {
+            "Name": "category_name",
+            "Type": "string"
+          },
+          {
+            "Name": "category_uid",
+            "Type": "int"
+          },
+          {
+            "Name": "activity_name",
+            "Type": "string"
+          },
+          {
+            "Name": "activity_id",
+            "Type": "int"
+          },
+          {
+            "Name": "action",
+            "Type": "string"
+          },
+          {
+            "Name": "action_id",
+            "Type": "int"
+          },
+          {
+            "Name": "disposition",
+            "Type": "string"
+          },
+          {
+            "Name": "type_uid",
+            "Type": "bigint"
+          },
+          {
+            "Name": "type_name",
+            "Type": "string"
+          },
+          {
+            "Name": "accountid",
+            "Type": "string"
+          },
+          {
+            "Name": "region",
+            "Type": "string"
+          },
+          {
+            "Name": "asl_version",
+            "Type": "string"
+          },
+          {
+            "Name": "unmapped",
+            "Type": "map<string,string>"
+          },
+          {
+            "Name": "observables",
+            "Type": "array<struct<name:string,value:string,type:string,type_id:int>>"
+          }
+        ]
+      },
+      "PartitionKeys": []
+    },
+    {
+      "Name": "amazon_security_lake_table_eu_central_1_waf_2_0",
+      "StorageDescriptor": {
+        "Columns": [
+          {
+            "Name": "metadata",
+            "Type": "struct<product:struct<feature:struct<uid:string>,version:string,vendor_name:string,name:string>,labels:array<string>,profiles:array<string>,version:string>"
+          },
+          {
+            "Name": "src_endpoint",
+            "Type": "struct<svc_name:string,uid:string,ip:string,location:struct<country:string>>"
+          },
+          {
+            "Name": "firewall_rule",
+            "Type": "struct<uid:string,type:string,condition:string,match_location:string,match_details:array<string>,rate_limit:int>"
+          },
+          {
+            "Name": "http_status",
+            "Type": "int"
+          },
+          {
+            "Name": "time",
+            "Type": "bigint"
+          },
+          {
+            "Name": "time_dt",
+            "Type": "timestamp"
+          },
+          {
+            "Name": "class_name",
+            "Type": "string"
+          },
+          {
+            "Name": "class_uid",
+            "Type": "int"
+          },
+          {
+            "Name": "category_name",
+            "Type": "string"
+          },
+          {
+            "Name": "category_uid",
+            "Type": "int"
+          },
+          {
+            "Name": "severity_id",
+            "Type": "int"
+          },
+          {
+            "Name": "severity",
+            "Type": "string"
+          },
+          {
+            "Name": "cloud",
+            "Type": "struct<provider:string>"
+          },
+          {
+            "Name": "activity_name",
+            "Type": "string"
+          },
+          {
+            "Name": "activity_id",
+            "Type": "int"
+          },
+          {
+            "Name": "type_name",
+            "Type": "string"
+          },
+          {
+            "Name": "type_uid",
+            "Type": "bigint"
+          },
+          {
+            "Name": "action",
+            "Type": "string"
+          },
+          {
+            "Name": "action_id",
+            "Type": "int"
+          },
+          {
+            "Name": "disposition",
+            "Type": "string"
+          },
+          {
+            "Name": "disposition_id",
+            "Type": "int"
+          },
+          {
+            "Name": "accountid",
+            "Type": "string"
+          },
+          {
+            "Name": "region",
+            "Type": "string"
+          },
+          {
+            "Name": "asl_version",
+            "Type": "string"
+          },
+          {
+            "Name": "observables",
+            "Type": "array<struct<name:string,value:string,type:string,type_id:int>>"
+          }
+        ]
+      },
+      "PartitionKeys": []
+    }
+  ]
+}
