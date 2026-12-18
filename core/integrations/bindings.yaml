@@ -257,7 +257,6 @@ microsoft-defender:
     note_arg: comment
     lookup: mde_find_machine
     lookup_arg: hostname
-    address_arg: ip
     rows: machines
     id: machine_id
     name: name
@@ -281,7 +280,6 @@ carbon-black:
     note_arg: reason
     lookup: cb_search_device
     lookup_arg: hostname
-    address_arg: ip
     rows: devices
     id: device_id
     name: name

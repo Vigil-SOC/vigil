@@ -1550,7 +1550,8 @@ async def create_approval_action(
 ) -> str:
     """Submit action to approval queue.
 
-    ``action_type`` is one of isolate_host, block_ip, block_domain,
+    ``action_type`` is one of isolate_host (the target is a host name or
+    device id, never an address), block_ip, block_domain,
     quarantine_file, disable_user, revoke_session (end an account's sessions;
     the account stays usable), block_agent (deny a declared AI agent at
     agentgateway; the target is its key, ``agent:<name>``, with no ``*``),
