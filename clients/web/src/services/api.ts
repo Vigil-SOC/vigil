@@ -1863,6 +1863,66 @@ export interface CrownJewelPaths {
   paths?: { entry: string; kind: string; declared: boolean; sources: string[]; targets: string[]; techniques: PathTechnique[] }[]
   test_next?: { entry: string; technique: string; state: PathResult; reason?: string; source: string; target: string; needs_person?: string }[]
   cannot_test?: { entry: string; technique: string; reason: string; must_change: string | string[] }[]
+  /** On a found crown jewel (#6525): its weak points in a fixed order, read live. */
+  weak_points?: WeakPoints
+}
+
+export type CrownJewelTestNext = NonNullable<CrownJewelPaths['test_next']>[number]
+export type WeakRoute = 'crown_jewel' | 'administrator' | 'dependency'
+/** One next step, offered and never started: a hunt on the entry, or the view's own test_next item. */
+export interface WeakNext {
+  hunt?: { hypothesis: string; subjects: string[] }
+  test?: CrownJewelTestNext
+}
+/** One weak point; fields beyond kind, route and entry depend on the kind. */
+export interface WeakPoint {
+  kind: 'sensor' | 'flaw' | 'tested_not_caught' | 'not_tested' | string
+  route: WeakRoute
+  entry: string
+  /** Team names, or "no owner" / "owners not read". */
+  owners: string[] | string
+  evidence?: string
+  source?: string
+  /** The evidence date, and what it means: silent since, record date, last read, tested on. */
+  at?: string | null
+  at_means?: string
+  record_at?: string
+  unverified?: string
+  next?: WeakNext | null
+  host?: string
+  ransomware?: boolean
+  entries?: { cve: string; ransomware: boolean; added: string }[]
+  unverified_source?: string
+  technique?: string
+  state?: PathResult
+  reason?: string
+  must_change?: string | string[]
+  hosts?: { from: string[]; to: string[] }
+}
+export interface WeakStrength {
+  kind: 'tested_and_caught' | 'heard_from'
+  route: WeakRoute
+  entry: string
+  at?: string | null
+  technique?: string
+  state?: PathResult
+  hosts?: string[]
+  stale?: string
+  stale_since?: string
+  evidence?: string
+  source?: string
+  record_at?: string
+}
+export interface WeakPoints {
+  order: { kind: string; label: string }[]
+  items: WeakPoint[]
+  not_tested: { count: number; items: WeakPoint[] }
+  strengths: WeakStrength[]
+  sources: { source: string; label?: string; read_at: string | null; state: string }[]
+  not_checked: { kind: string; what?: string; route?: WeakRoute; entry?: string; since: string | null; reason: string }[]
+  not_read: string
+  none_found?: string
+  source: string
 }
 
 /** An engagement (#5396): an attack Vigil did not start, its window, scope and attacker. */

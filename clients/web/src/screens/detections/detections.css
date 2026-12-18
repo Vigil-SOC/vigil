@@ -510,6 +510,10 @@
 .de-cj-steps { margin-top: 4px; padding-left: 12px; border-left: 1px solid var(--ln1); }
 .de-cj-h { font-size: 13px; font-weight: 650; color: var(--tx0); }
 .de-cj-source { max-width: var(--text-max); }
+.de-cj-wp { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--ln1); border-radius: 8px; background: var(--bg1); min-width: 0; overflow-wrap: anywhere; }
+.de-cj-weaks { margin: 0; padding-left: 18px; display: grid; gap: 8px; min-width: 0; }
+.de-cj-weak { display: grid; gap: 2px; min-width: 0; }
+.de-cj-next { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .de-eng-view { display: grid; gap: 10px; min-width: 0; }
 .de-eng, .de-eng-view { grid-template-columns: minmax(0, 1fr); }
 .de-eng-h { margin: 0; font-size: 13px; font-weight: 650; color: var(--tx0); }
