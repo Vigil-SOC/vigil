@@ -1,8 +1,9 @@
-"""One crown jewel's weak points, in a fixed order (#6525, epic #6521).
+"""One crown jewel's weak points, in a fixed order (#6525, #6536, epic #6521).
 
 A read over reads that already exist: the crown jewel view's own path rows
-(``coverage._crown_jewel``), the newest Day 1 record's site items
-(``site_report.latest``) and the KEV store's rows per source (``kev_hosts``).
+(``coverage._crown_jewel``), the newest Day 1 record's site items and stored
+site traffic section (``site_report.latest``) and the KEV store's rows per
+source (``kev_hosts``).
 Nothing is stored, scored, alerted or started. Missing evidence is said, never
 read as good news.
 """
@@ -16,18 +17,32 @@ from typing import Any, Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 # The fixed order; never a setting (epic decision 5).
+COMBINED = "combined"
+NEW_ADMIN = "new_undeclared_admin"
 SENSOR = "sensor"
 FLAW = "flaw"
 NOT_CAUGHT = "tested_not_caught"
+STANDING_ADMIN = "standing_undeclared_admin"
+SECOND_HOP = "second_hop_blind_spot"
 NOT_TESTED = "not_tested"
 ORDER = [
+    {
+        "kind": COMBINED,
+        "label": "a silent sensor or known-exploited flaw on the crown jewel, "
+        "with undeclared admin access to it",
+    },
+    {"kind": NEW_ADMIN, "label": "new undeclared admin access"},
     {"kind": SENSOR, "label": "silent sensor or declared blind spot"},
     {"kind": FLAW, "label": "known-exploited flaw"},
     {"kind": NOT_CAUGHT, "label": "tested and not caught"},
+    {"kind": STANDING_ADMIN, "label": "standing undeclared admin access"},
+    {"kind": SECOND_HOP, "label": "declared blind spot in a second-hop zone"},
     {"kind": NOT_TESTED, "label": "not tested in the last 30 days, or not checked"},
 ]
-ROUTES = ("crown_jewel", "administrator", "dependency")
-TRAFFIC = "not checked yet: traffic is not read"
+ROUTES = ("crown_jewel", "administrator", "dependency", "zone")
+TRAFFIC_WHAT = (
+    "combined items, undeclared admin access and blind spots in second-hop zones"
+)
 NOT_READ = (
     "internet exposure, privileged accounts, MFA and backups are not read by this list"
 )
@@ -45,19 +60,47 @@ _NOT_CAUGHT = (
     "seen_at_tactic_level",
 )
 _STRONG = ("caught", "prevented")
+# The Day 1 site module's own words for a line's change (#6517, SiteItems.tsx).
+CHANGE_WORDS = {
+    "new": "new: not seen on any earlier kept day",
+    "first_seen_partial": "first seen, but earlier days were not all read",
+    "not_compared": "not compared: an end was declared differently on a kept day",
+    "nothing_to_compare": "nothing earlier to compare with",
+}
+_LINK_SOURCE = (
+    "source",
+    "days",
+    "change",
+    "first_day",
+    "first_kept",
+    "first_seen",
+    "last_seen",
+)
+CANNOT_TELL = "Vigil cannot tell which of {}'s hosts the access reached"
 SOURCE = (
-    "The routes are the crown jewel, its administered_by entries and its "
-    "depends_on entries; no other link is inferred, and a dependency gets the "
-    "sensor and flaw kinds only. Kinds in a fixed order: a silent sensor or "
-    "declared blind spot (the newest Day 1 record with the site module, its "
-    "date beside it; silent is not heard from within 7 days, or never heard "
-    "from in that record); a known-exploited flaw (the KEV store's rows per "
-    "source matched through host: selectors only, ransomware first, then newest "
-    "added); tested and not caught (this view's own path rows); then a count of "
+    "The routes are the crown jewel, its administered_by entries, its "
+    "depends_on entries, and the declared zones the newest Day 1 record's site "
+    "traffic saw reaching it over admin-type access; no other link is inferred, "
+    "and a dependency gets the sensor and flaw kinds only. Kinds in a fixed "
+    "order: (1) a silent sensor or known-exploited flaw on the crown jewel, "
+    "together with undeclared admin access to it: one item that replaces and "
+    "names what it combines, formed from a flaw only for a findings.read "
+    "reader; (2) new undeclared admin access, in the site module's own words "
+    "(new, or first seen but earlier days were not all read); (3) a silent "
+    "sensor or declared blind spot (the newest Day 1 record with the site "
+    "module, its date beside it; silent is not heard from within 7 days, or "
+    "never heard from in that record); (4) a known-exploited flaw (the KEV "
+    "store's rows per source matched through host: selectors only, ransomware "
+    "first, then newest added); (5) tested and not caught (this view's own path "
+    "rows); (6) standing undeclared admin access; (7) a count of declared blind "
+    "spots on the zone end of an admin line to the crown jewel; (8) a count of "
     "techniques not tested in the last 30 days or not checked, with reasons, "
-    "never read as missed. Within a kind: the crown jewel, administrators, "
-    "dependencies, then newest evidence. Nothing here is a score, an alert or a "
-    "case, and nothing is started."
+    "never read as missed. The traffic kinds read the stored traffic section of "
+    "that same Day 1 record, never a traffic store: each source's days stay "
+    "apart and are never added, and no machine is named, because the record "
+    "keeps none. Within a kind: the crown jewel, administrators, dependencies, "
+    "zones, then newest evidence. Nothing here is a score, an alert or a case, "
+    "and nothing is started."
 )
 
 
@@ -85,6 +128,11 @@ def _owners(found: Optional[List[str]]) -> Any:
     return found or NO_OWNER
 
 
+def _plain(selectors: List[str]) -> List[str]:
+    # Plain keys only; a pattern or range is left for the person to name.
+    return [s for s in selectors if "*" not in s and not s.startswith("cidr:")]
+
+
 def _hunt(route: str, entry: str, jewel: str, selectors: List[str]) -> Dict[str, Any]:
     """A hunt on the entry, offered and never started: the SIEM may still hold its logs."""
     whose = (
@@ -93,10 +141,7 @@ def _hunt(route: str, entry: str, jewel: str, selectors: List[str]) -> Dict[str,
     return {
         "hunt": {
             "hypothesis": f"Someone reached {entry} ({whose}) without being seen.",
-            # Plain keys only; a pattern or range is left for the person to name.
-            "subjects": [
-                s for s in selectors if "*" not in s and not s.startswith("cidr:")
-            ],
+            "subjects": _plain(selectors),
         }
     }
 
@@ -104,23 +149,35 @@ def _hunt(route: str, entry: str, jewel: str, selectors: List[str]) -> Dict[str,
 # --- kind 1: the Day 1 site items -------------------------------------------
 
 
+def _day1() -> Tuple[Optional[dict], bool, Optional[Exception]]:
+    """The newest Day 1 record with the site module, read once so the sensor and
+    traffic kinds carry one ``recorded_at``; whether the module is off; the error."""
+    from core.reporting.checks import SITE
+    from core.reporting.enablement import disabled_module_ids
+    from core.reporting.site_report import latest
+
+    try:
+        return latest(), SITE.id in disabled_module_ids(), None
+    except Exception as exc:  # noqa: BLE001 - said, never read as heard from
+        return None, False, exc
+
+
 def _sensor(
-    jewel: Dict[str, Any], routes: List[Tuple[str, str, List[str]]], not_checked: list
+    jewel: Dict[str, Any],
+    routes: List[Tuple[str, str, List[str]]],
+    not_checked: list,
+    day1: Tuple[Optional[dict], bool, Optional[Exception]],
 ) -> Tuple[List[dict], List[dict], Dict[Tuple[str, str], Any], set, Dict[str, Any]]:
     """Sensor items, heard-from strengths, each entry's Day 1 owners, the silent
     entries and the source line."""
-    from core.reporting.checks import SITE
-    from core.reporting.enablement import disabled_module_ids
-    from core.reporting.site_report import MATCHED, NOT_EVALUATED, NOT_OBSERVED, latest
+    from core.reporting.site_report import MATCHED, NOT_EVALUATED, NOT_OBSERVED
 
     items: List[dict] = []
     strengths: List[dict] = []
     owners: Dict[Tuple[str, str], Any] = {}
     silent: set = set()
-    try:
-        record = latest()
-        off = SITE.id in disabled_module_ids()
-    except Exception as exc:  # noqa: BLE001 - said, never read as heard from
+    record, off, exc = day1
+    if exc is not None:
         not_checked.append(
             {
                 "kind": SENSOR,
@@ -506,6 +563,178 @@ def _paths(
     return missed, untested, strong
 
 
+# --- kinds 1, 2, 6 and 7: the same record's stored site traffic (#6536) -----
+
+
+def _traffic_unread(record, off, exc) -> Optional[str]:
+    """Why the record's traffic section cannot be read for this list, or None."""
+    if exc is not None:
+        return f"the Day 1 record could not be read: {exc}"
+    if off:
+        return "the Day 1 site module is switched off"
+    if record is None:
+        return "no Day 1 record has run the site module"
+    section = (record.get("evidence") or {}).get("traffic")
+    if not section:
+        return f"the Day 1 record of {_when(record['recorded_at'])} holds no site traffic section"
+    if section.get("not_checked"):
+        return str(section["not_checked"]).removeprefix("not checked: ")
+    if not any(s.get("read") for s in section.get("sources") or []):
+        w = section.get("window") or {}
+        return (
+            f"no source read site traffic on any of the {w.get('days')} days "
+            f"from {w.get('first')} to {w.get('last')}"
+        )
+    return None
+
+
+def _zone_hunt(frm: str, service: str, jewel: str, selectors: List[str], why: str):
+    """A hunt from a line's from end: a declared zone goes in as the hunt's zone
+    scope (#5212); any other end hunts on the crown jewel alone."""
+    zone = frm.partition(":")[2] if frm.startswith("zone:") else None
+    hunt: Dict[str, Any] = {
+        "hypothesis": f"Someone {'in zone ' + zone if zone else 'from ' + frm} "
+        f"reached crown jewel {jewel} over {service}: {why}.",
+        "subjects": _plain(selectors),
+    }
+    if zone:
+        hunt["zone"] = zone
+    return {"hunt": hunt}
+
+
+def _traffic(
+    jewel: Dict[str, Any],
+    row: Dict[str, Any],
+    day1: Tuple[Optional[dict], bool, Optional[Exception]],
+    not_checked: list,
+) -> Tuple[Optional[List[dict]], List[dict], Dict[Tuple[str, str], Any], List[dict]]:
+    """The undeclared admin lines to the crown jewel (None when traffic was not
+    read), second-hop blind spot items, each from end's owners and the source
+    lines. Reads only the record's stored ``traffic`` section."""
+    from core.reporting.site_report import _spots_for
+
+    record, off, exc = day1
+    when = record["recorded_at"] if record else None
+    why = _traffic_unread(record, off, exc)
+    if why:
+        not_checked.append(
+            {"kind": "traffic", "what": TRAFFIC_WHAT, "since": when, "reason": why}
+        )
+        return None, [], {}, [{"source": "traffic", "read_at": when, "state": why}]
+    evidence = record.get("evidence") or {}
+    section = evidence["traffic"]
+    w = section.get("window") or {}
+    lines_out: List[dict] = []
+    for s in section.get("sources") or []:
+        parts = [
+            f"read {s.get('read')} of {s.get('of')} days, {w.get('first')} to {w.get('last')}"
+        ]
+        if s.get("first_pass_only"):
+            parts.append(f"{s['first_pass_only']} first pass only")
+        parts += [f"not read {n}: {r}" for r, n in (s.get("not_read") or {}).items()]
+        lines_out.append(
+            {
+                "source": f"traffic.{s['source']}",
+                "label": f"Site traffic, {s['source']}",
+                "read_at": when,
+                "state": "; ".join(parts),
+            }
+        )
+    if section.get("left_out"):
+        not_checked.append(
+            {
+                "kind": "traffic",
+                "what": "link lines left out of the Day 1 record",
+                "since": when,
+                "reason": f"{section['left_out']} link lines past the first "
+                f"{len(section.get('links') or [])} were left out; this crown "
+                "jewel's lines could be among them",
+            }
+        )
+
+    name = jewel["name"]
+    selectors = list(jewel.get("selectors") or [])
+    zone_items = {
+        f"zone:{i.get('name')}": i
+        for i in evidence.get("items") or []
+        if i.get("kind") == "zone"
+    }
+    on_jewel = set(_spots_for((f"crown_jewel:{name}",), row))
+    undeclared: List[dict] = []
+    hops: Dict[Tuple[str, str], List[str]] = {}
+    owners: Dict[Tuple[str, str], Any] = {}
+    for line in section.get("links") or []:
+        if line.get("to") != f"crown_jewel:{name}" or not line.get("admin"):
+            continue
+        frm, service = line["from"], line["service"]
+        if frm.startswith("zone:"):
+            owners[("zone", frm)] = (zone_items.get(frm) or {}).get("owners")
+            # A blind spot on the zone end only; one on the crown jewel is the sensor kind.
+            stored = set(line.get("blind_spots") or [])
+            for spot in sorted(stored & set(_spots_for((frm,), row)) - on_jewel):
+                hops.setdefault((frm, spot), []).append(service)
+        else:
+            owners[("zone", frm)] = (
+                []
+            )  # internet or undeclared: no file declares an owner
+        if line.get("state") != "undeclared":
+            continue
+        sources = line.get("sources") or []
+        change = line.get("change")
+        firsts = [s["first_day"] for s in sources if s.get("first_day")]
+        lasts = [s["last_seen"] for s in sources if s.get("last_seen")]
+        undeclared.append(
+            {
+                "route": "zone",
+                "entry": frm,
+                "to": line["to"],
+                "service": service,
+                "evidence": f"undeclared admin-type access from {frm} over {service}",
+                "source": "Day 1 site traffic",
+                "record_at": when,
+                # Each source's days and first and last seen, kept apart, never summed.
+                "sources": [
+                    {k: v for k, v in src.items() if k in _LINK_SOURCE}
+                    for src in sources
+                ],
+                **({"change": change} if change else {}),
+                **(
+                    {"change_words": CHANGE_WORDS[change]}
+                    if change in CHANGE_WORDS
+                    else {}
+                ),
+                **({"may_overlap": True} if line.get("may_overlap") else {}),
+                **({"why": line["why"]} if line.get("why") else {}),
+                **({"first_day": min(firsts)} if firsts else {}),
+                **({"last_seen": max(lasts)} if lasts else {}),
+            }
+        )
+    second_hop = [
+        {
+            "kind": SECOND_HOP,
+            "route": "zone",
+            "entry": frm,
+            "spot": spot,
+            "services": services,
+            "evidence": f"declared blind spot {spot} on {frm}, which reached "
+            f"{name} over {', '.join(services)}",
+            "source": "Day 1 site traffic",
+            "at": when,
+            "at_means": "record date",
+            "record_at": when,
+            "next": _zone_hunt(
+                frm,
+                services[0],
+                name,
+                selectors,
+                "a declared blind spot there means no sensor saw who",
+            ),
+        }
+        for (frm, spot), services in hops.items()
+    ]
+    return undeclared, second_hop, owners, lines_out
+
+
 def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
     """``weak_points`` for a found crown jewel's view ``body``. ``flaws`` False
     when the reader lacks findings.read: that kind reads its need, no count."""
@@ -513,14 +742,6 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
     from core.detections.inventory.coverage import COULD_NOT_READ, PATH_RELATION
 
     not_checked: List[Dict[str, Any]] = [
-        {
-            "kind": "traffic",
-            "what": "undeclared access and second-hop zones",
-            "since": None,
-            "reason": TRAFFIC,
-        }
-    ]
-    not_checked += [
         {"kind": "paths", "what": "the paths", "since": None, "reason": c}
         for c in body.get("could_not_read") or []
     ]
@@ -535,6 +756,7 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
         return {
             "order": ORDER,
             "items": [],
+            "second_hop": {"count": 0, "items": []},
             "not_tested": {"count": 0, "items": []},
             "strengths": [],
             "sources": [],
@@ -556,9 +778,17 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
     routes += [("administrator", e, [e]) for e in jewel.get(PATH_RELATION) or []]
     routes += [("dependency", e, [e]) for e in jewel.get("depends_on") or []]
 
-    sensor, heard, entry_owners, silent, day1 = _sensor(jewel, routes, not_checked)
+    # One record for the sensor and the traffic kinds, so both carry one recorded_at.
+    record = _day1()
+    sensor, heard, entry_owners, silent, day1 = _sensor(
+        jewel, routes, not_checked, record
+    )
     flaw, kev_lines = _flaws(routes, flaws, not_checked)
     missed, untested, strong = _paths(body, COULD_NOT_READ)
+    undeclared, second_hop, zone_owners, traffic_lines = _traffic(
+        jewel, row, record, not_checked
+    )
+    entry_owners.update(zone_owners)
 
     # The crown jewel's owners as site_view resolves them; an entry's from its Day 1 item.
     try:
@@ -580,7 +810,7 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
         )
         # A silent entry's other items, and a path whose target (the crown jewel) is silent.
         on_path = item["kind"] in (NOT_CAUGHT, NOT_TESTED, "tested_and_caught")
-        if item["kind"] != SENSOR and (
+        if item["kind"] not in (SENSOR, COMBINED) and (
             entry in silent or (on_path and jewel["name"] in silent)
         ):
             item["unverified"] = UNVERIFIED
@@ -590,7 +820,153 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
             item.setdefault("next", _hunt(route, entry, jewel["name"], subjects))
         return item
 
-    items = [finish(i) for i in [*_newest_first(sensor), *flaw, *_newest_first(missed)]]
+    name = jewel["name"]
+    jewel_sel = selectors[("crown_jewel", name)]
+    # The crown jewel's file and line, as its Day 1 item carries them.
+    j1 = next(
+        (
+            i
+            for i in ((record[0] or {}).get("evidence") or {}).get("items") or []
+            if i.get("kind") == "crown_jewel" and i.get("name") == name
+        ),
+        jewel,
+    )
+    new_admin: List[dict] = []
+    standing: List[dict] = []
+    for line in undeclared or []:
+        frm, service = line["entry"], line["service"]
+        if line.get("change") in ("new", "first_seen_partial"):
+            new_admin.append(
+                {
+                    **line,
+                    "kind": NEW_ADMIN,
+                    "at": line.get("first_day"),
+                    "at_means": "first seen",
+                    "next": _zone_hunt(
+                        frm,
+                        service,
+                        name,
+                        jewel_sel,
+                        "admin-type access nobody declared",
+                    ),
+                }
+            )
+        else:
+            standing.append(
+                {
+                    **line,
+                    "kind": STANDING_ADMIN,
+                    "at": line.get("last_seen") or line["record_at"],
+                    "at_means": "last seen" if line.get("last_seen") else "record date",
+                    "next": {
+                        "declare": {
+                            "file": j1.get("file"),
+                            "line": j1.get("line"),
+                            "what": f"declare it on {name}: add the administrator "
+                            f"to administered_by, or an expected link from {frm} "
+                            f"naming {service}",
+                        },
+                        **_zone_hunt(
+                            frm,
+                            service,
+                            name,
+                            jewel_sel,
+                            "admin-type access nobody declared",
+                        ),
+                    },
+                }
+            )
+
+    # Kind 1: the crown jewel's own silent sensor or flaw (a flaw only reaches
+    # here with findings.read) together with undeclared admin access to it.
+    own = [
+        i
+        for i in [*sensor, *flaw]
+        if i["route"] == "crown_jewel" and not i.get("blind_spot")
+    ]
+    lines = [*new_admin, *standing]
+    combined: List[dict] = []
+    if own and lines:
+        parts = [*own, *lines]
+        first = own[0]
+        combined.append(
+            {
+                "kind": COMBINED,
+                "route": "crown_jewel",
+                "entry": name,
+                "combines": [
+                    {
+                        k: p[k]
+                        for k in (
+                            "kind",
+                            "route",
+                            "entry",
+                            "evidence",
+                            "source",
+                            "at",
+                            "at_means",
+                            "service",
+                            "change_words",
+                            "why",
+                            "may_overlap",
+                            "sources",
+                            "entries",
+                            "ransomware",
+                        )
+                        if k in p
+                    }
+                    for p in parts
+                ],
+                "evidence": "; ".join(
+                    (
+                        (
+                            "silent sensor: "
+                            if p["kind"] == SENSOR
+                            else "known-exploited flaw: "
+                        )
+                        if p in own
+                        else ""
+                    )
+                    + p["evidence"]
+                    for p in parts
+                ),
+                "cannot_tell": CANNOT_TELL.format(name),
+                "source": ", ".join(dict.fromkeys(p["source"] for p in parts)),
+                "at": first.get("at"),
+                "at_means": first.get("at_means"),
+                "record_at": record[0]["recorded_at"] if record[0] else None,
+                "next": {
+                    "hunt": {
+                        "hypothesis": f"Someone reached {name} (crown jewel) over "
+                        f"admin-type access nobody declared, from "
+                        f"{', '.join(dict.fromkeys(x['entry'] for x in lines))}, "
+                        + (
+                            "while its sensor was silent."
+                            if first["kind"] == SENSOR
+                            else "while it carried a known-exploited flaw."
+                        ),
+                        "subjects": _plain(jewel_sel),
+                    }
+                },
+            }
+        )
+        # The combined item replaces what it names.
+        sensor = [i for i in sensor if i not in own]
+        flaw = [i for i in flaw if i not in own]
+        new_admin = standing = []
+
+    items = [
+        finish(i)
+        for i in [
+            *combined,
+            *_newest_first(new_admin),
+            *_newest_first(sensor),
+            *flaw,
+            *_newest_first(missed),
+            *_newest_first(standing),
+        ]
+    ]
+    second_hop = [finish(i) for i in _newest_first(second_hop)]
     untested = [finish(i) for i in untested]
     paths_line = {
         "source": "paths",
@@ -600,18 +976,19 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "order": ORDER,
         "items": items,
+        "second_hop": {"count": len(second_hop), "items": second_hop},
         "not_tested": {"count": len(untested), "items": untested},
         "strengths": [finish(i) for i in _newest_first(strong)] + _newest_first(heard),
         "sources": [
             day1,
             *kev_lines,
             paths_line,
-            {"source": "traffic", "read_at": None, "state": TRAFFIC},
+            *traffic_lines,
         ],
         "not_checked": not_checked,
         "not_read": NOT_READ,
         "source": SOURCE,
     }
-    if not items:
+    if not items and not second_hop:
         out["none_found"] = NONE_FOUND
     return out

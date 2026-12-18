@@ -5309,9 +5309,13 @@ export interface paths {
          *     id on a Case the reader can't read is withheld. ``crown_jewel`` (a declared
          *     name) adds ``by_layer.crown_jewel``: each declared administrator path's
          *     techniques tested, caught, missed or not checked, what to test next, and
-         *     ``weak_points``: its weak points in a fixed order (silent sensor or blind
-         *     spot from the newest Day 1 record, known-exploited flaw, tested and not
-         *     caught, then a count not tested or not checked), each with its evidence,
+         *     ``weak_points``: its weak points in a fixed order (a silent sensor or flaw
+         *     on the crown jewel combined with undeclared admin access to it, new
+         *     undeclared admin access, silent sensor or blind spot from the newest Day 1
+         *     record, known-exploited flaw, tested and not caught, standing undeclared
+         *     admin access, then counts of blind spots in second-hop zones and of
+         *     techniques not tested or not checked; the traffic kinds from that record's
+         *     site traffic section), each with its evidence,
          *     date, owners and one next step, plus strengths, when each source was last
          *     read and what was not checked. It needs platform.read too, checked before
          *     the site is read; flaw items need findings.read, else that kind reads

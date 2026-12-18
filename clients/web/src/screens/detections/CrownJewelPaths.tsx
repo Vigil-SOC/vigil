@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import type { CrownJewelPaths as Body, PathResult, PathStep, PathTechnique, WeakNext, WeakPoint, WeakPoints, WeakRoute } from '../../services/api'
+import type { CrownJewelPaths as Body, PathResult, PathStep, PathTechnique, WeakLinkSource, WeakNext, WeakPoint, WeakPoints, WeakRoute } from '../../services/api'
 import { UtcTime } from '../../shared/UtcTime'
 import { useAuth } from '../../contexts/AuthContext'
 import { RunModal } from '../workflows/WorkflowsScreen'
@@ -110,10 +110,46 @@ const restrictedSteps = (b: Body) => new Set(
     .filter((s) => s.restricted).map((s) => `${s.technique}|${s.source}|${s.target}|${s.started_at}`),
 ).size
 
-const ROUTE: Record<WeakRoute, string> = { crown_jewel: 'crown jewel', administrator: 'administrator', dependency: 'dependency' }
+const ROUTE: Record<WeakRoute, string> = { crown_jewel: 'crown jewel', administrator: 'administrator', dependency: 'dependency', zone: 'zone' }
 const HUNT_WF = { id: 'threat-hunt', name: 'Threat hunt', huntLike: true, runKind: 'hunt' }
-const SOURCE_NAME: Record<string, string> = { day1_site: 'Day 1 site module', kev: 'Known-exploited list', paths: 'Administrator paths', traffic: 'Traffic' }
+const SOURCE_NAME: Record<string, string> = { day1_site: 'Day 1 site module', kev: 'Known-exploited list', paths: 'Administrator paths', traffic: 'Site traffic' }
 const owned = (o: string[] | string) => (Array.isArray(o) ? `owner ${o.join(', ')}` : o)
+const TITLE: Record<string, string> = {
+  new_undeclared_admin: 'New undeclared admin access',
+  standing_undeclared_admin: 'Standing undeclared admin access',
+  second_hop_blind_spot: 'Declared blind spot in a second-hop zone',
+}
+const TRAFFIC_KIND = new Set(['new_undeclared_admin', 'standing_undeclared_admin'])
+
+function weakTitle(w: Partial<WeakPoint>): string {
+  if (w.kind === 'combined') {
+    const own = (w.combines ?? []).filter((c) => c.kind === 'sensor' || c.kind === 'flaw')
+    return `${own.some((c) => c.kind === 'sensor') ? 'Silent sensor' : 'Known-exploited flaw'} with undeclared admin access`
+  }
+  if (w.kind === 'sensor') return w.blind_spot ? 'Declared blind spot' : 'Silent sensor'
+  if (w.kind === 'flaw') return `Known-exploited flaw${w.ransomware ? ', used by ransomware' : ''}`
+  return TITLE[w.kind ?? ''] ?? (w.state ? RESULT[w.state].label : w.kind ?? '')
+}
+
+/** One source's days and first and last seen; each source said apart, never added. */
+const sourceFacts = (s: WeakLinkSource) => [
+  `${s.source}: ${plural(s.days, 'day')}`,
+  s.first_kept && `seen since ${s.first_kept}`,
+  s.first_seen && <>first <UtcTime key="f" at={s.first_seen} utc /></>,
+  s.last_seen && <>last <UtcTime key="l" at={s.last_seen} utc /></>,
+].filter(Boolean).map((p, i) => <span key={i}>{i > 0 && ', '}{p}</span>)
+
+/** A Day 1 traffic line's facts, as the record keeps them (#6536). */
+function TrafficFacts({ w }: { w: Partial<WeakPoint> }) {
+  return (
+    <>
+      {w.change_words && <div className="x1-muted">{w.change_words.charAt(0).toUpperCase() + w.change_words.slice(1)}</div>}
+      {w.why && <div className="x1-muted">Not checked: {w.why.replace(/^not checked: /, '')}</div>}
+      {(w.sources ?? []).map((s) => <div key={s.source} className="x1-muted">{sourceFacts(s)}</div>)}
+      {w.may_overlap && <div className="x1-muted">The sources may overlap: their counts are not added.</div>}
+    </>
+  )
+}
 
 /** The one next step, offered: a hunt opens the hunt start prefilled; a test reads as the view gives it. */
 function NextStep({ next, onHunt }: { next?: WeakNext | null; onHunt?: (h: NonNullable<WeakNext['hunt']>) => void }) {
@@ -128,11 +164,20 @@ function NextStep({ next, onHunt }: { next?: WeakNext | null; onHunt?: (h: NonNu
   }
   if (next?.hunt) {
     const h = next.hunt
+    const d = next.declare
     return (
-      <div className="x1-muted de-cj-next">
-        Next: a hunt on {h.subjects.length ? <span className="x1-mono">{h.subjects.join(', ')}</span> : 'the entry'}
-        {onHunt && <button type="button" className="btn ghost" onClick={() => onHunt(h)}>Start a hunt…</button>}
-      </div>
+      <>
+        {d && (
+          <div className="x1-muted">
+            Next: {d.what}{d.file && <> at <span className="x1-mono">{d.file}{d.line ? `:${d.line}` : ''}</span></>}; or
+          </div>
+        )}
+        <div className="x1-muted de-cj-next">
+          {d ? 'A' : 'Next: a'} hunt {h.zone ? <>in zone <span className="x1-mono">{h.zone}</span> on </> : 'on '}
+          {h.subjects.length ? <span className="x1-mono">{h.subjects.join(', ')}</span> : 'the entry'}
+          {onHunt && <button type="button" className="btn ghost" onClick={() => onHunt(h)}>Start a hunt…</button>}
+        </div>
+      </>
     )
   }
   return null
@@ -144,19 +189,38 @@ function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNe
     <li className="de-cj-weak">
       <div>
         {tested && w.state && <><Glyph r={w.state} /> </>}
-        <b>{w.kind === 'sensor' ? (w.blind_spot ? 'Declared blind spot' : 'Silent sensor') : w.kind === 'flaw' ? `Known-exploited flaw${w.ransomware ? ', used by ransomware' : ''}` : w.state ? RESULT[w.state].label : w.kind}</b>
-        {' on '}<span className="x1-mono">{w.entry}</span> <span className="x1-muted">({ROUTE[w.route]})</span>
+        <b>{weakTitle(w)}</b>
+        {TRAFFIC_KIND.has(w.kind)
+          ? <>{' from '}<span className="x1-mono">{w.entry}</span>{' over '}<span className="x1-mono">{w.service}</span></>
+          : <>{' on '}<span className="x1-mono">{w.entry}</span> <span className="x1-muted">({ROUTE[w.route]})</span></>}
         {w.technique && <> · <span className="x1-mono">{w.technique}</span></>}
         {w.unverified && <span className="de-lay-mark"> · {w.unverified}</span>}
       </div>
-      {w.evidence && <div>{w.evidence}</div>}
+      {w.kind === 'combined'
+        ? (
+          <ul className="de-lay-runs">
+            {(w.combines ?? []).map((c, i) => (
+              <li key={i}>
+                <b>{weakTitle(c)}</b>
+                {TRAFFIC_KIND.has(c.kind ?? '') ? <> from <span className="x1-mono">{c.entry}</span> over <span className="x1-mono">{c.service}</span></> : <> on <span className="x1-mono">{c.entry}</span></>}
+                {c.evidence && !TRAFFIC_KIND.has(c.kind ?? '') && <>: {c.evidence}</>}
+                {c.entries && <div className="x1-mono">{c.entries.map((e) => `${e.cve}${e.ransomware ? ' (ransomware: Known)' : ''}`).join(', ')}</div>}
+                <TrafficFacts w={c} />
+              </li>
+            ))}
+          </ul>
+        )
+        : w.evidence && !TRAFFIC_KIND.has(w.kind) && <div>{w.evidence}</div>}
+      {w.cannot_tell && <div className="x1-muted">{w.cannot_tell}.</div>}
+      {w.kind !== 'combined' && <TrafficFacts w={w} />}
       {w.entries && <div className="x1-mono">{w.entries.map((e) => `${e.cve}${e.ransomware ? ' (ransomware: Known)' : ''}`).join(', ')}</div>}
       {w.hosts && <div className="x1-muted">From <span className="x1-mono">{w.hosts.from.join(', ') || 'no listed host'}</span> to <span className="x1-mono">{w.hosts.to.join(', ') || 'no listed host'}</span></div>}
       {w.reason && <div className="x1-muted">{w.kind === 'not_tested' ? 'Not checked: ' : ''}{w.reason}</div>}
       {w.must_change && <div className="x1-muted">First: {Array.isArray(w.must_change) ? w.must_change.join('; ') : w.must_change}</div>}
       <div className="x1-muted">
         {w.source && <>{w.source} · </>}
-        {w.at && <>{w.at_means ?? 'on'} <UtcTime at={w.at} utc /> · </>}
+        {/* A traffic line's first day is a day, not a time. */}
+        {w.at && <>{w.at_means ?? 'on'} {w.at.length === 10 ? w.at : <UtcTime at={w.at} utc />} · </>}
         {owned(w.owners)}
         {w.unverified_source && <> · {w.unverified_source}</>}
       </div>
@@ -177,7 +241,13 @@ function WeakPointsList({ wp }: { wp: WeakPoints }) {
       <span className="x1-muted">In a fixed order: {wp.order.map((o) => o.label).join('; ')}.</span>
       {wp.items.length > 0
         ? <ol className="de-cj-weaks">{wp.items.map((w, i) => <WeakLine key={i} w={w} onHunt={onHunt} />)}</ol>
-        : <p className="de-lay-msg">{wp.none_found}{wp.not_checked.length > 0 ? ', and these were not checked:' : '.'}</p>}
+        : wp.none_found && <p className="de-lay-msg">{wp.none_found}{wp.not_checked.length > 0 ? ', and these were not checked:' : '.'}</p>}
+      {wp.second_hop.count > 0 && (
+        <details className="de-eng-details">
+          <summary>{plural(wp.second_hop.count, 'declared blind spot')} in second-hop zones: {[...new Set(wp.second_hop.items.map((w) => w.entry))].join(', ')}</summary>
+          <ol className="de-cj-weaks">{wp.second_hop.items.map((w, i) => <WeakLine key={i} w={w} onHunt={onHunt} />)}</ol>
+        </details>
+      )}
       {wp.not_tested.count > 0 && (
         <details className="de-eng-details">
           <summary>{plural(wp.not_tested.count, 'technique')} not tested in the last 30 days, or not checked: {[...new Set(wp.not_tested.items.map((w) => w.technique))].join(', ')}</summary>
@@ -228,7 +298,7 @@ function WeakPointsList({ wp }: { wp: WeakPoints }) {
       {hunt && (
         <RunModal
           wf={HUNT_WF}
-          seed={{ hypothesis: hunt.hypothesis, subjects: hunt.subjects.length ? { [hunt.hypothesis]: hunt.subjects } : undefined }}
+          seed={{ hypothesis: hunt.hypothesis, subjects: hunt.subjects.length ? { [hunt.hypothesis]: hunt.subjects } : undefined, zone: hunt.zone }}
           onStarted={() => setHunt(null)}
           onWatch={(id) => navigate(`/workflows?run=${encodeURIComponent(id)}`)}
           onClose={() => setHunt(null)}
