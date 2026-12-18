@@ -1870,15 +1870,27 @@ export interface CrownJewelPaths {
 }
 
 export type CrownJewelTestNext = NonNullable<CrownJewelPaths['test_next']>[number]
-export type WeakRoute = 'crown_jewel' | 'administrator' | 'dependency'
-/** One next step, offered and never started: a hunt on the entry, or the view's own test_next item. */
+export type WeakRoute = 'crown_jewel' | 'administrator' | 'dependency' | 'zone'
+/** One source's share of a Day 1 traffic line (#6536): kept apart, never summed. */
+export interface WeakLinkSource {
+  source: string
+  days: number
+  change?: string
+  first_day?: string
+  first_kept?: string
+  first_seen?: string
+  last_seen?: string
+}
+/** One next step, offered and never started: a hunt on the entry or zone, the view's own test_next item,
+ *  or (standing undeclared admin access) declaring it at the crown jewel's file and line beside a hunt. */
 export interface WeakNext {
-  hunt?: { hypothesis: string; subjects: string[] }
+  hunt?: { hypothesis: string; subjects: string[]; zone?: string }
   test?: CrownJewelTestNext
+  declare?: { file?: string | null; line?: number | null; what: string }
 }
 /** One weak point; fields beyond kind, route and entry depend on the kind. */
 export interface WeakPoint {
-  kind: 'sensor' | 'flaw' | 'tested_not_caught' | 'not_tested' | string
+  kind: 'combined' | 'new_undeclared_admin' | 'sensor' | 'flaw' | 'tested_not_caught' | 'standing_undeclared_admin' | 'second_hop_blind_spot' | 'not_tested' | string
   /** On a sensor item: a declared blind spot, not a sensor gone quiet. */
   blind_spot?: boolean
   route: WeakRoute
@@ -1902,6 +1914,23 @@ export interface WeakPoint {
   reason?: string
   must_change?: string | string[]
   hosts?: { from: string[]; to: string[] }
+  /** Traffic kinds: the line to the crown jewel from entry (the from end), as the Day 1 record keeps it. */
+  to?: string
+  service?: string
+  sources?: WeakLinkSource[]
+  change?: string
+  /** The site module's own words for change. */
+  change_words?: string
+  may_overlap?: boolean
+  why?: string
+  first_day?: string
+  last_seen?: string
+  /** Combined: the items it replaces, each named. */
+  combines?: Partial<WeakPoint>[]
+  cannot_tell?: string
+  /** Second-hop blind spot: the declared blind spot, and the services its zone reached the crown jewel over. */
+  spot?: string
+  services?: string[]
 }
 export interface WeakStrength {
   kind: 'tested_and_caught' | 'heard_from'
@@ -1922,6 +1951,8 @@ export interface WeakStrength {
 export interface WeakPoints {
   order: { kind: string; label: string }[]
   items: WeakPoint[]
+  /** Declared blind spots in second-hop zones (#6536), a count that opens into its items. */
+  second_hop: { count: number; items: WeakPoint[] }
   not_tested: { count: number; items: WeakPoint[] }
   strengths: WeakStrength[]
   sources: { source: string; label?: string; read_at: string | null; state: string }[]

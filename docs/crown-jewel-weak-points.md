@@ -4,14 +4,26 @@ The coverage map's crown jewel view (`GET /api/detection-rules/coverage?crown_je
 
 ## What it reads
 
-The routes are the crown jewel, its declared `administered_by` entries and its declared `depends_on` entries. No other link is inferred.
+The routes are the crown jewel, its declared `administered_by` entries, its declared `depends_on` entries, and the declared zones that the Day 1 site module's traffic section saw reaching it over admin-type access ([site traffic](site-traffic.md)). A second hop is a zone, never a machine. No other link is inferred.
+
+The kinds come in this fixed order:
 
 | Kind | Read from |
 |---|---|
-| **Silent sensor or declared blind spot** | The newest Day 1 record that ran the site module, labelled with its date. An entry is silent when it was not heard from within 7 days, or never heard from in that record. A declared blind spot is the module's own "a declared blind spot covers it". Any other entry it could not evaluate (an account, for example) reads not checked, with the module's reason. |
-| **Known-exploited flaw** | The KEV store's rows for each source that is served, matched to an entry only through its `host:` selectors. Ransomware use comes first, then the newest added. The date is the source's last complete read. It needs `findings.read`; without it the kind reads "needs findings.read", with no count. The agents' tool includes it. |
-| **Tested and not caught** | The view's own administrator path rows: missed, partly caught, alert seen but technique not matched, and seen at tactic level, in the map's words. |
-| **Not tested in the last 30 days, or not checked** | The same rows that read not checked, with their reasons. They show as a count that opens into its items, and are never read as missed. |
+| **1. Combined: a silent sensor or known-exploited flaw on the crown jewel, with undeclared admin access to it** | The crown jewel's own silent sensor (never heard from, or not heard from within 7 days, on the Day 1 record) or a known-exploited flaw on one of its `host:` selectors, together with any undeclared admin line to it. One item replaces the items it combines and names each one. Its next step is a hunt on the crown jewel. It says that Vigil cannot tell which of the crown jewel's hosts the access reached. A flaw only forms a combination for a reader with `findings.read`; the silent sensor forms one for every reader. |
+| **2. New undeclared admin access** | An admin-type line to the crown jewel that no administrator or expected link declares, which the traffic section reads as new (not seen on any earlier kept day) or as "first seen, but earlier days were not all read". Its date is the line's first day. The administrator's own line is declared, so never listed. The traffic section's first report has nothing to compare with, so nothing is new on a site's first day. |
+| **3. Silent sensor or declared blind spot** | The newest Day 1 record that ran the site module, labelled with its date. An entry is silent when it was not heard from within 7 days, or never heard from in that record. A declared blind spot is the module's own "a declared blind spot covers it". Any other entry it could not evaluate (an account, for example) reads not checked, with the module's reason. |
+| **4. Known-exploited flaw** | The KEV store's rows for each source that is served, matched to an entry only through its `host:` selectors. Ransomware use comes first, then the newest added. The date is the source's last complete read. It needs `findings.read`; without it the kind reads "needs findings.read", with no count. The agents' tool includes it. |
+| **5. Tested and not caught** | The view's own administrator path rows: missed, partly caught, alert seen but technique not matched, and seen at tactic level, in the map's words. |
+| **6. Standing undeclared admin access** | Every other undeclared admin line to the crown jewel, with the section's "not compared" or "nothing earlier to compare with" where it says so. Its next step is to declare the access at the crown jewel's file and line, or a hunt in the from zone. |
+| **7. Declared blind spot in a second-hop zone** | A declared blind spot on the zone end of an admin line to the crown jewel, in any state. One on the crown jewel itself is kind 3. They show as a count that opens into its items. |
+| **8. Not tested in the last 30 days, or not checked** | The same rows that read not checked, with their reasons. They show as a count that opens into its items, and are never read as missed. |
+
+Within a kind: the crown jewel, then administrators, then dependencies, then zones, then the newest evidence.
+
+Kinds 1, 2, 6 and 7 read only the `traffic` section of the same Day 1 record the sensor kind reads, so both carry one date. The list reads no traffic store and calls no source. Each traffic item shows the from end, the service, each source's days and first and last seen, whether the sources may overlap, and the line's reason where it has one (for example "direction not known"). Counts are never added across sources. No machine is named, because the record keeps none. A hunt in a zone opens the hunt start with that zone picked.
+
+When the record has no traffic section, the section reads not checked, no source read a day in its window, or the site module is switched off, kinds 1, 2, 6 and 7 read "not checked since <date>" with the reason, and the crown jewel's silent sensor and flaw stand alone. When the section left link lines out, the list says this crown jewel's lines could be among them.
 
 A dependency gets the sensor and flaw kinds only, because no test reaches it.
 
@@ -22,7 +34,7 @@ Each item carries its evidence and source, its date, its owners, and one next st
 The list also returns:
 
 - **strengths**: tested and caught or prevented, with hosts and date ("stale, retest" when the result is older than the map's age limit), and heard from, with the entry and the Day 1 record's date;
-- **sources**: when each source was last read;
+- **sources**: when each source was last read, including each site traffic source and how many days of its window it read;
 - **not_checked**: each thing it could not read, with the reason and, where there is one, the date it was last read. This includes no Day 1 record ("never read"), a switched-off site module, a KEV source that is not set up or not served, an entry not in the newest record, and anything the path read could not read;
 - the fixed line: internet exposure, privileged accounts, MFA and backups are not read by this list.
 
@@ -32,13 +44,12 @@ The list is not available on a kept Day 1 record: `crown_jewel` with `record_id`
 
 ## Why the order is fixed
 
-The order is not a setting. A list that each site reorders cannot be compared between sites or explained in one sentence. A sensor that is silent comes first because it makes everything else on that entry unverified. A known-exploited flaw comes next because it is a way in that exists now. A tested path that was not caught is a gap that was shown. What was not tested is last, and is a count, because it is a gap that has not been shown yet.
+The order is not a setting. A list that each site reorders cannot be compared between sites or explained in one sentence. A silent sensor or flaw on the crown jewel together with access nobody declared comes first, because it is a way in that nobody would see. New undeclared access comes next, because it changed since the last kept day. A sensor that is silent comes before the rest because it makes everything else on that entry unverified. A known-exploited flaw comes next because it is a way in that exists now. A tested path that was not caught is a gap that was shown. Standing undeclared access has been there on earlier days, so it is more often a declaration that is missing. A blind spot in a zone that reaches the crown jewel and what was not tested are counts, because they are gaps that have not been shown yet.
 
 ## What it does not cover
 
-- **Traffic.** Undeclared admin access, and blind spots in zones that reach the crown jewel, read "not checked yet: traffic is not read".
 - **Identities.** Paths through sessions, group rights or password resets.
-- **Which machine in a zone** reached the crown jewel.
+- **Which machine in a zone** reached the crown jewel, or which of the crown jewel's hosts it reached. The Day 1 record keeps zones and counts, never machine names.
 - **Hosts Vigil has no evidence for.**
 - **Paths through dependencies.** A dependency is checked for its own sensor and flaws only.
 - **How long an item has been open**, or what changed since a person last looked.

@@ -1382,6 +1382,8 @@ export interface RunSeed {
   hypothesis?: string
   /** Per-claim subject keys, exactly as the run stored them. */
   subjects?: Record<string, string[]>
+  /** A declared zone to prefill the zone picker with (#6536). */
+  zone?: string
   iterations?: number
   maxCost?: number
   maxWall?: number
@@ -1424,7 +1426,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
   const [caseOpts, setCaseOpts] = useState<{ id: string; label: string }[]>([])
   // The applied site's zones (#5212): a hunt may take one's selectors as its scope.
   const [zones, setZones] = useState<{ name: string; selectors: string[]; description?: string | null }[]>([])
-  const [zone, setZone] = useState('')
+  const [zone, setZone] = useState(seed?.zone ?? '')
 
   useEffect(() => {
     let cancelled = false
