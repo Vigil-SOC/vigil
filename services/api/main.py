@@ -730,11 +730,9 @@ async def _startup(app: FastAPI):
     # Once after 0177: keep on the bundled servers this install already set up.
     # A failure leaves the marker, so the next start tries again.
     try:
-        from core.config import is_demo_mode
         from core.integrations.mcp.carryover import carry_over
 
-        if not is_demo_mode():
-            carry_over()
+        carry_over()
     except Exception as e:
         logger.error("Could not keep set-up bundled MCP servers on: %s", e)
 
