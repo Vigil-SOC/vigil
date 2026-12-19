@@ -225,6 +225,8 @@ details.rp-route[open] > summary .rp-chev { transform: rotate(90deg); }
   display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px;
   background: var(--bg3); color: var(--fair); font-size: 11px; font-weight: 700;
 }
+/* narrow screens scroll the table inside its wrap rather than crushing the value selects */
+.rp-table { min-width: 600px; }
 .rp-table tbody td { white-space: normal; vertical-align: top; }
 .rp-table :is(th, td) { padding-left: 10px; padding-right: 10px; }
 .rp-what { width: 34%; }

@@ -115,7 +115,7 @@ export default function RouteProfilesCard({ notify }: SectionProps) {
         <div className="rp">
           {data.site_error && (
             <div className="aim-banner" role="alert">
-              <Icon name="alert" />
+              <Icon name="alert" size={17} />
               <span>
                 Your site layer can’t be used, so every route runs on the shipped profile. {data.site_error}
               </span>
@@ -123,7 +123,7 @@ export default function RouteProfilesCard({ notify }: SectionProps) {
           )}
           {data.learned_error && (
             <div className="aim-banner" role="alert">
-              <Icon name="alert" />
+              <Icon name="alert" size={17} />
               <span>{data.learned_error}</span>
             </div>
           )}
