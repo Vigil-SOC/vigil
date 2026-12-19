@@ -73,6 +73,7 @@ def refusal(config: Mapping[str, Any]) -> Optional[str]:
     if url:
         try:
             validate_provider_url(url, allowed_schemes=("https",))
+            public_addresses(urlsplit(url).hostname or "")
         except UrlSafetyError as exc:
             return f"RSS: the URL is refused ({exc}). Use a public https feed URL."
     interval = config.get("interval_seconds")

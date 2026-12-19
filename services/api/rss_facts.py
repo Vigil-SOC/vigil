@@ -251,23 +251,21 @@ def _claim(iid: str, interval: int) -> Optional[Dict[str, Any]]:
         row = _locked(session, iid)
         if not _due(row, interval):
             return None
-        # Never read: the stamp would read as a healthy attempt until the first
-        # result. Another replica may then read once too, which does no harm.
-        if row.last_attempt_ok is not None:
-            now = utcnow()
-            row.last_attempt_at = now
-            row.updated_at = now
-        return dict(row.facts or {})
+        # Stamped in facts, not last_attempt_at: Test writes that one too, and a
+        # Test must not move the next read.
+        row.facts = {**(row.facts or {}), "attempted_at": _iso_utc(utcnow())}
+        return dict(row.facts)
 
 
 def _due(row: SourceHealth, interval: int) -> bool:
+    """Due an interval after the last read began; longer after failures, and
+    never while a Retry-After holds. Test, which reads nothing into the cache,
+    does not count."""
     facts = row.facts or {}
     now = utcnow()
     if facts.get("retry_until") and now < _naive(facts["retry_until"]):
         return False
-    reads = [_naive(facts["checked_at"])] if facts.get("checked_at") else []
-    if row.last_attempt_at is not None:
-        reads.append(row.last_attempt_at)
+    reads = [_naive(facts[k]) for k in ("checked_at", "attempted_at") if facts.get(k)]
     backoff = min(2 ** max((row.consecutive_failures or 0) - 1, 0), MAX_BACKOFF)
     return not reads or now - max(reads) >= timedelta(seconds=interval * 0.9 * backoff)
 
