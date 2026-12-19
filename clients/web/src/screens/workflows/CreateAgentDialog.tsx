@@ -20,7 +20,7 @@ async function readAgentFile(file: File): Promise<{ text: string } | { error: st
     return { error: `${file.name} is not UTF-8 text.` }
   }
   const read = readText(text)
-  if (read.error !== null) return { error: `${file.name} does not read as YAML: ${read.error}.` }
+  if (read.error !== null) return { error: `${file.name} does not read as YAML: ${read.error.replace(/:$/, '')}.` }
   const id = read.doc.id
   if (typeof id !== 'string' || !id.startsWith(PREFIX) || id.length === PREFIX.length) {
     return { error: `${file.name} needs an id that starts with ${PREFIX}${id === undefined ? '' : `; its id is ${asText(id) || 'empty'}`}.` }
@@ -44,18 +44,23 @@ export function CreateAgentDialog({ customs, onClose, onOpen, onImport }: {
   const fileInput = useRef<HTMLInputElement>(null)
   // a read that ends after Cancel opens nothing
   const open = useRef(true)
-  useEffect(() => () => { open.current = false }, [])
+  useEffect(() => {
+    open.current = true
+    return () => { open.current = false }
+  }, [])
 
   const take = async (files: FileList | null | undefined) => {
     if (!files?.length || reading) return
     if (files.length > 1) { setError('Import one file at a time.'); return }
+    // held now: clearing the picker empties its FileList while the file is read
+    const file = files[0]
     setReading(true)
     setError(null)
-    const r = await readAgentFile(files[0])
+    const r = await readAgentFile(file)
     if (!open.current) return
     setReading(false)
     if ('error' in r) setError(r.error)
-    else onImport(files[0].name, r.text)
+    else onImport(file.name, r.text)
   }
 
   const options = [
@@ -78,7 +83,9 @@ export function CreateAgentDialog({ customs, onClose, onOpen, onImport }: {
         <section className="flex flex-col gap-3" aria-label="Or start from a YAML file">
           <b className="text-[13px] text-tx">Or start from a YAML file</b>
           <div
-            className={`vg-ab-drop m-0 flex-col items-start${over ? ' over' : ''}`}
+            className={`vg-ab-drop${over ? ' over' : ''}`}
+            // the builder's drop look, laid out for the dialog (its margins and centring are the skills table's)
+            style={{ margin: 0, flexDirection: 'column', alignItems: 'flex-start', gap: 10 }}
             onDragOver={(e) => { e.preventDefault(); setOver(true) }}
             onDragLeave={() => setOver(false)}
             onDrop={(e) => { e.preventDefault(); setOver(false); void take(e.dataTransfer.files) }}
