@@ -209,6 +209,17 @@ button.aim-model-chip:hover { border-color: var(--ac); color: var(--tx0); }
   padding: 14px; border-radius: 14px; border: 1px solid var(--ln0); background: var(--bg1);
 }
 .rp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+/* closed card content; .rp's display would otherwise beat [hidden] */
+.rp[hidden] { display: none; }
+/* a served route is a native disclosure: its summary is one line, its tables open below it */
+details.rp-route { display: block; }
+details.rp-route > summary { cursor: pointer; list-style: none; border-radius: 8px; }
+details.rp-route > summary::-webkit-details-marker { display: none; }
+details.rp-route > summary:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
+details.rp-route[open] > summary { margin-bottom: 10px; }
+details.rp-route > .table-wrap + .table-wrap { margin-top: 10px; }
+.rp-chev { flex: 0 0 auto; color: var(--tx2); transition: transform 0.12s; }
+details.rp-route[open] > summary .rp-chev { transform: rotate(90deg); }
 .rp-name { font-size: 14px; font-weight: 700; color: var(--tx0); overflow-wrap: anywhere; }
 .rp-down {
   display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px;
