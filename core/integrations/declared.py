@@ -268,6 +268,13 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
 
                 if why := field_refusal(field, value):
                     raise IntegrationRejected(name, where, f"{field} {why}")
+            if owner == "sqs-relay":
+                from core.integrations.sqs_relay.fields import (
+                    field_refusal as relay_refusal,
+                )
+
+                if why := relay_refusal(field, value):
+                    raise IntegrationRejected(name, where, f"{field} {why}")
             if owner == "jira":
                 from core.integrations.jira.resolution_map import (
                     field_refusal as jira_refusal,

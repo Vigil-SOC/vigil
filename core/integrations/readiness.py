@@ -35,7 +35,7 @@ DESKTOP_LINE = "not available on the desktop app: no background service"
 # Home's "Connect your sources" step watches these. The daemon and the model do not.
 SETUP_AREAS = frozenset({"alert_source", "source"})
 
-_ALERT_KINDS = frozenset({"pulled", "kafka", "receiver"})
+_ALERT_KINDS = frozenset({"pulled", "kafka", "receiver", "queue"})
 _MODEL_HREF = "/settings?section=ai-config&tab=assignment"
 _INTEGRATIONS_HREF = "/settings?section=integrations"
 _FEDERATION_HREF = "/settings?section=alert-collection"

@@ -27,6 +27,7 @@ const SOURCE_BADGES: Record<string, SourceBadge> = {
   webhook: { label: 'Webhook', color: '#8a90a6', icon: 'link' },
   'http-feed': { label: 'HTTP Feed', color: '#8a90a6', icon: 'link' },
   'http-push': { label: 'HTTP Push', color: '#8a90a6', icon: 'link' },
+  'sqs-relay': { label: 'SQS Relay', color: '#8a90a6', icon: 'link' },
   // Vigil's own stores, named on a hunt evidence row its turn read off Vigil (#2458).
   vigil: { label: 'Vigil', color: '#a78bfa', icon: 'bot' },
   vigil_alerts: { label: 'Vigil alerts', color: '#a78bfa', icon: 'bot' },

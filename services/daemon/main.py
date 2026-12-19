@@ -54,6 +54,7 @@ class SOCDaemon:
         # Components (lazy loaded)
         self._poller = None
         self._kafka_ingestor = None
+        self._sqs_relay = None
         self._processor = None
         self._scheduler = None
         self._orchestrator = None
@@ -101,6 +102,7 @@ class SOCDaemon:
         from services.daemon.poller import DataPoller
         from services.daemon.processor import FindingProcessor
         from services.daemon.scheduler import TaskScheduler
+        from services.daemon.sqs_relay import SqsRelayIngestor
 
         # Resolve the DB credentials now so a missing password stops startup,
         # rather than surfacing on the first query inside a component task.
@@ -108,6 +110,7 @@ class SOCDaemon:
 
         self._poller = DataPoller(self.config.polling)
         self._kafka_ingestor = KafkaIngestor(self.config.kafka)
+        self._sqs_relay = SqsRelayIngestor()
         self._processor = FindingProcessor(self.config.processing)
         # The daemon owns its own copies: it is a separate process from the API, so
         # nothing on the API's app.state is reachable from here.
@@ -121,11 +124,13 @@ class SOCDaemon:
         # Connect components via queues
         self._poller.set_output_queue(self._processor.input_queue)
         self._kafka_ingestor.set_output_queue(self._processor.input_queue)
+        self._sqs_relay.set_output_queue(self._processor.input_queue)
         self._scheduler.set_processor_queue(self._processor.input_queue)
 
         # Wire up metrics server with component references
         self._metrics_server.poller = self._poller
         self._metrics_server.kafka_ingestor = self._kafka_ingestor
+        self._metrics_server.sqs_relay = self._sqs_relay
         self._metrics_server.processor = self._processor
         self._metrics_server.scheduler = self._scheduler
         self._metrics_server.orchestrator = self._orchestrator
@@ -173,6 +178,9 @@ class SOCDaemon:
 
         if self._kafka_ingestor:
             start("kafka", self._kafka_ingestor, "Kafka ingestor")
+
+        if self._sqs_relay:
+            start("sqs-relay", self._sqs_relay, "SQS relay ingestor")
 
         if self._processor:
             start("processor", self._processor, "Finding processor")

@@ -132,7 +132,7 @@ RECURRING_MESSAGE = (
     "A setting checked by the Day 1 Report got worse since the last run."
 )
 
-_ALERT_KINDS = frozenset({"pulled", "kafka", "receiver"})
+_ALERT_KINDS = frozenset({"pulled", "kafka", "receiver", "queue"})
 _INTEGRATION_KINDS = frozenset({"integration", "pulled"})
 
 _guard = threading.Lock()
