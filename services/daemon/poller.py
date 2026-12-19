@@ -166,14 +166,16 @@ class DataPoller:
                 # Support batch or single finding
                 findings = data if isinstance(data, list) else [data]
 
-                # A declared push source's name is Vigil's to set (#5877): the
+                # A push source's or SQS relay's name is Vigil's to set (#5877): the
                 # shared token must not post as one. 400: a retry cannot pass.
                 from core.integrations.http_push.descriptor import is_push_source
+                from core.integrations.sqs_relay.descriptor import is_relay_source
 
                 forged = {
                     s
                     for f in findings
-                    if isinstance(s := f.get("data_source"), str) and is_push_source(s)
+                    if isinstance(s := f.get("data_source"), str)
+                    and (is_push_source(s) or is_relay_source(s))
                 }
                 if forged:
                     reject(request, PUSH_SOURCE, f"sources={sorted(forged)[:10]}")
