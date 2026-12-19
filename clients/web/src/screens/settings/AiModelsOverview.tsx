@@ -819,7 +819,7 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
       wide
       id={AGENT_MODEL_TABLE_ID}
       title="Model for each agent"
-      desc="Pick a model per agent, and optionally how hard it thinks, or leave it on the default. Unassigned rows use Chat (Ask Vigil). Workflow runs use the investigation assignment."
+      desc="Choose a model and thinking level for each agent. Unassigned agents use Chat (Ask Vigil); workflows use the investigation assignment. If a provider has multiple keys for the chosen model, the gateway automatically selects an enabled key by weight."
       actions={
         <button className="btn ghost" disabled={resettable.length === 0 || resetting} onClick={resetAll}>
           Reset to defaults
@@ -891,7 +891,7 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
                               {shownModel?.display_name || shown.model_id}
                               {inherits && <span className="aim-default-chip">default</span>}
                             </span>
-                            <span className="aim-note">{shown.provider_id}</span>
+                            <span className="aim-note" title={shown.provider_id}>{providerName(shown.provider_id)}</span>
                           </div>
                         ) : (
                           <span className="aim-muted">Not set</span>
@@ -899,16 +899,22 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
                       </td>
                       <td>
                         <div className="aim-fallback">
-                        <Select
-                          value={fallbackOf(c)}
-                          placeholder="Stops"
-                          disabled={!ownOf(c) || saving.includes(c)}
-                          options={[
-                            { value: '', label: 'Stops' },
-                            ...fallbackModels(c).map((m) => ({ value: m.model_id, label: m.display_name || m.model_id })),
-                          ]}
-                          onSelect={(v) => setFallback(c, v)}
-                        />
+                          {/* only a row with its own assignment has a fallback to pick */}
+                          {ownOf(c) ? (
+                            <Select
+                              label={`Fallback model for ${meta.label}`}
+                              value={fallbackOf(c)}
+                              placeholder="Stops"
+                              disabled={saving.includes(c)}
+                              options={[
+                                { value: '', label: 'Stops' },
+                                ...fallbackModels(c).map((m) => ({ value: m.model_id, label: m.display_name || m.model_id })),
+                              ]}
+                              onSelect={(v) => setFallback(c, v)}
+                            />
+                          ) : (
+                            <span className="aim-muted">—</span>
+                          )}
                         </div>
                       </td>
                       <td style={{ minWidth: 120 }}>
