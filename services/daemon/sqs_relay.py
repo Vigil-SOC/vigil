@@ -79,6 +79,7 @@ class RelayConsumer:
         self._queue = queue
         self._client = None
         self._visibility = 30
+        self._stop = asyncio.Event()
         self.stats: Dict[str, Any] = {
             "queue_url": config.get("queue_url"),
             "polls": 0,
@@ -108,7 +109,8 @@ class RelayConsumer:
         region = (self.config.get("region") or "").strip() or queue_region(
             self.config["queue_url"]
         )
-        self._client = boto3.client(
+        # A session per consumer: boto3's default session is not thread-safe.
+        self._client = boto3.session.Session().client(
             "sqs",
             region_name=region,
             endpoint_url=endpoint,
@@ -145,6 +147,7 @@ class RelayConsumer:
     async def run(self, stop: asyncio.Event) -> None:
         from core.integrations.sqs_relay.fields import config_refusal
 
+        self._stop = stop
         if why := config_refusal(self.config):
             self.stats["config_error"] = why
             logger.warning("SQS relay %s not polled: %s", self.source, why)
@@ -219,8 +222,11 @@ class RelayConsumer:
                 finding = to_relay_finding(
                     msg.get("Body"), self.config, self.instance, self.source
                 )
-            except Unmapped as e:
-                unmapped[str(e)] = unmapped.get(str(e), 0) + 1
+            except (
+                Exception
+            ) as e:  # noqa: BLE001 - one bad message never fails the batch
+                why = str(e) if isinstance(e, Unmapped) else type(e).__name__
+                unmapped[why] = unmapped.get(why, 0) + 1
                 continue
             if not severity_passes(
                 finding.get("severity"), self.config.get("min_severity")
@@ -241,28 +247,32 @@ class RelayConsumer:
                 logger.debug(
                     "SQS relay %s: lookup failed (%s)", self.source, type(e).__name__
                 )
-        pending: Pending = []
-        for ext, (finding, msgs) in by_ext.items():
-            if ext in duplicates:
-                done.extend(msgs)
-                continue
-            ack = new_ack()
-            await self._queue.put(
-                {
-                    "type": "finding",
-                    "source": self.source,
-                    "data": finding,
-                    "timestamp": utcnow().isoformat(),
-                    "ack": ack,
-                }
-            )
-            pending.append((ext, ack))
-        await self._wait(pending, [m for e, _ in pending for m in by_ext[e][1]])
-        stored = set(stored_keys(pending))
-        for ext in stored:
+        for ext in duplicates:
             done.extend(by_ext[ext][1])
-        not_stored = len(pending) - len(stored)
-        await self._delete(done)
+        await self._delete(done)  # confirmed already: not held while others store
+        todo = {e: v for e, v in by_ext.items() if e not in duplicates}
+        pending: Pending = []
+
+        async def store() -> None:
+            for ext, (finding, _) in todo.items():
+                ack = new_ack()
+                await self._queue.put(  # blocks under processor backpressure
+                    {
+                        "type": "finding",
+                        "source": self.source,
+                        "data": finding,
+                        "timestamp": utcnow().isoformat(),
+                        "ack": ack,
+                    }
+                )
+                pending.append((ext, ack))
+            await wait_all(pending)
+
+        if todo:
+            await self._wait(store(), [m for _, ms in todo.values() for m in ms])
+        stored = set(stored_keys(pending))
+        await self._delete([m for e in stored for m in todo[e][1]])
+        not_stored = len(todo) - len(stored)
 
         dup_msgs = sum(len(by_ext[e][1]) for e in duplicates) + sum(
             len(by_ext[e][1]) - 1 for e in stored
@@ -302,22 +312,28 @@ class RelayConsumer:
             )
         return not_stored == 0
 
-    async def _wait(self, pending: Pending, inflight: List[Dict[str, Any]]) -> None:
-        """Wait for the acks, keeping the in-flight messages invisible meanwhile."""
-        if not pending:
-            return
-        waiter = asyncio.ensure_future(wait_all(pending))
+    async def _wait(self, work, inflight: List[Dict[str, Any]]) -> None:
+        """Run ``work`` (enqueue and wait for the acks), keeping the in-flight
+        messages invisible meanwhile; give up on stop or after ACK_TIMEOUT."""
+        waiter = asyncio.ensure_future(work)
+        stopped = asyncio.ensure_future(self._stop.wait())
         started = time.monotonic()
-        step = max(self._visibility / 2, 1)
-        while True:
-            done, _ = await asyncio.wait({waiter}, timeout=step)
-            if done:
-                return
-            if time.monotonic() - started >= ACK_TIMEOUT:
-                waiter.cancel()  # unsettled acks read as not stored
-                await asyncio.wait({waiter})
-                return
-            await self._visibility_batch(inflight, self._visibility)
+        step = max(self._visibility / 3, 1)
+        try:
+            while True:
+                done, _ = await asyncio.wait(
+                    {waiter, stopped}, timeout=step, return_when=asyncio.FIRST_COMPLETED
+                )
+                if waiter in done or stopped in done:
+                    return
+                if time.monotonic() - started >= ACK_TIMEOUT:
+                    return
+                await self._visibility_batch(inflight, self._visibility)
+        finally:
+            for task in (waiter, stopped):
+                if not task.done():
+                    task.cancel()  # unsettled acks read as not stored
+            await asyncio.wait({waiter, stopped})
 
     async def _visibility_batch(
         self, messages: List[Dict[str, Any]], seconds: int
@@ -434,8 +450,10 @@ class SqsRelayIngestor:
                 )
             except asyncio.TimeoutError:
                 pass
-        for source in list(self._running):
-            await self._stop(source)
+        # Signal every consumer first, then wait for them together.
+        for _, _, stop, _ in self._running.values():
+            stop.set()
+        await asyncio.gather(*(self._stop(s) for s in list(self._running)))
 
     async def _stop(self, source: str) -> None:
         _, _, stop, task = self._running.pop(source)
