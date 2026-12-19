@@ -42,6 +42,16 @@ const HINTS = [
 // the top-level fields the steps show; the rest are the card's other settings
 const SHOWN = new Set(['id', 'name', 'description', 'system', 'skills', 'needs', 'optional', 'guard', 'conclusion', 'record'])
 const WRITE = 'automation.write'
+/** An agent file read from disk, kept exactly as read until it is edited. */
+export type Imported = { name: string; text: string }
+// a blank start: just what the check needs, written on the client
+const BLANK = `id: ${PREFIX}new-agent
+name: New agent
+description: What this agent is for.
+system: |
+  Describe what the agent does, step by step.
+conclusion: prose
+`
 
 /** What the builder compares the file with: the base's current file, or why there are no marks. */
 type Base = { id: string | null; doc: Doc | null; reason: string | null }
@@ -197,11 +207,13 @@ function useLeaveGuard(dirty: boolean, ask: (proceed: () => void) => void) {
 
 /** The one place a custom agent is created and edited, as a page with a step for each part. The YAML text is its only
  *  state: every step reads from it and writes into it through `withKey`, so nothing the builder doesn't show is dropped.
- *  `agentId` opens a saved agent; otherwise `from` (investigate, or a custom agent to copy) starts a new one, and
- *  `intent` drafts it as soon as it opens. Each part is marked same or differs against the base's file as it is now. */
-export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose, onSaved, onAsk }: {
+ *  `agentId` opens a saved agent; otherwise `from` (investigate, blank, import with `imported`, or a custom agent to
+ *  copy) starts a new one, and `intent` drafts it as soon as it opens. Each part is marked same or differs against the base's file as it is now. */
+export function AgentBuilder({ agentId, from, imported = null, intent, toolChanges = {}, onClose, onSaved, onAsk }: {
   agentId: string | null
   from: string | null
+  /** the file `from: 'import'` opens on */
+  imported?: Imported | null
   intent: string | null
   /** marks from the agent's list row, shown until the connected-tools list arrives */
   toolChanges?: Record<string, ToolChange>
@@ -215,7 +227,8 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   const readOnly = !hasPermission(WRITE)
   const canChat = hasPermission('ai_chat.use')
   // what it opened on; the address may move to the new id after a create without reopening it
-  const [start] = useState({ agentId, from, intent })
+  const [start] = useState({ agentId, from, intent, imported })
+  const importing = !start.agentId && start.from === 'import'
   const [createdId, setCreatedId] = useState<string | null>(null)
   const openId = start.agentId ?? createdId
   const isCreate = openId === null
@@ -225,11 +238,12 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [base, setBase] = useState<Base>({ id: null, doc: null, reason: null })
-  const [step, setStep] = useState(0)
+  // an import opens on the check, with its file in view
+  const [step, setStep] = useState(importing ? LAST : 0)
   // the steps left behind; a saved agent opens with every one done
   const [visited, setVisited] = useState<Set<number>>(() => new Set(start.agentId ? STEPS.map((_, i) => i) : []))
   const go = (n: number) => { setVisited((v) => new Set(v).add(step)); setStep(n) }
-  const [side, setSide] = useState<CardSide>('summary')
+  const [side, setSide] = useState<CardSide>(importing ? 'yaml' : 'summary')
   // the discard dialog, and what to do once the person discards
   const [leaving, setLeaving] = useState<(() => void) | null>(null)
   const ask = useCallback((proceed: () => void) => setLeaving(() => proceed), [])
@@ -329,16 +343,24 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
   }), [loadBase])
   useEffect(() => {
     let cancelled = false
-    const { agentId: id, from: src } = start
-    const copy = src && src !== STARTER_BASE ? src : null
+    const { agentId: id, from: src, imported: file } = start
+    const copy = src && src !== STARTER_BASE && src !== 'blank' && src !== 'import' ? src : null
+    // blank and import record no base, so nothing is marked
+    const none = (reason: string) => ({ id: null, doc: null, reason })
     const load = id
       ? loadSaved(id)
+      : src === 'blank'
+        ? Promise.resolve({ text: BLANK, base: none('It starts blank, so nothing is marked.') })
+      : src === 'import'
+        ? file
+          ? Promise.resolve({ text: file.text, base: none(`It was imported from ${file.name}, so nothing is marked.`) })
+          : Promise.reject(new Error('the imported file is no longer here. Import it again from Create agent.'))
       : copy
         ? agentsApi.getManifest(copy).then((r) => ({
           text: withKey(r.data.manifest, 'id', `${copy}-copy`),
           base: { id: copy, doc: readText(r.data.manifest).doc, reason: null },
         }))
-        : agentsApi.starterManifest().then((r) => ({ text: r.data.manifest, base: { id: STARTER_BASE, doc: readText(r.data.manifest).doc, reason: null } }))
+        : agentsApi.starterManifest().then((r) => ({ text: r.data.manifest, base: { id: STARTER_BASE, doc: readText(r.data.manifest).doc, reason: null } as Base }))
     load
       .then((l) => {
         if (cancelled) return
@@ -447,11 +469,12 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
       if (c.refusals.length) throw new Error(`The check refuses it: ${c.refusals.join(' ')}`)
       // a PUT replaces: a new agent must not land on an id that is taken
       if (isCreate) {
-        const taken = await agentsApi.getManifest(target).then(() => true, () => false)
+        // only a 404 means free: any other failure must not let a create replace a saved agent
+        const taken = await agentsApi.getManifest(target).then(() => true, (e) => { if (e?.response?.status === 404) return false; throw e })
         if (taken) throw new Error(`${target} already exists. Choose another id.`)
       }
-      // a create records its base; an edit sends the version it opened, so a save made since is refused
-      const res = await agentsApi.putManifest(target, sent, isCreate ? { base: base.id ?? STARTER_BASE } : { updated_at: updatedAt })
+      // a create records its base (blank and import have none); an edit sends the version it opened, so a save made since is refused
+      const res = await agentsApi.putManifest(target, sent, isCreate ? (base.id ? { base: base.id } : {}) : { updated_at: updatedAt })
       setOpened(sent)
       setChanged(null)
       setCreatedId(res.data.id)
@@ -859,9 +882,9 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
     return lastStep()
   }
 
-  const saveLabel = busy ? 'Saving…' : `Save · ${tier}`
+  const saveLabel = busy ? 'Saving…' : isCreate ? 'Save agent' : `Save · ${tier}`
   const saveLine = isCreate
-    ? `Saves v1 at assist, recording ${base.id ?? STARTER_BASE} as its base. The route is saved off.`
+    ? `Saves v1 at assist${base.id ? `, recording ${base.id} as its base` : ''}. The route is saved off.`
     : text === opened ? (routeDirty ? 'Saves the route; the file is unchanged.' : 'Nothing has changed.') : `Saves ${version != null ? `v${version + 1}` : 'a new version'}.`
   const canSave = !readOnly && !busy && check !== 'unavailable' && read.error === null && (isCreate || text !== opened || routeDirty)
   // what a save left to say: a refusal, a stale edit, a route that didn't save
@@ -1058,6 +1081,12 @@ export function AgentBuilder({ agentId, from, intent, toolChanges = {}, onClose,
           <button type="button" className="vg-side-btn small line" onClick={close}>Close</button>
         </span>
       </div>
+      {importing && isCreate && start.imported && (
+        <div className="vg-ab-banner" role="note">
+          <Icon name="upload" size={14} />
+          <span>Imported <span className="mono">{start.imported.name}</span>. Review the YAML and check results before saving it as a new agent.</span>
+        </div>
+      )}
       {readOnly && <div className="vg-ab-banner"><Icon name="lock" size={14} /><span>Read only: editing agents needs <span className="mono">{WRITE}</span>, which you do not have.</span></div>}
 
       <ol className="vg-ab-stepper" aria-label="Steps">
