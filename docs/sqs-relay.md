@@ -50,6 +50,7 @@ fields:
 | `region` | Unset: the region in the queue URL. |
 | `endpoint_url` | Only for an SQS VPC endpoint DNS name or an SQS-compatible emulator. Refused when it resolves to the cloud-metadata address, on save and again at connect. |
 | `min_severity` | Findings below it, or with no severity, are deleted from the queue unstored and counted on Integration Health. |
+| `severity_bands` | Numeric severity, as for [HTTP Push](http-push.md#numeric-severity). |
 | `*_path` | The field map, as for [HTTP Push](http-push.md#the-field-map), into the envelope's `payload`. There is no `id_path`: the envelope's `delivery_id` is the finding's id. |
 
 The instance, not anything in the message, names the finding's source

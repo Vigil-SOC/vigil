@@ -24,6 +24,7 @@ SQS_RELAY = register_descriptor(
             IntegrationField("endpoint_url"),
             *(IntegrationField(f) for f in MAP_FIELDS),
             IntegrationField("min_severity"),
+            IntegrationField("severity_bands"),
         ),
         instances=True,
     )
