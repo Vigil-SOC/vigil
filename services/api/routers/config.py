@@ -187,7 +187,9 @@ async def check_for_updates() -> ReleaseCheck:
         ):
             raise ValueError
         tag = release.get("tag_name")
-        latest = re.fullmatch("v" + _STABLE_VERSION, tag) if isinstance(tag, str) else None
+        latest = (
+            re.fullmatch("v" + _STABLE_VERSION, tag) if isinstance(tag, str) else None
+        )
         if not latest:
             raise ValueError
         installed = re.fullmatch("v?" + _STABLE_VERSION, __version__)
@@ -198,7 +200,9 @@ async def check_for_updates() -> ReleaseCheck:
             )
         return ReleaseCheck(latest_version=tag, upgrade_available=available)
     except (httpx.HTTPError, TimeoutError, ValueError, RecursionError):
-        raise HTTPException(status_code=503, detail="Release check unavailable") from None
+        raise HTTPException(
+            status_code=503, detail="Release check unavailable"
+        ) from None
 
 
 def _for_user(user: User):
