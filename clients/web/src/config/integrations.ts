@@ -1567,6 +1567,34 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/metrics-endpoint.md',
   },
   {
+    id: 'rss',
+    name: 'RSS',
+    category: 'Threat Intelligence',
+    description:
+      'Reads a public RSS or Atom feed (vendor advisories, CERT bulletins, research) so agents can cite recent entries. Add another instance for each feed.',
+    functionality_type: 'Threat Intelligence',
+    fields: [
+      {
+        name: 'url',
+        label: 'Feed URL',
+        type: 'url',
+        required: true,
+        placeholder: 'https://www.cisa.gov/cybersecurity-advisories/all.xml',
+        helpText:
+          'A public https RSS 2.0 or Atom feed that needs no sign-in. Private and loopback addresses are refused, and a redirect is not followed: save the URL the feed lives at.',
+      },
+      {
+        name: 'interval_seconds',
+        label: 'Poll Interval (seconds)',
+        type: 'number',
+        required: false,
+        default: 900,
+        helpText: 'How often Vigil reads the feed. Default 900 (15 min); minimum 300.',
+      },
+    ],
+    docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/rss.md',
+  },
+  {
     id: 'jira',
     name: 'Jira',
     logo: jiraLogo,

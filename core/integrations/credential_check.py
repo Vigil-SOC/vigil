@@ -45,6 +45,7 @@ from core.integrations.microsoft_defender.descriptor import MICROSOFT_DEFENDER
 from core.integrations.opencti.descriptor import OPENCTI, OPENCTI_REQUIRED
 from core.integrations.opensearch.descriptor import OPENSEARCH
 from core.integrations.palo_alto.descriptor import PALO_ALTO
+from core.integrations.rss.descriptor import RSS
 from core.integrations.splunk.descriptor import SPLUNK
 from core.integrations.wazuh.descriptor import WAZUH, WAZUH_REQUIRED
 
@@ -789,6 +790,29 @@ async def _metrics_endpoint(iid: Optional[str] = None) -> Outcome:
     return True, f"Metrics endpoint answered with {len(samples)} listed sample(s)"
 
 
+async def _rss(iid: Optional[str] = None) -> Outcome:
+    from core.integrations.rss import client
+
+    config = resolve(RSS, iid)
+    absent = missing(config, "url")
+    if absent:
+        return _absent(absent)
+    # Same fetcher and parser as the collector; nothing is stored.
+    try:
+        feed = await client.read(config)
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, client.RssError):
+            return failed(f"RSS: {exc}", exc=exc)
+        return failed(f"RSS feed could not be read ({type(exc).__name__})", exc=exc)
+    if feed is None:  # a 304 to a request that sent no validator
+        return failed("RSS: the feed answered 304 Not Modified", kind="upstream")
+    name = "RSS 2.0" if feed.format == "rss" else "Atom"
+    title = f" '{feed.title[:100]}'" if feed.title else ""
+    return True, f"{name} feed{title} has {len(feed.entries)} valid entr" + (
+        "y" if len(feed.entries) == 1 else "ies"
+    )
+
+
 _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     SPLUNK.id: _splunk,
     ELASTIC.id: _elastic,
@@ -803,6 +827,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     CLOUDFORCE_ONE.id: _cloudforce_one,
     HTTP_FEED.id: _http_feed,
     METRICS_ENDPOINT.id: _metrics_endpoint,
+    RSS.id: _rss,
     PALO_ALTO.id: _palo_alto,
     AGENTGATEWAY.id: _agentgateway,
 }

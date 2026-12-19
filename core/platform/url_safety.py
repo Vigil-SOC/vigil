@@ -228,3 +228,31 @@ def guard_request(request) -> None:
 async def guard_request_async(request) -> None:
     """``guard_request`` for an AsyncClient, resolving off the event loop."""
     await asyncio.to_thread(refuse_destination, str(request.url))
+
+
+def refuse_non_public(url: str) -> None:
+    """Raise ``UrlSafetyError`` unless every address ``url``'s host resolves to
+    is public. Stricter than :func:`refuse_destination`: no self-hosted
+    allowance, and a host that does not resolve is refused."""
+    public_addresses(urlsplit(str(url).strip()).hostname or "")
+
+
+def public_addresses(host: str) -> list:
+    """Every address ``host`` resolves to, when all are public; else raises
+    ``UrlSafetyError``. Shared address space (100.64.0.0/10, where some clouds
+    keep their metadata service) and anything else not global is refused."""
+    if not host:
+        raise UrlSafetyError("url is missing a host")
+    addrs = list(_resolve_host(host))
+    for addr in addrs:
+        blocked, reason = _is_blocked_ip(addr)
+        if not blocked and not ipaddress.ip_address(addr).is_global:
+            blocked, reason = True, "non-public address"
+        if blocked:
+            raise UrlSafetyError(f"resolved address {addr} is disallowed: {reason}")
+    return addrs
+
+
+async def guard_public_request_async(request) -> None:
+    """httpx ``request`` hook for an AsyncClient that may reach public hosts only."""
+    await asyncio.to_thread(refuse_non_public, str(request.url))

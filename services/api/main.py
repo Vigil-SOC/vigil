@@ -763,6 +763,10 @@ async def _startup(app: FastAPI):
 
         app.state.metrics_facts_task = asyncio.create_task(metrics_facts())
 
+        from services.api.rss_facts import run as rss_facts
+
+        app.state.rss_facts_task = asyncio.create_task(rss_facts())
+
         from services.api.skill_sweep import run as skill_sweeper
 
         app.state.skill_sweep_task = asyncio.create_task(skill_sweeper())
@@ -825,6 +829,7 @@ async def _stop_setup_code(app) -> None:
         "opencti_facts_task",
         "kev_task",
         "metrics_facts_task",
+        "rss_facts_task",
         "skill_sweep_task",
         "token_sweep_task",
         "sources_task",

@@ -83,6 +83,8 @@ from core.integrations.jira.resolution_map import (
 from core.integrations.metrics_endpoint import client as metrics_client
 from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
 from core.integrations.readiness import evaluate, sources_settled
+from core.integrations.rss import client as rss_client
+from core.integrations.rss.descriptor import RSS
 from core.intent import declared_dir
 from core.intent_report import intent_body
 from core.llm.security import MAX_SYSTEM_PROMPT_BYTES
@@ -1600,6 +1602,13 @@ def set_integrations_config(
                     asked, stored_token=bool(get_secret(token))
                 )
                 if reason:
+                    raise HTTPException(status_code=400, detail=reason)
+        if RSS.id in (integration_id, base_of(integration_id)):
+            # Public https only; only a change is checked, as for metrics above.
+            saved = stored.get("config") or {}
+            asked = raw_config or {}
+            if any(asked.get(f) != saved.get(f) for f in ("url", "interval_seconds")):
+                if reason := rss_client.refusal(asked):
                     raise HTTPException(status_code=400, detail=reason)
         if HTTP_PUSH.id in (integration_id, base_of(integration_id)):
             for field, value in (raw_config or {}).items():

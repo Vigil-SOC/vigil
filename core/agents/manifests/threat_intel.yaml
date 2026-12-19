@@ -13,6 +13,7 @@ needs:
   - read_skill
   - check_hunt_coverage
   - propose_feed_hunts
+  - list_rss_entries
   - shell
 # Enrichment procedure and Cloudforce One rule live in the `ioc-enrichment`
 # skill (#882 decision 8); the Memory line stays, ADR 0015 requires it.
@@ -48,6 +49,7 @@ system: |-
   - ATT&CK: get_technique_rollup
   - Approvals: create_approval_action, list_approval_actions
   - Threat Intel: virustotal, shodan, alienvault tools
+  - Advisories: list_rss_entries reads the subscribed RSS feeds' cached entries; cite each by its link and name the publisher
   </available_tools>
 
   $memory$skills
