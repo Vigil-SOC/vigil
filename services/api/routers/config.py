@@ -1,5 +1,6 @@
 """Configuration API endpoints."""
 
+import asyncio
 import hmac
 import json
 import logging
@@ -10,6 +11,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterable, List, Literal, Optional, Union
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, create_model
@@ -133,6 +135,7 @@ from core.storage.models import (
 from core.storage.schemas.base import _iso_utc
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
+from core.version import __version__
 from services.api.errors import INTERNAL_ERROR_DETAIL
 from services.api.middleware.auth import get_current_active_user
 from services.daemon.intent_apply import StoreWriteFailed, accept_pending
@@ -154,6 +157,52 @@ ROUTER_META = RouterMeta(
     auth=Auth.REQUIRED,
 )
 logger = logging.getLogger(__name__)
+
+
+_LATEST_RELEASE = "https://api.github.com/repos/Vigil-SOC/vigil/releases/latest"
+_STABLE_VERSION = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+
+
+class ReleaseCheck(BaseModel):
+    latest_version: str
+    upgrade_available: bool | None
+
+
+@router.post("/release-check", dependencies=_PLATFORM_WRITE)
+async def check_for_updates() -> ReleaseCheck:
+    """Check GitHub for the latest stable Vigil release."""
+    try:
+        async with (
+            asyncio.timeout(8),
+            httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client,
+        ):
+            response = await client.get(_LATEST_RELEASE)
+        if response.status_code != 200:
+            raise ValueError
+        release = response.json()
+        if (
+            not isinstance(release, dict)
+            or release.get("draft") is not False
+            or release.get("prerelease") is not False
+        ):
+            raise ValueError
+        tag = release.get("tag_name")
+        latest = (
+            re.fullmatch("v" + _STABLE_VERSION, tag) if isinstance(tag, str) else None
+        )
+        if not latest:
+            raise ValueError
+        installed = re.fullmatch("v?" + _STABLE_VERSION, __version__)
+        available = None
+        if installed:
+            available = tuple(map(int, latest.groups())) > tuple(
+                map(int, installed.groups())
+            )
+        return ReleaseCheck(latest_version=tag, upgrade_available=available)
+    except (httpx.HTTPError, TimeoutError, ValueError, RecursionError):
+        raise HTTPException(
+            status_code=503, detail="Release check unavailable"
+        ) from None
 
 
 def _for_user(user: User):

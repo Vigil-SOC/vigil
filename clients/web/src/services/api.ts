@@ -867,7 +867,7 @@ export interface LoglmStatus {
 }
 
 export const configApi = {
-  
+  checkForUpdates: () => api.post<Schema<'ReleaseCheck'>>('/config/release-check'),
   getS3: () => api.get('/config/s3'),
   setS3: (data: {
     bucket_name: string
