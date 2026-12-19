@@ -7,6 +7,11 @@ turns each post into a finding (``core.integrations.http_push.mapping``). Every
 post ends as a stored finding, a counted drop or a recorded rejection on that
 source's own Integration Health record.
 
+Every post is answered within ``DEADLINE`` seconds of arrival (EventBridge
+stops waiting at 5). A post not stored in that time, or whose source could not
+be read, gets ``503 not stored; retry``; the retry finds a late store through
+the ``(data_source, external_id)`` row check.
+
 The path can carry the secret, so nothing here logs or counts by path: the
 rejection endpoint is fixed and only a known source id goes in ``detail``.
 """
@@ -25,7 +30,7 @@ from aiohttp import web
 from core.federation.adapters._base import severity_passes
 from core.ingestion.ack import Pending, new_ack, stored_keys, wait_all
 from core.ingestion.dedup import RedisDedupSet
-from core.storage.push_health import note_dropped, note_success
+from core.storage.push_health import note_dropped, note_failure, note_success
 from core.time import utcnow
 from core.webhook_rejections import (
     BAD_TOKEN,
@@ -39,15 +44,22 @@ logger = logging.getLogger(__name__)
 
 ENDPOINT = "daemon/ingest-push"
 DEFAULT_CAP = 60
+DEADLINE = 4.0  # seconds from arrival to answer
+NOT_STORED = "not stored; retry"
 
 
 def _lookup(source: str) -> Optional[Tuple[bool, Dict[str, Any]]]:
-    """(enabled, resolved settings) of a saved push source; None when not saved."""
+    """(enabled, resolved settings) of a saved push source; None when not saved.
+
+    Raises when the database cannot be read, so that is a 503 and not a 404.
+    """
     from core.integrations._base.config import resolve
     from core.integrations.http_push.descriptor import HTTP_PUSH
-    from core.storage.config_service import get_config_service
+    from core.storage.config_service import ConfigService, get_config_service
 
-    row = get_config_service().get_integration_config(source)
+    # Unwrapped: @default_on_error would read a database error as "not saved".
+    read = ConfigService.get_integration_config.__wrapped__
+    row = read(get_config_service(), source)
     if not row:
         return None
     return bool(row.get("enabled")), resolve(HTTP_PUSH, source)
@@ -64,6 +76,7 @@ class PushIntake:
         self._dedup: Dict[str, RedisDedupSet] = {}
         # source -> (hour, posts let through that hour): the cap, in memory.
         self._hour: Dict[str, Tuple[int, int]] = {}
+        self._tasks: set = set()  # bookkeeping left running after a 503
 
     def _under_cap(self, source: str, n: int, cap: int) -> int:
         """How many of ``n`` posts fit under this hour's cap, taken from it."""
@@ -113,6 +126,20 @@ class PushIntake:
         for label, n in drops.items():
             await asyncio.to_thread(note_dropped, source, n, labels=[label])
 
+    async def _not_stored(
+        self, source: str, dedup: RedisDedupSet, stored: list, drops: Counter, why: str
+    ) -> None:
+        try:
+            await dedup.mark_many(stored)
+            await asyncio.to_thread(
+                note_failure, source, why, "upstream", received=len(stored)
+            )
+            await self._count(source, drops)
+        except Exception as e:  # noqa: BLE001 - bookkeeping after the answer
+            logger.warning(
+                "Push bookkeeping for %s failed: %s", source, type(e).__name__
+            )
+
     async def handle(self, request: web.Request) -> web.Response:
         try:
             return await self._handle(request)
@@ -126,10 +153,19 @@ class PushIntake:
         from core.integrations.http_push.descriptor import HTTP_PUSH, is_push_source
         from core.integrations.http_push.mapping import to_finding
 
+        # One deadline from arrival bounds the lookup, the queueing and the ack wait.
+        deadline = asyncio.get_running_loop().time() + DEADLINE
         source = request.match_info["source"]
-        found = (
-            await asyncio.to_thread(_lookup, source) if is_push_source(source) else None
-        )
+        try:
+            async with asyncio.timeout_at(deadline):
+                found = (
+                    await asyncio.to_thread(_lookup, source)
+                    if is_push_source(source)
+                    else None
+                )
+        except Exception as e:  # noqa: BLE001 - the database, not the sender
+            logger.warning("Push source read failed: %s", type(e).__name__)
+            return web.json_response({"error": NOT_STORED}, status=503)
         if found is None:
             # Sender-chosen text: neither logged nor counted by name.
             self._reject(request, UNKNOWN_SOURCE)
@@ -155,10 +191,21 @@ class PushIntake:
             await self._count(source, Counter({"unreadable": 1}))
             return web.json_response({"error": "body is not JSON"}, status=400)
         posts = body if isinstance(body, list) else [body]
+        retries = bool(config.get("sender_retries"))
         drops: Counter = Counter()
         fit = self._under_cap(
             source, len(posts), int(config.get("max_per_hour") or DEFAULT_CAP)
         )
+        if retries and len(posts) > fit:
+            # A retrying sender gets 429 for the whole body, which takes none of the cap.
+            self._refund(source, fit)
+            await self._count(source, Counter({"over_cap": len(posts)}))
+            left = 3600 - int(time.time()) % 3600
+            return web.json_response(
+                {"error": "over the hourly cap; retry"},
+                status=429,
+                headers={"Retry-After": str(left)},
+            )
         if len(posts) > fit:
             drops["over_cap"] = len(posts) - fit
             if not fit:
@@ -179,33 +226,50 @@ class PushIntake:
                 drops["below_floor"] += 1
                 continue
             candidates.append((finding, finding["external_id"]))
+        if retries and drops["unmapped"]:
+            # 400 sends the body to the sender's dead-letter queue; none of it is queued.
+            self._refund(source, fit)
+            await self._count(source, drops)
+            return web.json_response(
+                {"error": "unmapped", "unmapped": drops["unmapped"]}, status=400
+            )
 
         # Marked processed only once the processor reports the row stored.
         dedup = self._dedup.setdefault(source, RedisDedupSet(f"push:{source}"))
         pending: Pending = []
-        duplicate, refused, stored = 0, False, []
+        duplicate, refused, waited, stored = 0, False, False, []
         if candidates:
-            seen = await dedup.are_processed(ext for _, ext in candidates)
             try:
-                for finding, ext in candidates:
-                    if ext in seen:
-                        duplicate += 1
-                        continue
-                    ack = await self._enqueue(finding, source, dedup, ext)
-                    if ack is None:
-                        refused = True
-                        break
-                    seen.add(ext)
-                    pending.append((ext, ack))
-                await wait_all(pending)
-            finally:
-                stored = stored_keys(pending)
-                await dedup.mark_many(stored)
+                async with asyncio.timeout_at(deadline):
+                    seen = await dedup.are_processed(ext for _, ext in candidates)
+                    for finding, ext in candidates:
+                        if ext in seen:
+                            duplicate += 1
+                            continue
+                        ack = await self._enqueue(finding, source, dedup, ext)
+                        if ack is None:
+                            refused = True
+                            break
+                        seen.add(ext)
+                        pending.append((ext, ack))
+                    await wait_all(pending)
+                    waited = True
+            except TimeoutError:
+                pass
+            stored = stored_keys(pending)
+            if not waited or refused or len(stored) < len(pending):
+                # Not stored: the sender's retry dedupes what was, and finds its cap.
+                self._refund(source, len(candidates) - duplicate - len(stored))
+                why = "queue refused the finding" if refused else "store not confirmed"
+                # Answered now; the marks and health writes follow off the clock.
+                task = asyncio.create_task(
+                    self._not_stored(source, dedup, stored, drops, why)
+                )
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+                return web.json_response({"error": NOT_STORED}, status=503)
+            await dedup.mark_many(stored)
         await self._count(source, drops, len(stored))
-        if refused or len(stored) < len(pending):
-            # Not stored: the sender's retry dedupes what was, and finds its cap.
-            self._refund(source, len(candidates) - duplicate - len(stored))
-            return web.json_response({"error": "not stored; retry"}, status=503)
         return web.json_response(
             {
                 "accepted": True,
