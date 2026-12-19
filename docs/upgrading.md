@@ -594,6 +594,14 @@ From this release the federation runner is the only thing that polls a source (#
 - **`DAEMON_SPLUNK_POLL_INTERVAL` and `DAEMON_CROWDSTRIKE_POLL_INTERVAL` are removed.** Nothing reads them. If you had changed either, set the interval on that source in Settings › Alert collection; the defaults, 300 and 60 seconds, are what each source starts with.
 - **`/status` is unchanged for federation** (`federation.polls`, `findings`, `errors`, `dropped`, `loops`), but `poller` no longer carries the per-source `*_polls`, `*_findings`, `errors`, `dropped` and `sources` keys; it keeps `webhook_findings` and `webhook_rejections`.
 
+## Bundled integration tool servers are opt-in
+
+From this release no bundled integration tool server is on until someone turns it on (#6552). Before, Security Detections (`security-detections`) and self-hosted Splunk (`splunk-selfhosted`) were on whenever no switch had been saved for them, so a fresh install listed both under **Settings › Integrations › Connected** even with no Splunk and no detection rules. Both stay listed under **Add integration**, and adding one there switches it on; Security Detections then offers **Fetch rules** until its rules are on disk.
+
+- **An install already using them keeps them.** Revision `0177_mcp_bundled_opt_in` leaves a one-time marker, and the API's next start saves the switch on for each of the two that has no saved switch and is set up: Splunk with a URL, username and password (saved in Settings or set as `SPLUNK_URL`, `SPLUNK_USERNAME`, `SPLUNK_PASSWORD`), Security Detections with rules already fetched. On Compose the backend now receives those three `SPLUNK_*` values from `.env`, as `soc-daemon` already did, so a Splunk set only there counts. A fresh install takes the same one step, so Splunk set in env before the first start is on too. The change is on the audit trail as a change by `system`, and the API log says which servers it kept on.
+- **Anything else is off.** If you set Splunk up later, or fetch rules after the upgrade, turn the server on under **Settings › Integrations**. `telemetry_search` and root-cause analysis read Splunk only through `splunk-selfhosted`, so they have no Splunk until it is on.
+- **Saved switches are kept.** A server you switched on or off stays that way, and an accepted declared source is still on until switched off. No setting or credential is changed or deleted.
+
 ## One image registry for the Helm chart
 
 From this release `global.imageRegistry` moves every image the chart renders, not only Vigil's own: Postgres, Redis, Bifrost, pgAdmin, Splunk, the `helm test` pod, and the Bitnami and OpenTelemetry subcharts. Its default is now empty. Unset, Vigil's images still come from `ghcr.io/vigil-soc/vigil-<component>` and the others from Docker Hub.

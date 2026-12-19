@@ -241,21 +241,6 @@ class MCPService:
         ):
             raise OSError("MCP server switches were not saved")
 
-    # Internal/platform servers that should be on by default.
-    #
-    # Vigil's own server is not here: it is not a server Vigil connects to but
-    # functions in this process, registered by core.integrations.mcp.in_process
-    # and reachable whether or not anything is enabled.
-    _DEFAULT_ENABLED = {
-        "security-detections",
-        # The self-hosted SIEM a hunt reads through telemetry_search -- the
-        # customer's own Splunk, the expected telemetry path, not an optional
-        # add-on. Safe to default-on: it declares no env placeholder (its config
-        # comes from Settings via resolve(), #1113), so MCPClient gates it on the
-        # resolved config instead. Dormant until Splunk is saved, then it starts.
-        "splunk-selfhosted",
-    }
-
     # Declared sources merged by this process's last load_catalog. On by
     # default, since a person accepted each; a switch-off is saved as any other.
     _sources_on: frozenset = frozenset()
@@ -272,7 +257,8 @@ class MCPService:
     def is_server_enabled(
         cls, server_name: str, state: Optional[Dict[str, bool]] = None
     ) -> bool:
-        """Check whether a server is enabled. Internal platform servers default to True; all others default to False.
+        """Check whether a server is enabled: its saved switch, else on only for
+        an accepted declared source. Every catalog server defaults to off (#6552).
 
         Read from the DB on every check: other replicas, the other API worker
         and the daemon toggle the same row, and share the runner's one copy of
@@ -281,10 +267,7 @@ class MCPService:
         """
         if state is None:
             state = cls._load_enabled_state()
-        return state.get(
-            server_name,
-            server_name in cls._DEFAULT_ENABLED or server_name in cls._sources_on,
-        )
+        return state.get(server_name, server_name in cls._sources_on)
 
     def set_server_enabled(self, server_name: str, enabled: bool) -> bool:
         """
