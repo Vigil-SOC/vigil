@@ -78,9 +78,7 @@ def carry_over() -> None:
                 session=session,
             ):
                 raise OSError("MCP server switches were not saved")
-        session.execute(
-            text("DELETE FROM system_config WHERE key = :k"), {"k": MARKER}
-        )
+        session.execute(text("DELETE FROM system_config WHERE key = :k"), {"k": MARKER})
     logger.info(
         "Bundled MCP servers are opt-in; kept on as already set up: %s",
         ", ".join(kept) or "none",
