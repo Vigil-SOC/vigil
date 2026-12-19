@@ -1435,8 +1435,8 @@ function ModelAllowList({
         )}
         {shown.map((model) => (
           <label key={model} className="flex items-center gap-2 py-0.5 text-xs" style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={chosen.includes(model)} onChange={() => toggle(model)} />
-            <span className="font-mono">{model}</span>
+            <input className="shrink-0" type="checkbox" checked={chosen.includes(model)} onChange={() => toggle(model)} />
+            <span className="min-w-0 font-mono" style={{ overflowWrap: 'anywhere' }}>{model}</span>
           </label>
         ))}
       </div>
