@@ -727,6 +727,17 @@ async def _startup(app: FastAPI):
     except Exception as e:
         logger.error(f"Error during storage initialization: {e}")
 
+    # Once after 0177: keep on the bundled servers this install already set up.
+    # A failure leaves the marker, so the next start tries again.
+    try:
+        from core.config import is_demo_mode
+        from core.integrations.mcp.carryover import carry_over
+
+        if not is_demo_mode():
+            carry_over()
+    except Exception as e:
+        logger.error("Could not keep set-up bundled MCP servers on: %s", e)
+
     # Background, both: a failed query retries until the schema exists (Helm
     # applies it after the pods start); startup does not wait. The first start
     # adopts the key ring (one replica does, under a lock); the setup code is

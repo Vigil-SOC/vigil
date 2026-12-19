@@ -1860,7 +1860,7 @@ async def delete_integration_instance(
                 classes=is_instance,
             )
             # An instance's on/off state goes with it; a built-in's servers are
-            # switched off (dropping the entry would fall back to their default).
+            # switched off, saved as an explicit False rather than dropped.
             state = MCPService.enabled_state()
             for server in servers:
                 write_config_audit(

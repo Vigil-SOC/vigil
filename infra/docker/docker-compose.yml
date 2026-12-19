@@ -401,6 +401,11 @@ services:
       SSL_CERT_FILE:
       REQUESTS_CA_BUNDLE:
       NODE_EXTRA_CA_CERTS:
+      # Self-hosted Splunk set in .env, as soc-daemon has it: the backend reads it
+      # to report Splunk as set up and to keep its server on after 0177 (#6552).
+      SPLUNK_URL: ${SPLUNK_URL:-}
+      SPLUNK_USERNAME: ${SPLUNK_USERNAME:-}
+      SPLUNK_PASSWORD: ${SPLUNK_PASSWORD:-}
       # Splunk's official MCP server, reached from here over HTTPS (no runner).
       SPLUNK_MCP_URL: ${SPLUNK_MCP_URL:-}
       SPLUNK_MCP_TOKEN: ${SPLUNK_MCP_TOKEN:-}
