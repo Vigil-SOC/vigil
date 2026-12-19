@@ -115,7 +115,12 @@ class MCPService:
     """Service for managing MCP servers."""
 
     # The system_config row holding every saved switch: {"enabled": {server: bool}}.
-    _STATE_KEY = "mcp.server_enabled"
+    # Kept separate from core.integrations.mcp.surface.CONFIG_KEY ("mcp.server_enabled"),
+    # which holds the boolean toggle for Vigil's own HTTP /mcp surface.
+    _STATE_KEY = "mcp.client_server_enabled"
+    # Key briefly written by the first DB persistence rollout before the collision
+    # with surface.CONFIG_KEY was split out; only dict values belong to client switches.
+    _COLLIDING_LEGACY_KEY = "mcp.server_enabled"
     # Where the switches lived before; imported into the row once.
     # A filename, not a path: resolving at class-definition time is what
     # crashed the daemon in #695.
@@ -167,10 +172,25 @@ class MCPService:
 
     @classmethod
     def _legacy_enabled_state(cls) -> Optional[Dict[str, Any]]:
-        """The switches mcp_server_enabled.json held, or None with no file."""
+        """Switches saved before _STATE_KEY existed, or None when absent.
+
+        Checks the earlier colliding DB row first (accepting only a dict, never
+        the boolean Vigil's own MCP surface stores there), then falls back to
+        the legacy mcp_server_enabled.json file.
+        """
+        from core.storage.config_service import ConfigService
+
+        prior = ConfigService().read_system_config(cls._COLLIDING_LEGACY_KEY)
+        if isinstance(prior, dict) and isinstance(prior.get("enabled"), dict):
+            return {"enabled": dict(prior["enabled"])}
+
         try:
             with open(vigil_path(cls._LEGACY_FILENAME)) as f:
-                return {"enabled": json.load(f).get("enabled", {})}
+                data = json.load(f)
+            enabled = data.get("enabled", {}) if isinstance(data, dict) else {}
+            if isinstance(enabled, dict):
+                return {"enabled": dict(enabled)}
+            return None
         except FileNotFoundError:
             return None
 
@@ -190,7 +210,15 @@ class MCPService:
             )
         except Exception as exc:
             raise OSError(f"MCP server switches unreadable: {exc}") from exc
-        return dict((row or {}).get("enabled") or {})
+        enabled = (row or {}).get("enabled")
+        if enabled is None:
+            return {}
+        if not isinstance(enabled, dict):
+            raise OSError(
+                f"MCP server switches malformed in {cls._STATE_KEY}: "
+                f"expected mapping, got {type(enabled).__name__}"
+            )
+        return dict(enabled)
 
     def _save_enabled_state(
         self, enabled: Dict[str, bool], session: Optional[Any] = None
