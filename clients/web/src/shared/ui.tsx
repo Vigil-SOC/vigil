@@ -8,6 +8,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type InputHTMLAttributes,
@@ -321,20 +322,45 @@ export function Select({
   const [geom, setGeom] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null)
   // the side chosen when the menu opened, kept while a filter shrinks the list
   const sideRef = useRef<'below' | 'above' | null>(null)
+  // set on open, so the first measured frame reveals the selected option
+  const revealOnOpen = useRef(false)
   const toolbar = name !== undefined
   const current = options.find((o) => o.value === value)
 
   const needle = query.trim().toLowerCase()
-  const shown = needle
-    ? options.filter((o) => o.label.toLowerCase().includes(needle) || o.value.toLowerCase().includes(needle))
-    : options
-  const optionId = (i: number) => `${listId}-opt-${i}`
+  // stable across renders (hover re-renders), so the measuring effect doesn't re-run
+  const shown = useMemo(
+    () =>
+      needle
+        ? options.filter((o) => o.label.toLowerCase().includes(needle) || o.value.toLowerCase().includes(needle))
+        : options,
+    [needle, options],
+  )
+  const optionId = useCallback((i: number) => `${listId}-opt-${i}`, [listId])
 
+  // keep the previous rect when the trigger hasn't moved, so nothing re-measures
   const place = useCallback(() => {
     const el = ref.current
     if (!el) return
-    setAnchor(el.getBoundingClientRect())
+    const r = el.getBoundingClientRect()
+    setAnchor((p) => (p && p.x === r.x && p.y === r.y && p.width === r.width && p.height === r.height ? p : r))
   }, [])
+
+  // scroll only the menu (never the settings pane or the page) to bring an option into view
+  const revealOption = useCallback(
+    (i: number) => {
+      const menu = menuRef.current
+      const opt = document.getElementById(optionId(i))
+      if (!menu || !opt) return
+      const top = menu.getBoundingClientRect().top + menu.clientTop
+      const inset = parseFloat(getComputedStyle(menu).scrollPaddingTop) || 0 // under the sticky filter
+      const b = opt.getBoundingClientRect()
+      const before = b.top - (top + inset)
+      const after = b.bottom - (top + menu.clientHeight)
+      menu.scrollTop += before < 0 ? before : Math.max(0, after)
+    },
+    [optionId],
+  )
 
   // Measure the open menu: under the trigger and left-aligned when it fits (today's
   // geometry), else aligned to the trigger's right edge; capped at the window's
@@ -344,16 +370,20 @@ export function Select({
     if (!open || !anchor || !menu) return
     const prevMax = menu.style.maxHeight
     const prevLeft = menu.style.left
+    // measuring at full height clamps scrollTop to 0; put it back after
+    const scrollTop = menu.scrollTop
     menu.style.maxHeight = 'none'
     menu.style.left = '0px'
     const w = menu.offsetWidth
     const natural = Math.min(menu.scrollHeight + 2, toolbar ? 400 : 280)
     menu.style.maxHeight = prevMax
     menu.style.left = prevLeft
+    menu.scrollTop = scrollTop
     const vw = document.documentElement.clientWidth
     const vh = window.innerHeight
     let left = anchor.left
-    if (left + w > vw - EDGE) left = Math.max(EDGE, anchor.right - w)
+    if (left + w > vw - EDGE) left = anchor.right - w
+    left = Math.max(EDGE, Math.min(left, vw - EDGE - w))
     const below = vh - anchor.bottom - MENU_GAP - EDGE
     const above = anchor.top - MENU_GAP - EDGE
     // under the trigger unless that leaves too little room and above has more
@@ -373,13 +403,14 @@ export function Select({
     setActive(Math.max(0, options.findIndex((o) => o.value === value)))
     setGeom(null)
     sideRef.current = null
+    revealOnOpen.current = true
     place() // a fresh rect, so the first frame doesn't measure against a stale one
     setOpen(true)
   }
   // the filter input unmounts with the menu, so hand focus back to the trigger
   const closeMenu = () => {
     setOpen(false)
-    if (searchable) triggerRef.current?.focus()
+    if (searchable) triggerRef.current?.focus({ preventScroll: true })
   }
   const closeMenuRef = useRef(closeMenu)
   closeMenuRef.current = closeMenu
@@ -405,7 +436,9 @@ export function Select({
       return
     } else return
     e.preventDefault()
-    setActive(Math.max(next, 0))
+    const i = Math.max(next, 0)
+    setActive(i)
+    revealOption(i)
   }
 
   useEffect(() => {
@@ -428,19 +461,33 @@ export function Select({
     }
     document.addEventListener('mousedown', onDoc)
     document.addEventListener('keydown', onKey)
-    window.addEventListener('resize', place)
-    window.addEventListener('scroll', place, true) // capture: any scroll container
+    // capture: any scroll container, except the menu's own scroll, which doesn't move
+    // the trigger and, re-measured, sent the list back to the top
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) return
+      place()
+    }
+    // the geometry depends on the viewport even when the trigger didn't move
+    const onResize = () => {
+      if (ref.current) setAnchor(ref.current.getBoundingClientRect())
+    }
+    window.addEventListener('resize', onResize)
+    window.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('mousedown', onDoc)
       document.removeEventListener('keydown', onKey)
       removeEscapeLayer(escapeLayer)
-      window.removeEventListener('resize', place)
-      window.removeEventListener('scroll', place, true)
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('scroll', onScroll, true)
     }
   }, [open, place])
-  useEffect(() => {
-    if (open) document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' })
-  }, [open, active]) // eslint-disable-line react-hooks/exhaustive-deps
+  // reveal the selected option once the menu is measured; hover never scrolls
+  useLayoutEffect(() => {
+    if (open && geom && revealOnOpen.current) {
+      revealOnOpen.current = false
+      revealOption(active)
+    }
+  }, [open, geom, active, revealOption])
 
   const root = ref.current?.closest('.soc-console') as HTMLElement | null
   const menu =
@@ -455,7 +502,7 @@ export function Select({
           top: geom ? (geom.top ?? 'auto') : anchor.bottom + MENU_GAP,
           bottom: geom?.bottom ?? 'auto',
           // a field's menu matches its trigger; a toolbar menu sizes to its options (CSS)
-          ...(toolbar ? {} : { width: anchor.width, minWidth: anchor.width }),
+          ...(toolbar ? {} : { width: `min(${anchor.width}px, calc(100vw - ${2 * EDGE}px))`, minWidth: 0 }),
           maxHeight: geom?.maxHeight,
           // unmeasured, it is transparent rather than hidden, so the filter input can take autoFocus
           ...(geom ? {} : { opacity: 0, pointerEvents: 'none' as const }),
@@ -479,6 +526,7 @@ export function Select({
             onChange={(e) => {
               setQuery(e.target.value)
               setActive(0)
+              if (menuRef.current) menuRef.current.scrollTop = 0
             }}
           />
         )}
