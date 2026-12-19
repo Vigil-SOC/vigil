@@ -385,6 +385,64 @@
 * **desktop:** Bifrost's runtime settings (provider keys, virtual keys, budgets, rate limits) now persist in a `bifrost_data` named volume, so they survive quitting the app ([#1452](https://github.com/Vigil-SOC/vigil/issues/1452)). Earlier versions kept them in an anonymous volume that every quit orphaned; those are not migrated, so re-enter any Bifrost settings made in its UI once. Providers seeded from environment variables come back on their own. Reclaim the orphaned volumes with `docker volume prune`.
 * **compose:** Bifrost's request log (`logs.db`) now lives in the `bifrost_data` volume, so gateway log history, cost time series and `recalculate-cost` survive a container recreate ([#1454](https://github.com/Vigil-SOC/vigil/issues/1454)). It was written to `/app/logs.db` in the container's writable layer. Applies to the server and desktop standalone stacks. The config store is untouched, so no volume reset is needed. History already in `/app/logs.db` is not migrated: the first recreate drops it, as every recreate did before. Snapshots still leave `logs.db` out, and a restore moves the live one aside into `.pre-restore-<stamp>` in the Bifrost data directory rather than restoring it.
 
+## 1.5.0 (2026-12-19)
+
+## What's Changed
+* Settings shows each served route's request-shape profile and what Vigil learned; an admin can pin, set, discard and clear in a site layer upgrades never write by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6386
+* SIEM searches declare the time bounds they read, refuse a bound past the close, and type their failures by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6413
+* End a hunt, root-cause, adjudicate or compose run that no worker holds or that overran its wall limit by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6419
+* Defender vulnerability read: run its search through Microsoft Graph before the old API is turned off by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6441
+* Coverage, By layer: pick a crown jewel and read its administrator paths by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6444
+* A parent's ending ends its open child runs, as abandoned with cause "parent ended" by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6416
+* Delete the remaining hand copies of the run statuses and widen the status gate to the places they hide by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6445
+* Release PRs take two approvals to merge: add the release-approvals check by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6457
+* Persist demo mode and MCP server switches in Postgres so they survive pod replacement by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6459
+* Audit trail: a refusal written after the request has appended no longer stalls the trail by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6460
+* Helm apply hook: under Argo CD, a sync with no revision pending no longer stops the release by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6469
+* Support Bedrock workload IAM keys, inference-profile aliases, and a gateway-only service account by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6470
+* Coverage read: a step whose cited Defender alert recorded a block reads prevented, or caught and blocked by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6471
+* Ask Vigil: list_cases reads a blank status, priority or severity as unset by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6462
+* Command bar: show the shortcut that works on each platform, and tell screen readers by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6464
+* Setup check: an enabled tool server waiting on its settings reads not configured, not disconnected by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6476
+* Coverage read: a WMI step reads Defender's PsExec/WMI rule blocks that raised no alert by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6478
+* Console: show prevented and blocked on Coverage, By layer and on crown-jewel paths by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6479
+* Entity facts: an address at a time, Elastic's at part, and read_entity_facts for chat and /mcp by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6486
+* Console: show whether a WMI step's Defender event data was read, and mark event-data blocks as not matched by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6489
+* Defender answers an address at a time from DeviceNetworkInfo by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6490
+* Investigations hold read_entity_facts for an address at a time, after a with-and-without eval by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6491
+* splunk_execute: say what an empty index-less search ran against by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6494
+* Add a Lemonade (AMD) provider preset and route profile by @johnvanlowe in https://github.com/Vigil-SOC/vigil/pull/6496
+* Approvals: a recorded acceptance and one disposition reader on the approval row (#6481) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6485
+* Investigation runs stop renaming a case from a held conclusion or a one-word title by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6488
+* splunk_execute: read the index list cheaply and say when it can't be read by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6498
+* fix(cases): distinguish missing replies from measured zeros in flow summaries by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6506
+* perf(agents): skip the page query when a findings search counts zero matches by @ShmalexM in https://github.com/Vigil-SOC/vigil/pull/6507
+* Bind splunk_run_query for the official Splunk MCP server; warn when a server's bindings match none of its tools by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6501
+* Not taken: close, expiry, reopen and merge record it instead of a system rejection by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6499
+* Run row records how a run ended: disposition, asked word, why held, who stopped it by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6508
+* A closed case takes no new proposals (#6509) by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6510
+* Needs you lists every open case waiting on a person, with the reason by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6511
+* Closure notes list each recommendation's disposition by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6512
+* Show each recommendation by its disposition on the case and Home by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6513
+* Isolate a machine by its name, never by an address by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6520
+* Site traffic: the traffic fact-read part, Elastic's shipped read, and a daily read into kept totals (#6516) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6522
+* Hold an unattended act on a crown jewel declared by a pattern by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6527
+* Site traffic: Microsoft Defender's traffic read over DeviceNetworkEvents (#6518) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6529
+* fix(mcp): list Security Lake column types and answer bad field names (review fixes for #6528) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6531
+* Site traffic: expected links in site files, the links section and site.admin_access (#6517) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6530
+* Show why each case needs you, and count those cases by @craig-dt in https://github.com/Vigil-SOC/vigil/pull/6514
+* Day 1 site module: record each crown jewel's administrator and dependency entries with their own heard-from state by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6533
+* Microsoft Sentinel: ship the Azure SDK and drop its dead MCP server by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6534
+* Site traffic: the site agent suggests expected links; the save keeps internet and admin-type crown-jewel links for a person by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6537
+* Crown jewel view: each crown jewel's weak points in a fixed order, with strengths and what was not checked by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6538
+* Release PRs: an approval re-runs the stale release-approvals check by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6540
+* Crown jewel weak points: read the Day 1 site traffic (combined item, new and standing undeclared admin access, second-hop blind spots) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6541
+* fix(mcp): isolate MCP client switch key from Vigil MCP surface toggle by @johnvanlowe in https://github.com/Vigil-SOC/vigil/pull/6543
+* feat(health): add opt-in stable release checks and upgrade preparation (review fixes for #6544) by @vigil-factory[bot] in https://github.com/Vigil-SOC/vigil/pull/6545
+
+
+**Full Changelog**: https://github.com/Vigil-SOC/vigil/compare/v1.4.0...v1.5.0
+
 ## 1.4.0 (2026-12-16)
 
 ## What's Changed
