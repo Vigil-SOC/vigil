@@ -9,14 +9,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional
 
 from core.federation.adapters._base import parse_alert_time
 from core.integrations.http_feed.adapter import feed_finding
-from core.integrations.http_push.fields import PATH_FIELDS, SEVERITIES, resolve_path
+from core.integrations.http_push.fields import (
+    PATH_FIELDS,
+    SEVERITIES,
+    parse_bands,
+    resolve_path,
+)
 
-LIST_KEYS = ("agents", "users", "src_ips", "hostnames")
+LIST_KEYS = ("agents", "users", "src_ips", "hostnames", "arns")
 LIST_MAX = 100
 VALUE_MAX = 512
 
@@ -31,6 +37,22 @@ def _text(value: Any) -> str:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return str(value)
     raise Unmapped("not text or a number")
+
+
+def _severity(value: Any, bands: Any) -> Optional[str]:
+    """One of the four words; a number maps through ``bands`` when they are set."""
+    if isinstance(value, str) and value.lower() in SEVERITIES:
+        return value.lower()
+    starts = parse_bands(bands) if bands else None
+    if starts is None or isinstance(value, bool):
+        return None
+    try:
+        n = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(n):
+        return None
+    return SEVERITIES[sum(n >= s for s in starts)]
 
 
 def _canonical_id(post: Any) -> str:
@@ -80,10 +102,7 @@ def to_finding(
             rec[key] = _text(at(key))
     if "severity" in paths:
         # A vendor's own word (HoneyMCP's "warning") is stored as none, not dropped.
-        sev = at("severity")
-        rec["severity"] = (
-            sev.lower() if isinstance(sev, str) and sev.lower() in SEVERITIES else None
-        )
+        rec["severity"] = _severity(at("severity"), config.get("severity_bands"))
     context: Dict[str, Any] = {}
     for key in LIST_KEYS:
         if key in paths:

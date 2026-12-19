@@ -243,9 +243,11 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   // collection; switching on never enables collection for a source with no saved settings.
   const onToggleMaster = async (name: string, id: string, want: boolean, collects = false, saved = true) => {
     setBusy(name)
+    // on: the integration gate first, or the server's connect reads its settings as hidden
+    if (want && saved) await setIntegrationEnabled(id, true).catch(() => undefined)
     const res = await setServerEnabled(name, want)
     try {
-      if (!want || saved) await setIntegrationEnabled(id, want)
+      if (!want) await setIntegrationEnabled(id, false)
       reloadExtensions()
       health.reload()
     } catch {
@@ -573,6 +575,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           }}
           onClose={() => setWizardFor(null)}
           onSave={async (id, cfg) => {
+            const alreadyAdded = intCfg.enabled_integrations.includes(id)
             const created = (await saveIntegration(id, cfg))?.[id]
             const title = addingInstance ? serverTitle(id, { [id]: wizardFor.id }) : wizardFor.name
             health.reload()
@@ -593,6 +596,17 @@ export default function IntegrationsSection({ notify }: SectionProps) {
             if (isExtension) reloadExtensions()
             // no server row, so there is no toggle to point at
             const notRunning = savedCustomWithoutServer(wizardFor, rows) || isServerless(wizardFor.id, instances)
+            // first save of a catalog server: adding it turns its tools on, as setup's dialog does (#6552)
+            if (!alreadyAdded && !isExtension && !notRunning) {
+              const res = await setServerEnabled(serverForIntegration(id), true)
+              notify(
+                res.ok ? 'ok' : 'err',
+                res.ok
+                  ? `${title} added and turned on.`
+                  : `${title} configured, but could not start${res.error ? `: ${res.error.replace(/\.$/, '')}` : ''}. Turn it on with its switch once it is reachable.`,
+              )
+              return
+            }
             notify(
               'ok',
               isExtension

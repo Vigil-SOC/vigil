@@ -54,6 +54,8 @@ button.aim-model-chip:hover { border-color: var(--ac); color: var(--tx0); }
 .aim-model > * { min-width: 0; }
 .aim-model > :first-child { flex: 0 0 116px; }
 .aim-model > :last-child { flex: 1 1 116px; }
+/* tighter than a stock field, so a provider name fits the fixed 116px beside its chevron */
+.aim-model .field-select { padding-right: 7px; gap: 4px; }
 /* fixed width, so a long model id wraps instead of widening the table */
 .aim-fallback { width: 160px; }
 .aim-fallback .field-select { padding: 7px 7px 7px 9px; gap: 4px; font-size: 12px; }

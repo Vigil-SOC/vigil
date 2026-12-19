@@ -1,4 +1,4 @@
-"""Cached RSS/Atom feed entries (#6553); revision 0177_rss_entries.
+"""Cached RSS/Atom feed entries (#6553); revision 0178_rss_entries.
 
 Written by ``services/api/rss_facts.py``, read by the ``list_rss_entries`` tool.
 A cache, not an archive: at most 500 rows per feed, for 90 days from first seen.

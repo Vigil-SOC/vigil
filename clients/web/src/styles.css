@@ -3358,6 +3358,16 @@
       left: 0;
       right: 0;
       min-width: 100%;
+      overscroll-behavior-y: contain;
+   }
+
+   /* form-field Selects wrap long labels and unbroken model IDs (toolbar ones keep
+      one line); :where keeps the trigger rule below per-screen overrides (.cause-pick) */
+   .field-select:where(:not(.toolbar)) > span:first-child,
+   .field-menu:not(.toolbar) [role="option"] {
+      min-width: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
    }
 
    /* toolbar Select (ui.tsx Select `name`): "Name: value", 34px, sized to its text;

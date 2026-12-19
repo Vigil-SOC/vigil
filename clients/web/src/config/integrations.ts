@@ -40,6 +40,14 @@ function jiraResolutionMapRefusal(value: string): string | null {
   return null
 }
 
+/** The server's severity_bands rule (core/integrations/http_push/fields.py), shown before saving. */
+function severityBandsRefusal(value: string): string | null {
+  const parts = value.split(',').map((p) => p.trim())
+  const bands = parts.map(Number)
+  const ok = bands.length === 3 && parts.every(Boolean) && bands.every(Number.isFinite) && bands[0] < bands[1] && bands[1] < bands[2]
+  return ok ? null : 'Must be three strictly rising numbers where medium, high and critical begin, comma-separated (e.g. 4,7,9).'
+}
+
 const INTEGRATIONS: IntegrationMetadata[] = [
   {
     id: 'github',
@@ -1383,7 +1391,15 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'number',
         required: false,
         default: 60,
-        helpText: 'Posts over the cap are answered 202 {"accepted": false}, stored nowhere, and counted on Integration Health.',
+        helpText: 'Posts over the cap are stored nowhere and counted on Integration Health. They are answered 202 {"accepted": false}, or 429 with Sender Retries on.',
+      },
+      {
+        name: 'sender_retries',
+        label: 'Sender Retries',
+        type: 'boolean',
+        required: false,
+        default: false,
+        helpText: 'For a sender that retries and keeps a dead-letter queue, such as an EventBridge API destination. On: a post over the cap is answered 429 (retry) and takes none of the cap, and a post any item of which the map cannot read is answered 400 with nothing stored. Off: 202 and 200, which a decoy sender reads as delivered.',
       },
       {
         name: 'min_severity',
@@ -1399,6 +1415,15 @@ const INTEGRATIONS: IntegrationMetadata[] = [
           { value: 'critical', label: 'Critical' },
         ],
         helpText: 'Findings below it, or with no severity, are dropped and counted.',
+      },
+      {
+        name: 'severity_bands',
+        label: 'Severity Bands',
+        type: 'text',
+        required: false,
+        placeholder: '4,7,9',
+        refusal: severityBandsRefusal,
+        helpText: "Three rising numbers where medium, high and critical begin, e.g. 4,7,9 (GuardDuty's bands). Set: a numeric severity, or text that reads as a number, maps through them; below the first is low. Unset: only low, medium, high or critical are kept.",
       },
       {
         name: 'id_path',
@@ -1438,7 +1463,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'text',
         required: false,
         section: 'Field map',
-        helpText: 'A path, as for ID Path. A value other than low, medium, high or critical is stored as no severity.',
+        helpText: 'A path, as for ID Path. A value other than low, medium, high or critical, or a number Severity Bands does not map, is stored as no severity.',
       },
       {
         name: 'agents_path',
@@ -1471,6 +1496,14 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         required: false,
         section: 'Field map',
         helpText: 'A path, as for ID Path. A single value becomes a one-item list.',
+      },
+      {
+        name: 'arns_path',
+        label: 'ARNs Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for ID Path, to AWS ARNs (EventBridge resources, a GuardDuty finding\'s detail.arn). Findings that share an ARN are linked. A single value becomes a one-item list.',
       },
     ],
     docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/http-push.md',
@@ -1523,6 +1556,15 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         helpText: 'Findings below it, or with no severity, are deleted from the queue unstored and counted.',
       },
       {
+        name: 'severity_bands',
+        label: 'Severity Bands',
+        type: 'text',
+        required: false,
+        placeholder: '4,7,9',
+        refusal: severityBandsRefusal,
+        helpText: "Three rising numbers where medium, high and critical begin, e.g. 4,7,9 (GuardDuty's bands). Set: a numeric severity, or text that reads as a number, maps through them; below the first is low. Unset: only low, medium, high or critical are kept.",
+      },
+      {
         name: 'time_path',
         label: 'Time Path',
         type: 'text',
@@ -1552,7 +1594,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'text',
         required: false,
         section: 'Field map',
-        helpText: 'A path, as for Time Path. A value other than low, medium, high or critical is stored as no severity.',
+        helpText: 'A path, as for Time Path. A value other than low, medium, high or critical, or a number Severity Bands does not map, is stored as no severity.',
       },
       {
         name: 'agents_path',
@@ -1585,6 +1627,14 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         required: false,
         section: 'Field map',
         helpText: 'A path, as for Time Path. A single value becomes a one-item list.',
+      },
+      {
+        name: 'arns_path',
+        label: 'ARNs Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for Time Path, to AWS ARNs (EventBridge resources, a GuardDuty finding\'s detail.arn). Findings that share an ARN are linked. A single value becomes a one-item list.',
       },
     ],
     docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/sqs-relay.md',

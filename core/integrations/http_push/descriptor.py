@@ -23,6 +23,10 @@ HTTP_PUSH = register_descriptor(
             *(IntegrationField(f) for f in PATH_FIELDS),
             IntegrationField("max_per_hour", value_type="int", default=60),
             IntegrationField("min_severity"),
+            IntegrationField("severity_bands"),
+            # On: over the cap answers 429 and an unmapped item 400, for a sender
+            # that retries and dead-letters (EventBridge). Off: 202 and 200.
+            IntegrationField("sender_retries", value_type="bool", default=False),
         ),
         instances=True,
     )
