@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
 import { configApi, consoleApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
-import { CopyButton } from '../../shared/CopyButton'
 import { Icon } from '../../shared/icons'
 import { EmptyState } from '../../shared/ui'
 import { Hbars, Pie } from '../../shared/charts'
@@ -125,8 +124,7 @@ function ReleaseCard() {
   const [running, setRunning] = useState('Loading…')
   const [result, setResult] = useState<Schema<'ReleaseCheck'> | string>('Not checked')
   const checking = result === 'Checking…'
-  const target = canCheck && typeof result !== 'string' && result.upgrade_available ? result.latest_version : null
-  const command = `./scripts/vigil-upgrade.sh --check ${target}`
+  const target = typeof result !== 'string' && result.upgrade_available ? result.latest_version : null
 
   useEffect(() => {
     const controller = new AbortController()
@@ -151,13 +149,16 @@ function ReleaseCard() {
       <div className="flex flex-col items-start gap-3 text-sm">
         <div className="flex flex-wrap gap-4" aria-live="polite">
           <span>Running — {running}</span>
-          <span>Latest stable — {typeof result === 'string' ? result : (
-            <a className="underline" href={`https://github.com/Vigil-SOC/vigil/releases/tag/${result.latest_version}`} target="_blank" rel="noreferrer">
+          {canCheck && <span>Latest stable — {typeof result === 'string' ? result : (
+            <a className="text-[var(--ac)] underline-offset-2 hover:underline" href={`https://github.com/Vigil-SOC/vigil/releases/tag/${result.latest_version}`} target="_blank" rel="noreferrer">
               {result.latest_version}
             </a>
-          )}</span>
+          )}</span>}
           {typeof result !== 'string' && (
             <strong>{result.upgrade_available === null ? 'Cannot compare this build' : result.upgrade_available ? 'Upgrade available' : 'No upgrade available'}</strong>
+          )}
+          {target && (
+            <a className="text-[var(--ac)] underline-offset-2 hover:underline" href={`https://github.com/Vigil-SOC/vigil/blob/${target}/docs/upgrading.md`} target="_blank" rel="noreferrer">Upgrade guide</a>
           )}
         </div>
         {canCheck && (
@@ -165,21 +166,6 @@ function ReleaseCard() {
             <button className="btn" disabled={checking} onClick={check}>Check for updates</button>
             <span className="text-xs text-tx-3">The Vigil server will contact GitHub when you check.</span>
           </div>
-        )}
-        {target && (
-          <details>
-            <summary className="cursor-pointer font-semibold">Prepare upgrade</summary>
-            <ol className="list-decimal pl-5 mt-3 space-y-2">
-              <li>Review the <a className="underline" href={`https://github.com/Vigil-SOC/vigil/blob/${target}/docs/upgrading.md`} target="_blank" rel="noreferrer">upgrade guide</a>. This experimental script is for Linux servers running Vigil under systemd.</li>
-              <li>Preserve local changes and verify your backups.</li>
-              <li>Run this preflight from the Vigil checkout. It contacts the configured Git origin and fetches tags. Review any overlap with local changes before upgrading.
-                <div className="flex items-center gap-2 mt-2">
-                  <code className="select-all">{command}</code>
-                  <CopyButton text={command} label="preflight command" />
-                </div>
-              </li>
-            </ol>
-          </details>
         )}
       </div>
     </Card>

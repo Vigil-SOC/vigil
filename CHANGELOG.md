@@ -2,7 +2,7 @@
 
 ## Upgrade notes (unreleased)
 
-* **health:** users with `platform.write` can choose **Check for updates** to have the Vigil server contact GitHub for the latest stable release (#5334). Opening or refreshing Health stays local. For a newer release, **Prepare upgrade** shows a version-pinned preflight command for Linux/systemd installs. Nothing runs automatically. See [Upgrading](docs/upgrading.md).
+* **health:** users with `platform.write` can choose **Check for updates** to have the Vigil server contact GitHub for the latest stable release (#5334). Opening or refreshing Health stays local. Health shows the running version next to the latest stable one and, for a newer release, links that release's upgrade guide. Nothing is downloaded or run. No migration. Nothing to do on Compose, Helm or desktop.
 
 * **site:** the site agent may suggest expected links from the Day 1 site module's links section, citing its `get_site_context` call with the totals behind each (#6519). A site proposal that adds, changes or removes a link with an `internet` end, or an admin-type link (`rdp`, `ssh`, `smb`, `winrm`, `rpc`, `vnc` or their ports, not `any`) to a crown jewel or from its administrators, still rests only on a person's answer, and the save names the link it refuses; any other link may rest on a cited call, as a zone does. Links compare as a group by their from end, so the save judges the links that differ in it; the `save_site_proposal` tool now takes `links` provenance, one entry per from end. The agent never drafts a `depends_on` from traffic. No migration. Nothing to do on Compose, Helm or desktop.
 
