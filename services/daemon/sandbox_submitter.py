@@ -241,6 +241,10 @@ class SandboxSubmitter:
                         "status": "cached",
                         "task_id": (done or reports)[0].get("id"),
                     }
+            elif resp.status_code != 404:
+                # 410, 5xx and the like: a failed lookup, not a hash with no report.
+                record_vendor_error("hybrid_analysis", resp.status_code)
+                return {"status": "error", "error": f"http_{resp.status_code}"}
         except Exception as e:
             record_vendor_error("hybrid_analysis", "error", detail=str(e))
             return {"status": "error", "error": str(e)}

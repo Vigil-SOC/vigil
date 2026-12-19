@@ -104,7 +104,23 @@ async def test_submitter_reports_no_match_as_unknown(body):
 
 @pytest.mark.asyncio
 async def test_submitter_reports_a_refused_key_as_an_error():
-    with patch.object(sandbox_submitter, "record_vendor_error"):
-        with patch("services.daemon.vendor_errors.record_vendor_error"):
-            out, _, _ = await _submit({}, status=403)
+    with patch("services.daemon.vendor_errors.record_vendor_error"):
+        out, _, _ = await _submit({}, status=403)
     assert out == {"status": "error", "error": "http_403"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [410, 500, 503])
+async def test_submitter_reports_a_failed_search_as_an_error_and_counts_it(status):
+    with patch.object(sandbox_submitter, "record_vendor_error") as record:
+        out, _, _ = await _submit({}, status=status)
+    assert out == {"status": "error", "error": f"http_{status}"}
+    record.assert_called_once_with("hybrid_analysis", status)
+
+
+@pytest.mark.asyncio
+async def test_submitter_keeps_not_found_as_unknown():
+    with patch.object(sandbox_submitter, "record_vendor_error") as record:
+        out, _, _ = await _submit({}, status=404)
+    assert out == {"status": "unknown"}
+    record.assert_not_called()
