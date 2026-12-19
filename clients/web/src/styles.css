@@ -4304,8 +4304,12 @@
       line-height: 1.4;
    }
 
-   /* an integration row opens nowhere: tabbing to its switch or action shows the rest (DESIGN.md §7) */
-   .int-table tbody tr:focus-within .int-clamp {
+   /* an integration row opens nowhere: keyboard focus on its switch or action shows the rest (DESIGN.md §7);
+      a mouse press must not grow the row, or the switch moves off the pointer before release.
+      A deep-linked row (data-wanted) stays open, so clicks inside it don't shift it either. */
+   .int-table tbody tr:has(:focus-visible) .int-clamp,
+   .int-table tbody tr:focus-visible .int-clamp,
+   .int-table tbody tr[data-wanted] .int-clamp {
       -webkit-line-clamp: unset;
    }
 
@@ -4745,7 +4749,7 @@
    }
 
    /* a Settings cell of prose: it wraps, and each line stops at two (DESIGN.md §7). Not Tailwind's
-      line-clamp-2: the utilities layer would outrank the focus-within rule that shows the rest. */
+      line-clamp-2: the utilities layer would outrank the keyboard-focus rule that shows the rest. */
    .settings-content .tbl tbody td.cell-wrap {
       white-space: normal;
       overflow-wrap: anywhere; /* a long email breaks anywhere, so it can't widen the column */
@@ -4768,8 +4772,8 @@
       overflow: hidden;
    }
 
-   /* the row opens nowhere: tabbing to its actions shows the rest */
-   .settings-content .tbl tbody tr:focus-within .cell-clamp {
+   /* the row opens nowhere: keyboard focus on its actions shows the rest; a mouse press doesn't shift the row */
+   .settings-content .tbl tbody tr:has(:focus-visible) .cell-clamp {
       -webkit-line-clamp: unset;
    }
 
