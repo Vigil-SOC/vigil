@@ -89,6 +89,7 @@ from core.llm.security import MAX_SYSTEM_PROMPT_BYTES
 from core.llm.system_prompt import OPERATOR_INSTRUCTIONS_KEY, validate_system_prompt
 from core.orchestrator_settings import OrchestratorSettingsConfig
 from core.platform.process_health import ProcessHealth
+from core.platform.url_safety import destination_refusal
 from core.reporting import deployment_score, deployment_survey
 from core.reporting.enablement import disabled_module_ids
 from core.response.ceiling import (
@@ -1562,6 +1563,20 @@ def set_integrations_config(
                     detail="Splunk (Official MCP): the URL must be https with a host.",
                 )
         stored = config_service.get_integration_config(integration_id) or {}
+        # Any integration may point at a self-hosted service, never at the
+        # cloud-metadata address; each client checks again when it connects.
+        # Only a changed URL is checked: a toggle re-saves every row.
+        for field, value in (raw_config or {}).items():
+            if (
+                isinstance(value, str)
+                and value.strip().lower().startswith(("http://", "https://"))
+                and value != (stored.get("config") or {}).get(field)
+                and (why := destination_refusal(value))
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Integration '{integration_id}': {field} is refused ({why}).",
+                )
         # Declared mode (#5812): what integrations/<id>.md sets is changed there.
         if refused := console_refusal(
             integration_id,
