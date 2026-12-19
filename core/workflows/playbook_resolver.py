@@ -864,6 +864,7 @@ _SERVER_TITLES = {
     "loglm": "LogLM",
     "http-feed": "HTTP Feed",
     "http-push": "HTTP Push",
+    "sqs-relay": "SQS Webhook Relay",
     "gcp-scc": "Google Security Command Center",
     "splunk": "Splunk (Official MCP)",
     "splunk-selfhosted": "Splunk (Self-Hosted)",

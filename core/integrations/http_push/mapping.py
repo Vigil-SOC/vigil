@@ -44,8 +44,15 @@ def to_finding(
     instance: Optional[str],
     data_source: str,
     received_at: datetime,
+    *,
+    record_id: Optional[str] = None,
+    prefix: str = "push-",
 ) -> Dict[str, Any]:
-    """The finding for one post, or :class:`Unmapped`."""
+    """The finding for one post, or :class:`Unmapped`.
+
+    ``record_id`` (the SQS relay's delivery id) is the finding's external id in
+    place of the mapped ``id_path``; ``prefix`` leads its finding id.
+    """
     if not isinstance(post, dict):
         raise Unmapped("not a JSON object")
     paths = {to: config.get(f) for f, to in PATH_FIELDS.items() if config.get(f)}
@@ -57,9 +64,10 @@ def to_finding(
             raise Unmapped(f"{key} path does not resolve") from e
 
     # No id mapped: the canonical body's digest, so a retried post dedupes.
-    rec: Dict[str, Any] = {
-        "id": _text(at("id")) if "id" in paths else _canonical_id(post)
-    }
+    if record_id is not None:
+        rec: Dict[str, Any] = {"id": record_id}
+    else:
+        rec = {"id": _text(at("id")) if "id" in paths else _canonical_id(post)}
     if "timestamp" in paths:
         ts = parse_alert_time(at("timestamp"))
         if ts is None:
@@ -85,7 +93,7 @@ def to_finding(
             if kept := [v for v in kept if v][:LIST_MAX]:
                 context[key] = kept
     rec["entity_context"] = context
-    finding = feed_finding(rec, "push-", instance, data_source)
+    finding = feed_finding(rec, prefix, instance, data_source)
     if finding is None:
         raise Unmapped("breaks the feed contract")
     return finding

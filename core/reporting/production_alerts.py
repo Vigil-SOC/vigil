@@ -63,7 +63,7 @@ _OWN_NAME = {
     "webhook:cloudflare": "cloudflare_cloudy",
 }
 _HEALTH_OF = {name: source_id for source_id, name in _OWN_NAME.items()}
-_ALERT_KINDS = frozenset({"pulled", "kafka", "receiver"})
+_ALERT_KINDS = frozenset({"pulled", "kafka", "receiver", "queue"})
 _SIEM = ("elastic", "splunk", "wazuh")
 
 # Overview's order, with on_case split by _state. One group each.

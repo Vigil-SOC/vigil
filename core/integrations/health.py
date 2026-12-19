@@ -130,8 +130,8 @@ def judge(
 ) -> Dict[str, Any]:
     """The one state of a source, from its record and how it is set up.
 
-    ``kind`` is ``integration``, ``pulled``, ``kafka``, ``receiver``,
-    ``detection_source`` or ``mcp_source``. ``interval_seconds`` is set only while scheduled
+    ``kind`` is ``integration``, ``pulled``, ``kafka``, ``receiver``, ``queue``
+    (an SQS relay), ``detection_source`` or ``mcp_source``. ``interval_seconds`` is set only while scheduled
     collection polls the source; a record older than that interval allows
     (backoff included) is no longer believed and reads "unknown".
     ``unchecked`` is the reason an integration is not checked (no read-only
@@ -196,7 +196,8 @@ def _push_inputs(
     integrations: Sequence[Dict[str, Any]] = (),
 ) -> List[Tuple[str, str, bool]]:
     """(source id, kind, switched on) for Kafka, the three receivers and each
-    saved push source (``http-push``), on when enabled with a secret set."""
+    saved push source (``http-push``), on when enabled with a secret set, and
+    each saved SQS relay (``sqs-relay``), on when enabled."""
     from core.config import get_settings
     from core.ingestion.kafka_config import KafkaConfig, apply_kafka_settings
     from core.integrations.cloudflare.cloudflare_webhooks_router import (
@@ -205,6 +206,7 @@ def _push_inputs(
     from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
     from core.integrations.http_push.descriptor import is_push_source
     from core.integrations.integration_secrets import secret_fields_for
+    from core.integrations.sqs_relay.descriptor import is_relay_source
     from core.secrets import get_secret
     from core.storage.config_service import get_config_service
 
@@ -243,6 +245,12 @@ def _push_inputs(
             )
             for row in sorted(integrations, key=lambda r: r["integration_id"])
             if is_push_source(row["integration_id"])
+        ),
+        # Pulled over an outbound long poll; a poll that worked is its success.
+        *(
+            (row["integration_id"], "queue", bool(row.get("enabled")))
+            for row in sorted(integrations, key=lambda r: r["integration_id"])
+            if is_relay_source(row["integration_id"])
         ),
     ]
 
@@ -372,6 +380,7 @@ def collect(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     from core.federation import store as fed_store
     from core.integrations.credential_check import has_check, not_checked_reason
     from core.integrations.http_push.descriptor import is_push_source
+    from core.integrations.sqs_relay.descriptor import is_relay_source
     from core.sources import INTEGRATION_PREFIX as SOURCE_PREFIX
     from core.sources import applied_sources, catalogue_names
 
@@ -403,8 +412,8 @@ def collect(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
             continue  # the audit feed has its own health (GET /api/audit/feed)
         if iid.startswith(SOURCE_PREFIX):
             continue  # a declared source's credentials; its row is below
-        if is_push_source(iid):
-            continue  # a push source is a receiver, below
+        if is_push_source(iid) or is_relay_source(iid):
+            continue  # a push source or SQS relay is a receiver, below
         fed_id = polled_federation_id(iid)
         fed_row = fed_rows.get(fed_id) if fed_id else None
         scheduled = bool(fed_on and fed_row and fed_row.get("enabled"))

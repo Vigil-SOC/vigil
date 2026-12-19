@@ -119,6 +119,7 @@ class MetricsServer:
         # Component references (set externally)
         self.poller = None
         self.kafka_ingestor = None
+        self.sqs_relay = None
         self.processor = None
         self.scheduler = None
         self.orchestrator = None
@@ -250,6 +251,7 @@ class MetricsServer:
             for name, obj in (
                 ("poller", self.poller),
                 ("kafka", self.kafka_ingestor),
+                ("sqs-relay", self.sqs_relay),
                 ("processor", self.processor),
                 ("scheduler", self.scheduler),
                 ("orchestrator", self.orchestrator),
@@ -275,6 +277,7 @@ class MetricsServer:
             },
             "poller": metrics.get("poller", {}),
             "kafka": metrics.get("kafka", {}),
+            "sqs_relay": metrics.get("sqs_relay", {}),
             "processor": metrics.get("processor", {}),
             "scheduler": metrics.get("scheduler", {}),
             "orchestrator": metrics.get("orchestrator", {}),
@@ -295,6 +298,8 @@ class MetricsServer:
 
         if self.kafka_ingestor:
             metrics["kafka"] = dict(self.kafka_ingestor.stats)
+        if self.sqs_relay:
+            metrics["sqs_relay"] = self.sqs_relay.stats
 
         processor_stats = self.processor.stats.copy() if self.processor else {}
         processor_stats.update(_processor_pipeline(self.processor))
