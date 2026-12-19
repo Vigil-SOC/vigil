@@ -424,7 +424,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
               // a refused fact Vigil needs is a fault on a Good row too
               const fix = needsAttention(r)
               return (
-              <tr key={r.name} data-server={r.name} tabIndex={r.name === wanted ? -1 : undefined}>
+              <tr key={r.name} data-server={r.name} tabIndex={r.name === wanted ? -1 : undefined} data-wanted={r.name === wanted || undefined}>
                 <td>
                   <div className="int-ident">
                     <IntegrationMark logo={logoForServer(base(r.name))} category={categoryOf(base(r.name))} />
@@ -625,7 +625,7 @@ function LoglmLines({ row }: { row: ServerRow }) {
   )
 }
 
-/** Prose in a table cell: wraps, stops at two lines, full text on hover and while the row holds keyboard focus. */
+/** Prose in a table cell: wraps, stops at two lines, full text on hover, while the row holds keyboard focus, and on a deep-linked row. */
 function Clamp({ text }: { text: string }) {
   return text ? <span className="int-clamp" title={text}>{text}</span> : null
 }
