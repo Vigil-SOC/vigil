@@ -15,7 +15,13 @@ from core.agents.run_limits import MAX_COST_USD, MAX_ITERATIONS
 from core.config import get_settings
 from core.integrations import bindings
 from core.llm.target import route_profile
-from core.response.ceiling import IRREVERSIBLE, REVERSIBLE, gated_tools, tool_classes
+from core.response.ceiling import (
+    IRREVERSIBLE,
+    REVERSIBLE,
+    gated_tools,
+    is_read,
+    tool_classes,
+)
 from core.workflows.routing import DETECTION_GAPS_WORKFLOW
 
 if TYPE_CHECKING:
@@ -103,6 +109,7 @@ INVESTIGATE_CAPABILITIES = (
     "entity_facts",
     "get_finding",
     "telemetry_search",
+    "kql_support",
     "findings_search",
     "indicator_lookup",
     # OpenCTI's graph, held when it is connected (OPTIONAL_CAPABILITIES).
@@ -250,6 +257,12 @@ def _bound_capabilities(
         for server, name in candidates_for(capability):
             if name not in catalogue:
                 continue
+            if capability == "kql_support" and (
+                not server
+                or server == bindings.VIGIL
+                or name != bindings.catalogue_name(server, "validate_kql")
+            ):
+                continue
             found = True
             entry = catalogue[name]
             bound.append(
@@ -271,6 +284,15 @@ def _bound_capabilities(
                 "no tool in this deployment provides %s; roles needing it lose it",
                 capability,
             )
+    validators = [t["id"] for t in bound if t["provides"] == "kql_support"]
+    classes = tool_classes(validators) if validators else {}
+    for tool in bound:
+        if tool["provides"] == "kql_support":
+            tool["read_only"] = is_read(classes.get(tool["id"]))
+        elif tool["provides"] == "telemetry_search":
+            environment = bindings.kql_environment(tool.get("server"), tool["id"])
+            if environment:
+                tool["kql_environment"] = environment
     return bound
 
 
@@ -673,6 +695,7 @@ HUNT_CAPABILITIES = (
     # names each alert's hosts and users; this is for the few worth reading in full.
     "get_finding",
     "telemetry_search",
+    "kql_support",
     "indicator_lookup",
     # Bound on the run rather than granted to every role: `needs` in the arch is
     # what decides who holds it, and the lead and critic are not granted it.
@@ -693,6 +716,7 @@ HUNT_CAPABILITIES = (
 # connected, or a coverage read, says nothing about this estate's visibility.
 # Mirrors `optional` in the hunt and investigate plugin.yaml.
 OPTIONAL_CAPABILITIES = (
+    "kql_support",
     "detection_coverage",
     "intel_observable",
     "intel_indicator",

@@ -38,6 +38,7 @@ EMULATION = "emulation"
 # Every capability a need may name, and a person may bind.
 CAPABILITY_NAMES: Tuple[str, ...] = (
     "telemetry_search",
+    "kql_support",
     "indicator_lookup",
     "findings_search",
     "entity_recall",
@@ -115,6 +116,21 @@ def stored_form(
 def catalogue_name(server: str, tool: str) -> str:
     # The registry prefixes every outside tool, even one already carrying it.
     return tool if server == VIGIL else f"{server}_{tool}"
+
+
+# Only these telemetry tools accept Sentinel KQL in their query argument.
+KQL_ENVIRONMENTS = {
+    ("azure-sentinel", "query"): "Sentinel",
+    ("azure-sentinel", "run_query"): "Sentinel",
+    ("azure-sentinel", "search"): "Sentinel",
+}
+
+
+def kql_environment(server: Optional[str], name: str) -> Optional[str]:
+    for (source, tool), environment in KQL_ENVIRONMENTS.items():
+        if server == source and name == catalogue_name(source, tool):
+            return environment
+    return None
 
 
 @lru_cache(maxsize=1)

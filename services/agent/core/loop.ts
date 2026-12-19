@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { KqlCache } from "./kql.js";
 import type { Budget, Refusal } from "../contracts/budget.js";
 import type { NewEvent, RunKind, StopCause } from "../contracts/events.js";
 import type { ToolResult } from "../contracts/tool.js";
@@ -29,6 +30,7 @@ export interface Harness<Kinds extends Record<string, unknown> = Record<never, n
   skillBodies?: SkillBodies;
   registry: Registry;
   dispatch: ToolDispatch;
+  kqlCache?: KqlCache;
   budget: Budget;
   memory: Memory;
   state: State<Kinds>;

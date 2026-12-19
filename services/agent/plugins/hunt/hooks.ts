@@ -665,7 +665,7 @@ function huntTools(ctx: PluginContext, ports: HuntPorts): RegisteredTool[] {
         const results = guarded(ctx) ? await fromRefs(ctx, given) : given;
         const calls = callsIn(await state(ctx).read(ctx.options.run_id));
         const served = servedSince(calls, ctx.options.spec.tools);
-        const call_refs = servedRefsSince(calls, ctx.turn());
+        const call_refs = servedRefsSince(calls, ctx.turn(), ctx.options.spec.tools);
         const read = readRefs(calls, given);
         return withBook(ctx, ports, (book) => {
           const evidence = evidenceFrom({ results }).map((result, i) => ({
@@ -803,7 +803,7 @@ export function servedSince(calls: readonly CallPayload[], tools: readonly ToolS
   const servers = new Set<string | null>();
   for (const call of since) {
     const spec = tools.find((tool) => tool.id === call.tool);
-    if (!call.ok || spec === undefined || typeof spec["provides"] !== "string") continue;
+    if (!call.ok || spec === undefined || typeof spec["provides"] !== "string" || spec["provides"] === "kql_support") continue;
     servers.add(typeof spec["server"] === "string" && spec["server"] !== "" ? spec["server"] : null);
   }
   const [only] = servers;
@@ -814,11 +814,14 @@ export function servedSince(calls: readonly CallPayload[], tools: readonly ToolS
 // `turn`, the record's own: the results a record written now could have read (#2520), which a
 // conclusion cites by ref and the guard checks it against. A call earlier in the record's own
 // batch is left out -- its result reaches the model only on the next turn.
-export function servedRefsSince(calls: readonly CallPayload[], turn: number): string[] {
+export function servedRefsSince(calls: readonly CallPayload[], turn: number, tools: readonly ToolSpec[]): string[] {
   const own = agentCalls(calls);
   const from = own.findLast((one) => one.tool === "record_evidence" && one.ok)?.turn ?? 0;
   const since = own.filter((call) => call.turn >= from && call.turn < turn);
-  return since.filter((call) => !OWN.has(call.tool) && call.tool !== SKILL_TOOL && classOf(call) === "served").map((call) => call.ref);
+  const validators = new Set(tools.filter((tool) => tool["provides"] === "kql_support").map((tool) => tool.id));
+  return since
+    .filter((call) => !OWN.has(call.tool) && call.tool !== SKILL_TOOL && !validators.has(call.tool) && classOf(call) === "served")
+    .map((call) => call.ref);
 }
 
 // The expand tool reads raw payloads back off this run's own ledger.

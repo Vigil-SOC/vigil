@@ -2,6 +2,7 @@
 // resolution a default import lands on module.exports.default. The named export
 // exists in both, so this one line satisfies `bundler` and NodeNext alike.
 import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
+import { preflightKql } from "./kql.js";
 import { GatewayExhausted } from "./limiter.js";
 import { ModelSilent, OutputCapReached, UnparsedCall } from "./wire.js";
 import { ZERO_TOKENS, type Refusal, type SpendPayload, type TokenCounts } from "../contracts/budget.js";
@@ -556,6 +557,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
       }
       ({ value: args, dropped } = held);
     }
+    const rejection = await preflightKql(tool, args, this.tools, this.cfg, this.harness, hardStop);
+    if (rejection) return finish({ ok: false, failure: { kind: "invalid_args", detail: rejection.detail } }, rejection.redacted);
     // Masked where it enters the run, so the model, the ledger and every plugin hold one
     // value, and before a cap that could cut a credential past recognising.
     const { value, redacted } = redactCredentials(

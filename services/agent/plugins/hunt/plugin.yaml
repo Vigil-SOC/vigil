@@ -17,13 +17,13 @@ description: Test a hunt's hypotheses against the estate's telemetry, to a suppo
 # account from the connected identity provider (Azure AD or Okta), never a write;
 # host_record one host or address record from an EDR or a system of record.
 # Mirrors HUNT_CAPABILITIES in core/workflows/playbook_resolver.py.
-needs: [findings_search, get_finding, telemetry_search, indicator_lookup, entity_recall,
+needs: [findings_search, get_finding, telemetry_search, kql_support, indicator_lookup, entity_recall,
         detection_coverage, intel_observable, intel_indicator, intel_entities,
         intel_relationships, identity_lookup, host_record]
 # Held when answered; when not, the hunt goes without and journals no blind spot, so
 # an opt-in intel platform or a missing coverage read never counts against a
 # verdict. Mirrors OPTIONAL_CAPABILITIES.
-optional: [detection_coverage, intel_observable, intel_indicator, intel_entities,
+optional: [kql_support, detection_coverage, intel_observable, intel_indicator, intel_entities,
            intel_relationships, identity_lookup, host_record]
 
 # The record is required, and the hunt's own: link_evidence, propose_hypothesis

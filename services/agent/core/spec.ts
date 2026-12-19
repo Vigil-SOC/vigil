@@ -1,3 +1,4 @@
+import type { ToolMetadata } from "../contracts/tool.js";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { DEFAULT_PARK_MS, type BudgetLimits } from "../contracts/budget.js";
@@ -107,7 +108,7 @@ export interface Playbook {
   narrative: string;
 }
 
-export interface ToolSpec {
+export interface ToolSpec extends ToolMetadata {
   id: string;
   kind: string;
   [key: string]: unknown;

@@ -36,6 +36,8 @@ export function remoteTool(spec: ToolSpec): RegisteredTool {
       execute: async () => unreachable(spec.id),
     },
     boundsOf(spec),
+    false,
+    spec,
   );
 }
 

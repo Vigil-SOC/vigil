@@ -30,6 +30,12 @@ export type ToolResult =
   // sourceSystem on a failure: the server or integration the call was tried against, when it resolved to one.
   | { ok: false; failure: ToolFailure; sourceSystem?: string };
 
+export interface ToolMetadata {
+  readonly provides?: string;
+  readonly read_only?: boolean;
+  readonly kql_environment?: string;
+}
+
 // What an adapter author writes. Receives the bounds and must enforce them at
 // the source: capping a serialised result afterwards yields malformed data.
 export interface ToolAdapter {
@@ -47,7 +53,7 @@ declare const registered: unique symbol;
 
 // The only tool shape the registry and the harness ever hold. Unconstructable
 // outside defineTool, which is how a caller is prevented from opting out of bounds.
-export interface RegisteredTool {
+export interface RegisteredTool extends ToolMetadata {
   readonly [registered]: true;
   readonly id: string;
   readonly description: string;
@@ -67,8 +73,11 @@ export class ToolBoundsViolation extends Error {}
 
 // The brand is type-only and is never materialised, so the cast is the whole
 // mechanism: an object literal cannot satisfy RegisteredTool on its own.
-export function defineTool(adapter: ToolAdapter, bounds: ToolBounds, local = false): RegisteredTool {
+export function defineTool(adapter: ToolAdapter, bounds: ToolBounds, local = false, metadata: ToolMetadata = {}): RegisteredTool {
   return {
+    provides: metadata.provides,
+    read_only: metadata.read_only,
+    kql_environment: metadata.kql_environment,
     id: adapter.id,
     description: adapter.description,
     parameters: adapter.parameters,
