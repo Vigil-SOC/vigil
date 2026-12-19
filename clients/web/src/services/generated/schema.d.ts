@@ -4347,6 +4347,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/release-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check For Updates
+         * @description Check GitHub for the latest stable Vigil release.
+         */
+        post: operations["post_api_config_release-check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/s3": {
         parameters: {
             query?: never;
@@ -20276,6 +20296,13 @@ export interface components {
             /** Relationship Type */
             relationship_type: string;
         };
+        /** ReleaseCheck */
+        ReleaseCheck: {
+            /** Latest Version */
+            latest_version: string;
+            /** Upgrade Available */
+            upgrade_available: boolean | null;
+        };
         /** ReplayCaseRow */
         ReplayCaseRow: {
             /** Case Id */
@@ -31559,6 +31586,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_config_release-check": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseCheck"];
                 };
             };
             /** @description Validation Error */

@@ -1,4 +1,8 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { useAuth } from '../../contexts/AuthContext'
+import { configApi, consoleApi } from '../../services/api'
+import type { Schema } from '../../services/apiTypes'
+import { CopyButton } from '../../shared/CopyButton'
 import { Icon } from '../../shared/icons'
 import { EmptyState } from '../../shared/ui'
 import { Hbars, Pie } from '../../shared/charts'
@@ -30,6 +34,7 @@ const fmtSeconds = (s: number | null) => (s == null ? '—' : s < 60 ? `${Math.r
  *  the facts the Grafana sibling shows, read from the JSON routes the console
  *  already uses. Allocation drift is deliberately absent until it is real. */
 export default function HealthScreen({ go }: ConsoleScreenProps) {
+  const [refresh, setRefresh] = useState(0)
   const approvals = usePendingApprovals()
   const runs = useRunOutcomes()
   const probes = useProbeScores()
@@ -42,13 +47,17 @@ export default function HealthScreen({ go }: ConsoleScreenProps) {
           className="btn ghost icon"
           title="Refresh"
           aria-label="Refresh"
-          onClick={() => { approvals.reload(); runs.reload(); probes.reload() }}
+          onClick={() => { setRefresh(n => n + 1); approvals.reload(); runs.reload(); probes.reload() }}
         >
           <Icon name="refresh" />
         </button>
       </div>
 
       <div className="px-[22px] pt-5 pb-3">
+        <ReleaseCard key={refresh} />
+      </div>
+
+      <div className="px-[22px] pb-3">
         <Card title="Approvals waiting" note="runs parked on a person">
           {approvals.phase === 'loading' && <EmptyState loading compact icon="clock" title="Loading approvals…" />}
           {approvals.phase === 'error' && <EmptyState error compact icon="alert" title="Couldn’t load approvals" body={approvals.error} primary={{ label: 'Retry', onClick: approvals.reload, icon: 'refresh' }} />}
@@ -107,6 +116,73 @@ export default function HealthScreen({ go }: ConsoleScreenProps) {
         </Card>
       </div>
     </>
+  )
+}
+
+function ReleaseCard() {
+  const { hasPermission } = useAuth()
+  const canCheck = hasPermission('platform.write')
+  const [running, setRunning] = useState('Loading…')
+  const [result, setResult] = useState<Schema<'ReleaseCheck'> | string>('Not checked')
+  const checking = result === 'Checking…'
+  const target = canCheck && typeof result !== 'string' && result.upgrade_available ? result.latest_version : null
+  const command = `./scripts/vigil-upgrade.sh --check ${target}`
+
+  useEffect(() => {
+    const controller = new AbortController()
+    consoleApi.getHealth(controller.signal)
+      .then(({ data }) => setRunning(data.version || 'Unknown'))
+      .catch(() => setRunning('Unavailable'))
+    return () => controller.abort()
+  }, [])
+
+  async function check() {
+    setResult('Checking…')
+    try {
+      const { data } = await configApi.checkForUpdates()
+      setResult(data)
+    } catch {
+      setResult('Unavailable. Try again later.')
+    }
+  }
+
+  return (
+    <Card title="Vigil release" note="Stable releases">
+      <div className="flex flex-col items-start gap-3 text-sm">
+        <div className="flex flex-wrap gap-4" aria-live="polite">
+          <span>Running — {running}</span>
+          <span>Latest stable — {typeof result === 'string' ? result : (
+            <a className="underline" href={`https://github.com/Vigil-SOC/vigil/releases/tag/${result.latest_version}`} target="_blank" rel="noreferrer">
+              {result.latest_version}
+            </a>
+          )}</span>
+          {typeof result !== 'string' && (
+            <strong>{result.upgrade_available === null ? 'Cannot compare this build' : result.upgrade_available ? 'Upgrade available' : 'No upgrade available'}</strong>
+          )}
+        </div>
+        {canCheck && (
+          <div className="flex flex-wrap items-center gap-3">
+            <button className="btn" disabled={checking} onClick={check}>Check for updates</button>
+            <span className="text-xs text-tx-3">The Vigil server will contact GitHub when you check.</span>
+          </div>
+        )}
+        {target && (
+          <details>
+            <summary className="cursor-pointer font-semibold">Prepare upgrade</summary>
+            <ol className="list-decimal pl-5 mt-3 space-y-2">
+              <li>Review the <a className="underline" href={`https://github.com/Vigil-SOC/vigil/blob/${target}/docs/upgrading.md`} target="_blank" rel="noreferrer">upgrade guide</a>. This experimental script is for Linux servers running Vigil under systemd.</li>
+              <li>Preserve local changes and verify your backups.</li>
+              <li>Run this preflight from the Vigil checkout. It contacts the configured Git origin and fetches tags. Review any overlap with local changes before upgrading.
+                <div className="flex items-center gap-2 mt-2">
+                  <code className="select-all">{command}</code>
+                  <CopyButton text={command} label="preflight command" />
+                </div>
+              </li>
+            </ol>
+          </details>
+        )}
+      </div>
+    </Card>
   )
 }
 
