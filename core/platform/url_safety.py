@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 from dataclasses import dataclass
-from typing import Iterable, Tuple
-from urllib.parse import urlparse, urlunparse
+from typing import Iterable, Optional, Tuple
+from urllib.parse import urlparse, urlsplit, urlunparse
 
 # Hosts we trust unconditionally — official public LLM provider APIs.
 # Anything not in this set is treated as a custom URL and is only
@@ -186,3 +187,44 @@ def validate_provider_url(
         scheme=parsed.scheme,
         is_allowlisted_host=is_allowlisted,
     )
+
+
+_SELF_HOSTED_REASONS = frozenset(
+    {"loopback address", "private address", "link-local address"}
+)
+
+
+def destination_refusal(url: str) -> Optional[str]:
+    """Why an integration may not connect to ``url``, or None.
+
+    The ``allow_loopback=True`` policy without its URL-shape rules: a self-hosted
+    service on a loopback/private/link-local address is fine, the cloud-metadata
+    address is not. A host that does not resolve here passes (a proxy may
+    resolve it); the connection itself then fails or goes through the proxy.
+    """
+    try:
+        host = urlsplit(str(url).strip()).hostname
+        addrs = list(_resolve_host(host)) if host else []
+    except ValueError:  # UrlSafetyError, a bad IPv6 literal, an IDNA error
+        return None
+    for addr in addrs:
+        blocked, reason = _is_blocked_ip(addr)
+        if blocked and reason not in _SELF_HOSTED_REASONS:
+            return f"{host} resolves to {addr}, a disallowed {reason}"
+    return None
+
+
+def refuse_destination(url: str) -> None:
+    """Raise ``UrlSafetyError`` when :func:`destination_refusal` has a reason."""
+    if reason := destination_refusal(url):
+        raise UrlSafetyError(reason)
+
+
+def guard_request(request) -> None:
+    """httpx ``request`` event hook: every request, redirect hops included."""
+    refuse_destination(str(request.url))
+
+
+async def guard_request_async(request) -> None:
+    """``guard_request`` for an AsyncClient, resolving off the event loop."""
+    await asyncio.to_thread(refuse_destination, str(request.url))

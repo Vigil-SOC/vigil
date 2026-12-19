@@ -181,6 +181,8 @@ def _remote_http_client(params: RemoteParams, on_response=()):
         MCP_DEFAULT_TIMEOUT,
     )
 
+    from core.platform.url_safety import guard_request_async
+
     parts = urlsplit(params.url)
     if parts.scheme != "https" or not parts.hostname:
         # Never the URL itself: it may carry a credential.
@@ -215,7 +217,10 @@ def _remote_http_client(params: RemoteParams, on_response=()):
     _remote_refusals.pop(params.name, None)
     return httpx2.AsyncClient(
         headers=params.headers,
-        event_hooks={"response": [note_refusal, *on_response]},
+        event_hooks={
+            "request": [guard_request_async],
+            "response": [note_refusal, *on_response],
+        },
         timeout=httpx2.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT),
         verify=verify,
         proxy=proxy,
