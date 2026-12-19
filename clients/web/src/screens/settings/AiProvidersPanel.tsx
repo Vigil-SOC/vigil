@@ -60,6 +60,8 @@ export const KEYS_CARD_ID = 'ai-keys'
 const LEMONADE_PROVIDER = 'lemonade'
 const LEMONADE_BASE_URL = 'http://host.docker.internal:13305/v1'
 type AddProviderKind = 'built-in' | 'custom' | 'lemonade'
+// the built-in picker's escape hatch to a free-text identifier Bifrost validates
+const OTHER_BUILT_IN = '__other__'
 
 // Only the two outcomes a check actually decided are a level: routable is
 // Good, rejected is Poor. A probe that could not run is a chip, never Fair,
@@ -157,6 +159,8 @@ export default function AiProvidersPanel({
   const [newBaseUrl, setNewBaseUrl] = useState('')
   const [newProviderKind, setNewProviderKind] = useState<AddProviderKind>('built-in')
   const [newKeyLess, setNewKeyLess] = useState(false)
+  // the built-in Select's value: a listed name, OTHER_BUILT_IN, or '' for none yet
+  const [builtInChoice, setBuiltInChoice] = useState('')
   const newCustom = newProviderKind !== 'built-in'
   const lemonadePreset = newProviderKind === 'lemonade'
   const lemonadeHeld = providers.some((p) => p.name === LEMONADE_PROVIDER)
@@ -245,9 +249,12 @@ export default function AiProvidersPanel({
     setNewBaseUrl('')
     setNewProviderKind('built-in')
     setNewKeyLess(false)
+    setBuiltInChoice('')
   }
 
   const chooseProviderKind = (kind: AddProviderKind) => {
+    if (kind === newProviderKind) return
+    setBuiltInChoice('')
     if (kind === 'lemonade') {
       setNewProviderKind(kind)
       setNewProvider(LEMONADE_PROVIDER)
@@ -255,8 +262,8 @@ export default function AiProvidersPanel({
       setNewKeyLess(true)
       return
     }
-    if (lemonadePreset && kind === 'built-in') {
-      // The preset's name and host are not a built-in provider's to reuse.
+    if (kind === 'built-in') {
+      // The picker starts empty, so no name or host from another type carries over.
       setNewProvider('')
       setNewBaseUrl('')
       setNewKeyLess(false)
@@ -265,6 +272,13 @@ export default function AiProvidersPanel({
   }
 
   const customName = newProvider.trim().toLowerCase()
+  const builtInOptions = useMemo(
+    () => [
+      ...COMMON_PROVIDERS.filter((n) => !providers.some((p) => p.name === n)).map((n) => ({ value: n, label: n })),
+      { value: OTHER_BUILT_IN, label: 'Other built-in provider…' },
+    ],
+    [providers],
+  )
   const customInvalid = newCustom && (!CUSTOM_PROVIDER_NAME.test(customName) || !newBaseUrl.trim())
 
   const handleAddProvider = async () => {
@@ -545,30 +559,17 @@ export default function AiProvidersPanel({
                 : 'A provider Bifrost already knows by name.'
           }
         >
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                ['built-in', 'Built-in'],
-                ['lemonade', 'Lemonade (AMD)'],
-                ['custom', 'Custom (OpenAI-compatible)'],
-              ] as const
-            ).map(([kind, label]) => (
-              <button
-                key={kind}
-                type="button"
-                className={`btn ${newProviderKind === kind ? 'primary' : 'ghost'}`}
-                disabled={kind === 'lemonade' && lemonadeHeld}
-                title={
-                  kind === 'lemonade' && lemonadeHeld
-                    ? 'A provider called lemonade already exists.'
-                    : undefined
-                }
-                onClick={() => chooseProviderKind(kind)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <Select
+            label="Type"
+            value={newProviderKind}
+            options={[
+              { value: 'built-in', label: 'Built-in' },
+              // DropOption has no disabled state: a held lemonade simply isn't offered
+              ...(lemonadeHeld ? [] : [{ value: 'lemonade', label: 'Lemonade (AMD)' }]),
+              { value: 'custom', label: 'Custom (OpenAI-compatible)' },
+            ]}
+            onSelect={(v) => chooseProviderKind(v as AddProviderKind)}
+          />
         </Field>
         <div className="mt-3.5">
           <Field
@@ -584,19 +585,39 @@ export default function AiProvidersPanel({
               ? 'Use lowercase letters, digits and dashes only (40 at most).'
               : null}
           >
-            <input
-              className="field-input"
-              list={newCustom ? undefined : 'bf-providers'}
-              value={newProvider}
-              disabled={lemonadePreset}
-              onChange={(e) => setNewProvider(e.target.value)}
-              placeholder={lemonadePreset ? LEMONADE_PROVIDER : newCustom ? 'lan-vllm' : 'anthropic'}
-            />
-            <datalist id="bf-providers">
-              {COMMON_PROVIDERS.filter((n) => !providers.some((p) => p.name === n)).map((n) => (
-                <option key={n} value={n} />
-              ))}
-            </datalist>
+            {newCustom ? (
+              <TextInput
+                value={newProvider}
+                disabled={lemonadePreset}
+                onChange={(e) => setNewProvider(e.target.value)}
+                placeholder={lemonadePreset ? LEMONADE_PROVIDER : 'lan-vllm'}
+              />
+            ) : (
+              <div className="flex flex-col gap-2">
+                <Select
+                  label="Provider name"
+                  value={builtInChoice}
+                  placeholder="Select a provider"
+                  searchable
+                  options={builtInOptions}
+                  onSelect={(v) => {
+                    if (v === builtInChoice) return
+                    setBuiltInChoice(v)
+                    setNewProvider(v === OTHER_BUILT_IN ? '' : v)
+                    setNewBaseUrl('')
+                  }}
+                />
+                {builtInChoice === OTHER_BUILT_IN && (
+                  <TextInput
+                    aria-label="Built-in provider identifier"
+                    value={newProvider}
+                    onChange={(e) => setNewProvider(e.target.value)}
+                    placeholder="e.g. groq"
+                    autoFocus
+                  />
+                )}
+              </div>
+            )}
           </Field>
         </div>
         {(newCustom || BASE_URL_PROVIDERS.includes(newProvider.trim().toLowerCase())) && (
