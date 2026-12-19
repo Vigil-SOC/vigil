@@ -66,9 +66,17 @@ def _stored_flag(key: str, default: bool) -> bool:
         logger.warning("Could not read %s; using the configured default", key)
         return default
 
-    if not stored or "enabled" not in stored:
+    if not isinstance(stored, dict) or "enabled" not in stored:
         return default
-    return bool(stored["enabled"])
+    flag = stored["enabled"]
+    if not isinstance(flag, bool):
+        logger.warning(
+            "Ignoring non-boolean value for %s (got %s); using the configured default",
+            key,
+            type(flag).__name__,
+        )
+        return default
+    return flag
 
 
 def _write_flag(key: str, enabled: bool, updated_by: str) -> bool:
