@@ -54,6 +54,9 @@ export default function AiConfigSection({ notify }: SectionProps) {
   // The Keys panel owns the add-provider dialog; the head asks it to open once.
   const [addProvider, setAddProvider] = useState(false)
   const opened = useCallback(() => setAddProvider(false), [])
+  // A card's gear asks the same panel for that provider's keys, once.
+  const [manageKeys, setManageKeys] = useState<string | null>(null)
+  const keysOpened = useCallback(() => setManageKeys(null), [])
 
   return (
     <>
@@ -63,9 +66,15 @@ export default function AiConfigSection({ notify }: SectionProps) {
         actions={<button className="btn primary" onClick={() => setAddProvider(true)}><Icon name="plus" /> Add provider</button>}
       />
       <div ref={page} className="settings-content-inner flex flex-col gap-4">
-        <AiModelsOverview notify={notify} />
+        <AiModelsOverview notify={notify} onManageKeys={setManageKeys} />
         <RouteProfilesCard notify={notify} />
-        <AiProvidersPanel notify={notify} addProviderRequested={addProvider} onAddProviderOpened={opened} />
+        <AiProvidersPanel
+          notify={notify}
+          addProviderRequested={addProvider}
+          onAddProviderOpened={opened}
+          manageKeysRequested={manageKeys}
+          onManageKeysOpened={keysOpened}
+        />
         <AiBudgetsPanel notify={notify} />
         <AiSpendPanel />
         <AdvancedPanel notify={notify} />
