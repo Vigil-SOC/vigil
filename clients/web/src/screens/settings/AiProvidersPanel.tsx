@@ -51,6 +51,7 @@ import {
   requestAgentModelPick,
 } from './modelPrompt'
 import './aiModels.css'
+import { providerLabel } from './providerLabels'
 
 export const KEYS_CARD_ID = 'ai-keys'
 
@@ -106,9 +107,18 @@ interface AiProvidersPanelProps extends SectionProps {
   /** the page head's Add provider asked for the dialog; the panel opens it once, then calls onAddProviderOpened */
   addProviderRequested?: boolean
   onAddProviderOpened?: () => void
+  /** a provider card's gear asked for that provider's keys; opened once, then onManageKeysOpened */
+  manageKeysRequested?: string | null
+  onManageKeysOpened?: () => void
 }
 
-export default function AiProvidersPanel({ notify, addProviderRequested, onAddProviderOpened }: AiProvidersPanelProps) {
+export default function AiProvidersPanel({
+  notify,
+  addProviderRequested,
+  onAddProviderOpened,
+  manageKeysRequested,
+  onManageKeysOpened,
+}: AiProvidersPanelProps) {
   const {
     providers,
     shown,
@@ -136,6 +146,13 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
     setAddingProvider(true)
     onAddProviderOpened?.()
   }, [addProviderRequested, onAddProviderOpened])
+  // The provider whose key list is open (from a card's gear); its Edit and Add key hand off to KeyDialog.
+  const [keyProvider, setKeyProvider] = useState<string | null>(null)
+  useEffect(() => {
+    if (!manageKeysRequested) return
+    setKeyProvider(manageKeysRequested)
+    onManageKeysOpened?.()
+  }, [manageKeysRequested, onManageKeysOpened])
   const [newProvider, setNewProvider] = useState('')
   const [newBaseUrl, setNewBaseUrl] = useState('')
   const [newProviderKind, setNewProviderKind] = useState<AddProviderKind>('built-in')
@@ -642,6 +659,49 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
             onClick={() => { setEditing({ provider: pickProvider!, key: null }); setPickProvider(null) }}
           >
             Continue
+          </button>
+        </div>
+      </Popup>
+
+      <Popup
+        open={keyProvider !== null}
+        onClose={() => setKeyProvider(null)}
+        title={`Keys · ${providerLabel(keyProvider || '')}`}
+        width={440}
+      >
+        <div className="aim-key-list">
+          {keyProvider && (keys[keyProvider] || []).length === 0 && (
+            <p className="aim-key-row text-sm text-tx-3">No keys yet. This provider cannot route until it has one.</p>
+          )}
+          {keyProvider &&
+            (keys[keyProvider] || []).map((key) => (
+              <div key={key.id} className="aim-key-row">
+                <span>{key.name}</span>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  aria-label={`Edit key ${key.name}`}
+                  onClick={() => {
+                    setKeyProvider(null)
+                    setEditing({ provider: keyProvider, key })
+                  }}
+                >
+                  Edit
+                </button>
+              </div>
+            ))}
+        </div>
+        <div className="flex justify-end gap-2.5 mt-5">
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => {
+              if (!keyProvider) return
+              setKeyProvider(null)
+              setEditing({ provider: keyProvider, key: null })
+            }}
+          >
+            <Icon name="plus" size={14} /> Add key
           </button>
         </div>
       </Popup>

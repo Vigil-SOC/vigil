@@ -33,10 +33,14 @@ button.aim-model-chip:hover { border-color: var(--ac); color: var(--tx0); }
   background: var(--bg1);
   min-width: 0;
 }
-.aim-card.default { border-color: var(--ac); background: var(--ac-bg); }
-.aim-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.aim-card-name { font-size: 14px; font-weight: 700; color: var(--tx0); overflow-wrap: anywhere; }
-.aim-card-name small { font-size: 14px; font-weight: 500; color: var(--tx2); }
+.aim-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+/* line-height matches the gear, so a name stays level with its neighbours when its Default chip wraps below */
+.aim-card-name { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; font-size: 14px; line-height: 33px; font-weight: 700; color: var(--tx0); overflow-wrap: anywhere; }
+.aim-card-actions { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; min-height: 33px; }
+/* the provider-scoped key list the card's gear opens: names only, never a credential */
+.aim-key-list { display: flex; flex-direction: column; }
+.aim-key-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--ln0); }
+.aim-key-row > span { min-width: 0; font-size: 13px; color: var(--tx0); overflow-wrap: anywhere; }
 .aim-card-keys { font-size: 12px; line-height: 1.45; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .aim-card-where { font-size: 12px; font-weight: 600; color: var(--tx1); }
 .aim-card-where.your_cloud { color: var(--good); }
