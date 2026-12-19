@@ -35,7 +35,7 @@ _CONFIG_CHANGE = "config.change"
 _CEILING = "autonomy.ceiling"
 _FEDERATION = "federation.settings"
 _SOURCE_PREFIX = "federation.source:"
-_ALERT_KINDS = frozenset({"pulled", "kafka", "receiver"})
+_ALERT_KINDS = frozenset({"pulled", "kafka", "receiver", "queue"})
 _TIERS = frozenset({"act", "assist"})
 _AUDIT_KINDS = frozenset({"autonomy", "collection", "source"})
 _AUTONOMY_SCREEN = "/settings?section=autoinvestigate"
