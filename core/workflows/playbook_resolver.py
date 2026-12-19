@@ -872,6 +872,7 @@ _SERVER_TITLES = {
     "amazon-security-lake": "Amazon Security Lake",
     "netbox": "NetBox",
     "metrics-endpoint": "Metrics endpoint",
+    "rss": "RSS",
     "agentgateway": "agentgateway",
     "internetdata": "InternetData",
 }

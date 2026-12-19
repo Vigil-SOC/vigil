@@ -4656,6 +4656,46 @@
   "nullable": false,
   "type": "timestamp without time zone"
  },
+ "column rss_entries.entry_key": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column rss_entries.feed_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(100)"
+ },
+ "column rss_entries.first_seen_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column rss_entries.id": {
+  "default": "nextval('rss_entries_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column rss_entries.link": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column rss_entries.published_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column rss_entries.summary": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column rss_entries.title": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
  "column security_keys.algorithm": {
   "default": null,
   "nullable": false,
@@ -6138,6 +6178,9 @@
  "constraint principals.principals_pkey": "PRIMARY KEY (principal_id)",
  "constraint roles.roles_name_key": "UNIQUE (name)",
  "constraint roles.roles_pkey": "PRIMARY KEY (role_id)",
+ "constraint rss_entries.rss_entries_feed_id_fkey": "FOREIGN KEY (feed_id) REFERENCES integration_configs(integration_id) ON DELETE CASCADE",
+ "constraint rss_entries.rss_entries_pkey": "PRIMARY KEY (id)",
+ "constraint rss_entries.uq_rss_entries_feed_key": "UNIQUE (feed_id, entry_key)",
  "constraint security_keys.security_keys_pkey": "PRIMARY KEY (key_id)",
  "constraint security_keys.security_keys_principal_id_fkey": "FOREIGN KEY (principal_id) REFERENCES principals(principal_id) ON DELETE RESTRICT",
  "constraint shared_iocs.shared_iocs_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
@@ -6600,6 +6643,8 @@
  "index investigations_pkey": "CREATE UNIQUE INDEX investigations_pkey ON public.investigations USING btree (investigation_id)",
  "index ip_exclusions_pkey": "CREATE UNIQUE INDEX ip_exclusions_pkey ON public.ip_exclusions USING btree (exclusion_id)",
  "index ix_ai_decision_logs_agent_id": "CREATE INDEX ix_ai_decision_logs_agent_id ON public.ai_decision_logs USING btree (agent_id)",
+ "index ix_rss_entries_feed_seen": "CREATE INDEX ix_rss_entries_feed_seen ON public.rss_entries USING btree (feed_id, first_seen_at, id)",
+ "index ix_rss_entries_seen": "CREATE INDEX ix_rss_entries_seen ON public.rss_entries USING btree (first_seen_at, id)",
  "index ix_site_traffic_totals_day": "CREATE INDEX ix_site_traffic_totals_day ON public.site_traffic_totals USING btree (day, source)",
  "index llm_interaction_logs_interaction_id_key": "CREATE UNIQUE INDEX llm_interaction_logs_interaction_id_key ON public.llm_interaction_logs USING btree (interaction_id)",
  "index llm_interaction_logs_pkey": "CREATE UNIQUE INDEX llm_interaction_logs_pkey ON public.llm_interaction_logs USING btree (id)",
@@ -6616,6 +6661,7 @@
  "index principals_pkey": "CREATE UNIQUE INDEX principals_pkey ON public.principals USING btree (principal_id)",
  "index roles_name_key": "CREATE UNIQUE INDEX roles_name_key ON public.roles USING btree (name)",
  "index roles_pkey": "CREATE UNIQUE INDEX roles_pkey ON public.roles USING btree (role_id)",
+ "index rss_entries_pkey": "CREATE UNIQUE INDEX rss_entries_pkey ON public.rss_entries USING btree (id)",
  "index security_keys_pkey": "CREATE UNIQUE INDEX security_keys_pkey ON public.security_keys USING btree (key_id)",
  "index shared_iocs_pkey": "CREATE UNIQUE INDEX shared_iocs_pkey ON public.shared_iocs USING btree (id)",
  "index siem_searches_pkey": "CREATE UNIQUE INDEX siem_searches_pkey ON public.siem_searches USING btree (id)",
@@ -6648,6 +6694,7 @@
  "index uq_entity_facts_key_source_case": "CREATE UNIQUE INDEX uq_entity_facts_key_source_case ON public.entity_facts USING btree (entity_key, source, COALESCE(case_id, ''::character varying))",
  "index uq_intake_triggers_queued_finding": "CREATE UNIQUE INDEX uq_intake_triggers_queued_finding ON public.intake_triggers USING btree (finding_id) WHERE (((state)::text = 'queued'::text) AND (finding_id IS NOT NULL))",
  "index uq_mcp_credentials_refresh_hash": "CREATE UNIQUE INDEX uq_mcp_credentials_refresh_hash ON public.mcp_credentials USING btree (refresh_hash) WHERE (refresh_hash IS NOT NULL)",
+ "index uq_rss_entries_feed_key": "CREATE UNIQUE INDEX uq_rss_entries_feed_key ON public.rss_entries USING btree (feed_id, entry_key)",
  "index uq_security_keys_credential": "CREATE UNIQUE INDEX uq_security_keys_credential ON public.security_keys USING btree (credential_id)",
  "index uq_shared_ioc_case_key": "CREATE UNIQUE INDEX uq_shared_ioc_case_key ON public.shared_iocs USING btree (case_id, ioc_type, value)",
  "index uq_sso_links_directory": "CREATE UNIQUE INDEX uq_sso_links_directory ON public.sso_links USING btree (issuer, directory_id) WHERE (directory_id IS NOT NULL)",
@@ -9036,6 +9083,44 @@
    false
   ],
   "sequence": null
+ },
+ "relation rss_entries": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation rss_entries_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
  },
  "relation security_keys": {
   "acl": [

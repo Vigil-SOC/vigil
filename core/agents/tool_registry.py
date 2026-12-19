@@ -122,6 +122,7 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "get_approval_stats": "ai_decisions.read",
     "lookup_indicators": "findings.read",
     "propose_feed_hunts": "findings.read",
+    "list_rss_entries": "integrations.read",
     RECALL_TOOL: "automation.read",
     FACTS_TOOL: "findings.read",
     "check_hunt_coverage": "automation.read",
@@ -1555,8 +1556,25 @@ def _propose_feed_hunts(args: Args) -> Any:
     return propose_hunts_from_recent_indicators(limit=limit)
 
 
+# The RSS cache the collector fills (services/api/rss_facts.py). Reads only;
+# agents never name a URL or fetch anything.
+def _rss_entries(args: Args) -> Any:
+    from core.integrations.rss.entries import list_entries
+
+    try:
+        return list_entries(
+            feed_id=args.get("feed_id"),
+            since=args.get("since"),
+            limit=args.get("limit", 20),
+            cursor=args.get("cursor"),
+        )
+    except ValueError as exc:
+        raise MCPFailure("invalid_args", str(exc)) from None
+
+
 _INTEL_TOOLS: Dict[str, Callable[[Args], Any]] = {
     "lookup_indicators": _indicator_lookup,
+    "list_rss_entries": _rss_entries,
     "propose_feed_hunts": _propose_feed_hunts,
 }
 
