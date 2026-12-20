@@ -14,22 +14,28 @@ change of the selection (the stale period and the rotation period follow it). Ea
 in its own thread under its own lock, so one never waits on the other or makes
 a request wait. A second pass of a provider finds its lock taken and returns; a
 request that arrived during a pass is run when that pass ends.
+
+Switched-on Day 1 conditions (the ``identity.findings`` row) raise one finding
+per matching application identity, through the normal import path under the
+``vigil-identity`` source; the stored (data_source, external_id) pair is what
+makes a repeat a skip, so a finding is never raised twice.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Optional
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from core.integrations import health
-from core.integrations._base.identity_result import CONDITIONS, NotRead
+from core.integrations._base.identity_result import CONDITIONS, Apps, NotRead
 from core.integrations.azure_ad import identity as entra
 from core.integrations.okta import identity as okta
 from core.reporting.checks import IDENTITY, resolve, scope_label, spec_for
@@ -182,6 +188,112 @@ def _period(view) -> Optional[int]:
     return int(scored.bound) if scored is not None else None
 
 
+# --- findings -----------------------------------------------------------------
+
+FINDINGS_KEY = "identity.findings"
+FINDINGS_SOURCE = "vigil-identity"
+_CONDITION_TEXT_SHORT = {
+    "no_owner": "has no owner",
+    "unused": "has not signed in within the dormant period",
+    "old_credential": "has a credential older than the rotation period",
+    "expiring": "has no live credential lasting past 30 days",
+}
+
+
+def finding_switches(session: Session) -> dict[str, bool]:
+    """One row of per-condition booleans; every condition off until written."""
+    row = session.execute(
+        text("SELECT value FROM system_config WHERE key = :k"), {"k": FINDINGS_KEY}
+    ).scalar()
+    stored = dict(row or {})
+    return {c: bool(stored.get(c, False)) for c in CONDITIONS}
+
+
+def read_finding_switches() -> dict[str, bool]:
+    """The switches for the console; all off when the row was never written."""
+    with unit_of_work() as session:
+        return finding_switches(session)
+
+
+def write_finding_switches(switches: dict[str, bool]) -> dict[str, bool]:
+    """Store the row, one boolean per condition; unknown conditions are refused."""
+    unknown = sorted(set(switches) - set(CONDITIONS))
+    if unknown:
+        raise ValueError(f"unknown identity finding condition: {', '.join(unknown)}")
+    cleaned = {c: bool(switches.get(c, False)) for c in CONDITIONS}
+    with unit_of_work() as session:
+        session.execute(
+            text(
+                "INSERT INTO system_config (key, value, description, config_type) "
+                "VALUES (:k, CAST(:p AS jsonb), "
+                "'Identity findings: a finding per application identity meeting a switched-on condition', "
+                "'identity') "
+                "ON CONFLICT (key) DO UPDATE SET value = CAST(:p AS jsonb)"
+            ),
+            {"k": FINDINGS_KEY, "p": json.dumps(cleaned)},
+        )
+    return cleaned
+
+
+def finding_external_id(provider: str, condition: str, key: str) -> str:
+    """The once-only identity of a finding: provider, condition and entity key."""
+    return f"{provider}:{condition}:{key}"
+
+
+def _finding_rows(provider: str, found: Apps, switches: dict[str, bool]) -> list[dict]:
+    """One row per switched-on, measured condition per matching identity key."""
+    rows = []
+    for condition in CONDITIONS:
+        # Off, or the provider can't measure it: raises nothing.
+        if not switches.get(condition) or condition not in found.counts:
+            continue
+        for key in dict.fromkeys(found.keys.get(condition) or ()):
+            external_id = finding_external_id(provider, condition, key)
+            _, _, value = key.partition(":")
+            rows.append(
+                {
+                    "finding_id": (
+                        "ident-" + hashlib.sha256(external_id.encode()).hexdigest()[:16]
+                    ),
+                    "external_id": external_id,
+                    "data_source": FINDINGS_SOURCE,
+                    "timestamp": datetime.now(timezone.utc),
+                    "title": (
+                        f"{LABEL[provider]} application identity "
+                        f"{_CONDITION_TEXT_SHORT[condition]}"
+                    ),
+                    "description": (
+                        f"The Day 1 identity pass met the '{condition}' condition "
+                        f"for this application identity. See the identity card of "
+                        f"the Day 1 Report."
+                    ),
+                    "entity_context": {"user": value},
+                }
+            )
+    return rows
+
+
+def raise_findings(provider: str, found: Apps, switches: dict[str, bool]) -> None:
+    """Raise one finding per matching identity through the normal import path.
+
+    The existing (data_source, external_id) uniqueness turns a repeat into a
+    skip, open or closed, so nothing here tracks what was already raised. A
+    failure never fails the pass; the next pass tries again.
+    """
+    rows = _finding_rows(provider, found, switches)
+    if not rows:
+        return
+    try:
+        from core.storage.service import DatabaseService
+
+        result = DatabaseService().bulk_create_findings(rows)
+        logger.info("Identity findings for %s raised: %s", provider, result)
+    except Exception as exc:  # noqa: BLE001 - the next pass tries again
+        logger.error(
+            "Identity findings for %s not raised: %s", provider, type(exc).__name__
+        )
+
+
 # --- the refresh --------------------------------------------------------------
 
 
@@ -278,13 +390,22 @@ def _pass(provider: str, interval: timedelta) -> bool:
     if _off(provider):
         return True
     rotation = rotation_days(provider)
+    switches: dict[str, bool] = {}
     if days is None or rotation is None:
         found = NotRead("the selection could not be read")
     else:
+        try:
+            with unit_of_work() as session:
+                switches = finding_switches(session)
+        except Exception as exc:  # noqa: BLE001 - all off; the pass still counts
+            logger.error("Identity finding switches not read: %s", type(exc).__name__)
+        want = [c for c in CONDITIONS if switches.get(c)]
         found = _guard(
             provider,
             "apps",
-            lambda: reader.read_apps(days, rotation, EXPIRY_WARN_DAYS, stop=stop),
+            lambda: reader.read_apps(
+                days, rotation, EXPIRY_WARN_DAYS, stop=stop, want=want
+            ),
         )
     _store(
         provider,
@@ -294,6 +415,8 @@ def _pass(provider: str, interval: timedelta) -> bool:
         period_days=days,
         rotation_days=rotation,
     )
+    if isinstance(found, Apps) and not _off(provider):
+        raise_findings(provider, found, switches)
     return True
 
 

@@ -4957,6 +4957,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/day1-report/identity-findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Identity Finding Switches
+         * @description Which Day 1 conditions raise a finding per matching application identity.
+         */
+        get: operations["get_api_day1-report_identity-findings"];
+        /**
+         * Put Identity Finding Switches
+         * @description Store the switches. Turning a condition on starts a pass to raise it.
+         */
+        put: operations["put_api_day1-report_identity-findings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/day1-report/modules": {
         parameters: {
             query?: never;
@@ -13303,7 +13327,10 @@ export interface components {
         };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Name */
             name?: string | null;
@@ -13315,7 +13342,10 @@ export interface components {
         };
         /** Body_import_detection_skill_api_detection_rules_detection_skill_import_post */
         Body_import_detection_skill_api_detection_rules_detection_skill_import_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Proven Event Ids */
             proven_event_ids?: string | null;
@@ -13329,7 +13359,10 @@ export interface components {
         };
         /** Body_import_list_api_session_policy_breached_list_post */
         Body_import_list_api_session_policy_breached_list_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_ingest_from_string_api_ingest_ingest_string_post */
@@ -13349,7 +13382,10 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_and_ingest_file_api_ingest_upload_post */
@@ -13359,7 +13395,10 @@ export interface components {
              * @default finding
              */
             data_type: string;
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Format */
             format?: string | null;
@@ -13371,22 +13410,34 @@ export interface components {
         };
         /** Body_upload_api_kev_post */
         Body_upload_api_kev_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_survey_api_deployment_survey_post */
         Body_upload_survey_api_deployment_survey_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Source
@@ -17286,6 +17337,29 @@ export interface components {
             is_false_positive: boolean;
             /** Value */
             value: string;
+        };
+        /** IdentityFindingSwitches */
+        IdentityFindingSwitches: {
+            /**
+             * Expiring
+             * @default false
+             */
+            expiring: boolean;
+            /**
+             * No Owner
+             * @default false
+             */
+            no_owner: boolean;
+            /**
+             * Old Credential
+             * @default false
+             */
+            old_credential: boolean;
+            /**
+             * Unused
+             * @default false
+             */
+            unused: boolean;
         };
         /**
          * ImportDeleteOut
@@ -32833,6 +32907,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Projection"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_day1-report_identity-findings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityFindingSwitches"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_day1-report_identity-findings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IdentityFindingSwitches"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityFindingSwitches"];
                 };
             };
             /** @description Validation Error */

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { day1Api, productionReportApi, proofReportApi } from '../../services/api'
+import { day1Api, productionReportApi, proofReportApi, type IdentityFindingSwitches } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
@@ -140,6 +140,14 @@ const MODULE_TITLE: Record<string, string> = {
   'proof.pairing': "The analysts' tickets beside Vigil's alerts",
   'proof.value': 'Business value',
 }
+
+// One finding per application identity meeting a switched-on Day 1 condition (#6580).
+const FINDING_CONDITIONS: { key: keyof IdentityFindingSwitches; label: string; hint: string }[] = [
+  { key: 'no_owner', label: 'No owner', hint: 'Raise a finding for each app with no owner' },
+  { key: 'unused', label: 'Unused', hint: 'Raise a finding for each app with no recent sign-in' },
+  { key: 'old_credential', label: 'Old credential', hint: 'Raise a finding for each app with an old credential' },
+  { key: 'expiring', label: 'Expiring credential', hint: 'Raise a finding for each app with an expiring credential' },
+]
 
 const MODULE_PERMISSION: Record<string, string> = {
   visibility: 'integrations.read',
@@ -1626,6 +1634,8 @@ function ReportBody() {
   const [recurringDays, setRecurringDays] = useState<number | null>(null)
   const [daysDraft, setDaysDraft] = useState('')
   const [savingDays, setSavingDays] = useState(false)
+  const [findingSwitches, setFindingSwitches] = useState<IdentityFindingSwitches | null>(null)
+  const [savingSwitches, setSavingSwitches] = useState(false)
   const [missing, setMissing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [runningSince, setRunningSince] = useState<string | null>(null)
@@ -1668,6 +1678,10 @@ function ReportBody() {
       (res) => res.data.days,
       () => null,
     )
+    const findingSwitchesRead = day1Api.identityFindings().then(
+      (res) => res.data,
+      () => null,
+    )
     let lineError: string | null = null
     try {
       const line = await statusRead
@@ -1686,6 +1700,7 @@ function ReportBody() {
     const days = await recurringRead
     setRecurringDays(days)
     if (days) setDaysDraft(String(days))
+    setFindingSwitches(await findingSwitchesRead)
     const body = await reportRead
     const onProof = proofPage || (body.ok && isProof(body.data))
     setProofRecord(onProof)
@@ -1762,6 +1777,22 @@ function ReportBody() {
       if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not save how often the report runs'))
     } finally {
       setSavingDays(false)
+    }
+  }
+
+  const setFindingSwitch = async (key: keyof IdentityFindingSwitches, enabled: boolean) => {
+    if (!findingSwitches) return
+    const previous = findingSwitches
+    setFindingSwitches({ ...previous, [key]: enabled })
+    setSavingSwitches(true)
+    try {
+      const { data } = await day1Api.setIdentityFindings({ ...previous, [key]: enabled })
+      setFindingSwitches(data)
+    } catch (err) {
+      setFindingSwitches(previous)
+      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not save the identity finding switches'))
+    } finally {
+      setSavingSwitches(false)
     }
   }
   const draftDays = Number(daysDraft)
@@ -2300,6 +2331,21 @@ function ReportBody() {
               </div>
             ) : (
               <p className="d1-quiet">Nothing to report in this section.</p>
+            )}
+            {findingSwitches && (
+              <>
+                <p className="d1-quiet">Raise one finding per application identity meeting a switched-on condition. A finding is never raised twice.</p>
+                {FINDING_CONDITIONS.map((condition) => (
+                  <ToggleRow
+                    key={condition.key}
+                    label={condition.label}
+                    hint={condition.hint}
+                    checked={findingSwitches[condition.key]}
+                    disabled={!canRun || savingSwitches}
+                    onChange={(enabled) => void setFindingSwitch(condition.key, enabled)}
+                  />
+                ))}
+              </>
             )}
           </section>
         )}

@@ -1048,6 +1048,13 @@ export const useCaseCheckApi = {
   start: () => api.post<Schema<'UseCaseCheckStarted'>>('/use-case-check'),
 }
 
+export interface IdentityFindingSwitches {
+  no_owner: boolean
+  unused: boolean
+  old_credential: boolean
+  expiring: boolean
+}
+
 export const day1Api = {
   status: () => api.get<Schema<'Day1Status'>>('/day1-report/status'),
   get: (record?: string) =>
@@ -1064,6 +1071,10 @@ export const day1Api = {
   selection: () => api.get<SelectionView>('/day1-report/selection'),
   setSelection: (data: SelectionDraft) =>
     api.put<SelectionView>('/day1-report/selection', data),
+  // One finding per application identity meeting a switched-on condition (#6580).
+  identityFindings: () => api.get<IdentityFindingSwitches>('/day1-report/identity-findings'),
+  setIdentityFindings: (data: IdentityFindingSwitches) =>
+    api.put<IdentityFindingSwitches>('/day1-report/identity-findings', data),
 }
 
 export const cappedRecheckApi = {

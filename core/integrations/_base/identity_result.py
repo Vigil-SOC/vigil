@@ -42,7 +42,9 @@ CONDITIONS = ("no_owner", "unused", "old_credential", "expiring")
 @dataclass
 class Apps:
     """Application identities read, and how many meet each condition. A condition
-    the provider can't answer has a reason in ``unread`` and no count, never 0."""
+    the provider can't answer has a reason in ``unread`` and no count, never 0.
+    ``keys`` holds matching entity keys per condition, only for conditions the
+    caller switched on; held in memory for the pass, never stored."""
 
     read: int  # application identities read
     total: Optional[int]
@@ -50,6 +52,7 @@ class Apps:
     apart: dict[str, int] = field(default_factory=dict)  # by design, by kind
     counts: dict[str, int] = field(default_factory=dict)
     unread: dict[str, str] = field(default_factory=dict)
+    keys: dict[str, list[str]] = field(default_factory=dict)
 
 
 def cutoff(days: int) -> datetime:

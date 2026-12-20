@@ -22,12 +22,13 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Collection, Iterator, Mapping, Optional
 
 import httpx
 
 from core.integrations._base.config import missing, resolve
 from core.integrations._base.identity_result import (
+    CONDITIONS,
     Admins,
     Apps,
     NotRead,
@@ -36,6 +37,7 @@ from core.integrations._base.identity_result import (
     parse,
 )
 from core.integrations.okta.descriptor import OKTA
+from core.memory.entity_keys import entity_key
 
 logger = logging.getLogger(__name__)
 
@@ -364,11 +366,14 @@ def read_apps(
     warn_days: int,
     timeout: float = _CALL_S,
     stop=None,
+    want: Collection[str] = (),
 ) -> Apps | NotRead:
     """Active apps and API service integrations, and those with an active client
     secret created before ``rotation_days``. Okta records no owner, last use or
     secret end date, so those read "not checked" (``days`` and ``warn_days`` are
-    kept for the same call as Entra's). Never a partial count: a stop is "read N"."""
+    kept for the same call as Entra's). Never a partial count: a stop is "read N".
+    ``want`` names the conditions whose matching ``user:<app id>`` keys to also
+    return in ``Apps.keys``; only ``old_credential`` is ever measured here."""
     config = resolve(OKTA)
     if missing(config, "domain", "api_token"):
         return NotRead(_MISSING)
@@ -380,6 +385,7 @@ def read_apps(
         rotated = cutoff(rotation_days)
         unread = dict(_NOT_RECORDED)
         old = counted = 0
+        keyed = {c: [] for c in CONDITIONS if c in set(want)}
         seen: set[str] = set()
         sources = (
             ("apps read", "/api/v1/apps", "/api/v1/apps/{}/credentials/secrets"),
@@ -430,8 +436,14 @@ def read_apps(
                     for sec in found
                 ):
                     old += 1
+                    if "old_credential" in keyed and item.get("id"):
+                        keyed["old_credential"].append(
+                            entity_key("user", str(item["id"]))
+                        )
         counts = {} if "old_credential" in unread else {"old_credential": old}
-        return Apps(read, read, counted, {}, counts, unread)
+        if "old_credential" in unread:
+            keyed.pop("old_credential", None)
+        return Apps(read, read, counted, {}, counts, unread, keyed)
     except _Stop as stop_:
         return NotRead(f"{stop_.reason}; read {read}" if read else stop_.reason)
     except Exception as exc:  # noqa: BLE001 - never a message: it can carry a URL
