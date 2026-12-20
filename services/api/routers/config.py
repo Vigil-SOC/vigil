@@ -236,6 +236,10 @@ class PostgreSQLConfig(BaseModel):
     """PostgreSQL database backend configuration."""
 
     connection_string: str
+    # Not stored: proves the saver holds the current database login when the
+    # save moves it somewhere new or weakens TLS (mirrors
+    # PlatformDatabaseProxyConfig.database_password).
+    database_password: str = ""
 
 
 class DemoModeConfig(BaseModel):
@@ -2270,6 +2274,65 @@ def get_postgresql_config():
         return {"configured": False, "error": INTERNAL_ERROR_DETAIL}
 
 
+# Weakest first: a save that steps down this order must re-enter the login.
+_TLS_RANK = {
+    "disable": 0,
+    "allow": 1,
+    "prefer": 2,
+    "require": 3,
+    "verify-ca": 4,
+    "verify-full": 5,
+}
+
+
+def _require_postgresql_password(config: PostgreSQLConfig, new_dsn) -> None:
+    """Refuse a save that moves the platform database without its login.
+
+    A new host, port, database, or user sends the stored credential somewhere
+    its owner did not choose, and a weaker sslmode exposes it in transit, so
+    either must carry the current database password again, as on the
+    platform-database route. A moved DSN must also carry its own password:
+    without one the backend would fall back to libpq's own sources.
+    """
+    from core.storage.connection import DatabaseConfig
+
+    current = DatabaseConfig()
+    moved = (new_dsn.host, new_dsn.port, new_dsn.database, new_dsn.user) != (
+        current.host,
+        current.port,
+        current.database,
+        current.user,
+    )
+    want_tls = (
+        new_dsn.query.get("sslmode") or get_settings().postgres_ssl_mode
+    ).lower()
+    have_tls = (current.ssl_mode or "prefer").lower()
+    weakened = _TLS_RANK.get(want_tls, -1) < _TLS_RANK.get(have_tls, 2)
+    if not (moved or weakened):
+        return
+    if moved and not new_dsn.password:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "The connection string points somewhere new but carries no "
+                "password; give one explicitly"
+            ),
+        )
+    # A login without a stored password comes from libpq's own sources
+    # (PGPASSWORD, .pgpass); an empty entry never matches, so such a move is refused.
+    expected = current.password or os.environ.get("PGPASSWORD", "")  # noqa: ENV001
+    if not config.database_password or not hmac.compare_digest(
+        config.database_password.encode(), expected.encode()
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "The database now points somewhere new or no longer verifies "
+                "TLS as before; enter its current password again"
+            ),
+        )
+
+
 @router.post("/postgresql", dependencies=_PLATFORM_WRITE)
 def set_postgresql_config(
     config: PostgreSQLConfig,
@@ -2284,6 +2347,13 @@ def set_postgresql_config(
     Returns:
         Success status
     """
+    from core.storage.connection import parse_connection_string
+
+    try:
+        new_dsn = parse_connection_string(config.connection_string)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _require_postgresql_password(config, new_dsn)
     with _audited(
         current_user,
         "database",

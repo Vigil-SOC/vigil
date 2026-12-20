@@ -77,21 +77,46 @@ _READ_COMMANDS = frozenset("""
 _STAGE = re.compile(r"\|\s*([^\s|\[\]]*)|\[\s*([A-Za-z_]\w*)(?![\w=!<>:*.])")
 _SAVED = re.compile(r"savedsearch[\"'\s]*:", re.IGNORECASE)
 _MACRO = re.compile(r"`([^`]*)`")
+_COMMENT = re.compile(r"```.*?```", re.S)
 _MACRO_DEPTH = 10
+
+
+def _quote_comment_overlap(spl: str) -> bool:
+    """A quote inside a ``` comment, or ``` inside a quoted string.
+
+    Either leaves the two passes disagreeing about what is code: the refusal
+    pass blanks strings while blind to comments, and the expander strips
+    comments while blind to strings.
+    """
+    for match in _COMMENT.finditer(spl):
+        if '"' in match.group(0):
+            return True
+    rest = _COMMENT.sub(" ", spl)
+    if any("```" in m.group(0) for m in re.finditer(r'"[^"]*"', rest)):
+        return True
+    # A lone ``` with quotes left: bounds are uncertain on both sides.
+    return "```" in rest and '"' in rest
 
 
 def _stage_refusal(spl: str, macro_calls: bool = False) -> Optional[str]:
     if _SAVED.search(spl):
         return "Refused: a saved search runs SPL this check never sees"
     spl = _as_search(spl)
+    if _quote_comment_overlap(spl):
+        return (
+            "Refused: a ``` comment and a quoted string overlap; "
+            "SPL that hides code can't be checked"
+        )
     # Quoted strings hold rex patterns and values, not commands. Where an escaped
     # quote, a single quote inside or an odd count leaves their bounds uncertain,
-    # every "|" and "[" counts.
+    # every "|" and "[" counts. A string holding a backtick is left alone too:
+    # blanking it could hide a macro call or comment marker.
     quoted = re.findall(r'"[^"]*"', spl)
     if (
         '\\"' not in spl
         and spl.count('"') % 2 == 0
         and not any("'" in q for q in quoted)
+        and not any("`" in q for q in quoted)
     ):
         spl = re.sub(r'"[^"]*"', '""', spl)
     for found in _STAGE.finditer(spl):
@@ -143,7 +168,11 @@ def _expand(query: str, macros: List[Dict]) -> str:
         return body
 
     for _ in range(_MACRO_DEPTH):
-        query = re.sub(r"```.*?```", " ", query, flags=re.S)
+        # A substituted body may bring its own quotes or comments; stripping a
+        # comment that overlaps a string would hide code from the check below.
+        if _quote_comment_overlap(query):
+            raise ValueError("a ``` comment and a quoted string overlap")
+        query = _COMMENT.sub(" ", query)
         if "`" not in query:
             return query
         query = _MACRO.sub(one, query)

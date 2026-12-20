@@ -9,6 +9,8 @@ from typing import Any, Callable, Dict, List, NoReturn, Optional
 
 import yaml
 
+from core.detections.engineering import sigma_text
+
 # Sigma's single-event detection: named selections joined by a boolean condition.
 # Anything outside it raises _Unevaluable, which the replay reports and never passes.
 
@@ -71,6 +73,8 @@ def _replay(
 
 
 def _compile_rule(rule_yaml: str) -> Matcher:
+    if unsafe := sigma_text.unsafe_because(rule_yaml):
+        raise _Unevaluable(unsafe)
     try:
         docs = [d for d in yaml.safe_load_all(rule_yaml) if d is not None]
     except yaml.YAMLError as exc:
@@ -341,6 +345,13 @@ def _re_cost(key: str, pattern: str) -> tuple:
             risky_group, after_quant = False, True
             continue
         elif ch == "(":
+            if pattern[i : i + 3] == "(?#":
+                raise unsafe  # comments hide quantifiers and classes
+            if pattern[i : i + 4] == "(?P=":
+                raise unsafe  # named backreferences branch without bound
+            flags = re.match(r"\(\?([A-Za-z\-]+)[:)]", pattern[i:])
+            if flags and "x" in flags.group(1).lower():
+                raise unsafe  # verbose: whitespace and # comments lie
             groups.append(False)
             i += 2 if pattern[i + 1 : i + 2] == "?" else 1
         elif ch == ")":
