@@ -719,11 +719,11 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         return None
     if not isinstance(raw, dict):
         raise InvalidBinding("a fact read is an object: label and kinds")
-    unknown = set(raw) - {"label", "kinds", "list", "grants", "at", "traffic"}
+    unknown = set(raw) - {"label", "kinds", "list", "grants", "links", "at", "traffic"}
     if unknown:
         raise InvalidBinding(
             f"the fact read has {sorted(unknown)[0]!r}; "
-            "label, kinds, list, grants, at or traffic"
+            "label, kinds, list, grants, links, at or traffic"
         )
     label = raw.get("label")
     if not isinstance(label, str) or not label.strip():
@@ -766,6 +766,28 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
                     f"grants names {g!r}, a field label no call of the fact read declares"
                 )
         read["grants"] = list(dict.fromkeys(g.strip() for g in grants))
+    links = raw.get("links")
+    if links is not None:
+        # The fields that state an Entity Link (#6581): label -> the key kind its
+        # values mint. Never agent: an agent is not the identity it acts as.
+        if not isinstance(links, dict) or not links:
+            raise InvalidBinding("links maps field labels to Entity Key kinds")
+        labels = {f for calls in out.values() for c in calls for f in c["fields"]}
+        kinds_ok = [k for k in ENTITY_KEY_TYPES if k != "agent"]
+        marked: Dict[str, str] = {}
+        for name, kind in links.items():
+            name = str(name).strip()
+            if name not in labels:
+                raise InvalidBinding(
+                    f"links names {name!r}, a field label no call of the fact read declares"
+                )
+            if kind not in kinds_ok:
+                raise InvalidBinding(
+                    f"links.{name}: {kind!r} is not an Entity Key kind a link may "
+                    f"mint; one of {', '.join(kinds_ok)}"
+                )
+            marked[name] = kind
+        read["links"] = marked
     return read
 
 
