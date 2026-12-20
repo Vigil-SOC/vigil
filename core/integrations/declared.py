@@ -284,6 +284,13 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
                     raise IntegrationRejected(name, where, f"{field} {why}")
             fields[field] = value
             lines[f"fields.{field}"] = where
+        if owner == "sqs-relay":
+            from core.integrations.sqs_relay.fields import role_refusal
+
+            if why := role_refusal(fields):
+                raise IntegrationRejected(
+                    name, lines.get("fields.external_id", first), why
+                )
 
     return {
         "id": integration_id,

@@ -47,6 +47,7 @@ from core.integrations.opensearch.descriptor import OPENSEARCH
 from core.integrations.palo_alto.descriptor import PALO_ALTO
 from core.integrations.rss.descriptor import RSS
 from core.integrations.splunk.descriptor import SPLUNK
+from core.integrations.sqs_relay.descriptor import SQS_RELAY
 from core.integrations.wazuh.descriptor import WAZUH, WAZUH_REQUIRED
 
 logger = logging.getLogger(__name__)
@@ -448,6 +449,36 @@ async def _security_lake(iid: Optional[str] = None) -> Outcome:
     return lake.summary(found, lake.parse_regions(config.get("allowed_regions")))
 
 
+async def _sqs_relay(iid: Optional[str] = None) -> Outcome:
+    """The consumer's own connect: GetQueueAttributes only, so no message is
+    received, deleted or hidden. It runs on this backend's AWS chain, which
+    must match the daemon's."""
+    from botocore.config import Config
+
+    from core.integrations.sqs_relay.client import connect, describe_exc
+    from core.integrations.sqs_relay.fields import config_refusal
+
+    config = resolve(SQS_RELAY, iid)
+    if why := config_refusal(config):
+        return False, why, "config"
+    timeouts = Config(
+        connect_timeout=_REQUEST_TIMEOUT,
+        read_timeout=_REQUEST_TIMEOUT,
+        retries={"total_max_attempts": 1},
+    )
+    try:
+        _, visibility = await asyncio.to_thread(
+            connect, iid or SQS_RELAY.id, config, timeouts
+        )
+    except Exception as exc:  # noqa: BLE001 - named by code, never its text
+        return failed(f"Could not read the queue ({describe_exc(exc)})", exc=exc)
+    role = " as the queue's role" if config.get("role_arn") else ""
+    return (
+        True,
+        f"Read the queue's attributes{role} (visibility timeout {visibility} s)",
+    )
+
+
 async def _defender(iid: Optional[str] = None) -> Outcome:
     from core.integrations._base.aad_token import (
         TokenError,
@@ -822,6 +853,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     AZURE_SENTINEL.id: _sentinel,
     AWS_SECURITY_HUB.id: _security_hub,
     AMAZON_SECURITY_LAKE.id: _security_lake,
+    SQS_RELAY.id: _sqs_relay,
     MICROSOFT_DEFENDER.id: _defender,
     CROWDSTRIKE.id: _crowdstrike,
     CLOUDFORCE_ONE.id: _cloudforce_one,

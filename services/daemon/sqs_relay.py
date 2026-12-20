@@ -97,33 +97,19 @@ class RelayConsumer:
 
     def _connect(self) -> None:
         """Build the client and read the queue's visibility timeout (blocking)."""
-        import boto3
         from botocore.config import Config
 
-        from core.integrations.sqs_relay.fields import queue_region
-        from core.platform.url_safety import refuse_destination
+        from core.integrations.sqs_relay.client import connect
 
-        endpoint = (self.config.get("endpoint_url") or "").strip() or None
-        if endpoint:
-            refuse_destination(endpoint)  # checked again at connect, as on save
-        region = (self.config.get("region") or "").strip() or queue_region(
-            self.config["queue_url"]
-        )
-        # A session per consumer: boto3's default session is not thread-safe.
-        self._client = boto3.session.Session().client(
-            "sqs",
-            region_name=region,
-            endpoint_url=endpoint,
-            config=Config(
+        self._client, self._visibility = connect(
+            self.source,
+            self.config,
+            Config(
                 connect_timeout=10,
                 read_timeout=WAIT_SECONDS + 10,
                 retries={"max_attempts": 3, "mode": "standard"},
             ),
         )
-        attrs = self._client.get_queue_attributes(
-            QueueUrl=self.config["queue_url"], AttributeNames=["VisibilityTimeout"]
-        )["Attributes"]
-        self._visibility = int(attrs.get("VisibilityTimeout") or 30)
 
     async def _sleep(self, stop: asyncio.Event, seconds: float) -> None:
         try:

@@ -87,6 +87,7 @@ from core.integrations.rss import client as rss_client
 from core.integrations.rss.descriptor import RSS
 from core.integrations.sqs_relay.descriptor import SQS_RELAY
 from core.integrations.sqs_relay.fields import field_refusal as relay_refusal
+from core.integrations.sqs_relay.fields import role_refusal as relay_role_refusal
 from core.intent import declared_dir
 from core.intent_report import intent_body
 from core.llm.security import MAX_SYSTEM_PROMPT_BYTES
@@ -1628,6 +1629,10 @@ def set_integrations_config(
                     raise HTTPException(
                         status_code=400, detail=f"SQS Webhook Relay: {field} {why}."
                     )
+            if why := relay_role_refusal(raw_config or {}):
+                raise HTTPException(
+                    status_code=400, detail=f"SQS Webhook Relay: {why}."
+                )
         if JIRA.id in (integration_id, base_of(integration_id)):
             if why := resolution_map_refusal(
                 RESOLUTION_MAP, (raw_config or {}).get(RESOLUTION_MAP)

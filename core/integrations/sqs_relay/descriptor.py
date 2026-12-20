@@ -4,7 +4,8 @@ No MCP server and no inbound path: the daemon long-polls the queue over an
 outbound connection (``services/daemon/sqs_relay.py``). Each instance
 (``sqs-relay-<label>``) is one queue and one source, with its own field map and
 Integration Health record. AWS credentials come from boto3's default chain,
-never from the form. The envelope a relay writes is in ``docs/sqs-relay.md``.
+never from the form; a queue's ``role_arn`` (and ``external_id``) is assumed
+from it. The envelope a relay writes is in ``docs/sqs-relay.md``.
 """
 
 from core.integrations._base.descriptor import (
@@ -20,6 +21,8 @@ SQS_RELAY = register_descriptor(
         category="SIEM",  # findings, as HTTP Push's
         fields=(
             IntegrationField("queue_url"),
+            IntegrationField("role_arn"),
+            IntegrationField("external_id"),
             IntegrationField("region"),
             IntegrationField("endpoint_url"),
             *(IntegrationField(f) for f in MAP_FIELDS),
