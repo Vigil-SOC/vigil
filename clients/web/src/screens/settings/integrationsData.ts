@@ -150,11 +150,17 @@ export function prettyServerName(name: string): string {
 
 export const INTEGRATIONS_DESC = 'The tools Vigil reads from and acts through. Secrets are encrypted and never shown again.'
 
-export type IntegrationsTab = 'connected' | 'add' | 'custom' | 'surface'
+export const MCP_CLIENTS_DESC = 'Let MCP clients outside Vigil connect to Vigil’s own tools. Vigil connecting out to other tools is under Integrations.'
 
-/** `?tab=`: `servers` is the old name of Connected; anything unknown lands there. */
-export function tabFromQuery(value: string | null): IntegrationsTab {
-  if (value === 'servers') return 'connected'
-  if (value === 'connected' || value === 'add' || value === 'custom' || value === 'surface') return value
-  return 'connected'
+/** Your integrations (management) and Catalog (discovery). */
+export type IntegrationsTab = 'mine' | 'catalog'
+
+/** `?tab=`: old links keep working. `servers` and `connected` are Your integrations; `add` is Catalog;
+ *  `custom` is Catalog with the builder open. `surface` moved to its own Settings item (SettingsScreen).
+ *  null: no tab asked for, so the section picks one from what is configured. */
+export function tabFromQuery(value: string | null): { tab: IntegrationsTab; build?: boolean } | null {
+  if (value === 'servers' || value === 'connected' || value === 'mine') return { tab: 'mine' }
+  if (value === 'add' || value === 'catalog') return { tab: 'catalog' }
+  if (value === 'custom') return { tab: 'catalog', build: true }
+  return null
 }

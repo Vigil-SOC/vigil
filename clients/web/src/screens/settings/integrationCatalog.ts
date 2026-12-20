@@ -81,8 +81,8 @@ export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], 
     .sort((a, b) => rank(a) - rank(b))
 }
 
-/** Chips: every category that has a card, in display order. */
-export function categoryLabels(entries: CatalogEntry[]): string[] {
+/** Every category that has an entry, in display order. */
+export function categoryLabels(entries: { category: string }[]): string[] {
   const labels = [...MCP_CATEGORIES.map((c) => c.label), OTHER_CATEGORY]
   return labels.filter((l) => entries.some((e) => e.category === l))
 }
