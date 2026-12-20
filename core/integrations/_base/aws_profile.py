@@ -97,7 +97,9 @@ def _credentials() -> Dict[str, Any]:
 
 def main() -> int:
     try:
-        print(json.dumps(_credentials()))
+        # The credential_process contract: the JSON is the SDK's input on our
+        # stdout pipe, never a log. Written to the fd, not through print/logging.
+        os.write(sys.stdout.fileno(), (json.dumps(_credentials()) + "\n").encode())
     except Exception as exc:  # noqa: BLE001 - the SDK shows stderr; never a secret
         from botocore.exceptions import ClientError
 
