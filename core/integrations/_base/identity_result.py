@@ -1,7 +1,9 @@
 """What an identity provider's reader returns to the Day 1 Report's identity module (#6168, #6169).
 
 Counts only. A reader returns one of these or a ``NotRead`` with its reason; no
-user name, ID or address is ever part of either.
+user name, ID or address is ever part of either, except ``Apps.keys``: the
+Entity Keys of application identities meeting a condition whose Finding switch
+is on (#6580), held in memory for the pass and never stored or logged.
 """
 
 from dataclasses import dataclass, field
@@ -50,6 +52,8 @@ class Apps:
     apart: dict[str, int] = field(default_factory=dict)  # by design, by kind
     counts: dict[str, int] = field(default_factory=dict)
     unread: dict[str, str] = field(default_factory=dict)
+    # Entity Keys per measured condition, only for conditions asked for (#6580).
+    keys: dict[str, list[str]] = field(default_factory=dict, repr=False)
 
 
 def cutoff(days: int) -> datetime:

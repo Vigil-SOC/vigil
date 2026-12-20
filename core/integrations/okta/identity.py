@@ -36,6 +36,7 @@ from core.integrations._base.identity_result import (
     parse,
 )
 from core.integrations.okta.descriptor import OKTA
+from core.memory.entity_keys import entity_key
 
 logger = logging.getLogger(__name__)
 
@@ -364,11 +365,14 @@ def read_apps(
     warn_days: int,
     timeout: float = _CALL_S,
     stop=None,
+    keys_for: frozenset[str] = frozenset(),
 ) -> Apps | NotRead:
     """Active apps and API service integrations, and those with an active client
     secret created before ``rotation_days``. Okta records no owner, last use or
     secret end date, so those read "not checked" (``days`` and ``warn_days`` are
-    kept for the same call as Entra's). Never a partial count: a stop is "read N"."""
+    kept for the same call as Entra's). Never a partial count: a stop is "read N".
+    With ``old_credential`` in ``keys_for``, those apps' Entity Keys (``user:<app id>``) too.
+    """
     config = resolve(OKTA)
     if missing(config, "domain", "api_token"):
         return NotRead(_MISSING)
@@ -380,6 +384,7 @@ def read_apps(
         rotated = cutoff(rotation_days)
         unread = dict(_NOT_RECORDED)
         old = counted = 0
+        old_keys: list[str] = []
         seen: set[str] = set()
         sources = (
             ("apps read", "/api/v1/apps", "/api/v1/apps/{}/credentials/secrets"),
@@ -430,8 +435,14 @@ def read_apps(
                     for sec in found
                 ):
                     old += 1
-        counts = {} if "old_credential" in unread else {"old_credential": old}
-        return Apps(read, read, counted, {}, counts, unread)
+                    if "old_credential" in keys_for and (
+                        key := entity_key("user", str(item["id"]))
+                    ):
+                        old_keys.append(key)
+        if "old_credential" in unread:
+            return Apps(read, read, counted, {}, {}, unread)
+        keys = {"old_credential": old_keys} if "old_credential" in keys_for else {}
+        return Apps(read, read, counted, {}, {"old_credential": old}, unread, keys)
     except _Stop as stop_:
         return NotRead(f"{stop_.reason}; read {read}" if read else stop_.reason)
     except Exception as exc:  # noqa: BLE001 - never a message: it can carry a URL
