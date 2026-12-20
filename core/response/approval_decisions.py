@@ -112,6 +112,18 @@ async def rollout_decided(
         logger.exception("rollout answer on %s not carried out", action.action_id)
 
 
+# A drafted cloud fix (#6587): approving opens its PR or ticket, as the approver.
+# The approval stands if that fails: the row reads failed and may be approved again.
+async def fix_decided(action: PendingAction, decided_by: str) -> PendingAction:
+    from core.response import open_fix
+
+    try:
+        return await asyncio.to_thread(open_fix.on_decided, action, decided_by)
+    except Exception:  # noqa: BLE001
+        logger.exception("fix %s not carried out", action.action_id)
+        return action
+
+
 # The whole of a rejection, for the route and the chat/MCP tool alike: the row,
 # the case trail, a rollout's answer, and the paused run it was holding.
 # ActionNotFound for no such action, or one on a case the caller can't read; AlreadyDecided passes through; None when the

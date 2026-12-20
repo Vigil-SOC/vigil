@@ -23,6 +23,7 @@ from core.response import containment
 from core.response.approval_decisions import (
     ActionNotFound,
     decide_reject,
+    fix_decided,
     record_decision,
     rollout_decided,
 )
@@ -475,6 +476,7 @@ async def approve_action(
         raise HTTPException(status_code=500, detail="Failed to approve action")
     record_decision(updated, approved_by)
     await rollout_decided(updated, approved_by)
+    updated = await fix_decided(updated, approved_by)
     if call is not None:
         updated = await containment.carry_out(updated, _person(current_user), registry)
 

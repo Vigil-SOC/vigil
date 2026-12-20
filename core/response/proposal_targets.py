@@ -40,6 +40,14 @@ REASON_SENTENCES = {
         "the target is not a tool's key (tool:<server>/<tool> or tool:<server>/*,"
         " optionally followed by @agent:<name>)"
     ),
+    "target_not_an_arn": (
+        "the target is not a cloud resource's Entity Key"
+        " (arn:arn:<partition>:<service>:<region>:<account>:<resource>)"
+    ),
+    "fix_refused": (
+        "a fix is proposed with create_approval_action, which carries its files"
+        " or text and checks them"
+    ),
 }
 
 # How each kind reads in "The run asked to ..." on the case.
@@ -53,6 +61,7 @@ ACTION_PHRASES = {
     "block_agent": "block an agent",
     "slow_agent": "slow an agent",
     "block_tool": "block a tool",
+    "open_fix": "open a fix for a cloud resource",
     "custom": "take an action",
 }
 
@@ -181,6 +190,15 @@ def tool_scope(value: Any) -> Optional[str]:
     return found[2] if found else None
 
 
+def _arn(t: str) -> Optional[str]:
+    # The resource's Entity Key, as Security Hub alerts carry it (#6587).
+    kind, _, arn = t.partition(":")
+    parts = arn.split(":", 5)
+    if kind != "arn" or len(parts) < 6 or parts[0] != "arn" or not parts[5]:
+        return "target_not_an_arn"
+    return "target_is_a_pattern" if "*" in arn else None
+
+
 def _custom(t: str) -> Optional[str]:
     return None
 
@@ -196,6 +214,7 @@ TARGET_RULES: Dict[str, Tuple[int, Callable[[str], Optional[str]]]] = {
     "block_agent": (256, _agent),
     "slow_agent": (256, _agent),
     "block_tool": (520, _tool),
+    "open_fix": (2048, _arn),
     "custom": (1000, _custom),
 }
 
@@ -240,6 +259,8 @@ def target_kind(target: Any) -> str:
         return "agent"
     if t.partition(":")[0] == "tool":
         return "tool"
+    if t.startswith("arn:"):
+        return "arn"
     if _URL.match(t):
         return "url"
     if _is_ip(t):
@@ -286,6 +307,7 @@ TARGET_KIND_NOUNS = {
     "token": "a bare token",
     "agent": "an agent's key",
     "tool": "a tool's key",
+    "arn": "a cloud resource's key",
 }
 
 
