@@ -28,6 +28,7 @@ SUMMARY_KEYS = {
     "processes": ("processes",),
     "files": ("files",),
     "arns": ("arns",),
+    "gcp_resources": ("gcp_resources",),
 }
 
 
@@ -80,6 +81,7 @@ _KEY_TYPES = {
     "hashes": "hash",
     "processes": "process",
     "arns": "arn",
+    "gcp_resources": "gcp_resource",
 }
 
 

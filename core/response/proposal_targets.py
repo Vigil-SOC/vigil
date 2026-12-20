@@ -88,6 +88,8 @@ _POSIX = re.compile(r"^/(?!/)[^\x00-\x1fA-Za-z0-9]*[A-Za-z0-9][^\x00-\x1f]*")
 _WINDOWS = re.compile(r"^[A-Za-z]:[\\/][^\x00-\x1fA-Za-z0-9]*[A-Za-z0-9][^\x00-\x1f]*")
 _UNC = re.compile(r"^\\\\[^\\\x00-\x1f]+\\[^\x00-\x1f]+")
 _URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]{0,63}://")
+# A Google Cloud full resource name, bare or as its `gcp_resource:` key.
+_GCP_RESOURCE = re.compile(r"(?:gcp_resource:)?//[a-z0-9-]+\.googleapis\.com/", re.I)
 
 
 def _is_ip(value: str) -> bool:
@@ -261,6 +263,8 @@ def target_kind(target: Any) -> str:
         return "tool"
     if t.startswith("arn:"):
         return "arn"
+    if _GCP_RESOURCE.match(t):
+        return "gcp_resource"
     if _URL.match(t):
         return "url"
     if _is_ip(t):
@@ -308,6 +312,7 @@ TARGET_KIND_NOUNS = {
     "agent": "an agent's key",
     "tool": "a tool's key",
     "arn": "a cloud resource's key",
+    "gcp_resource": "a Google Cloud resource's key",
 }
 
 
