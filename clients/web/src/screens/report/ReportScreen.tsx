@@ -116,7 +116,7 @@ const MODULE_TITLE: Record<string, string> = {
   estate: 'What CrowdStrike, Defender and Wazuh still list',
   security_hub: 'Which AWS accounts and Regions Security Hub reaches',
   kev: 'Known-exploited vulnerabilities',
-  identity: 'Admins without MFA and stale accounts',
+  identity: 'Admins without MFA, stale accounts and application identities',
   'kev.follow_through': 'KEV follow-through',
   deployment: 'Deployment Hardening',
   site: 'The declared site against what Wazuh, CrowdStrike and Defender list',
@@ -234,11 +234,11 @@ const SECURITY_HUB_TIP = {
 
 const IDENTITY_TIP = {
   source:
-    "Entra's role assignments (active and PIM-eligible, groups expanded), its MFA registration report and each user's last successful sign-in, and Okta's admin roles (direct and through a group), each admin's factors and each user's last login, read daily with the credentials already saved",
+    "Entra's role assignments (active and PIM-eligible, groups expanded), its MFA registration report and each user's last successful sign-in, and Okta's admin roles (direct and through a group), each admin's factors and each user's last login, and each provider's application identities with their owners, credential dates and (Entra, beta report) last sign-in, read daily with the credentials already saved",
   calculation:
-    'Fails when an enabled member admin has no MFA method (Okta: no active factor other than a security question or email) registered. Not checked when an admin has no registration record yet. Needs a person when an enabled account has not signed in within the period the selection cites for dormant accounts, or, with no sign-in at all (Okta: an empty last login, read as never), was created before it. Members and guests are counted apart.',
+    'Fails when an enabled member admin has no MFA method (Okta: no active factor other than a security question or email) registered. Not checked when an admin has no registration record yet. Needs a person when an enabled account has not signed in within the period the selection cites for dormant accounts, or, with no sign-in at all (Okta: an empty last login, read as never), was created before it. Members and guests are counted apart. Application identities need a person when any has no owner, no recent sign-in, a credential older than the cited rotation period, or none lasting past 30 days.',
   limit:
-    'Hidden without integrations.read. Counts only: no person is named. Registered is not enforced. Federated admins register MFA elsewhere; partner admins and Directory Synchronization Accounts are not counted; phishing-resistant methods and factors are not counted apart; government Okta environments are unverified; break-glass accounts count like any other admin. Enabled shared or resource mailboxes, service users and on-premises-only users count as stale accounts. A read that stopped part way is not checked, never a partial count. A token that cannot read Okta admin roles gives not checked on the admin count. Unverified until run against a real Entra tenant or Okta org.',
+    'Hidden without integrations.read. Counts only: no person is named. Registered is not enforced. Federated admins register MFA elsewhere; partner admins and Directory Synchronization Accounts are not counted; phishing-resistant methods and factors are not counted apart; government Okta environments are unverified; break-glass accounts count like any other admin. Enabled shared or resource mailboxes, service users and on-premises-only users count as stale accounts. A read that stopped part way is not checked, never a partial count. A token that cannot read Okta admin roles gives not checked on the admin count. Microsoft first-party, other-tenant and managed identities are counted apart. A condition the provider cannot answer is not checked, never zero; Okta records no owner, last use or secret end date. No secret or key is read. Unverified until run against a real Entra tenant or Okta org.',
 }
 
 const KEV_TIP = {
@@ -2290,7 +2290,7 @@ function ReportBody() {
           <section className="d1-card" aria-label={MODULE_TITLE.identity}>
             <div className="d1-card-head">
               <h2>{MODULE_TITLE.identity}</h2>
-              <InfoTip label="How admins without MFA and stale accounts are judged" align="start" {...IDENTITY_TIP} />
+              <InfoTip label="How admins without MFA, stale accounts and application identities are judged" align="start" {...IDENTITY_TIP} />
             </div>
             {identityChecks.length > 0 ? (
               <div className="d1-rows">
