@@ -1547,6 +1547,7 @@ async def create_approval_action(
     reason: str,
     evidence: Optional[list] = None,
     until: Optional[str] = None,
+    fix: Optional[dict] = None,
 ) -> str:
     """Submit action to approval queue.
 
@@ -1559,7 +1560,20 @@ async def create_approval_action(
     are delayed and some time out; the target as for block_agent),
     block_tool (deny one MCP tool, ``tool:<server>/<tool>``, or every tool on
     a server, ``tool:<server>/*``, for every caller, or only for one declared
-    agent with ``@agent:<name>`` after it), custom.
+    agent with ``@agent:<name>`` after it), open_fix, custom.
+
+    open_fix proposes the fix for a cloud misconfiguration. The target is the
+    resource's Entity Key (``arn:arn:aws:...``) and ``fix`` is required:
+    ``{control_id, resource_type, files: [{path, contents}], text, depends_on,
+    not_read}``. ``files`` are paths from the repository root with their whole
+    new contents, read first through the github server; ``text`` is the
+    provider's remediation step, for a resource no declared repository holds.
+    Give files, text or both. ``depends_on`` lists what depends on the
+    resource (entity facts, the crown jewels' depends_on); ``not_read`` what
+    you could not read. Vigil picks the repository from the site; you never
+    name it. A draft holding a secret is refused: name its path in the secret
+    store instead. Once approved, Vigil opens a pull request on the declared
+    repository, or a Jira ticket through the case's link.
 
     ``until`` is an optional ISO 8601 end time (UTC when it has no offset),
     for a kind with an undo: once carried out, Vigil undoes the act then, or
@@ -1582,6 +1596,20 @@ async def create_approval_action(
     if code:
         return jdump({"error": REASON_SENTENCES[code], "reason_code": code})
     target = checked
+    drafted = None
+    if action_type == "open_fix":
+        from core.response import open_fix
+
+        try:
+            drafted = await asyncio.to_thread(
+                open_fix.draft, target, fix, title=title, description=description
+            )
+        except open_fix.FixRefused as e:
+            return jdump({"error": str(e), "reason_code": "fix_refused"})
+    elif fix is not None:
+        return jdump(
+            {"error": "fix is only for open_fix", "reason_code": "fix_refused"}
+        )
     ends = None
     if until not in (None, ""):
         ends, why = check_until(action_type, until)
@@ -1597,6 +1625,8 @@ async def create_approval_action(
         )
         if ends:
             params = {**(params or {}), "until": ends}
+        if drafted:
+            params = {**(params or {}), "fix": drafted}
         action, inserted = await asyncio.to_thread(
             ApprovalService()._put_action,
             action_type=ActionType(action_type),
@@ -1610,8 +1640,10 @@ async def create_approval_action(
             parameters=params,
             # A run no person started asks each act once, as its conclusion does:
             # a retried call finds the row and is not carried out twice.
+            # A fix is one per control: a resource may fail several.
             idempotency_key=(
                 f"run-proposal:{run_claims.run_id}:{action_type}:{target}"
+                + (f":{drafted['control_id']}" if drafted else "")
                 if run_claims
                 else None
             ),

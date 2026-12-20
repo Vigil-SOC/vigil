@@ -205,7 +205,11 @@ def _tool_vendor_id(tool: str, args: Optional[Mapping[str, Any]]) -> Optional[st
 
 
 def reversal_held(
-    tool: str, values: Iterable[str], args: Optional[Mapping[str, Any]] = None
+    tool: str,
+    values: Iterable[str],
+    args: Optional[Mapping[str, Any]] = None,
+    *,
+    kind: Optional[str] = None,
 ) -> Optional[str]:
     """Why an act a person reversed on this target is left for a person, or None.
 
@@ -215,8 +219,9 @@ def reversal_held(
     so another agent key that resolves to the same identity is held too
     (#5815). A ``block_tool`` row counts on its vendor ID when ``args`` name the
     same tool and identity, so a direct call with no target is held too (#6229).
+    ``kind`` names an act no tool carries (``open_fix``, #6587).
     """
-    kind = _kind_of_act(tool)
+    kind = kind or _kind_of_act(tool)
     if kind is None:
         return None
     targets = sorted({v for v in values if isinstance(v, str) and v})

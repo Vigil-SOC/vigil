@@ -2806,6 +2806,18 @@ class SiteLink(BaseModel):
     line: int
 
 
+class SiteRepository(BaseModel):
+    """A repository holding resources' infrastructure as code (#6587)."""
+
+    name: str
+    git_url: str
+    selectors: list[str]
+    subdirectory: Optional[str] = None
+    github_enterprise: Optional[bool] = None
+    file: str
+    line: int
+
+
 class SiteTelemetry(BaseModel):
     name: str
     covers: str
@@ -2994,6 +3006,8 @@ class SiteContextResponse(BaseModel):
     roles: list[SiteRole] = Field(default_factory=list)
     # Expected links between declared ends (#6517).
     links: list[SiteLink] = Field(default_factory=list)
+    # Where a drafted cloud fix opens its pull request (#6587).
+    repositories: list[SiteRepository] = Field(default_factory=list)
     # Keys declared to name one subject (#6581).
     subjects: list[SiteSubject] = Field(default_factory=list)
     role_names: list[SiteRoleName] = Field(default_factory=list)

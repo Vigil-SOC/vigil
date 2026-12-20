@@ -21513,6 +21513,8 @@ export interface components {
             report?: {
                 [key: string]: unknown;
             } | null;
+            /** Repositories */
+            repositories?: components["schemas"]["SiteRepository"][];
             /** Revision */
             revision?: string | null;
             /** Role Names */
@@ -21767,6 +21769,26 @@ export interface components {
             source: string;
             /** Value */
             value: string;
+        };
+        /**
+         * SiteRepository
+         * @description A repository holding resources' infrastructure as code (#6587).
+         */
+        SiteRepository: {
+            /** File */
+            file: string;
+            /** Git Url */
+            git_url: string;
+            /** Github Enterprise */
+            github_enterprise?: boolean | null;
+            /** Line */
+            line: number;
+            /** Name */
+            name: string;
+            /** Selectors */
+            selectors: string[];
+            /** Subdirectory */
+            subdirectory?: string | null;
         };
         /**
          * SiteRole

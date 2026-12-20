@@ -64,6 +64,9 @@ _pending_gauge: Any = None
 
 # Rollout acts on these once approved (rollout_approval).
 ROLLOUT_ACTION_TYPES = frozenset({"promote_rule", "deploy_rule"})
+# A drafted cloud fix (#6587): Vigil opens its PR or ticket once approved, with no
+# carrier (core/response/open_fix.py). Not containment: it has no done state.
+OPEN_FIX = "open_fix"
 # Kinds the backend carries out on approval through a vendor's tool (#5059): each
 # with state words, whether or not a carrier is bound for it (#5313). One with
 # none bound is still resolved, and stays a proposal.
@@ -229,6 +232,7 @@ class ActionType(Enum):
     WORKFLOW_PHASE = "workflow_phase"  # #128 — phase with approval_required=True
     PROMOTE_RULE = "promote_rule"  # shadow -> live under Assist (#4068)
     DEPLOY_RULE = "deploy_rule"  # open a live rule's deploy PR under Assist (#4068)
+    OPEN_FIX = "open_fix"  # a cloud fix's PR or ticket (#6587)
     WAF_BLOCK = "waf_block"  # Cloudflare WAF IP Access Rule
     GATEWAY_BLOCK = "gateway_block"  # Cloudflare Zero Trust Gateway DNS/HTTP rule
     ACCESS_REVOKE = "access_revoke"  # Cloudflare Zero Trust Access session revoke
@@ -843,7 +847,10 @@ class ApprovalService:
                 _refuse_unreadable(row)
                 retry = (
                     not record_only
-                    and row.action_type in CONTAINMENT_TYPES
+                    and (
+                        row.action_type in CONTAINMENT_TYPES
+                        or row.action_type == OPEN_FIX
+                    )
                     and (
                         row.status == ActionStatus.FAILED.value
                         or (
@@ -1829,6 +1836,7 @@ def _kind_for_action(action: PendingAction) -> str:
         not action.workflow_run_id
         and not runs
         and action.action_type not in ROLLOUT_ACTION_TYPES
+        and action.action_type != OPEN_FIX
     ):
         return "recommendation"
     return "approval"

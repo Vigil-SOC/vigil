@@ -109,7 +109,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import aliased
 
-from core.detections import exceptions, reconstruction
+from core.detections import exceptions, github_rest, reconstruction
 from core.detections.inventory import (
     accurate,
     kibana,
@@ -1087,7 +1087,7 @@ def _read_splunk_files(copies: List[Copy]) -> None:
             )
 
 
-DEPLOY_TIMEOUT = 20.0
+DEPLOY_TIMEOUT = github_rest.TIMEOUT
 # After a failed write, how long to look again for a PR a raced call opened.
 RACE_WAITS = (0.0, 1.0, 2.0)
 
@@ -1265,36 +1265,6 @@ def _withdrawn_by_vigil(deploy: Optional[Mapping[str, Any]]) -> bool:
     return isinstance(withdrawn, dict) and withdrawn.get("closed") is True
 
 
-def _api_of(git_url: str) -> Tuple[str, str]:
-    """(REST API base, "owner/repo") of a github.com or GitHub Enterprise Server URL."""
-    from urllib.parse import urlsplit
-
-    from core.detections.detection_rules_service import _repo_key
-
-    host, _, repo = _repo_key(git_url).partition("/")
-    if host == "github.com":
-        return "https://api.github.com", repo
-    parts = urlsplit(git_url.strip())
-    # An http(s) URL keeps its scheme and port; ssh and scp forms reach https.
-    if parts.scheme in ("http", "https"):
-        origin = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
-    else:
-        origin = f"https://{host}"
-    return f"{origin}/api/v3", repo
-
-
-def _ok(resp: Any) -> Any:
-    if resp.is_error:
-        try:
-            why = resp.json().get("message")
-        except ValueError:
-            why = resp.text[:200]
-        raise RuntimeError(
-            f"{resp.request.method} {resp.request.url.path}: {resp.status_code} {why}"
-        )
-    return resp
-
-
 def _deploy_file(copy: Copy) -> Tuple[str, bytes]:
     """(file name, bytes) the deploy PR adds for ``copy``.
 
@@ -1431,37 +1401,14 @@ def _open_pr(
     import posixpath
     from urllib.parse import quote
 
-    import httpx
-
-    from core.detections.detection_rules_service import (
-        deploy_host_refused,
-        deploy_subdirectory_refused,
-    )
-
-    # Last guard before the token leaves: whoever calls this, an unmarked
-    # non-github.com host, or a subdirectory that climbs out of the repo, gets
-    # no request at all.
-    refused = deploy_host_refused(target) or deploy_subdirectory_refused(target)
-    if refused:
-        raise RuntimeError(f"{target.get('git_url')}: {refused}")
-    api, repo = _api_of(str(target.get("git_url") or ""))
-    owner = repo.partition("/")[0]
-    branch = f"vigil/rule-{copy.rule_id}-v{copy.version}"
-    name, data = _deploy_file(copy)
-    path = posixpath.join(str(target.get("subdirectory") or "").strip("/"), name)
-    r = f"/repos/{repo}"
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    with httpx.Client(
-        base_url=api, headers=headers, timeout=DEPLOY_TIMEOUT, follow_redirects=True
-    ) as http:
+    # The guard runs in connect, before the token leaves.
+    http, r, owner = github_rest.connect(target, token)
+    with http:
+        branch = f"vigil/rule-{copy.rule_id}-v{copy.version}"
+        name, data = _deploy_file(copy)
+        path = posixpath.join(str(target.get("subdirectory") or "").strip("/"), name)
         # Any state: a PR a person closed is their answer, not a reason to reopen.
-        pulls = _ok(
-            http.get(f"{r}/pulls", params={"head": f"{owner}:{branch}", "state": "all"})
-        ).json()
+        pulls = github_rest.pulls(http, r, owner, branch)
         if again:
             # Only an open or merged one still stands; a closed one is why we're here.
             pulls = [p for p in pulls if p.get("state") == "open" or p.get("merged_at")]
@@ -1470,11 +1417,15 @@ def _open_pr(
             if pr.get("state") != "open" and reopen and not pr.get("merged_at"):
                 note = f"Reopened by Vigil: rule {copy.name} v{copy.version} is live again."
                 comments = f"{r}/issues/{pr['number']}/comments"
-                said = _ok(http.get(comments, params={"per_page": 100})).json()
+                said = github_rest.ok(
+                    http.get(comments, params={"per_page": 100})
+                ).json()
                 # Once per reopening: a retry finds it already the latest comment.
                 if not said or said[-1].get("body") != note:
-                    _ok(http.post(comments, json={"body": note}))
-                _ok(http.patch(f"{r}/pulls/{pr['number']}", json={"state": "open"}))
+                    github_rest.ok(http.post(comments, json={"body": note}))
+                github_rest.ok(
+                    http.patch(f"{r}/pulls/{pr['number']}", json={"state": "open"})
+                )
                 return {
                     "pr_url": pr["html_url"],
                     "reopened": True,
@@ -1492,48 +1443,27 @@ def _open_pr(
                 **({"pr_state": "open"} if again else {}),
                 **_supersede(http, r, owner, copy, _by_pr(copy, pr)),
             }
-        base = _ok(http.get(r)).json()["default_branch"]
-        if _same(http, f"{r}/contents/{quote(path)}", base, data)[1]:
+        base = github_rest.default_branch(http, r)
+        if github_rest.same(http, f"{r}/contents/{quote(path)}", base, data)[1]:
             in_repo = f"{path} on {base}"  # a PR would have no commits
             # The file landing outside Vigil's PR still makes older versions' PRs stale.
             note = (
                 f"Superseded: rule {copy.name} v{copy.version} is already in {in_repo}"
             )
             return {"in_repo": in_repo, **_supersede(http, r, owner, copy, note)}
-        ref = http.get(f"{r}/git/ref/heads/{quote(branch)}")
-        if ref.status_code == 404:
-            sha = _ok(http.get(f"{r}/git/ref/heads/{quote(base)}")).json()["object"]
-            made = http.post(
-                f"{r}/git/refs",
-                json={"ref": f"refs/heads/{branch}", "sha": sha["sha"]},
-            )
-            # 422: another click or sweep made the branch first; carry on with it.
-            if made.status_code != 422:
-                _ok(made)
-        else:
-            _ok(ref)
+        github_rest.ensure_branch(http, r, branch, base)
         put: Dict[str, Any] = {
             "message": _pr_title(copy),
             "content": base64.b64encode(data).decode(),
             "branch": branch,
         }
-        sha, same = _same(http, f"{r}/contents/{quote(path)}", branch, data)
+        sha, same = github_rest.same(http, f"{r}/contents/{quote(path)}", branch, data)
         if sha:
             put["sha"] = sha  # the file is there: update it in place
         try:
             if not same:
-                _ok(http.put(f"{r}/contents/{quote(path)}", json=put))
-            pr = _ok(
-                http.post(
-                    f"{r}/pulls",
-                    json={
-                        "title": _pr_title(copy),
-                        "head": branch,
-                        "base": base,
-                        "body": body,
-                    },
-                )
-            ).json()
+                github_rest.ok(http.put(f"{r}/contents/{quote(path)}", json=put))
+            pr = github_rest.open_pull(http, r, branch, base, _pr_title(copy), body)
         except RuntimeError:
             # A raced click or sweep wrote the file or opened the PR first: its PR
             # is this one. Look again briefly, as it may land a moment later.
@@ -1582,7 +1512,7 @@ def _supersede(http: Any, r: str, owner: str, copy: Copy, note: str) -> Dict[str
     for version in range(1, copy.version):
         branch = f"vigil/rule-{copy.rule_id}-v{version}"
         try:
-            pulls = _ok(
+            pulls = github_rest.ok(
                 http.get(
                     f"{r}/pulls", params={"head": f"{owner}:{branch}", "state": "open"}
                 )
@@ -1602,10 +1532,14 @@ def _supersede(http: Any, r: str, owner: str, copy: Copy, note: str) -> Dict[str
                 continue
             comments = f"{r}/issues/{old['number']}/comments"
             try:
-                said = _ok(http.get(comments, params={"per_page": 100})).json()
+                said = github_rest.ok(
+                    http.get(comments, params={"per_page": 100})
+                ).json()
                 if not any(c.get("body") == note for c in said):
-                    _ok(http.post(comments, json={"body": note}))
-                _ok(http.patch(f"{r}/pulls/{old['number']}", json={"state": "closed"}))
+                    github_rest.ok(http.post(comments, json={"body": note}))
+                github_rest.ok(
+                    http.patch(f"{r}/pulls/{old['number']}", json={"state": "closed"})
+                )
             except Exception as exc:  # noqa: BLE001 -- the new version's result stands
                 errors.append(str(exc) or type(exc).__name__)
                 continue
@@ -1614,17 +1548,6 @@ def _supersede(http: Any, r: str, owner: str, copy: Copy, note: str) -> Dict[str
     if errors:
         out["supersede_error"] = "; ".join(errors)[:500]
     return out
-
-
-def _same(http: Any, url: str, ref: str, data: bytes) -> Tuple[Optional[str], bool]:
-    """(blob sha or None, whether it is ``data``) of the file at ``url`` on ``ref``."""
-    import base64
-
-    have = http.get(url, params={"ref": ref})
-    meta = _ok(have).json() if have.status_code != 404 else {}
-    if not isinstance(meta, dict) or not meta.get("sha"):
-        return None, False
-    return meta["sha"], base64.b64decode(meta.get("content") or "") == data
 
 
 def _record_deploy(
@@ -1886,23 +1809,14 @@ def _parse_at(value: Any) -> Optional[datetime]:
 def _pr_state(url: str, target: Mapping[str, Any], token: str) -> Optional[str]:
     """The PR's state (open, closed or merged); None for a URL outside the
     deploy target's repo, which the token is never sent to."""
-    import httpx
-
     from core.detections.detection_rules_service import _repo_key
 
     m = re.fullmatch(r"(.+)/pull/(\d+)/?", url)
-    api, repo = _api_of(str(target.get("git_url") or ""))
+    api, repo = github_rest.api_of(str(target.get("git_url") or ""))
     if not m or _repo_key(m[1]) != _repo_key(str(target.get("git_url") or "")):
         return None
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    with httpx.Client(
-        base_url=api, headers=headers, timeout=DEPLOY_TIMEOUT, follow_redirects=True
-    ) as http:
-        pr = _ok(http.get(f"/repos/{repo}/pulls/{int(m[2])}")).json()
+    with github_rest.client(api, token) as http:
+        pr = github_rest.ok(http.get(f"/repos/{repo}/pulls/{int(m[2])}")).json()
     if pr.get("merged_at"):
         return "merged"
     return "open" if pr.get("state") == "open" else "closed"
@@ -1935,36 +1849,27 @@ def _record_pr_state(copy: Copy, url: str, state: str, now: datetime) -> None:
 def _close_pr(w: Withdrawal, target: Mapping[str, Any], token: str) -> Tuple[bool, str]:
     """(True, "") once the PR is closed with the note; (False, why) for a PR
     left as it is: merged, already closed, or not in the target's repo."""
-    import httpx
-
     from core.detections.detection_rules_service import _repo_key
 
     url = str(w.deploy["pr_url"])
     m = re.fullmatch(r"(.+)/pull/(\d+)/?", url)
-    api, repo = _api_of(str(target.get("git_url") or ""))
+    api, repo = github_rest.api_of(str(target.get("git_url") or ""))
     if not m or _repo_key(m[1]) != _repo_key(str(target.get("git_url") or "")):
         # The token goes only to the target's repo, never wherever a URL points.
         return False, "not in the deploy target's repo"
     r, number = f"/repos/{repo}", int(m[2])
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    with httpx.Client(
-        base_url=api, headers=headers, timeout=DEPLOY_TIMEOUT, follow_redirects=True
-    ) as http:
-        pr = _ok(http.get(f"{r}/pulls/{number}")).json()
+    with github_rest.client(api, token) as http:
+        pr = github_rest.ok(http.get(f"{r}/pulls/{number}")).json()
         if pr.get("merged_at"):
             return False, "merged before the rule left live"
         if pr.get("state") != "open":
             return False, "already closed"  # a person's answer: never reopened
         note = _withdraw_note(w)
         comments = f"{r}/issues/{number}/comments"
-        said = _ok(http.get(comments, params={"per_page": 100})).json()
+        said = github_rest.ok(http.get(comments, params={"per_page": 100})).json()
         if not any(c.get("body") == note for c in said):  # once, across retries
-            _ok(http.post(comments, json={"body": note}))
-        _ok(http.patch(f"{r}/pulls/{number}", json={"state": "closed"}))
+            github_rest.ok(http.post(comments, json={"body": note}))
+        github_rest.ok(http.patch(f"{r}/pulls/{number}", json={"state": "closed"}))
     return True, ""
 
 

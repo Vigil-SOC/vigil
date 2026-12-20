@@ -997,6 +997,7 @@ _DECLARED_KIND = {
     "blind_spots": "blind spot",
     "agents": "agent",
     "roles": "role",
+    "repositories": "repository",
 }
 
 

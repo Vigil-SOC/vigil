@@ -5,7 +5,7 @@ matcher every reader calls, owner resolution against active teams, and the
 cached read of the ``site.applied`` row the daemon writes all live here;
 readers import from this module and keep no second model of the site.
 
-Each file's YAML front matter may hold nine lists:
+Each file's YAML front matter may hold these lists:
 
 - ``zones``: ``name``, ``selectors``, ``description``
 - ``crown_jewels``: ``name``, ``mission``, ``selectors``, ``zone``, ``why``,
@@ -44,6 +44,12 @@ Each file's YAML front matter may hold nine lists:
   ``not`` keys are a split: no stated Entity Link may join a selector to one.
   Both are exact Entity Keys: no ``*``, ``cidr:`` or ``agent:``. Read only by
   ``core.memory.entity_links.linked``; :func:`match` leaves them out.
+- ``repositories``: ``name``, ``git_url``, ``selectors``, ``subdirectory``,
+  ``github_enterprise`` (#6587) -- the repository that holds a resource's
+  infrastructure as code. A drafted cloud fix opens its pull request on the one
+  repository whose selectors match the resource's key (:func:`repositories_for`).
+  ``github_enterprise`` is ``true`` for a GitHub Enterprise Server host; any
+  other host but github.com gets a ticket instead.
 
 A Selector is ``cidr:<range>`` (matches ``ip:`` keys) or an Entity Key whose
 type is in ``ENTITY_KEY_TYPES``, normalised as ``normalise_key`` mints it,
@@ -106,6 +112,13 @@ KINDS: Dict[str, Dict[str, bool]] = {
     },
     "roles": {"name": True, "selectors": True, "also": False, "description": False},
     "links": {"from": True, "to": True, "service": True},
+    "repositories": {
+        "name": True,
+        "git_url": True,
+        "selectors": True,
+        "subdirectory": False,
+        "github_enterprise": False,
+    },
     "subjects": {"name": True, "selectors": True, "not": False, "why": False},
 }
 SELECTOR_LISTS = (
@@ -342,6 +355,14 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                             )
                         selectors.append(parsed)
                     item[field] = list(dict.fromkeys(selectors))
+                elif field == "github_enterprise":
+                    if not isinstance(value, bool):
+                        raise SiteRejected(
+                            name,
+                            where,
+                            f"{kind}.{field}: {value!r} is not true or false",
+                        )
+                    item[field] = value
                 elif kind == "links":
                     try:
                         item[field] = _link_value(field, value)
@@ -379,6 +400,8 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                 )
             if kind == "telemetry":
                 _check_telemetry(name, at, item["name"])
+            if kind == "repositories":
+                _check_repository(name, at, item)
             if kind == "subjects":
                 if len(item["selectors"]) < 2:
                     raise SiteRejected(
@@ -471,6 +494,22 @@ def _check_links(items: Dict[str, List[Dict[str, Any]]]) -> None:
             )
 
 
+def _check_repository(file: str, at: int, item: Dict[str, Any]) -> None:
+    """A repository names one repo, and a subdirectory that stays inside it."""
+    from core.detections.detection_rules_service import (
+        _repo_key,
+        deploy_subdirectory_refused,
+    )
+
+    if _repo_key(item["git_url"]).count("/") < 2:
+        raise SiteRejected(
+            file, at, f"repositories: {item['git_url']!r} names no owner/repo"
+        )
+    why = deploy_subdirectory_refused(item)
+    if why:
+        raise SiteRejected(file, at, f"repositories: {why}")
+
+
 def _check_telemetry(file: str, at: int, telemetry: str) -> None:
     # Lazy: source_tier reads the applied site back through this module.
     from core.memory.source_tier import InvestigationKind, SourceTier, shipped_tier
@@ -522,6 +561,7 @@ def parse_site(files: Sequence[Tuple[str, str]]) -> Dict[str, List[Dict[str, Any
         ("zones", "zone"),
         ("telemetry", "telemetry"),
         ("agents", "agent"),
+        ("repositories", "repository"),
         ("subjects", "subject"),
     ):
         seen = named.setdefault(kind, {})
@@ -632,6 +672,14 @@ def match(
                         }
                     )
     return found
+
+
+def repositories_for(
+    key: str, row: Optional[Dict[str, Any]] = None
+) -> List[Dict[str, Any]]:
+    """Each declared repository whose selectors match ``key`` (#6587). Fixed
+    code picks from this: none is a ticket, two or more refuse the draft."""
+    return [m for m in match([key], row) if m["kind"] == "repositories"]
 
 
 # --- Crown jewels a value names (#5227) --------------------------------------
@@ -896,6 +944,7 @@ def _site_items_view(row: Dict[str, Any], *, report: bool) -> Dict[str, Any]:
         "agents": [owned(a) for a in items.get("agents") or []],
         "roles": list(items.get("roles") or []),
         "links": list(items.get("links") or []),
+        "repositories": list(items.get("repositories") or []),
         "subjects": list(items.get("subjects") or []),
         "role_names": list(role_names()),
     }
