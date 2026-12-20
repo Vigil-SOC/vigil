@@ -236,8 +236,20 @@ def reversal_held(
     else:
         by_vendor = set()
     vendor_id = ApprovalActionRow.execution_result["vendor_id"].astext
-    matched = ApprovalActionRow.target.in_(targets)
+    via: dict[str, dict] = {}  # a linked bare value -> the link that brought it
     try:
+        if kind not in ("block_agent", "slow_agent", "block_tool"):
+            # Links in force widen the targets (#6583); a refused one never holds.
+            # An agent is never linked, so its vendor paths stay as they are.
+            from core.memory.entity_links import linked
+
+            asked = {k: t for t in targets if (k := note_key(kind, t))}
+            for link in linked(asked, now_only=True) if asked else []:
+                bare = link["linked_key"].partition(":")[2]
+                if link["refused"] or not bare or bare in targets or bare in via:
+                    continue
+                via[bare] = {**link, "value": asked.get(link["key"], link["key"])}
+        matched = ApprovalActionRow.target.in_(targets + sorted(via))
         with unit_of_work() as session:
             rows = (
                 session.execute(
@@ -258,14 +270,21 @@ def reversal_held(
             )
             by_target: dict[str, list] = {}
             for row in rows:
-                keys = {row.target} & set(targets)
+                keys = {row.target} & (set(targets) | set(via))
                 vid = str((row.execution_result or {}).get("vendor_id") or "")
                 if vid in by_vendor:
                     keys.add(vid)
                 for key in keys:
                     by_target.setdefault(key, []).append(row)
-            for target in sorted(set(targets) | by_vendor):
+            for target in sorted(set(targets) | by_vendor) + sorted(via):
                 if held := _held_on(by_target.get(target, []), kind):
+                    if link := via.get(target):
+                        from core.memory.entity_links import said_by
+
+                        held = PersonHold(
+                            f"{held}; {target} is linked to {link['value']} "
+                            f"by {said_by(link)}"
+                        )
                     return held
     except Exception as exc:  # noqa: BLE001 — no answer is not permission
         logger.error("earlier decisions not read; act held: %s", exc)
