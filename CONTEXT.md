@@ -417,9 +417,11 @@ closes, permits or acts. A crown jewel is held for a person (`crown_jewel_held`
 in `core/response/ceiling.py`, `hold_crown_jewels` on the ceiling, on by
 default): no model closes a case whose findings name it, and a run no person
 started may not add an exception, dismiss a finding or make a reversible or
-irreversible outside call naming it. Limits: a vendor device id is not read; a
-crown jewel declared only by name does not match a range, so declare its
-addresses too; a case whose findings name no crown jewel is not held; an
+irreversible outside call naming it. An **Entity Link** in force carries the
+hold, and a person's reversal, to the key it joins, naming the link and its
+source; a refused link carries nothing. Limits: a vendor device id is not read;
+a crown jewel declared only by name reaches an address only through a link in
+force, and never a range, so declare its ranges too; a case whose findings name no crown jewel is not held; an
 exception keyed on no host, address or account is not read. One module holds
 the site: `core/site.py`.
 _Avoid_: inventory, asset list, CMDB (Vigil keeps no list of hosts)
@@ -524,8 +526,9 @@ NetBox, a user's principal name in Entra), or a `subjects` item of the
 **Declared Site**. A stated link keeps the key whose read stated it, when it was
 first and last stated, and when a later good read stopped stating it. A
 subject's `not` splits a stated link. Each key stays as minted; an agent and the
-identity it acts as are never linked. One module holds it:
-`core/memory/entity_links.py`, read through `linked()`.
+identity it acts as are never linked. Crown-jewel and reversal holds follow
+the links in force (#6583): a link can add a hold, never release one. One module
+holds it: `core/memory/entity_links.py`, read through `linked()`.
 _Avoid_: link (alone; the site's `links` are expected network links), alias, merge
 
 **Recall**:
@@ -587,7 +590,8 @@ a fresh caseless row onto the Case before asking a source. It also carries
 keys included, each with its kind, name, owner, file, line and revision; they come
 from no source and are never stored. The prefix block and a replay render from
 this event, never from the table. Facts inform and settle nothing; a hunt reads
-declared rows only.
+declared rows only. The one reach past triage is the **Entity Links** a fact read
+states: a link in force can hold an act for a person, and never release one.
 _Avoid_: enrichment, entity context, Recall (facts are what a source says now, not
 what past work concluded)
 

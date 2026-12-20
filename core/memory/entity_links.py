@@ -205,3 +205,14 @@ def linked(keys: Iterable[str], *, now_only: bool = False) -> List[Dict[str, Any
                         }
                     )
     return out
+
+
+def said_by(link: Dict[str, Any]) -> str:
+    """The source of a :func:`linked` entry as a hold reason names it (#6583)."""
+    sub = link.get("subject")
+    if link.get("source") == SITE_SOURCE and sub:
+        return (
+            f"declared subject {sub.get('name')} "
+            f"({sub.get('file')}:{sub.get('line')}, revision {sub.get('revision')})"
+        )
+    return str(link.get("source"))
