@@ -1308,7 +1308,7 @@ def raise_agent_identities() -> int:
             "",
             f"- agent: {akey}",
             f"- identity: {ukey}",
-            f"- declared by: "
+            "- declared by: "
             + "; ".join(
                 f"{o.get('name')} ({o.get('file')}:{o.get('line')})" for o in owners
             ),
