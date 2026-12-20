@@ -262,8 +262,21 @@ links:                              # expected links (#6517); they forbid nothin
   - from: zone:office               # zone:<name>, crown_jewel:<name>,
     to: zone:core                   # administrators:<crown jewel> or internet
     service: rdp                    # rdp, ssh, smb, winrm, rpc, vnc, a port, or any
+subjects:                           # keys naming one subject (#6581)
+  - name: dc01                      # unique across all files
+    selectors: ["host:dc01", "host:dc01.corp.example", "ip:10.1.2.4"]
+    not: ["ip:10.1.2.99"]           # optional: no stated link joins these
+    why: One domain controller      # optional
 ---
 ```
+
+A subject links its selectors to each other as **Entity Links**
+([Entity facts](docs/entity-facts.md#entity-links)). Selectors and `not` are
+exact Entity Keys: two or more selectors, no `*`, no `cidr:` and no `agent:`,
+and no key in both; anything else refuses the revision with file and line. A
+`not` key is a split: a link a source states between it and a selector is
+reported as refused. A site proposal that adds, changes or removes a subject
+rests only on a person's answer.
 
 A link names two ends and a service. `administrators:<crown jewel>` is only a
 from end, toward that crown jewel. An end naming nothing declared, a crown

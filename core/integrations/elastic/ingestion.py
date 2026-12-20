@@ -114,6 +114,10 @@ def is_wazuh_alert(source: Mapping[str, Any]) -> bool:
     return isinstance(rule, dict) and rule.get("level") is not None
 
 
+# Entra sign-in categories where an application, not a person, signed in.
+APP_SIGNINS = ("ServicePrincipalSignInLogs", "ManagedIdentitySignInLogs")
+
+
 def _as_list(value: Any) -> List[Any]:
     if value is None:
         return []
@@ -370,6 +374,15 @@ class ElasticIngestion(SIEMIngestionService):
             user = source.get("user", {})
             if user.get("name"):
                 entity_context["usernames"].append(str(user["name"]))
+            elif _dotted(source, "azure.signinlogs.category") in APP_SIGNINS:
+                # An Entra service-principal or managed-identity sign-in has no
+                # user.name: the app that signed in is
+                # azure.signinlogs.properties.app_id (#6588). Only for these, as a
+                # person's sign-in names its client app in the same field.
+                _add(
+                    entity_context["usernames"],
+                    _dotted(source, "azure.signinlogs.properties.app_id"),
+                )
 
             # The calling AI agent (OTel GenAI), so the finding carries an agent: key
             agent = gen_ai_agent(source)

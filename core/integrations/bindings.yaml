@@ -190,6 +190,9 @@ azure-ad:
         email: *entra
       # The fields that are an identity's reach (#5806).
       grants: [app permissions, delegated grants, directory roles]
+      # The fields that state an Entity Link (#6581): the key read and the
+      # key each value mints name one subject.
+      links: {user principal name: email}
   aad_get_service_principal:
     capability: identity_lookup
   aad_disable_user:
@@ -279,6 +282,9 @@ netbox:
             fields:
               device: [assigned_object.device.name, assigned_object.virtual_machine.name]
               tenant: tenant.name
+      # The fields that state an Entity Link (#6581); an address is read
+      # without its mask.
+      links: {primary ipv4: ip, primary ipv6: ip, device: host}
       # What the Day 1 site module counts (#5426): every device and VM, 100 a
       # page (the server's most), read as Entity Keys and never stored.
       list:
