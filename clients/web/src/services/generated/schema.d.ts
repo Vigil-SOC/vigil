@@ -12210,18 +12210,19 @@ export interface paths {
          * Get Insider Leads
          * @description Which findings are leads and who reads the cases they open: the insider
          *     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
-         *     list under ``decoy``, with its ``steps`` map. With no source or rule name,
+         *     list under ``decoy``, with its ``steps`` map, and the credential list under
+         *     ``credential`` (#6588). With no source or rule name,
          *     that kind is off. ``lead_yield`` is, per kind and entry, what its leads came to, read as the
          *     caller: an entry they may not see all of is ``not_shown_to_you``.
          */
         get: operations["get_api_workflows_threat-hunt_insider-leads"];
         /**
          * Set Insider Leads
-         * @description Replace the insider list, and the decoy list when ``decoy`` is given.
+         * @description Replace the insider list, and the decoy and credential lists when given.
          *     Adding anything is a person's own act, not a token's; a list left on needs a
          *     reader or team, each checked as for a restricted case; one matcher is on one
          *     kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
-         *     account or host is refused. Both rows are checked before either is written.
+         *     account or host is refused. Every row is checked before any is written.
          */
         put: operations["put_api_workflows_threat-hunt_insider-leads"];
         post?: never;
@@ -12242,7 +12243,9 @@ export interface paths {
          * Propose Lead Hunt
          * @description An execute body on a restricted case, of the kind the lead list puts the
          *     finding on: a decoy finding hunts the agent, account or source address that
-         *     read the decoy, any other the data movement of each account it names. Read-only; 404 for an
+         *     read the decoy, a credential finding whether someone else holds the
+         *     credential of each identity it names, any other the data movement of each
+         *     account it names. Read-only; 404 for an
          *     unknown finding, 400 for one naming no key its kind can hunt.
          */
         get: operations["get_api_workflows_threat-hunt_lead-proposal"];
@@ -16426,8 +16429,15 @@ export interface components {
             /** Label */
             label: string;
             last_failure?: components["schemas"]["EntityFactFailure"] | null;
+            /**
+             * Links
+             * @default 0
+             */
+            links: number;
             /** Newest Fetched At */
             newest_fetched_at?: string | null;
+            /** Newest Link Stated At */
+            newest_link_stated_at?: string | null;
             /** Oldest Fetched At */
             oldest_fetched_at?: string | null;
             /** Rows */
@@ -17511,6 +17521,7 @@ export interface components {
         };
         /** InsiderLeadsBody */
         InsiderLeadsBody: {
+            credential?: components["schemas"]["LeadListBody"] | null;
             decoy?: components["schemas"]["DecoyListBody"] | null;
             /** Readers */
             readers?: string[];
@@ -18497,6 +18508,17 @@ export interface components {
             counts: components["schemas"]["LayerCounts"];
             /** Moves */
             moves?: components["schemas"]["LayerMove"][];
+        };
+        /** LeadListBody */
+        LeadListBody: {
+            /** Readers */
+            readers?: string[];
+            /** Rule Names */
+            rule_names?: string[];
+            /** Sources */
+            sources?: string[];
+            /** Teams */
+            teams?: string[];
         };
         /** LearnedRef */
         LearnedRef: {
@@ -21498,6 +21520,8 @@ export interface components {
             site_questions?: components["schemas"]["SiteQuestion"][];
             /** State */
             state: string;
+            /** Subjects */
+            subjects?: components["schemas"]["SiteSubject"][];
             /** Telemetry */
             telemetry?: components["schemas"]["SiteTelemetry"][];
             /** Zones */
@@ -21788,6 +21812,25 @@ export interface components {
             d3fend: string;
             /** Name */
             name: string;
+        };
+        /**
+         * SiteSubject
+         * @description Keys naming one subject (#6581): its selectors link to each other as
+         *     Entity Links; a not key is a split no stated link may join.
+         */
+        SiteSubject: {
+            /** File */
+            file: string;
+            /** Line */
+            line: number;
+            /** Name */
+            name: string;
+            /** Not */
+            not?: string[];
+            /** Selectors */
+            selectors: string[];
+            /** Why */
+            why?: string | null;
         };
         /** SiteTelemetry */
         SiteTelemetry: {

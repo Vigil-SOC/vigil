@@ -2708,6 +2708,20 @@ class SiteBlindSpot(BaseModel):
     line: int
 
 
+class SiteSubject(BaseModel):
+    """Keys naming one subject (#6581): its selectors link to each other as
+    Entity Links; a not key is a split no stated link may join."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str
+    selectors: list[str]
+    not_: list[str] = Field(default_factory=list, alias="not")
+    why: Optional[str] = None
+    file: str
+    line: int
+
+
 class SiteLink(BaseModel):
     """An expected link (#6517): two ends and a service; it forbids nothing."""
 
@@ -2924,6 +2938,8 @@ class SiteContextResponse(BaseModel):
     links: list[SiteLink] = Field(default_factory=list)
     # Where a drafted cloud fix opens its pull request (#6587).
     repositories: list[SiteRepository] = Field(default_factory=list)
+    # Keys declared to name one subject (#6581).
+    subjects: list[SiteSubject] = Field(default_factory=list)
     role_names: list[SiteRoleName] = Field(default_factory=list)
     files: list[SiteFile] = Field(default_factory=list)
     # The latest Day 1 Report's site checks and evidence; None before one ran.

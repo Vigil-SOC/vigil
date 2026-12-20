@@ -84,6 +84,7 @@ from core.storage.models.directory import (
     DirectoryPending,
 )
 from core.storage.models.entity_fact import EntityFact
+from core.storage.models.entity_link import EntityLink
 from core.storage.models.episodic import (
     EpisodicCoverageEntry,
     EpisodicDistilFailure,
@@ -186,6 +187,7 @@ __all__ = [
     "DetectionRuleStage",
     "DetectionRuleVersion",
     "EntityFact",
+    "EntityLink",
     "RssEntry",
     "SiteTrafficRead",
     "SiteTrafficTotal",

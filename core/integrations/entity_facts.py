@@ -405,6 +405,8 @@ def _load(
 
 
 StoredRow = Tuple[str, str, Dict, datetime, Optional[datetime]]
+# Key read, source, the keys its row links it to, and whether the read was whole.
+Stated = Tuple[str, str, List[str], bool]
 
 
 def _store(
@@ -600,25 +602,29 @@ async def _fetch_one(
     value: str,
     limits: FactLimits,
     deadline: float,
-) -> Tuple[Optional[Dict[str, Any]], Optional[Reason], bool]:
-    """(facts, reason, source failed) for one entity, by its kind's calls."""
+) -> Tuple[Optional[Dict[str, Any]], Optional[Reason], bool, bool]:
+    """(facts, reason, source failed, whole) for one entity, by its kind's calls;
+    whole is False when an optional call failed or could not be called."""
     from core.agents.mcp_tools import MCPFailure, execute_mcp_tool, row_error
     from core.integrations import bindings
 
     facts: Dict[str, Any] = {}
     found: Optional[bool] = None  # None until a call that decides it answers
     read = False
+    whole = True
     for call in source.calls(kind):
         tool = source.tool_of(call)
         # A while_none call only while nothing is found; any other not after.
         if (found is True) if call["while_none"] else (found is False):
             continue
         if tool not in usable:
+            whole = False
             continue  # an optional call's tool missing or not to be called
         if not _take_call(source.server, limits):
             return (
                 None,
                 ("rate_limited", f"over {limits.calls_per_minute} calls a minute"),
+                False,
                 False,
             )
         try:
@@ -633,6 +639,7 @@ async def _fetch_one(
                 raise MCPFailure("backend_error", error[:200])
         except MCPFailure as exc:
             if call["optional"]:
+                whole = False
                 continue
             if "not found" in exc.detail.lower() or "404" in exc.detail:
                 # A missing entity, not a credential that worked. A token
@@ -641,8 +648,8 @@ async def _fetch_one(
                 found = False
                 continue
             if _refused(exc.detail):
-                return None, ("entity_refused", exc.detail[:200]), False
-            return None, (exc.kind, exc.detail[:200]), True
+                return None, ("entity_refused", exc.detail[:200]), False, False
+            return None, (exc.kind, exc.detail[:200]), True, False
         records = bindings.fact_records(call, rows or [])
         if not call["optional"]:
             found = not bindings.found_none(records)
@@ -654,7 +661,8 @@ async def _fetch_one(
             read = True
     if read:
         _mark_check(source.server)
-    return ({"found": False} if found is False else _clean(facts)), None, False
+    facts = {"found": False} if found is False else _clean(facts)
+    return facts, None, False, whole
 
 
 async def _fetch(
@@ -665,6 +673,7 @@ async def _fetch(
     deadline: float,
     out: Dict[Tuple[str, str], Dict[str, Any]],
     missed: Dict[Tuple[str, str], Reason],
+    partial: Optional[set] = None,
 ) -> Optional[Reason]:
     """Fetch ``items`` from ``source`` into ``out``, each entity at once. Returns
     why the source as a whole could not answer; an entity it refused alone goes
@@ -689,11 +698,13 @@ async def _fetch(
     usable = offered - set(blocked)
 
     async def one(key: str, value: str) -> Optional[Reason]:
-        facts, why, failed = await _fetch_one(
+        facts, why, failed, whole = await _fetch_one(
             source, key.split(":", 1)[0], usable, registry, value, limits, deadline
         )
         if facts is not None:
             out[(key, source.server)] = facts
+            if not whole and partial is not None:
+                partial.add((key, source.server))
         elif failed:
             return why
         elif why:
@@ -1134,6 +1145,7 @@ async def _read(
     fetched: Dict[Tuple[str, str], Dict[str, Any]] = {}
     missed: Dict[Tuple[str, str], Reason] = {}
     reasons: Dict[str, Reason] = {}
+    partial: set = set()  # fetched with an optional call failed or not called
 
     async def one(server: str) -> None:
         why = await _fetch(
@@ -1144,6 +1156,7 @@ async def _read(
             deadline,
             fetched,
             missed,
+            partial,
         )
         if why:
             reasons[server] = why
@@ -1196,6 +1209,16 @@ async def _read(
     rows: List[StoredRow] = copied + sorted(
         (k, s, f, fetched_at, None) for (k, s), f in fetched.items()
     )
+    # Entity Links (#6581): only rows this read fetched and found, never a copied
+    # or not-found row, from a source whose fact read marks link fields. A row an
+    # optional call left partial adds links and ends none.
+    from core.memory.entity_links import minted
+
+    stated: List[Stated] = [
+        (k, s, minted(marks, f), (k, s) not in partial)
+        for (k, s), f in sorted(fetched.items())
+        if not _not_found(f) and (marks := by_server[s].facts.get("links"))
+    ]
     entry = {
         **entry,
         "rows_copied": len(copied),
@@ -1215,9 +1238,13 @@ async def _read(
         },
     }
     if defer:
-        result.pending = (rows, limits, entry, list(result.keys), case_id)
+        result.pending = (rows, limits, entry, list(result.keys), case_id, stated)
         return
-    _spawn(asyncio.to_thread(_finish, rows, limits, entry, list(result.keys), case_id))
+    _spawn(
+        asyncio.to_thread(
+            _finish, rows, limits, entry, list(result.keys), case_id, stated
+        )
+    )
 
 
 def _finish(
@@ -1226,14 +1253,24 @@ def _finish(
     entry: Dict[str, Any],
     keys: List[str],
     case_id: Optional[str] = None,
+    stated: Optional[List[Stated]] = None,
 ) -> None:
-    """Store what was fetched or copied, evict past the cap, then the read's one
-    trail entry."""
+    """Store what was fetched or copied, evict past the cap, write the links the
+    fetched rows state, then the read's one trail entry."""
     try:
         entry["rows_evicted"] = _store(rows, limits, case_id) if rows else 0
     except Exception:  # noqa: BLE001 - the facts were shown; the next read refetches
         logger.exception("entity facts not stored")
         entry["store_failed"] = True
+    # Its own transaction: a link write that fails never costs the facts.
+    if stated:
+        from core.memory import entity_links
+
+        try:
+            entry["links_touched"] = entity_links.state(stated, utcnow())
+        except Exception:  # noqa: BLE001 - the next read states them again
+            logger.exception("entity links not stored")
+            entry["links_failed"] = True
     _audit(ACTION_READ, entry, keys)
 
 
@@ -1509,10 +1546,10 @@ def finish_lookup(
     ``sources`` so the held view's hit rate never counts it. Spawned, so the
     caller has its answer first."""
     if read.pending is not None:
-        rows, limits, base, held_keys, case = read.pending
+        rows, limits, base, held_keys, case, stated = read.pending
         base = {**base, "via": "lookup", **entry}
         keys = list(dict.fromkeys([*held_keys, *keys]))
-        _spawn(asyncio.to_thread(_finish, rows, limits, base, keys, case))
+        _spawn(asyncio.to_thread(_finish, rows, limits, base, keys, case, stated))
     elif entry:
         base = {"case_id": case_id, "via": "lookup", **entry}
         _spawn(asyncio.to_thread(_audit, ACTION_READ, base, keys))
@@ -1715,7 +1752,8 @@ def read_trail(session: Any, since: datetime) -> Dict[str, Dict[str, Any]]:
 
 
 def held(limit: int = 100) -> Dict[str, Any]:
-    """Per source: rows held, oldest and newest fetch, and over the last TTL the hit
+    """Per source: rows held, oldest and newest fetch, Entity Links held and the
+    newest stated, and over the last TTL the hit
     rate and last failure kind from the ``entity_facts.read`` entries; the limits in
     force; and the newest ``limit`` rows. Rows on a Case the caller may not read are
     left out of the rows and of every count."""
@@ -1771,15 +1809,24 @@ def held(limit: int = 100) -> Dict[str, Any]:
             for r in rows
         ]
         trail = read_trail(session, since)
+    # The Entity Links each source's reads stated (#6581): counted, never listed.
+    from core.memory import entity_links
 
-    # Every server bound with a fact read, then any other still holding rows.
+    try:
+        links = entity_links.held()
+    except Exception as exc:  # noqa: BLE001 - the facts still read
+        logger.error("entity links not counted: %s", type(exc).__name__)
+        links = {}
+
+    # Every server bound with a fact read, then any other still holding rows or links.
     # An address-only source (#6473) stores nothing, so it has no rows to show.
     labels = {s.server: s.label for s in sources() if s.kinds}
-    for server in sorted(set(counts) - set(labels)):
+    for server in sorted((set(counts) | set(links)) - set(labels)):
         labels[server] = server
     out = []
     for server, label in labels.items():
         n, oldest, newest = counts.get(server, (0, None, None))
+        n_links, newest_link = links.get(server, (0, None))
         t = trail.get(
             server, {"served": 0, "fetched": 0, "unavailable": 0, "failure": None}
         )
@@ -1796,6 +1843,8 @@ def held(limit: int = 100) -> Dict[str, Any]:
                 "unavailable": t["unavailable"],
                 "hit_rate": t["served"] / asked if asked else None,
                 "last_failure": t["failure"],
+                "links": n_links,
+                "newest_link_stated_at": newest_link,
             }
         )
     return {
