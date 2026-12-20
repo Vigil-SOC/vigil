@@ -157,7 +157,11 @@ class DataPoller:
             presented = (
                 request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
             )
-            if not hmac.compare_digest(presented, token):
+            # Bytes: a str compare raises on non-ASCII; surrogatepass never raises on
+            # the lone surrogates aiohttp leaves for invalid UTF-8.
+            if not hmac.compare_digest(
+                presented.encode("utf-8", "surrogatepass"), token.encode()
+            ):
                 reject(request, BAD_TOKEN)
                 return web.json_response({"error": "unauthorized"}, status=401)
             try:
