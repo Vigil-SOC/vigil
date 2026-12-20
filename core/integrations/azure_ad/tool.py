@@ -611,8 +611,9 @@ async def handle_call_tool(name: str, arguments: dict | None):
             if user and app:
                 return result({"error": "pass user or app, not both"})
             if app and not _GUID.match(app):
-                return result({"error": "invalid app: an app id or service "
-                               "principal object id"})
+                return result(
+                    {"error": "invalid app: an app id or service principal object id"}
+                )
             stamp = None
             if args.get("since"):
                 try:
@@ -636,7 +637,9 @@ async def handle_call_tool(name: str, arguments: dict | None):
                     "(signInEventTypes/any(t: t eq 'servicePrincipal') or "
                     "signInEventTypes/any(t: t eq 'managedIdentity'))"
                 )
-                filters.append(f"(appId eq {quoted} or servicePrincipalId eq {quoted})")
+                filters.append(
+                    f"(appId eq {quoted} or servicePrincipalId eq {quoted})"
+                )
                 base = GRAPH_BETA
             if stamp is not None:
                 filters.append(f"createdDateTime ge {stamp.isoformat()}")
@@ -651,8 +654,9 @@ async def handle_call_tool(name: str, arguments: dict | None):
             )
             if resp.status_code in (401, 403):
                 err = refusal(resp)
-                err["reason"] = ("needs AuditLog.Read.All and an Entra ID "
-                                 "P1 or P2 licence")
+                err["reason"] = (
+                    "needs AuditLog.Read.All and an Entra ID P1 or P2 licence"
+                )
                 return result(err)
             if resp.is_error:
                 return result(refusal(resp))
