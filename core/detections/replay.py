@@ -341,6 +341,8 @@ def _re_cost(key: str, pattern: str) -> tuple:
             risky_group, after_quant = False, True
             continue
         elif ch == "(":
+            if pattern[i + 1 : i + 2] == "?" and pattern[i + 2 : i + 3] == "(":
+                raise unsafe  # conditional group (?(id)yes|no): cost model can't bound it
             groups.append(False)
             i += 2 if pattern[i + 1 : i + 2] == "?" else 1
         elif ch == ")":
