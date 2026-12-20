@@ -9,7 +9,7 @@ import { utcDay } from '../../shared/utc'
 import { commentCount, CommentsView, inputCls, SectionCard, TasksView, useComments, useResource, useTasks, type Resource } from './CaseSections'
 import { errorDetail, STALE_OWNER_NOTE, timeLeft, when } from './caseFormat'
 import FindingPopup from '../dashboard/FindingPopup'
-import { entityShown, type RunFold } from './caseFold'
+import { entityShown, type RecallProvenance, type RunFold } from './caseFold'
 import { cardsByFinding, ruleLine, type CaseRuleCard } from './caseRuleLine'
 import type { CaseInvestigationRef, CaseLinkedFinding } from './useCases'
 
@@ -324,6 +324,11 @@ function NoteForm({ keys, onSaved, onCancel }: { keys: string[]; onSaved: (note:
   )
 }
 
+/** A row reached through an Entity Link says so: via the linked key (its source). */
+function viaMeta(meta: string, row: RecallProvenance): string {
+  return row.via ? `${meta} · via ${entityShown(row.via.linkedKey)} (${row.via.source})` : meta
+}
+
 function Known({ fold, hasRun, keys, onWritten }: { fold: RunFold | null; hasRun: boolean; keys: string[]; onWritten?: () => void }) {
   const canWrite = useAuth().hasPermission('findings.write')
   const standing = useStandingNotes(keys)
@@ -337,15 +342,15 @@ function Known({ fold, hasRun, keys, onWritten }: { fold: RunFold | null; hasRun
   const recalledIds = new Set(read?.notes.map((n) => n.id))
   // What the run read, then what stands now that it did not; a recalled note withdrawn since stays, without Withdraw.
   const cards: KnownCard[] = [
-    ...(read?.notes ?? []).map((n) => ({ key: `n${n.id}`, text: n.statement, meta: noteMeta(n, false), noteId: standingIds.has(n.id) ? n.id : undefined })),
+    ...(read?.notes ?? []).map((n) => ({ key: `n${n.id}`, text: n.statement, meta: viaMeta(noteMeta(n, false), n), noteId: standingIds.has(n.id) ? n.id : undefined })),
     ...standing.notes.filter((n) => !recalledIds.has(n.id)).map((n) => ({ key: `n${n.id}`, text: n.statement, meta: noteMeta(n, mine.has(n.id)), noteId: n.id })),
-    ...(read?.verdicts ?? []).map((v, i) => ({ key: `v${i}`, text: [v.outcome, v.statement].filter(Boolean).join(' — '), meta: 'Verdict' })),
+    ...(read?.verdicts ?? []).map((v, i) => ({ key: `v${i}`, text: [v.outcome, v.statement].filter(Boolean).join(' — '), meta: viaMeta('Verdict', v) })),
     ...(read?.sightings ?? []).map((s, i) => ({
       key: `s${i}`,
       text: [entityShown(s.entity), s.source, s.hits == null ? '' : `${s.hits} ${s.hits === 1 ? 'hit' : 'hits'}`].filter(Boolean).join(' · '),
-      meta: 'Sighting',
+      meta: viaMeta('Sighting', s),
     })),
-    ...(read?.gaps ?? []).map((g, i) => ({ key: `g${i}`, text: [g.disposition.replace(/_/g, ' '), g.statement].filter(Boolean).join(' — '), meta: 'Gap' })),
+    ...(read?.gaps ?? []).map((g, i) => ({ key: `g${i}`, text: [g.disposition.replace(/_/g, ' '), g.statement].filter(Boolean).join(' — '), meta: viaMeta('Gap', g) })),
     // Other entities the site declares alike, after this entity's own history.
     ...(read?.peers ?? []).map((p, i) => ({
       key: `p${i}`,
@@ -396,6 +401,7 @@ function Known({ fold, hasRun, keys, onWritten }: { fold: RunFold | null; hasRun
           ))}
         </div>
       )}
+      {read?.linksUnreadable && <p className="muted">Linked keys not followed: the entity links could not be read.</p>}
       {read?.peerSite && <p className="muted">{read.peerSite === 'none' ? 'No peer history: no site is declared.' : 'No peer history: the declared site could not be read.'}</p>}
       {standing.error && <p className="muted">Couldn’t load notes: {standing.error}</p>}
       {writeError && <p role="alert" className="text-crit">{writeError}</p>}

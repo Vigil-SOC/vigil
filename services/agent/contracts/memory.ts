@@ -85,6 +85,44 @@ export interface RecalledProvenance {
   readonly investigation_kind: InvestigationKind;
   readonly investigation_id: string;
   readonly concluded_at: string;
+  // Set only on a row reached through an Entity Link (#6582) and not by an asked
+  // key directly. Absent on a payload journaled before links.
+  readonly via?: RecallVia;
+}
+
+// The asked key, the key linked to it whose row this is, and who states the link.
+export interface RecallVia {
+  readonly key: string;
+  readonly linked_key: string;
+  readonly source: string;
+}
+
+// One link of an asked key, followed or not: `refused` names the site subject whose
+// `not` splits it, and then it was not followed. `window` bounds an address link
+// (D6); null for any other. `subject` names the declared subject when source is `site`.
+export interface RecallLink extends RecallVia {
+  readonly subject: RecallLinkSubject | null;
+  readonly first_stated_at: string | null;
+  readonly ended_at: string | null;
+  readonly window: { readonly from: string; readonly to: string } | null;
+  readonly refused: RecallLinkSubject | null;
+}
+
+// A declared site subject: its name, and where and in which revision it is declared.
+export interface RecallLinkSubject {
+  readonly name: string | null;
+  readonly file?: string | null;
+  readonly line?: number | null;
+  readonly revision?: unknown;
+}
+
+// "unreadable": the links could not be read, and only the asked keys were.
+export const LINK_CONDITIONS = ["read", "unreadable"] as const;
+export type LinkCondition = (typeof LINK_CONDITIONS)[number];
+
+export interface RecallLinks {
+  readonly condition: LinkCondition;
+  readonly entries: readonly RecallLink[];
 }
 
 // One row per entity, investigation and source, so growth tracks hunts and not
@@ -246,6 +284,8 @@ export interface RecallResult {
   readonly ranking: RecallRanking;
   // Absent on a payload journaled before peer history: none.
   readonly peers?: RecallPeers;
+  // What the asked keys link to. Absent on a payload journaled before links: none.
+  readonly links?: RecallLinks;
 }
 
 // A read that did not happen, journaled in place of a result. Not an empty
@@ -330,6 +370,20 @@ const windowOf = ({ first_seen, last_seen }: { first_seen: string; last_seen: st
 // and a Case is not a hunt.
 const provenanceOf = (row: RecalledProvenance): string =>
   `${row.investigation_kind} ${row.investigation_id}, concluded ${row.concluded_at}`;
+
+// Appended to a row reached through a link, so a citation of it carries that.
+const withVia = (line: string, row: RecalledProvenance): string =>
+  row.via == null ? line : `${line} — reached via ${row.via.linked_key} (${row.via.source})`;
+
+const linksNote = (links: RecallLinks | undefined): string | null => {
+  if (links === undefined) return null;
+  if (links.condition === "unreadable") return "Linked keys were not followed: the entity links could not be read.";
+  const refused = links.entries.filter((link) => link.refused != null);
+  if (refused.length === 0) return null;
+  return `Not followed, split by the site: ${refused
+    .map((link) => `${link.key} to ${link.linked_key} (${link.source}, refused by ${link.refused?.name ?? "a subject"})`)
+    .join(", ")}.`;
+};
 
 const verdictNote = (verdict: RecalledVerdict): string => {
   const held = [
@@ -416,15 +470,16 @@ const droppedNote = (result: RecallResult): string | null => {
 // parameter -- see the note at the top of this file.
 export function recalledNotes(result: RecallResult): readonly string[] {
   const notes = [
-    ...result.notes.map(analystNoteLine),
-    ...result.verdicts.map(verdictNote),
-    ...result.gaps.map(gapNote),
-    ...result.sightings.map(sightingNote),
+    ...result.notes.map((row) => withVia(analystNoteLine(row), row)),
+    ...result.verdicts.map((row) => withVia(verdictNote(row), row)),
+    ...result.gaps.map((row) => withVia(gapNote(row), row)),
+    ...result.sightings.map((row) => withVia(sightingNote(row), row)),
     // After the entity's own history, never mixed into it.
     ...(result.peers?.verdicts ?? []).map(peerNote),
   ];
-  if (notes.length === 0) return [];
-  const extra = [droppedNote(result), peersNote(result.peers)].filter((line): line is string => line !== null);
+  // Even with no rows: "no history" must not read as linked history checked.
+  if (notes.length === 0) return result.links?.condition === "unreadable" ? [linksNote(result.links) ?? ""] : [];
+  const extra = [droppedNote(result), peersNote(result.peers), linksNote(result.links)].filter((line): line is string => line !== null);
   return [...notes, ...extra];
 }
 

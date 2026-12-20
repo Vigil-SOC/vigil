@@ -22,6 +22,11 @@ the operator declared when starting them (``trigger_context``): the subjects
 keyed by hypothesis statement, and a T-ID appearing in the hypothesis text. A
 scheduled hunt that declared nothing is not a hit. The run's projection is not
 read -- subjects are not on ``HypothesisStanding``.
+
+Only the concluded half follows Entity Links (#6582, epic #6573 D7), one hop and
+within an address link's window, as recall does. In-flight matching, and so
+coverage and lead attach, stay on the asked keys: a key match there steers an
+action.
 """
 
 from __future__ import annotations
@@ -30,7 +35,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
-from sqlalchemy import String
+from sqlalchemy import DateTime, Integer, String
 from sqlalchemy import Text as SAText
 from sqlalchemy import bindparam, cast, select, text
 from sqlalchemy.dialects.postgresql import ARRAY as PGArray
@@ -48,14 +53,33 @@ from core.workflows.workflow_run_service import LIST_RUNS_MAX, WorkflowRunServic
 Row = Dict[str, Any]
 
 
-# The same overlap idiom recall.py uses, which is what the GIN indexes answer.
-_KEYS_OVERLAP = "v.subject_entities && CAST(:keys AS text[])"
+# The linked keys, each with its address window and its index into ``vias``.
+_LINKED = (
+    "unnest(CAST(:linked AS text[]), CAST(:win_from AS timestamptz[]), "
+    "CAST(:win_to AS timestamptz[]), CAST(:via AS integer[])) AS k(key, wfrom, wto, via)"
+)
+_LINKED_MATCH = (
+    "v.subject_entities @> ARRAY[k.key] AND (k.wfrom IS NULL OR "
+    "coalesce(v.last_seen, v.concluded_at) BETWEEN k.wfrom AND k.wto)"
+)
+
+# The same overlap idiom recall.py uses, which is what the GIN indexes answer,
+# or a linked key inside its window.
+_KEYS_OVERLAP = (
+    "v.subject_entities && CAST(:keys AS text[])"
+    " OR (v.subject_entities && CAST(:linked AS text[])"
+    f" AND EXISTS (SELECT 1 FROM {_LINKED} WHERE {_LINKED_MATCH}))"
+)
 _TECHNIQUES_OVERLAP = "v.techniques && CAST(:techniques AS text[])"
 
 _ARRAY_PARAMS = (
     bindparam("keys", type_=PGArray(SAText)),
     bindparam("techniques", type_=PGArray(SAText)),
     bindparam("hidden", type_=PGArray(SAText)),
+    bindparam("linked", type_=PGArray(SAText)),
+    bindparam("win_from", type_=PGArray(DateTime(timezone=True))),
+    bindparam("win_to", type_=PGArray(DateTime(timezone=True))),
+    bindparam("via", type_=PGArray(Integer)),
 )
 
 
@@ -66,7 +90,8 @@ def _concluded_statement(predicate: str) -> Any:
                ARRAY(SELECT unnest(v.subject_entities)
                      INTERSECT SELECT unnest(CAST(:keys AS text[]))) AS matched_keys,
                ARRAY(SELECT unnest(v.techniques)
-                     INTERSECT SELECT unnest(CAST(:techniques AS text[]))) AS matched_techniques
+                     INTERSECT SELECT unnest(CAST(:techniques AS text[]))) AS matched_techniques,
+               ARRAY(SELECT k.via FROM {_LINKED} WHERE {_LINKED_MATCH}) AS via_indexes
         FROM episodic_verdicts AS v
         LEFT JOIN episodic_distil_markers AS m
                ON m.investigation_kind = v.investigation_kind
@@ -145,18 +170,29 @@ def _hidden_hunts(session: Session) -> List[str]:
 
 
 def _concluded(
-    session: Session, keys: Sequence[str], techniques: Sequence[str]
+    session: Session,
+    keys: Sequence[str],
+    techniques: Sequence[str],
+    expansion: Any = None,
 ) -> List[Row]:
     statement = _CONCLUDED[(bool(keys), bool(techniques))]
+    joins = expansion.joins if expansion else []
+    vias = expansion.vias if expansion else []
     params = {
         "keys": list(keys),
+        "linked": [j[0] for j in joins],
+        "win_from": [j[1] for j in joins],
+        "win_to": [j[2] for j in joins],
+        "via": [j[3] for j in joins],
         # matched_techniques intersects with this, so it stays what was cited.
         "techniques": expand_techniques(techniques),
         "hidden": _hidden_hunts(session),
         "cap": LIST_RUNS_MAX,
     }
-    return [
-        {
+    rows: List[Row] = []
+    for row in session.execute(statement, params).mappings():
+        matched_keys = sorted(row["matched_keys"] or [])
+        hit: Row = {
             "investigation_id": row["investigation_id"],
             "hypothesis_id": row["hypothesis_id"],
             "statement": row["statement"],
@@ -165,11 +201,16 @@ def _concluded(
             "origin_run_id": (
                 str(row["origin_run_id"]) if row["origin_run_id"] else None
             ),
-            "matched_keys": sorted(row["matched_keys"] or []),
+            "matched_keys": matched_keys,
             "matched_techniques": sorted(row["matched_techniques"] or []),
         }
-        for row in session.execute(statement, params).mappings()
-    ]
+        # Matched only through a link: which linked keys, from which source.
+        if not matched_keys and row["via_indexes"]:
+            hit["via"] = [
+                dict(vias[i]) for i in dict.fromkeys(sorted(row["via_indexes"]))
+            ]
+        rows.append(hit)
+    return rows
 
 
 def _declared_subjects(context: Mapping[str, Any]) -> List[str]:
@@ -280,7 +321,14 @@ def list_prior_hunts(
     if not keys and not t_ids:
         return result
 
+    expansion = None
+    if keys:
+        from core.memory.recall import follow
+
+        expansion = follow(keys, datetime.now(timezone.utc))
+        # What the concluded half followed: links read, or unreadable.
+        result["links"] = expansion.links
     with unit_of_work(session) as db:
-        result["concluded"] = _concluded(db, keys, t_ids)
+        result["concluded"] = _concluded(db, keys, t_ids, expansion)
     result["in_flight"] = in_flight_hunts(keys, t_ids, runs)
     return result
