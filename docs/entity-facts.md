@@ -52,8 +52,10 @@ When Graph knows no user by that value, the same read asks for an application id
 | delegated grants | one entry per scope of each delegated grant, as `resource: scope (admin)`, or the consenting user in place of `admin` |
 | directory roles | each directory role assignment as `Entra ID: role`, with ` (scope)` appended when not tenant-wide |
 | created | the app registration's `createdDateTime`, when this tenant holds the registration |
-| last rotated | the latest `startDateTime` of a secret or certificate on the service principal or its registration; the credentials themselves, their ids and hints are never read out |
-| not read | the parts Graph refused, by label: `owners`, `app permissions`, `delegated grants`, `directory roles` |
+| last rotated | the latest `startDateTime` of a secret or certificate on the service principal or its registration, or `no credentials`; the credentials themselves, their ids and hints are never read out |
+| next expiry | the soonest future `endDateTime` of those same secrets and certificates (with all expired, the latest), or `no credentials` |
+| last sign-in | `lastSignInActivity.lastSignInDateTime` from Graph beta `reports/servicePrincipalSignInActivities` (needs `AuditLog.Read.All` and Entra ID P1/P2), or `none recorded` when Graph answered with no row |
+| not read | the parts Graph refused, by label: `owners`, `app permissions`, `delegated grants`, `directory roles`, `last rotated` and `next expiry` (the app registration refused), `last sign-in` |
 
 A part Graph refuses is left out and named under **not read**, so a refused part never reads as one the identity does not hold. A part it answered empty is simply absent. App permissions, delegated grants and directory roles are this read's `grants`: each is `resource: permission`, so one pattern can name any grant.
 

@@ -981,6 +981,34 @@ def _texts(value: Any) -> List[str]:
 
 NO_GRANT_SOURCE = "no source marks grant fields"
 NO_LITERAL_IDENTITY = "no literal user: identity is declared"
+# Per identity, the fact read labels shown beside its grants (#6579), when the
+# source's read declares them; absent from a row, or named not read, is None.
+IDENTITY_DETAILS = ("owners", "last sign-in", "last rotated", "next expiry")
+
+
+def _identity_details(facts: Dict[str, Any], labels: set) -> Dict[str, Any]:
+    refused = {n.lower() for n in _texts(facts.get("not read"))}
+    return {
+        fl: (None if fl in refused else _texts(facts.get(fl)) or None)
+        for fl in IDENTITY_DETAILS
+        if fl in labels
+    }
+
+
+def _shared_identities(agents: List[Dict[str, Any]]) -> None:
+    """Per declared agent, its literal identities another declared agent also
+    lists, and which (#6579), in place; from the declarations alone."""
+    listed: Dict[str, List[str]] = {}
+    for a in agents:
+        for i in dict.fromkeys(a.get("identities") or []):
+            if "*" not in i:
+                listed.setdefault(i, []).append(a["name"])
+    for a in agents:
+        a["shared_identities"] = {
+            i: [n for n in listed[i] if n != a["name"]]
+            for i in dict.fromkeys(a.get("identities") or [])
+            if "*" not in i and len(listed[i]) > 1
+        }
 
 
 def _grant_reach(agents: List[Dict[str, Any]]) -> None:
@@ -990,7 +1018,8 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
     identities (one query for every agent), the fields each source's fact read
     marks as ``grants``. ``reach`` lists, per source, the grants with
     ``fetched_at``, ``held_by`` (per grant, its field and the identities
-    holding it), the ``not read`` parts, the identities with no read, and
+    holding it), the ``not read`` parts, the identities with no read,
+    ``identity_details`` (per identity read, :data:`IDENTITY_DETAILS`) and
     :func:`grant_differences`; or ``unobserved`` with the reason: the source's
     latest failure on the trail
     (``entity_facts.read_trail``, as ``held`` reads it), else not read. With no
@@ -1086,6 +1115,7 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
                 for c in calls
                 for fl in c["fields"]
             }
+            details = {i: _identity_details(f, labels) for i, f, _ in found}
             diff = grant_differences(
                 agent.get("grants"),
                 {
@@ -1106,6 +1136,7 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
                 grants=grants,
                 held_by=held,
                 not_read=not_read,
+                identity_details={i: d for i, d in details.items() if d},
                 **diff,
             )
             agent["reach"].append(entry)
@@ -1174,9 +1205,11 @@ def agents_read(
         key=lambda k: (sighted[k][1], k),
         reverse=True,
     )
+    declared = [a for a in out if a["state"] != UNDECLARED]
+    _shared_identities(declared)
     grants_unread = None
     try:
-        _grant_reach([a for a in out if a["state"] != UNDECLARED])
+        _grant_reach(declared)
     except Exception as exc:  # noqa: BLE001 - the agents read still stands
         logger.error("agent grants not read: %s", type(exc).__name__)
         for a in out:
