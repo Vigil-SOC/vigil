@@ -716,6 +716,7 @@ export default function SiteContextCard({
   const telemetry = site.telemetry ?? []
   const roles = site.roles ?? []
   const links = site.links ?? []
+  const subjects = site.subjects ?? []
   // A shipped name carries its D3FEND class; any other name is the operator's own.
   const d3fend = new Map((site.role_names ?? []).map((r) => [r.name, r.d3fend]))
   const files = site.files ?? []
@@ -848,6 +849,15 @@ export default function SiteContextCard({
                 at={l}
               >
                 <span>Service: {typeof l.service === 'number' ? `port ${l.service}` : l.service}</span>
+              </Item>
+            ))}
+          </Group>
+          <Group title="Subjects" count={subjects.length}>
+            {subjects.map((x) => (
+              <Item key={`${x.file}:${x.line}`} head={<span className="text-tx font-medium">{x.name}</span>} at={x}>
+                {x.why && <span>{x.why}</span>}
+                <span>One subject: <Selectors selectors={x.selectors} /></span>
+                {!!x.not?.length && <span>Never linked to: <Selectors selectors={x.not} /></span>}
               </Item>
             ))}
           </Group>

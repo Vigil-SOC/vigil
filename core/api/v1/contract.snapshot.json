@@ -4306,6 +4306,11 @@
               }
             ]
           },
+          "links": {
+            "default": 0,
+            "title": "Links",
+            "type": "integer"
+          },
           "newest_fetched_at": {
             "anyOf": [
               {
@@ -4317,6 +4322,18 @@
               }
             ],
             "title": "Newest Fetched At"
+          },
+          "newest_link_stated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newest Link Stated At"
           },
           "oldest_fetched_at": {
             "anyOf": [

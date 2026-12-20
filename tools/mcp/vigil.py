@@ -2271,7 +2271,8 @@ def get_site_context() -> str:
 def get_entity_facts(limit: Annotated[int, Field(ge=1, le=500)] = 100) -> str:
     """What Vigil holds from Entra, Okta and Falcon about users and hosts, as GET
     /api/v1/entity-facts does: per source the rows held, oldest and newest fetch,
-    the hit rate and last failure kind over the last window_hours (the TTL); the
+    the Entity Links its reads stated (count and newest), the hit rate and last
+    failure kind over the last window_hours (the TTL); the
     limits in force; and the newest ``limit`` rows. Rows on a case you may not
     read are left out of the rows and every count. Read only."""
     from core.integrations import entity_facts

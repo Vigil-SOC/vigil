@@ -16426,8 +16426,15 @@ export interface components {
             /** Label */
             label: string;
             last_failure?: components["schemas"]["EntityFactFailure"] | null;
+            /**
+             * Links
+             * @default 0
+             */
+            links: number;
             /** Newest Fetched At */
             newest_fetched_at?: string | null;
+            /** Newest Link Stated At */
+            newest_link_stated_at?: string | null;
             /** Oldest Fetched At */
             oldest_fetched_at?: string | null;
             /** Rows */
@@ -21486,6 +21493,8 @@ export interface components {
             site_questions?: components["schemas"]["SiteQuestion"][];
             /** State */
             state: string;
+            /** Subjects */
+            subjects?: components["schemas"]["SiteSubject"][];
             /** Telemetry */
             telemetry?: components["schemas"]["SiteTelemetry"][];
             /** Zones */
@@ -21756,6 +21765,25 @@ export interface components {
             d3fend: string;
             /** Name */
             name: string;
+        };
+        /**
+         * SiteSubject
+         * @description Keys naming one subject (#6581): its selectors link to each other as
+         *     Entity Links; a not key is a split no stated link may join.
+         */
+        SiteSubject: {
+            /** File */
+            file: string;
+            /** Line */
+            line: number;
+            /** Name */
+            name: string;
+            /** Not */
+            not?: string[];
+            /** Selectors */
+            selectors: string[];
+            /** Why */
+            why?: string | null;
         };
         /** SiteTelemetry */
         SiteTelemetry: {

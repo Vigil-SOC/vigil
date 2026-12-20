@@ -8,7 +8,7 @@ Facts inform triage. Nothing branches on them: they go into the triage prompt an
 
 | Where | What |
 |---|---|
-| **Settings › Entity facts** | Per source: rows held, oldest and newest fetch, hit rate and last failure. The limits in force. The newest 100 rows, with their age. |
+| **Settings › Entity facts** | Per source: rows held, oldest and newest fetch, Entity Links held and the newest stated, hit rate and last failure. The limits in force. The newest 100 rows, with their age. |
 | `GET /api/v1/entity-facts?limit=100` | The same, as JSON. `limit` is 1 to 500. |
 | `get_entity_facts` on `/mcp` | The same payload, read only. |
 
@@ -132,6 +132,7 @@ kinds:                            # Entity Key kind -> ordered calls
       while_none: true            # tried only while nothing has been found
       fields: {role: role}
 grants: [role]                    # optional: the field labels that are grants
+links: {primary ipv4: ip}         # optional: field label -> the key kind it links to
 ```
 
 - **Calls** run in order. `tool` names a bare tool of the bound tool's own server, never another server's. An argument that is exactly `{value}` is passed as the key's value. Inside a longer template, `{value}` is filled with quotes and backslashes escaped, as a single-quoted query string needs.
@@ -139,6 +140,7 @@ grants: [role]                    # optional: the field labels that are grants
 - **Field forms.** `map` takes a carrier's map form (`{value: shown}`); a value not in the map is not stored. `unless: <label>` reads the field only when that earlier field was empty.
 - **Not found** is no records, or a record stating `found: false`. Once a call finds nothing, later calls are skipped except those marked `while_none`, which run only then. `optional: true` marks a call whose failure, missing tool or empty answer only leaves its fields out. A call marked both that does find a record makes the entity found and keeps its fields, as Entra's service-principal lookup does after `/users/` answers 404.
 - **Grants.** `grants` lists the field labels whose values are an identity's reach: its permissions, consents and roles. Each must be a label some call of the same fact read declares; any other is refused, naming it (a shipped record fails to load, and `PUT` answers 422 with nothing stored). Entra's marks `app permissions`, `delegated grants` and `directory roles`. Any connected server becomes a grant source when a person binds a fact read that marks its grant fields.
+- **Links.** `links` maps field labels to the Entity Key kind their values mint: an **Entity Link** says the key read and that key name one subject. Each label must be one some call declares, and each kind one of `ENTITY_KEY_TYPES` other than `agent` (an agent is not the identity it acts as); anything else is refused as `grants` is. See [Entity Links](#entity-links).
 - **Address keys** (`ip`) are asked for only where a binding answers them. Users, emails and hosts take the per-finding key limit first, and addresses fill what is left.
 - **The tool's class** is checked before every call, for each tool a read would call. A tool classed reversible or irreversible is not called: the read records the source as unavailable with that reason (`classed_reversible`, `classed_irreversible`). A shipped fact read still reads through a tool nobody has classed, as the three sources always have. A fact read a person wrote does not (`unclassified`).
 
@@ -188,6 +190,15 @@ NetBox ships bound. Any other CMDB or inventory is connected and bound by an ope
 **Role.** NetBox's shipped host read keeps a device's role as `role`. A held host row whose `role` matches neither the name nor any `also` name of the role the site declares for that host, ignoring case, is a **contradicted** site question once at least two investigations in the window touched the host. The question carries the source's words and the declared role. Nothing is mapped or written back.
 
 **Declared** rows come from no source. When a site is declared (`site/*.md` in the declared directory), each read also carries one row for every zone, crown jewel, owner or blind spot whose selector matches a key the finding or run names, `ip:` keys included: its kind, name, mission or what is unseen, zone, owner (resolved against active teams, or `unassigned: no team named …`), selector, file, line and revision. They are read from the applied revision each time, never stored in `entity_facts`, never counted against a source or the key limit, and a key the read would otherwise leave out joins it only when a declared item matched. A hunt reads these rows only (`read_entity_facts` with `declared_only`), and asks no source.
+
+## Entity Links
+
+When a read fetches a row from a source, each field its fact read marks under `links` mints a key: a list mints one per item, an address is read without its mask, and a value that is not well formed for its kind is skipped. Vigil keeps one link per key pair and source in `entity_links` (`core/memory/entity_links.py`), with the key whose read stated it, when it was first and last stated, and when it ended. NetBox's shipped read marks a host's `primary ipv4` and `primary ipv6` (`ip`) and an address's `device` (`host`); Entra's marks `user principal name` (`email`). Another source states links by marking its fields in its binding, with no code change.
+
+- **Ending.** A later good read of the same key from the same source that no longer states a key ends that link (`ended_at`); stated again, it reopens. A failed read, a not-found answer and a row copied onto a case touch no link. A key is never linked to itself, and an `agent:` key is never linked.
+- **Declared.** A `subjects` item in the site files links its selectors to each other, and its `not` keys split what a source states (see `INTENT.md`, Site context). Declared links are read from the applied revision, never stored.
+- **Reading them.** `core.memory.entity_links.linked(keys, now_only=False)` returns every link of the keys, stated and declared, each with its source and times. A stated link a subject's `not` refuses is returned marked `refused`, with the subject. Nothing follows links yet; the held view counts them per source and lists no link.
+- **Kept.** Links are not swept with the rows: an ended link stays as history, with its time.
 
 ## The entity lookup, and an address at a time
 

@@ -5,7 +5,7 @@ matcher every reader calls, owner resolution against active teams, and the
 cached read of the ``site.applied`` row the daemon writes all live here;
 readers import from this module and keep no second model of the site.
 
-Each file's YAML front matter may hold seven lists:
+Each file's YAML front matter may hold nine lists:
 
 - ``zones``: ``name``, ``selectors``, ``description``
 - ``crown_jewels``: ``name``, ``mission``, ``selectors``, ``zone``, ``why``,
@@ -39,6 +39,11 @@ Each file's YAML front matter may hold seven lists:
   ``administrators:<crown jewel>`` or ``internet``, over an admin-type service
   name, a port, or ``any``. Read only by the Day 1 Report's site traffic
   section; it describes what should be there and forbids nothing.
+- ``subjects``: ``name``, ``selectors``, ``not``, ``why`` (#6581) -- keys that
+  name one subject. ``selectors`` (two or more) are linked to each other, and
+  ``not`` keys are a split: no stated Entity Link may join a selector to one.
+  Both are exact Entity Keys: no ``*``, ``cidr:`` or ``agent:``. Read only by
+  ``core.memory.entity_links.linked``; :func:`match` leaves them out.
 
 A Selector is ``cidr:<range>`` (matches ``ip:`` keys) or an Entity Key whose
 type is in ``ENTITY_KEY_TYPES``, normalised as ``normalise_key`` mints it,
@@ -101,6 +106,7 @@ KINDS: Dict[str, Dict[str, bool]] = {
     },
     "roles": {"name": True, "selectors": True, "also": False, "description": False},
     "links": {"from": True, "to": True, "service": True},
+    "subjects": {"name": True, "selectors": True, "not": False, "why": False},
 }
 SELECTOR_LISTS = (
     "selectors",
@@ -108,6 +114,7 @@ SELECTOR_LISTS = (
     "mcp_servers",
     "depends_on",
     "administered_by",
+    "not",
 )
 # Lists of plain text: no selector parsing, no kinds.
 TEXT_LISTS = ("grants", "also")
@@ -122,6 +129,9 @@ SELECTOR_KINDS: Dict[Tuple[str, str], Tuple[str, ...]] = {
     ("agents", "selectors"): ("agent",),
     ("agents", "identities"): ("user",),
     ("agents", "mcp_servers"): ("url", "host"),
+    # A subject's keys are exact (#6581): never an agent, never a range.
+    ("subjects", "selectors"): tuple(k for k in ENTITY_KEY_TYPES if k != "agent"),
+    ("subjects", "not"): tuple(k for k in ENTITY_KEY_TYPES if k != "agent"),
 }
 
 # A telemetry name is a source_system value other code joins on.
@@ -314,6 +324,15 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                             parsed = parse_selector(raw)
                         except ValueError as exc:
                             raise SiteRejected(name, sel_at, str(exc)) from None
+                        if kind == "subjects" and (
+                            "*" in parsed or parsed.startswith(("cidr:", "agent:"))
+                        ):
+                            raise SiteRejected(
+                                name,
+                                sel_at,
+                                f"subjects.{field}: {raw!r} is not an exact Entity "
+                                "Key (no *, cidr: or agent:)",
+                            )
                         if allowed and parsed.partition(":")[0] not in allowed:
                             raise SiteRejected(
                                 name,
@@ -360,6 +379,17 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                 )
             if kind == "telemetry":
                 _check_telemetry(name, at, item["name"])
+            if kind == "subjects":
+                if len(item["selectors"]) < 2:
+                    raise SiteRejected(
+                        name, at, "subjects.selectors needs two or more keys to link"
+                    )
+                if both := set(item["selectors"]) & set(item.get("not") or []):
+                    raise SiteRejected(
+                        name,
+                        at,
+                        f"subjects: {sorted(both)[0]} is in both selectors and not",
+                    )
             items[kind].append({**item, "file": name, "line": at})
     return items
 
@@ -486,12 +516,13 @@ def parse_site(files: Sequence[Tuple[str, str]]) -> Dict[str, List[Dict[str, Any
         raise SiteRejected(
             SITE_DIR_NAME, 1, f"{count} items is over the ceiling of {MAX_SITE_ITEMS}"
         )
-    # A zone, telemetry name or agent is declared once.
+    # A zone, telemetry name, agent or subject is declared once.
     named: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for kind, word in (
         ("zones", "zone"),
         ("telemetry", "telemetry"),
         ("agents", "agent"),
+        ("subjects", "subject"),
     ):
         seen = named.setdefault(kind, {})
         for entry in items[kind]:
@@ -579,6 +610,8 @@ def match(
         if not key:
             continue
         for kind in KINDS:
+            if kind == "subjects":
+                continue  # read by entity_links.linked alone
             for item in items.get(kind) or []:
                 selector = next(
                     (
@@ -863,6 +896,7 @@ def _site_items_view(row: Dict[str, Any], *, report: bool) -> Dict[str, Any]:
         "agents": [owned(a) for a in items.get("agents") or []],
         "roles": list(items.get("roles") or []),
         "links": list(items.get("links") or []),
+        "subjects": list(items.get("subjects") or []),
         "role_names": list(role_names()),
     }
 
