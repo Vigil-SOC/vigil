@@ -107,15 +107,18 @@ def _canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def _git_url_ref(spec: str) -> Tuple[str, str]:
-    url, _, ref = spec.split("git+", 1)[1].rpartition("@")
-    return url.removesuffix(".git"), ref
+def _git_url_ref(spec: str) -> Tuple[str, str, Optional[str]]:
+    """(repo url, ref, subdirectory) of a ``git+url@ref[#subdirectory=dir]`` spec."""
+    spec, _, fragment = spec.split("git+", 1)[1].partition("#")
+    url, _, ref = spec.rpartition("@")
+    subdir = re.search(r"(?:^|&)subdirectory=([^&]+)", fragment)
+    return url.removesuffix(".git"), ref, subdir.group(1) if subdir else None
 
 
 def _spec_installed(spec: str, dists: List[Distribution]) -> bool:
     """True when a ``name==version`` or ``git+url@ref`` spec is what is installed."""
     if "git+" in spec:
-        url, ref = _git_url_ref(spec)
+        url, ref, subdir = _git_url_ref(spec)
         for dist in dists:
             try:
                 direct = json.loads(dist.read_text("direct_url.json") or "{}")
@@ -125,6 +128,7 @@ def _spec_installed(spec: str, dists: List[Distribution]) -> bool:
             if (
                 direct.get("url", "").removesuffix(".git") == url
                 and vcs.get("requested_revision") == ref
+                and direct.get("subdirectory") == subdir
             ):
                 return True
         return False
