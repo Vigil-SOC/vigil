@@ -4,6 +4,8 @@ on:
   schedule:
     # Run at 2 AM UTC every day
     - cron: '0 2 * * *'
+  push:  # TEMPORARY: verification runs for #5146, removed before review
+    branches: [factory/5146-nightly-run-compose-with-no-route-cd01ab3c]
   workflow_dispatch:  # Allow manual trigger
     inputs:
       local_sheets:
