@@ -475,13 +475,15 @@ _Avoid_: not given, reason, disposition
 **Entity Key**:
 The `type:value` string an **Episodic Memory** row is written and queried on --
 `ip:10.0.0.5`, `host:dc01`. The types are `ENTITY_KEY_TYPES`: `ip`, `domain`,
-`host`, `url`, `email`, `hash`, `arn`, `aws_key`, `user`, `process` and `agent`.
+`host`, `url`, `email`, `hash`, `arn`, `aws_key`, `gcp_resource`, `user`, `process`
+and `agent`. A `gcp_resource` is a Google Cloud full resource name,
+`//<service>.googleapis.com/<path>`.
 An AI agent is spelled `agent:<service.name>[/<gen_ai.agent.name>]`, minted by
 the hunt from a row carrying a `gen_ai.*` field, never from ECS `agent.*` (the
 log shipper) or `gen_ai.agent.id`; the identity it acts as stays `user:`.
 Minted by one rule, defang then case-fold, so a stored
-key and a queried key cannot be normalised two ways. `arn` and `aws_key` keep
-case whole. `process` keeps it for an absolute POSIX path, and `url` keeps it
+key and a queried key cannot be normalised two ways. `arn`, `aws_key` and
+`gcp_resource` keep case whole. `process` keeps it for an absolute POSIX path, and `url` keeps it
 in its path, query and fragment. `agent` folds whole, its `/` included. `user`
 and `email` are case-folded by design,
 on every path a key enters by, including keys a person types.
@@ -1002,7 +1004,7 @@ _Avoid_: page, tab, view
   still exist. A hunt run by current code can be a regression snapshot, never a
   Golden.
 - **`type:value` keys are minted by two rules that disagree.** An **Entity Key**
-  (`core/memory/entity_keys.py`) keeps case whole for `arn` and `aws_key`, and
+  (`core/memory/entity_keys.py`) keeps case whole for `arn`, `aws_key` and `gcp_resource`, and
   in part for `process` and `url`; a
   `shared_iocs` key (`core/storage/shared_ioc_repository.py`) folds everything,
   and spells a host `hostname` where memory spells it `host`. Both defang, by the
