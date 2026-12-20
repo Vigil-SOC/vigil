@@ -22,8 +22,8 @@ import mcp.types as types
 from core.integrations._base.aad_token import TokenError, fetch_client_credentials_token
 from core.integrations._base.config import resolve
 from core.integrations._base.stdio import serve_stdio, tool_server
-from core.integrations.bindings import never_stored
 from core.integrations.azure_ad.descriptor import AZURE_AD
+from core.integrations.bindings import never_stored
 
 logger = logging.getLogger(__name__)
 
@@ -617,9 +617,7 @@ async def handle_call_tool(name: str, arguments: dict | None):
             stamp = None
             if args.get("since"):
                 try:
-                    stamp = datetime.fromisoformat(
-                        args["since"].replace("Z", "+00:00")
-                    )
+                    stamp = datetime.fromisoformat(args["since"].replace("Z", "+00:00"))
                 except (ValueError, AttributeError):
                     return result({"error": "invalid since: ISO 8601 required"})
             # `or 20`, not a .get default: a tool call may carry "limit": null,
@@ -637,9 +635,7 @@ async def handle_call_tool(name: str, arguments: dict | None):
                     "(signInEventTypes/any(t: t eq 'servicePrincipal') or "
                     "signInEventTypes/any(t: t eq 'managedIdentity'))"
                 )
-                filters.append(
-                    f"(appId eq {quoted} or servicePrincipalId eq {quoted})"
-                )
+                filters.append(f"(appId eq {quoted} or servicePrincipalId eq {quoted})")
                 base = GRAPH_BETA
             if stamp is not None:
                 filters.append(f"createdDateTime ge {stamp.isoformat()}")
