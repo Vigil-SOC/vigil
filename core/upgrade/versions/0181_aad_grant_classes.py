@@ -1,12 +1,12 @@
 """Effect class for the Entra revoke and restore grant tools (#6585).
 
-Chains after ``0179_entity_links``.
+Chains after ``0180_aad_account_read``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0180_aad_grant_classes"
-down_revision = "0179_entity_links"
+revision = "0181_aad_grant_classes"
+down_revision = "0180_aad_account_read"
 
 
 def upgrade() -> None:
