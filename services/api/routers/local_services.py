@@ -94,7 +94,7 @@ def get_splunk_status():
         "web_url": "http://localhost:6990" if s.running else None,
         "hec_url": "http://localhost:8088" if s.running else None,
         "username": "admin",
-        "note": "Default password: changeme123",
+        "note": "The password is SPLUNK_PASSWORD in .env",
     }
 
 
@@ -117,8 +117,7 @@ def start_splunk(current_user: User = Depends(get_current_active_user)):
         "web_url": "http://localhost:6990",
         "hec_url": "http://localhost:8088",
         "username": "admin",
-        "password": "changeme123",
-        "note": "First startup may take several minutes. "
+        "note": "The password is SPLUNK_PASSWORD in .env. First startup may take several minutes. "
         "Check status endpoint for ready state.",
     }
 

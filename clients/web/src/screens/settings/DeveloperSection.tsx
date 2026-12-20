@@ -161,8 +161,8 @@ export default function DeveloperSection({ notify }: SectionProps) {
             <Icon name="info" size={14} />
             <span className="text-xs">
               <strong>Web UI:</strong> {sp.web_url} · <strong>HEC:</strong> {sp.hec_url} ·{' '}
-              <strong>User:</strong> {sp.username} · <strong>Pass:</strong>{' '}
-              {sp.note?.split(': ')[1] || 'changeme123'}
+              <strong>User:</strong> {sp.username} · <strong>Password:</strong>{' '}
+              <code>SPLUNK_PASSWORD</code> in .env
             </span>
           </div>
         )}

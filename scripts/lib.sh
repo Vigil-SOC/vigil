@@ -90,6 +90,8 @@ dc() {
     # logs, backups and restores, which must not change a login.
     ensure_postgres_passwords >&2
     ensure_grafana_password >&2
+    ensure_pgadmin_password >&2
+    ensure_splunk_password >&2
     ensure_elastic_passwords >&2
     ensure_kafka_logins >&2
     local -a medic_files=() medic_env=()
@@ -936,6 +938,74 @@ note_stored_grafana_admin() {
     docker info >/dev/null 2>&1 || return 0
     _grafana_may_have_stored || return 0
     echo "Note: Grafana's admin login is still admin/admin (it stores the password on first start). Set a new one with: docker exec deeptempo-grafana grafana cli admin reset-admin-password <new value>, then put the same value in GRAFANA_PASSWORD in .env." >&2
+}
+
+# True when the named container or Compose volume exists (the service may have
+# stored its first password), or Docker can't say.
+_service_may_have_stored() {
+    ! docker info >/dev/null 2>&1 || docker inspect "$1" >/dev/null 2>&1 \
+        || docker volume inspect "${COMPOSE_PROJECT_NAME:-docker}_$2" >/dev/null 2>&1
+}
+
+# pgAdmin's admin password (dev profile), as for Grafana: the published "admin"
+# is replaced only before pgAdmin stores it on first start.
+ensure_pgadmin_password() {
+    local replace="admin" cur
+    cur="$(env_file_value PGADMIN_PASSWORD)"
+    if [ -z "$cur" ] || [ "$cur" = "admin" ]; then
+        _service_may_have_stored deeptempo-pgadmin pgadmin_data && replace=""
+        _fill_env_secret PGADMIN_PASSWORD "pgAdmin's admin password" "$replace"
+    fi
+    [ -n "$(printenv PGADMIN_PASSWORD 2>/dev/null || true)" ] && return 0
+    cur="$(env_file_value PGADMIN_PASSWORD)"
+    [ -z "$cur" ] || export "PGADMIN_PASSWORD=$cur"
+}
+
+_SPLUNK_PUBLISHED="your_splunk_password changeme123"
+_splunk_is_published() { case " $_SPLUNK_PUBLISHED " in *" $1 "*) return 0 ;; esac; return 1; }
+
+# True when SPLUNK_URL is empty or names the bundled container. Otherwise
+# SPLUNK_PASSWORD is the integration's login to the operator's own Splunk.
+_splunk_url_is_local() {
+    local url host
+    url="$(printenv SPLUNK_URL 2>/dev/null || true)"
+    [ -n "$url" ] || url="$(env_file_value SPLUNK_URL)"
+    host="${url#*://}"; host="${host%%/*}"; host="${host%:*}"
+    case "$host" in ""|splunk|localhost|127.0.0.1) return 0 ;; *) return 1 ;; esac
+}
+
+# The bundled Splunk's admin password (splunk profile). A published value is
+# replaced only before Splunk stores it on first start; another Splunk's
+# password is never touched.
+ensure_splunk_password() {
+    _splunk_url_is_local || return 0
+    local replace="$_SPLUNK_PUBLISHED" cur
+    cur="$(env_file_value SPLUNK_PASSWORD)"
+    if [ -z "$cur" ] || _splunk_is_published "$cur"; then
+        _service_may_have_stored deeptempo-splunk splunk_etc && replace=""
+        _fill_env_secret SPLUNK_PASSWORD "the bundled Splunk's admin password" "$replace"
+    fi
+    [ -n "$(printenv SPLUNK_PASSWORD 2>/dev/null || true)" ] && return 0
+    cur="$(env_file_value SPLUNK_PASSWORD)"
+    [ -z "$cur" ] || export "SPLUNK_PASSWORD=$cur"
+}
+
+# One line per bundled service whose .env still holds a published password the
+# service has already stored. Called once by start.sh, not from dc. Changes nothing.
+note_stored_published_logins() {
+    docker info >/dev/null 2>&1 || return 0
+    local cur
+    if [ "$(env_file_value PGADMIN_PASSWORD)" = "admin" ] \
+        && _service_may_have_stored deeptempo-pgadmin pgadmin_data; then
+        echo "Note: pgAdmin's stored login still uses the published password \"admin\". Change it in pgAdmin (user menu > Change Password), then put the same value in PGADMIN_PASSWORD in .env." >&2
+    fi
+    cur="$(env_file_value SPLUNK_PASSWORD)"
+    if [ -n "$cur" ] && _splunk_url_is_local \
+        && _splunk_is_published "$cur" \
+        && _service_may_have_stored deeptempo-splunk splunk_etc; then
+        echo "Note: the bundled Splunk's stored admin login still uses the published password in SPLUNK_PASSWORD. Change it in Splunk (Settings > Users > admin), then put the same value in SPLUNK_PASSWORD in .env." >&2
+    fi
+    return 0
 }
 
 # True when Compose's postgres_db or postgres_data volume (or its container) exists, or
