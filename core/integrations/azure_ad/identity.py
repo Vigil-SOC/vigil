@@ -1,7 +1,8 @@
-"""Entra's admins without MFA and stale enabled accounts, for the Day 1 Report.
+"""Entra's admins without MFA, stale enabled accounts and application identities,
+for the Day 1 Report.
 
-Plain functions, not the Entra tool server: ``read_admins`` and ``read_stale``
-return counts or a ``NotRead``, and ``probe`` is the credential check's optional
+Plain functions, not the Entra tool server: ``read_admins``, ``read_stale`` and
+``read_apps`` return counts or a ``NotRead``, and ``probe`` is the credential check's optional
 line. Public cloud only. Users are read one page at a time and counted; no user
 name, ID or address, response body or URL goes into a result, a reason or a log
 line, and nothing per user outlives the count.
@@ -11,7 +12,10 @@ Reads (Microsoft Graph v1.0): ``roleManagement/directory/roleDefinitions``
 ``groups/{id}/transitiveMembers``, ``users/{id}``,
 ``reports/authenticationMethods/userRegistrationDetails/{id}`` and a paged
 ``users?$select=signInActivity,...``. ``AuditLog.Read.All`` opens the last two
-and ``RoleManagement.Read.Directory`` the role reads.
+and ``RoleManagement.Read.Directory`` the role reads. ``read_apps`` pages
+``applications`` and ``servicePrincipals`` (``Application.Read.All``; dates of
+secrets and certificates only, never ``key``, a hint or a key ID) and the beta
+``reports/servicePrincipalSignInActivities`` (``AuditLog.Read.All``).
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from core.integrations._base.aad_token import TokenError, fetch_client_credentia
 from core.integrations._base.config import missing, resolve
 from core.integrations._base.identity_result import (
     Admins,
+    Apps,
     NotRead,
     Stale,
     cutoff,
@@ -39,6 +44,7 @@ logger = logging.getLogger(__name__)
 # Until a run against a real tenant: one line to remove then.
 UNVERIFIED = "unverified: not yet run against a real Entra tenant"
 GRAPH = "https://graph.microsoft.com/v1.0"
+BETA = "https://graph.microsoft.com/beta"
 # signInActivity pages hold at most 120 users on the oldest documented limit
 # (the current docs say 500); 120 is valid under both.
 PAGE = 120
@@ -46,6 +52,12 @@ PAGE = 120
 PAGE_GAP_S = 12.0
 BUDGET_S = 3600.0
 _CALL_S = 30.0
+# Application identity pages: owners expanded, so the smaller page Graph allows.
+APP_PAGE = 100
+_DIRECTORY_GAP_S = 1.0
+# Microsoft's own tenant: its service principals are first-party apps.
+_MICROSOFT = "f8cdef31-a31e-4b4a-93e4-5f571e91255a"
+_APPS = "the Application.Read.All permission may be missing"
 # Directory Synchronization Accounts: the role's holders are Connect's sync users.
 _DIRSYNC_TEMPLATE = "d29b2b05-8046-44ba-8758-1e26182fcf32"
 _AUDIT = (
@@ -59,6 +71,10 @@ _PERMISSION = {
     "user read": "the User.Read.All permission may be missing",
     "MFA registration read": _AUDIT,
     "sign-in activity read": _AUDIT,
+    "app registrations read": _APPS,
+    "service principals read": _APPS,
+    # Beta only: no v1.0 read gives a service principal's last sign-in.
+    "service principal sign-in read (beta)": _AUDIT,
 }
 _MISSING = "no Entra integration is set up with a tenant, client ID and secret"
 SIGN_IN = (
@@ -306,11 +322,11 @@ def _count_admins(
     return Admins(read, unregistered, no_record, guests, eligible_unread)
 
 
-def _total(client: _Client) -> Optional[int]:
-    """Users in the tenant, for "read N of M"; None when Graph refuses the count."""
+def _total(client: _Client, what: str = "users") -> Optional[int]:
+    """Objects in the tenant, for "read N of M"; None when Graph refuses the count."""
     try:
         resp = client._http.get(
-            f"{GRAPH}/users/$count", headers={"ConsistencyLevel": "eventual"}
+            f"{GRAPH}/{what}/$count", headers={"ConsistencyLevel": "eventual"}
         )
         return int(resp.text) if resp.status_code == 200 else None
     except (httpx.HTTPError, ValueError):
@@ -384,11 +400,185 @@ def read_stale(days: int, timeout: float = _CALL_S, stop=None) -> Stale | NotRea
             client.close()
 
 
+def _paced(
+    client: _Client,
+    read: str,
+    path: str,
+    params: dict,
+    deadline: float,
+    gap: float,
+    stop=None,
+):
+    """Each item of a paged read, at most one page per ``gap`` and within the budget."""
+    url: Optional[str] = path
+    while url:
+        if stop and stop():
+            raise _Stop(SWITCHED_OFF)
+        if time.monotonic() + gap > deadline:
+            raise _Stop("the read ran past its 60-minute budget")
+        started = time.monotonic()
+        body = client.get(read, url, params if url == path else None)
+        if not isinstance(body.get("value"), list):
+            raise _Stop(f"Entra's answer to the {read} wasn't readable")
+        yield from body["value"]
+        url = body.get("@odata.nextLink")
+        if url:
+            time.sleep(max(0.0, gap - (time.monotonic() - started)))
+
+
+def _creds(obj: Mapping[str, Any]) -> list[tuple]:
+    """(start, end) of each secret and certificate: nothing else of them is kept."""
+    return [
+        (parse(c.get("startDateTime")), parse(c.get("endDateTime")))
+        for c in (obj.get("passwordCredentials") or [])
+        + (obj.get("keyCredentials") or [])
+        if isinstance(c, dict)
+    ]
+
+
+def read_apps(
+    days: int,
+    rotation_days: int,
+    warn_days: int,
+    timeout: float = _CALL_S,
+    stop=None,
+) -> Apps | NotRead:
+    """Service principals with no owner, no sign-in within ``days``, a live
+    credential older than ``rotation_days``, or no live credential lasting past
+    ``warn_days``. Microsoft first-party, other-tenant and managed identities are
+    counted apart. A refused sign-in read leaves only "unused" not checked; any
+    other stop is "read N of M", never a partial count."""
+    config = resolve(AZURE_AD)
+    if missing(config, "tenant_id", "client_id", "client_secret"):
+        return NotRead(_MISSING)
+    client = None
+    read = 0
+    total: Optional[int] = None
+    try:
+        client = _Client(config, timeout)
+        total = _total(client, "servicePrincipals")
+        deadline = time.monotonic() + BUDGET_S
+        now = cutoff(0)
+        past, rotated, warn = cutoff(days), cutoff(rotation_days), cutoff(-warn_days)
+        owner = {"$expand": "owners($select=id)", "$top": str(APP_PAGE)}
+        # This tenant's app registrations by appId, held only for this pass.
+        apps: dict[str, tuple] = {}
+        read_ = "app registrations read"
+        try:
+            for app in _paced(
+                client,
+                read_,
+                "/applications",
+                {
+                    "$select": "appId,createdDateTime,passwordCredentials,keyCredentials",
+                    **owner,
+                },
+                deadline,
+                _DIRECTORY_GAP_S,
+                stop,
+            ):
+                apps[str(app.get("appId"))] = (
+                    bool(app.get("owners")),
+                    _creds(app),
+                    parse(app.get("createdDateTime")),
+                )
+            # Apps signed in within the period; None when the beta read is refused.
+            read_ = "service principal sign-in read (beta)"
+            used: Optional[set[str]] = set()
+            unread: dict[str, str] = {}
+            try:
+                for row in _paced(
+                    client,
+                    read_,
+                    f"{BETA}/reports/servicePrincipalSignInActivities",
+                    {},  # the report documents $filter only
+                    deadline,
+                    PAGE_GAP_S,
+                    stop,
+                ):
+                    last = parse(
+                        (row.get("lastSignInActivity") or {}).get("lastSignInDateTime")
+                    )
+                    if last is not None and last >= past:
+                        used.add(str(row.get("appId")))
+            except _Refused as exc:
+                used = None
+                unread["unused"] = _refused(read_, exc.status)
+            read_ = "service principals read"
+            apart = {"first_party": 0, "other_tenant": 0, "managed": 0}
+            counts = {"no_owner": 0, "unused": 0, "old_credential": 0, "expiring": 0}
+            counted = 0
+            for sp in _paced(
+                client,
+                read_,
+                "/servicePrincipals",
+                {
+                    "$select": (
+                        "appId,appOwnerOrganizationId,servicePrincipalType,"
+                        "accountEnabled,passwordCredentials,keyCredentials"
+                    ),
+                    **owner,
+                },
+                deadline,
+                _DIRECTORY_GAP_S,
+                stop,
+            ):
+                read += 1
+                app = apps.get(str(sp.get("appId")))
+                if sp.get("servicePrincipalType") == "ManagedIdentity":
+                    apart["managed"] += 1
+                elif sp.get("appOwnerOrganizationId") == _MICROSOFT:
+                    apart["first_party"] += 1
+                elif app is None:  # registered in another tenant: no owner here
+                    apart["other_tenant"] += 1
+                elif sp.get("accountEnabled"):
+                    counted += 1
+                    owned, app_creds, created = app
+                    if not (owned or sp.get("owners")):
+                        counts["no_owner"] += 1
+                    live = [
+                        (start, end)
+                        for start, end in _creds(sp) + app_creds
+                        if end is None or end > now
+                    ]
+                    if any(start is not None and start < rotated for start, _ in live):
+                        counts["old_credential"] += 1
+                    # Nothing lasts past the warning: a newer credential replaces none.
+                    if live and all(end is not None and end < warn for _, end in live):
+                        counts["expiring"] += 1
+                    if (
+                        used is not None
+                        and str(sp.get("appId")) not in used
+                        and (created is None or created < past)
+                    ):
+                        counts["unused"] += 1
+        except _Refused as exc:
+            raise _Stop(_refused(read_, exc.status)) from None
+        for condition in unread:
+            counts.pop(condition, None)
+        return Apps(read, total or read, counted, apart, counts, unread)
+    except _Stop as stop_:
+        # A partial count is never returned: how far it got is all that is said.
+        of = f" of {total}" if total else ""
+        done = f"; read {read}{of} service principals" if read else ""
+        return NotRead(f"{stop_.reason}{done}")
+    except Exception as exc:  # noqa: BLE001 - never a message: it can carry a URL
+        logger.error("Entra application identities read failed: %s", type(exc).__name__)
+        return NotRead("Entra could not be read")
+    finally:
+        if client:
+            client.close()
+
+
+PROBED = "MFA registration, sign-in activity and application identities"
+
+
 def probe(config: Mapping[str, Any], timeout: float) -> str:
     """The credential check's optional line: never a failure, "not checked" when
-    it can't read. One registration row and one user with sign-in activity."""
+    it can't read. One registration row, one user with sign-in activity, one
+    service principal and one row of the beta service principal sign-in report."""
     if missing(config, "tenant_id", "client_id", "client_secret"):
-        return "MFA registration and sign-in activity not checked: " + _MISSING
+        return f"{PROBED} not checked: " + _MISSING
     deadline = time.monotonic() + timeout
     client = None
     try:
@@ -404,6 +594,16 @@ def probe(config: Mapping[str, Any], timeout: float) -> str:
                 "/users",
                 {"$top": "1", "$select": "id,signInActivity"},
             ),
+            (
+                "service principals read",
+                "/servicePrincipals",
+                {"$top": "1", "$select": "id"},
+            ),
+            (
+                "service principal sign-in read (beta)",
+                f"{BETA}/reports/servicePrincipalSignInActivities",
+                None,
+            ),
         )
         for read, path, params in reads:
             if time.monotonic() >= deadline:
@@ -413,13 +613,11 @@ def probe(config: Mapping[str, Any], timeout: float) -> str:
             except _Refused as exc:
                 raise _Stop(_refused(read, exc.status)) from None
     except _Stop as stop:
-        return f"MFA registration and sign-in activity not checked: {stop.reason}"
+        return f"{PROBED} not checked: {stop.reason}"
     except Exception as exc:  # noqa: BLE001
         logger.warning("Entra identity probe failed: %s", type(exc).__name__)
-        return (
-            "MFA registration and sign-in activity not checked: Entra could not be read"
-        )
+        return f"{PROBED} not checked: Entra could not be read"
     finally:
         if client:
             client.close()
-    return f"read Entra's MFA registration and sign-in activity ({UNVERIFIED})"
+    return f"read Entra's {PROBED} ({UNVERIFIED})"

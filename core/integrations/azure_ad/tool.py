@@ -13,6 +13,7 @@ import json
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 import httpx
@@ -81,6 +82,10 @@ def get_token():
 
 
 GRAPH = "https://graph.microsoft.com/v1.0"
+# servicePrincipalSignInActivities is on Graph beta only.
+GRAPH_BETA = "https://graph.microsoft.com/beta"
+NO_CREDENTIAL = "no credentials"
+NO_SIGN_IN = "none recorded"
 _GUID = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 _NO_ROLE = "00000000-0000-0000-0000-000000000000"  # an assignment with no app role
 
@@ -130,6 +135,31 @@ def _latest_change(*objects: dict) -> str | None:
         if c.get("startDateTime")
     ]
     return max(starts) if starts else None
+
+
+def _nearest_end(*objects: dict) -> str | None:
+    """When the next secret or certificate ends, from the objects' dates only;
+    with every one expired, when the last one did."""
+    ends = [
+        c.get("endDateTime")
+        for o in objects
+        for c in (o.get("passwordCredentials") or []) + (o.get("keyCredentials") or [])
+        if c.get("endDateTime")
+    ]
+    # Graph's ISO UTC stamps compare as text.
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    live = [e for e in ends if e > now]
+    return min(live) if live else max(ends, default=None)
+
+
+def _last_sign_in(resp: httpx.Response) -> str | None:
+    """The latest sign-in; None when refused (needs AuditLog.Read.All and
+    Entra ID P1/P2), ``NO_SIGN_IN`` when Graph answered with no row."""
+    if resp.status_code != 200:
+        return None
+    rows = resp.json().get("value") or []
+    at = rows and (rows[0].get("lastSignInActivity") or {}).get("lastSignInDateTime")
+    return at or NO_SIGN_IN
 
 
 def get_service_principal(principal: str, headers: dict) -> dict:
@@ -191,6 +221,14 @@ def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
         if data.get("appId")
         else None
     )
+    sign_in = (
+        get(
+            f"{GRAPH_BETA}/reports/servicePrincipalSignInActivities",
+            {"$filter": f"appId eq {odata_string(data['appId'])}"},
+        )
+        if data.get("appId")
+        else None
+    )
     owners = get(
         f"/servicePrincipals/{sp}/owners",
         {"$select": "displayName,userPrincipalName"},
@@ -200,7 +238,11 @@ def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
     dir_roles = pool.submit(
         directory_roles, lambda p, q: http.get(p, params=q), data["id"]
     )
-    app = _value(app.result(), {}) if app else {}
+    app = app.result() if app else None
+    # 404: an app registered in another tenant, so none here; else refused.
+    app_refused = app is not None and app.status_code not in (200, 404)
+    app = _value(app, {}) if app is not None else {}
+    sign_in = _last_sign_in(sign_in.result()) if sign_in else None
     owners = _value(owners.result(), {}).get("value")
     assignments = _value(assignments.result(), {}).get("value")
     grants = _value(grants.result(), {}).get("value")
@@ -271,6 +313,10 @@ def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
         if grants is not None
         else None
     )
+    rotated = ends = None
+    if not app_refused:
+        rotated = _latest_change(data, app) or NO_CREDENTIAL
+        ends = _nearest_end(data, app) or NO_CREDENTIAL
     return {
         "found": True,
         "id": data.get("id"),
@@ -283,7 +329,10 @@ def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
         "delegatedGrants": delegated,
         "directoryRoles": dir_roles,
         "created": app.get("createdDateTime"),
-        "lastRotated": _latest_change(data, app),
+        # Dates only; with the app registration refused, neither is read.
+        "lastRotated": rotated,
+        "nextExpiry": ends,
+        "lastSignIn": sign_in,
         # Refused, not none held: the fact read's own label words.
         "unread": _unread(
             {
@@ -291,6 +340,9 @@ def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
                 "app permissions": permissions,
                 "delegated grants": delegated,
                 "directory roles": dir_roles,
+                "last rotated": rotated,
+                "next expiry": ends,
+                "last sign-in": sign_in,
             }
         ),
     }
@@ -313,7 +365,8 @@ async def handle_list_tools():
             description="Get an Entra service principal (app identity) by object id, "
             "app id or exact display name: owners, application permissions, "
             "delegated grants and who consented, directory roles, created, "
-            "last secret or certificate change, and the parts Graph refused",
+            "last secret or certificate change, nearest credential end date, "
+            "last sign-in, and the parts Graph refused",
             inputSchema={
                 "type": "object",
                 "properties": {"principal": {"type": "string"}},

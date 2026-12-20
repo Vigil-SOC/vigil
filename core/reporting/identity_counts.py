@@ -1,4 +1,5 @@
-"""Each identity provider's admins without MFA and stale enabled accounts, kept current (#6168).
+"""Each identity provider's admins without MFA, stale enabled accounts and
+application identities, kept current (#6168, #6577).
 
 One ``system_config`` row (``KEY``) holds a provider's last complete counts,
 how many accounts the read covered, when, and the last failure, under the
@@ -9,7 +10,7 @@ calls a provider. While the module is switched off nothing is read or served.
 
 The refresh runs in the KEV task (services/api/kev.py) daily, and on a trigger:
 the module being switched on, a save of an Entra or Okta integration, and a
-change of the selection (the stale period follows it). Each provider's pass runs
+change of the selection (the stale period and the rotation period follow it). Each provider's pass runs
 in its own thread under its own lock, so one never waits on the other or makes
 a request wait. A second pass of a provider finds its lock taken and returns; a
 request that arrived during a pass is run when that pass ends.
@@ -28,7 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from core.integrations import health
-from core.integrations._base.identity_result import NotRead
+from core.integrations._base.identity_result import CONDITIONS, NotRead
 from core.integrations.azure_ad import identity as entra
 from core.integrations.okta import identity as okta
 from core.reporting.checks import IDENTITY, resolve, scope_label, spec_for
@@ -57,6 +58,8 @@ FAIL = "fail"
 NOT_CHECKED = "not_checked"
 NEEDS_A_PERSON = "needs_a_person"
 _SETUP_ID = "identity.setup"
+# A credential that ends within this many days is counted as expiring.
+EXPIRY_WARN_DAYS = 30
 NO_PROVIDER = "not checked: no identity provider set up; set up Entra or Okta"
 _UNREAD = "not checked: could not read which identity provider is set up"
 # What the counts leave out, stated beside them.
@@ -82,6 +85,32 @@ _STALE_LIMITS = {
         "last login is read as never, and counts once the account is older than the "
         "period. Service users all count."
     ),
+}
+
+_APP_LIMITS = {
+    ENTRA: (
+        "Service principals of apps registered in this tenant, enabled ones only; "
+        "owners and credentials of the service principal and its app registration count together. "
+        "Microsoft first-party apps, apps registered in another tenant and managed identities "
+        "have no owner or credential to rotate here by design, and are counted apart. "
+        "Last use is the beta servicePrincipalSignInActivities report (with none, the app's creation); "
+        "if it is refused only unused is not checked. A credential is old when a live secret or "
+        "certificate was added before the period, and expiring when no live one lasts past it; "
+        "one whose every credential has already expired is neither. "
+        "The list is in the Entra admin center under Enterprise applications and App registrations."
+    ),
+    OKTA: (
+        "Active apps and API service integrations; only OAuth clients' active client "
+        "secrets are dated, by when each was created. Okta records no owner, last use or "
+        "secret end date, so those read not checked. "
+        "The list is in the Okta Admin Console under Applications."
+    ),
+}
+_CONDITION_TEXT = {
+    "no_owner": "no owner",
+    "unused": "no sign-in within {days} days",
+    "old_credential": "a credential older than {rotation} days",
+    "expiring": "a credential expiring within {warn} days",
 }
 
 
@@ -123,6 +152,25 @@ def period_days() -> Optional[int]:
         logger.error("Identity stale period not read: %s", type(exc).__name__)
         return None
     return _period(view)
+
+
+def rotation_days(provider: str) -> Optional[int]:
+    """The rotation period: the value ``identity.<provider>.apps`` cites for the selection."""
+    try:
+        view = read_view()
+    except Exception as exc:  # noqa: BLE001 - the apps check is not checked
+        logger.error("Identity rotation period not read: %s", type(exc).__name__)
+        return None
+    return _rotation(provider, view)
+
+
+def _rotation(provider: str, view) -> Optional[int]:
+    if view is None:
+        return None
+    scored = resolve(
+        f"identity.{provider}.apps", list(view.jurisdictions), list(view.kinds)
+    ).scored
+    return int(scored.bound) if scored is not None else None
 
 
 def _period(view) -> Optional[int]:
@@ -226,6 +274,25 @@ def _pass(provider: str, interval: timedelta) -> bool:
         found,
         ("members", "guests", "read", "total"),
         period_days=days,
+    )
+    if _off(provider):
+        return True
+    rotation = rotation_days(provider)
+    if days is None or rotation is None:
+        found = NotRead("the selection could not be read")
+    else:
+        found = _guard(
+            provider,
+            "apps",
+            lambda: reader.read_apps(days, rotation, EXPIRY_WARN_DAYS, stop=stop),
+        )
+    _store(
+        provider,
+        "apps",
+        found,
+        ("read", "total", "counted", "apart", "counts", "unread"),
+        period_days=days,
+        rotation_days=rotation,
     )
     return True
 
@@ -461,6 +528,87 @@ def stale_check(
     )
 
 
+def apps_check(
+    provider: str,
+    state: dict,
+    now: datetime,
+    days: Optional[int],
+    rotation: Optional[int],
+    cite,
+) -> dict[str, Any]:
+    """Each condition on its own: a count, or "not checked" with its reason."""
+    check_id = f"identity.{provider}.apps"
+    unverified = _UNVERIFIED[provider]
+    counts, why = _part(state, "apps", now)
+    notes = _notes(provider, _APP_LIMITS[provider])
+    if days is None or rotation is None:
+        why, counts = "not checked: the selection could not be read", None
+    elif counts is not None and (
+        counts.get("period_days") != days or counts.get("rotation_days") != rotation
+    ):
+        # Counted for other periods: the selection changed since the pass.
+        why = (
+            f"not checked: counted for {counts.get('period_days')} days unused and "
+            f"{counts.get('rotation_days')} days rotation, and the selection now says "
+            f"{days} and {rotation}; the next read recounts"
+        )
+        counts = None
+    if counts is None:
+        return _cited(
+            _check(
+                check_id, NOT_CHECKED, f"{why}. {notes}", {"unverified": unverified}
+            ),
+            cite,
+        )
+    found, unread = counts.get("counts") or {}, counts.get("unread") or {}
+    parts = []
+    for condition in CONDITIONS:
+        label = _CONDITION_TEXT[condition].format(
+            days=days, rotation=rotation, warn=EXPIRY_WARN_DAYS
+        )
+        if condition in found:
+            parts.append(f"{label}: {found[condition]}")
+        else:
+            parts.append(f"{label}: not checked ({unread.get(condition, 'not read')})")
+    apart = counts.get("apart") or {}
+    kinds = {
+        "first_party": "Microsoft first-party",
+        "other_tenant": "registered in another tenant",
+        "managed": "managed identities",
+    }
+    aside = ", ".join(f"{kinds[k]} {apart[k]}" for k in kinds if apart.get(k))
+    head = (
+        f"Of {_n(counts['read'], 'application identity', 'application identities')} read, "
+        f"{counts['counted']} counted"
+        + (f" and {sum(apart.values())} counted apart ({aside})" if aside else "")
+        + ": "
+        + "; ".join(parts)
+        + "."
+    )
+    if any(found.values()):
+        outcome = NEEDS_A_PERSON
+    elif found:
+        outcome = PASS
+    else:
+        outcome = NOT_CHECKED
+        head = f"not checked: no condition could be answered. {head}"
+    evidence = {
+        "period_days": days,
+        "rotation_days": rotation,
+        "expiry_days": EXPIRY_WARN_DAYS,
+        "read": counts["read"],
+        "total": counts["total"],
+        "counted": counts["counted"],
+        **{f"apart_{k}": n for k, n in apart.items()},
+        **found,
+        "not_checked": unread or None,
+        "refreshed_at": _z(counts["at"]),
+        "unverified": unverified,
+    }
+    reason = f"{head} Read {_time(counts['at'])}. {notes}"
+    return _cited(_check(check_id, outcome, reason, evidence), cite)
+
+
 def produce(sources: Optional[list], health_failed: bool, view) -> list[dict[str, Any]]:
     """One check pair per provider switched on; with none, one not-checked line.
 
@@ -493,6 +641,22 @@ def produce(sources: Optional[list], health_failed: bool, view) -> list[dict[str
                 [
                     admins_check(provider, state, now),
                     stale_check(provider, state, now, days, scored),
+                    apps_check(
+                        provider,
+                        state,
+                        now,
+                        days,
+                        _rotation(provider, view),
+                        (
+                            resolve(
+                                f"identity.{provider}.apps",
+                                list(view.jurisdictions),
+                                list(view.kinds),
+                            ).scored
+                            if view is not None
+                            else spec_for(f"identity.{provider}.apps").values[0]
+                        ),
+                    ),
                 ]
             )
         except Exception as exc:  # noqa: BLE001 - the report still completes
@@ -504,6 +668,6 @@ def produce(sources: Optional[list], health_failed: bool, view) -> list[dict[str
                     "not checked: identity results could not be read",
                     {"unverified": _UNVERIFIED[provider]},
                 )
-                for part in ("admins_mfa", "stale")
+                for part in ("admins_mfa", "stale", "apps")
             )
     return out

@@ -21387,6 +21387,10 @@ export interface components {
             reach?: components["schemas"]["SiteAgentReach"][];
             /** Selectors */
             selectors?: string[];
+            /** Shared Identities */
+            shared_identities?: {
+                [key: string]: string[];
+            };
             /** State */
             state?: string | null;
         };
@@ -21418,6 +21422,12 @@ export interface components {
             identities?: string[];
             /** Identities Unread */
             identities_unread?: string[];
+            /** Identity Details */
+            identity_details?: {
+                [key: string]: {
+                    [key: string]: string[] | null;
+                };
+            };
             /** Label */
             label: string;
             /** Not Read */

@@ -1,7 +1,8 @@
-"""Okta's admins without MFA and stale enabled accounts, for the Day 1 Report (#6169).
+"""Okta's admins without MFA, stale enabled accounts and application identities,
+for the Day 1 Report (#6169, #6577).
 
 Plain functions, not the Okta tool server (it caps a call at 100 users with no
-cursor and has no role tool): ``read_admins`` and ``read_stale`` return counts
+cursor and has no role tool): ``read_admins``, ``read_stale`` and ``read_apps`` return counts
 or a ``NotRead``, and ``probe`` is the credential check's optional line. Same
 rules as Entra's reader: no user name, ID or address, response body or URL goes
 into a result, a reason or a log line, and nothing per user outlives the count.
@@ -9,7 +10,10 @@ into a result, a reason or a log line, and nothing per user outlives the count.
 Reads (Okta Management API, ``Authorization: SSWS``): ``iam/assignees/users``,
 ``groups`` with ``groups/{id}/roles`` and ``groups/{id}/users`` for roles held
 only through a group, ``users/{id}``, ``users/{id}/factors`` and a paged
-``users``. Paced by ``X-Rate-Limit-Remaining``: a pass stops when it falls
+``users``; for application identities a paged ``apps`` and
+``/integrations/api/v1/api-services``, and each one's client secret dates
+(``credentials/secrets``: ``created`` and ``status`` only). Never
+``credentials/keys``. Paced by ``X-Rate-Limit-Remaining``: a pass stops when it falls
 below half of ``X-Rate-Limit-Limit``, or on a 429, so live lookups keep their
 share of the token's allowance.
 """
@@ -25,6 +29,7 @@ import httpx
 from core.integrations._base.config import missing, resolve
 from core.integrations._base.identity_result import (
     Admins,
+    Apps,
     NotRead,
     Stale,
     cutoff,
@@ -48,6 +53,12 @@ UNREACHABLE = "Okta could not be reached"
 SWITCHED_OFF = "the module or the Okta integration was switched off"
 NO_ROLES = "the token can't read admin roles"
 HEADROOM = "stopped to leave rate-limit headroom for live Okta reads"
+# What Okta does not record, for the conditions it can't answer.
+_NOT_RECORDED = {
+    "no_owner": "Okta records no owner for an app",
+    "unused": "Okta records no last use for an app",
+    "expiring": "Okta client secrets carry no end date",
+}
 
 
 class _Stop(Exception):
@@ -323,11 +334,122 @@ def read_stale(days: int, timeout: float = _CALL_S, stop=None) -> Stale | NotRea
             client.close()
 
 
+def _app_refused(read: str, status: int) -> str:
+    """Client secrets and API service integrations may need more than read-only."""
+    if status == 403:
+        return (
+            f"Okta refused the {read} (403): the token's admin role may not cover "
+            "it; an Application or Super Administrator's role may be needed"
+        )
+    return _refused(read, status)
+
+
+def _secrets(client: _Client, path: str) -> list:
+    """An OAuth client's secrets; [] when it has none (404). Raises ``_Refused``
+    on any other refusal, so a count never quietly skips a client."""
+    try:
+        body, _ = client.get("client secrets read", path)
+    except _Refused as exc:
+        if exc.status == 404:
+            return []
+        raise
+    if not isinstance(body, list):
+        raise _Stop("Okta's answer to the client secrets read wasn't readable")
+    return body
+
+
+def read_apps(
+    days: int,
+    rotation_days: int,
+    warn_days: int,
+    timeout: float = _CALL_S,
+    stop=None,
+) -> Apps | NotRead:
+    """Active apps and API service integrations, and those with an active client
+    secret created before ``rotation_days``. Okta records no owner, last use or
+    secret end date, so those read "not checked" (``days`` and ``warn_days`` are
+    kept for the same call as Entra's). Never a partial count: a stop is "read N"."""
+    config = resolve(OKTA)
+    if missing(config, "domain", "api_token"):
+        return NotRead(_MISSING)
+    client = None
+    read = 0
+    try:
+        client = _Client(config, timeout)
+        deadline = time.monotonic() + BUDGET_S
+        rotated = cutoff(rotation_days)
+        unread = dict(_NOT_RECORDED)
+        old = counted = 0
+        seen: set[str] = set()
+        sources = (
+            ("apps read", "/api/v1/apps", "/api/v1/apps/{}/credentials/secrets"),
+            (
+                "API service integrations read",
+                "/integrations/api/v1/api-services",
+                "/integrations/api/v1/api-services/{}/credentials/secrets",
+            ),
+        )
+        for what, path, secrets in sources:
+            try:
+                items = list(_pages(client, what, path, {"limit": str(PAGE)}))
+            except _Refused as exc:
+                if what == "apps read":
+                    raise _Stop(_refused(what, exc.status)) from None
+                # Apps still count; their secret ages can't cover these.
+                unread["old_credential"] = _app_refused(what, exc.status)
+                continue
+            for item in items:
+                if stop and stop():
+                    raise _Stop(SWITCHED_OFF)
+                if time.monotonic() > deadline:
+                    raise _Stop("the read ran past its 60-minute budget")
+                if not isinstance(item, dict) or str(item.get("id")) in seen:
+                    continue  # an API service integration also listed as an app
+                seen.add(str(item.get("id")))
+                read += 1
+                if item.get("status", "ACTIVE") != "ACTIVE":
+                    continue
+                counted += 1
+                # Only OAuth clients hold a client secret.
+                if what == "apps read" and item.get("signOnMode") != "OPENID_CONNECT":
+                    continue
+                if "old_credential" in unread:
+                    continue
+                try:
+                    found = _secrets(client, secrets.format(item["id"]))
+                except _Refused as exc:
+                    unread["old_credential"] = _app_refused(
+                        "client secrets read", exc.status
+                    )
+                    continue
+                if any(
+                    isinstance(sec, dict)
+                    and sec.get("status") == "ACTIVE"
+                    and (made := parse(sec.get("created"))) is not None
+                    and made < rotated
+                    for sec in found
+                ):
+                    old += 1
+        counts = {} if "old_credential" in unread else {"old_credential": old}
+        return Apps(read, read, counted, {}, counts, unread)
+    except _Stop as stop_:
+        return NotRead(f"{stop_.reason}; read {read}" if read else stop_.reason)
+    except Exception as exc:  # noqa: BLE001 - never a message: it can carry a URL
+        logger.error("Okta apps read failed: %s", type(exc).__name__)
+        return NotRead("Okta could not be read")
+    finally:
+        if client:
+            client.close()
+
+
+PROBED = "admin roles, last sign-in and apps"
+
+
 def probe(config: Mapping[str, Any], timeout: float) -> str:
     """The credential check's optional line: never a failure, "not checked" when
-    it can't read. One admin-role page and one user with ``lastLogin``."""
+    it can't read. One admin-role page, one user with ``lastLogin`` and one app."""
     if missing(config, "domain", "api_token"):
-        return "admin roles and last sign-in not checked: " + _MISSING
+        return f"{PROBED} not checked: " + _MISSING
     deadline = time.monotonic() + timeout
     client = None
     try:
@@ -336,23 +458,27 @@ def probe(config: Mapping[str, Any], timeout: float) -> str:
         for read, path in (
             ("admin role read", "/api/v1/iam/assignees/users"),
             ("users read", "/api/v1/users"),
+            ("apps read", "/api/v1/apps"),
+            ("API service integrations read", "/integrations/api/v1/api-services"),
         ):
             if time.monotonic() >= deadline:
                 raise _Stop("no time was left")
             try:
                 client.get(read, path, {"limit": "1"})
             except _Refused as exc:
+                if read == "API service integrations read":
+                    raise _Stop(_app_refused(read, exc.status)) from None
                 raise _Stop(
                     NO_ROLES
                     if exc.status == 403 and read == "admin role read"
                     else _refused(read, exc.status)
                 ) from None
     except _Stop as stop_:
-        return f"admin roles and last sign-in not checked: {stop_.reason}"
+        return f"{PROBED} not checked: {stop_.reason}"
     except Exception as exc:  # noqa: BLE001
         logger.warning("Okta identity probe failed: %s", type(exc).__name__)
-        return "admin roles and last sign-in not checked: Okta could not be read"
+        return f"{PROBED} not checked: Okta could not be read"
     finally:
         if client:
             client.close()
-    return f"read Okta's admin roles and users' last sign-in ({UNVERIFIED})"
+    return f"read Okta's admin roles, users' last sign-in and apps ({UNVERIFIED})"
