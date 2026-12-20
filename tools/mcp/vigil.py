@@ -1559,7 +1559,9 @@ async def create_approval_action(
     are delayed and some time out; the target as for block_agent),
     block_tool (deny one MCP tool, ``tool:<server>/<tool>``, or every tool on
     a server, ``tool:<server>/*``, for every caller, or only for one declared
-    agent with ``@agent:<name>`` after it), custom.
+    agent with ``@agent:<name>`` after it), revoke_grant (remove one grant an
+    application identity holds, ``grant:<identity>/<grant>`` with the grant
+    written as its fact read writes it), custom.
 
     ``until`` is an optional ISO 8601 end time (UTC when it has no offset),
     for a kind with an undo: once carried out, Vigil undoes the act then, or

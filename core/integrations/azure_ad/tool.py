@@ -22,6 +22,7 @@ from core.integrations._base.aad_token import TokenError, fetch_client_credentia
 from core.integrations._base.config import resolve
 from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.azure_ad.descriptor import AZURE_AD
+from core.response.proposal_targets import grant_target
 
 logger = logging.getLogger(__name__)
 
@@ -106,14 +107,42 @@ def directory_roles(fetch, principal_id: str) -> list | None:
     )
     if resp.status_code != 200:
         return None
-    roles = []
-    for a in resp.json().get("value", []):
-        name = (a.get("roleDefinition") or {}).get("displayName") or a.get(
-            "roleDefinitionId"
-        )
-        scope = a.get("directoryScopeId") or "/"
-        roles.append(f"Entra ID: {name}" + (f" ({scope})" if scope != "/" else ""))
-    return list(dict.fromkeys(roles))
+    return list(dict.fromkeys(role_text(a) for a in resp.json().get("value", [])))
+
+
+def role_text(a: dict) -> str:
+    """A directory role assignment as the fact read writes it."""
+    name = (a.get("roleDefinition") or {}).get("displayName") or a.get(
+        "roleDefinitionId"
+    )
+    scope = a.get("directoryScopeId") or "/"
+    return f"Entra ID: {name}" + (f" ({scope})" if scope != "/" else "")
+
+
+def permission_text(a: dict, resources: dict) -> str:
+    """An app role assignment as the fact read writes it; ``resources`` maps a
+    resource id to its displayName and appRoles."""
+    res = resources.get(a.get("resourceId"), {})
+    name = a.get("resourceDisplayName") or res.get("displayName") or a.get("resourceId")
+    role = a.get("appRoleId")
+    if role == _NO_ROLE:
+        return f"{name}: default access"
+    roles = res.get("appRoles") or []
+    value = next((r.get("value") for r in roles if r.get("id") == role), None)
+    return f"{name}: {value or role}"
+
+
+def grant_texts(g: dict, resources: dict, users: dict) -> list:
+    """(scope, text) per delegated scope of a grant, as the fact read writes
+    each, so one pattern can name any grant; ``users`` maps a consenter's id."""
+    r = g.get("resourceId")
+    name = resources.get(r, {}).get("displayName") or r
+    if g.get("consentType") == "AllPrincipals":
+        who = "admin"
+    else:
+        u = users.get(g.get("principalId"), {})
+        who = u.get("userPrincipalName") or u.get("displayName") or "a user"
+    return [(sc, f"{name}: {sc} ({who})") for sc in (g.get("scope") or "").split()]
 
 
 def _unread(parts: dict) -> list | None:
@@ -142,11 +171,9 @@ def get_service_principal(principal: str, headers: dict) -> dict:
         return _service_principal(principal, http, pool)
 
 
-def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
-    select = (
-        "id,appId,displayName,servicePrincipalType,accountEnabled,"
-        "passwordCredentials,keyCredentials"
-    )
+def _principal(principal: str, http: httpx.Client, select: str) -> dict:
+    """The service principal an object id, app id or exact display name names:
+    its ``select`` fields, Graph's refusal, or ``found: False``."""
     data = None
     if _GUID.match(principal):
         resp = http.get(
@@ -176,6 +203,17 @@ def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
         if not found or not found[0].get("id"):
             return {"principal": principal, "found": False}
         data = found[0]
+    return data
+
+
+def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
+    select = (
+        "id,appId,displayName,servicePrincipalType,accountEnabled,"
+        "passwordCredentials,keyCredentials"
+    )
+    data = _principal(principal, http, select)
+    if not data.get("id"):
+        return data
     sp = user_path(data["id"])
 
     def get(path: str, params: dict | None = None):
@@ -229,31 +267,6 @@ def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
     resources = {r: _value(f.result(), {}) for r, f in resources.items()}
     users = {u: _value(f.result(), {}) for u, f in users.items()}
 
-    def permission(a: dict) -> str:
-        res = resources.get(a.get("resourceId"), {})
-        name = (
-            a.get("resourceDisplayName")
-            or res.get("displayName")
-            or a.get("resourceId")
-        )
-        role = a.get("appRoleId")
-        if role == _NO_ROLE:
-            return f"{name}: default access"
-        roles = res.get("appRoles") or []
-        value = next((r.get("value") for r in roles if r.get("id") == role), None)
-        return f"{name}: {value or role}"
-
-    def grant(g: dict) -> list:
-        # One entry per delegated scope, so one pattern can name any grant.
-        r = g.get("resourceId")
-        name = resources.get(r, {}).get("displayName") or r
-        if g.get("consentType") == "AllPrincipals":
-            who = "admin"
-        else:
-            u = users.get(g.get("principalId"), {})
-            who = u.get("userPrincipalName") or u.get("displayName") or "a user"
-        return [f"{name}: {sc} ({who})" for sc in (g.get("scope") or "").split()]
-
     owners = (
         [
             o.get("userPrincipalName") or o.get("displayName")
@@ -264,10 +277,16 @@ def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
         else None
     )
     permissions = (
-        [permission(a) for a in assignments] if assignments is not None else None
+        [permission_text(a, resources) for a in assignments]
+        if assignments is not None
+        else None
     )
     delegated = (
-        list(dict.fromkeys(e for g in grants for e in grant(g)))
+        list(
+            dict.fromkeys(
+                t for g in grants for _, t in grant_texts(g, resources, users)
+            )
+        )
         if grants is not None
         else None
     )
@@ -294,6 +313,200 @@ def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
             }
         ),
     }
+
+
+def _failed(why) -> dict:
+    """A revoke or restore Graph refused, or one Vigil would not guess at."""
+    return {
+        "state": "failed",
+        **(refusal(why) if isinstance(why, httpx.Response) else {"error": why}),
+    }
+
+
+def revoke_grant(target: str, headers: dict) -> dict:
+    """Remove the one grant ``grant:<identity>/<grant>`` names (#6585). The
+    answer's ``restore`` holds the Graph ids that put it back, never a secret."""
+    # The whole target only: the holds read the same string the call carries.
+    parts = grant_target(target)
+    if parts is None:
+        return _failed(f"{target} is not grant:<identity>/<grant>")
+    principal, text = parts
+    if text.endswith("(a user)"):
+        # A consenter the fact read could not name says nothing about which grant.
+        return _failed(f"{text} names no consenter: write the user principal name")
+    with (
+        httpx.Client(base_url=GRAPH, headers=headers, timeout=30) as http,
+        ThreadPoolExecutor(5) as pool,
+    ):
+        data = _principal(principal, http, "id,appId,displayName")
+        if "error" in data:
+            return {"state": "failed", **data}
+        if not data.get("id"):
+            return _failed(f"no service principal is named {principal}")
+        sp = data["id"]
+        path = user_path(sp)
+        reads = [
+            pool.submit(http.get, f"/servicePrincipals/{path}/appRoleAssignments"),
+            pool.submit(http.get, f"/servicePrincipals/{path}/oauth2PermissionGrants"),
+            pool.submit(
+                http.get,
+                "/roleManagement/directory/roleAssignments",
+                params={
+                    "$filter": f"principalId eq {odata_string(sp)}",
+                    "$expand": "roleDefinition",
+                },
+            ),
+        ]
+        reads = [f.result() for f in reads]
+        if refused := next((r for r in reads if r.status_code != 200), None):
+            return _failed(refused)
+        assignments, grants, roles = (r.json().get("value", []) for r in reads)
+        # Every consenter, uncapped: a grant's text names its own.
+        rids = {x.get("resourceId") for x in assignments + grants} - {None}
+        uids = {
+            g.get("principalId")
+            for g in grants
+            if g.get("consentType") != "AllPrincipals"
+        } - {None}
+        resources = {
+            r: pool.submit(
+                http.get,
+                f"/servicePrincipals/{user_path(r)}",
+                params={"$select": "displayName,appRoles"},
+            )
+            for r in rids
+        }
+        users = {
+            u: pool.submit(
+                http.get,
+                f"/users/{user_path(u)}",
+                params={"$select": "displayName,userPrincipalName"},
+            )
+            for u in uids
+        }
+        resources = {r: _value(f.result(), {}) for r, f in resources.items()}
+        users = {u: _value(f.result(), {}) for u, f in users.items()}
+
+        matches = (
+            [
+                ("app role", a, None)
+                for a in assignments
+                if permission_text(a, resources) == text
+            ]
+            + [
+                ("delegated", g, sc)
+                for g in grants
+                for sc, t in grant_texts(g, resources, users)
+                if t == text
+            ]
+            + [("directory role", a, None) for a in roles if role_text(a) == text]
+        )
+        if not matches:
+            return _failed(
+                f"{data.get('displayName') or principal} holds no grant {text}"
+            )
+        if len(matches) > 1:
+            return _failed(
+                f"{text} names {len(matches)} grants of {data.get('displayName') or principal}:"
+                " name one (a consenter by user principal name, a role by its scope)"
+            )
+        shape, found, scope = matches[0]
+        if shape == "app role":
+            resp = http.delete(
+                f"/servicePrincipals/{path}/appRoleAssignments/{user_path(found['id'])}"
+            )
+            restore = {
+                "shape": shape,
+                "principalId": sp,
+                "resourceId": found.get("resourceId"),
+                "appRoleId": found.get("appRoleId"),
+            }
+        elif shape == "delegated":
+            gid = user_path(found["id"])
+            left = [s for s in (found.get("scope") or "").split() if s != scope]
+            resp = (
+                http.patch(
+                    f"/oauth2PermissionGrants/{gid}", json={"scope": " ".join(left)}
+                )
+                if left
+                else http.delete(f"/oauth2PermissionGrants/{gid}")
+            )
+            restore = {
+                "shape": shape,
+                "grantId": found["id"],
+                "scope": scope,
+                **{
+                    k: found.get(k)
+                    for k in ("clientId", "resourceId", "consentType", "principalId")
+                },
+            }
+        else:
+            resp = http.delete(
+                f"/roleManagement/directory/roleAssignments/{user_path(found['id'])}"
+            )
+            restore = {
+                "shape": shape,
+                "principalId": sp,
+                "roleDefinitionId": found.get("roleDefinitionId"),
+                # An app-scoped role keeps its app scope, never widened to the tenant.
+                **(
+                    {"appScopeId": found["appScopeId"]}
+                    if found.get("appScopeId")
+                    else {"directoryScopeId": found.get("directoryScopeId") or "/"}
+                ),
+            }
+        if resp.is_error:
+            return _failed(resp)
+        return {"state": "revoked", "grant": text, "principal": sp, "restore": restore}
+
+
+def restore_grant(restore: dict, headers: dict) -> dict:
+    """Put back the grant ``aad_revoke_grant`` removed, from its ``restore``."""
+    shape = restore.get("shape")
+    with httpx.Client(base_url=GRAPH, headers=headers, timeout=30) as http:
+        if shape == "app role":
+            keys = ("principalId", "resourceId", "appRoleId")
+            resp = http.post(
+                f"/servicePrincipals/{user_path(str(restore.get('principalId')))}/appRoleAssignments",
+                json={k: restore.get(k) for k in keys},
+            )
+        elif shape == "directory role":
+            keys = ("principalId", "roleDefinitionId", "directoryScopeId", "appScopeId")
+            resp = http.post(
+                "/roleManagement/directory/roleAssignments",
+                json={k: restore[k] for k in keys if restore.get(k)},
+            )
+        elif shape == "delegated":
+            scope = restore.get("scope")
+            current = http.get(
+                f"/oauth2PermissionGrants/{user_path(str(restore.get('grantId')))}"
+            )
+            if current.status_code == 200:
+                # The grant kept its other scopes: add the one back.
+                scopes = (current.json().get("scope") or "").split()
+                if scope in scopes:
+                    return {"state": "restored", "restore": restore}
+                resp = http.patch(
+                    f"/oauth2PermissionGrants/{user_path(str(restore.get('grantId')))}",
+                    json={"scope": " ".join(scopes + [scope])},
+                )
+            elif current.status_code == 404:
+                # It was the last scope, so the grant went: make it again.
+                body = {
+                    k: restore.get(k) for k in ("clientId", "resourceId", "consentType")
+                }
+                if restore.get("consentType") != "AllPrincipals":
+                    body["principalId"] = restore.get("principalId")
+                resp = http.post(
+                    "/oauth2PermissionGrants", json={**body, "scope": scope}
+                )
+            else:
+                return _failed(current)
+        else:
+            return _failed("restore names no grant aad_revoke_grant removed")
+    if resp.is_error:
+        return _failed(resp)
+    return {"state": "restored", "restore": restore}
 
 
 async def handle_list_tools():
@@ -343,6 +556,32 @@ async def handle_list_tools():
                     "reason": {"type": "string"},
                 },
                 "required": ["user_id", "reason"],
+            },
+        ),
+        types.Tool(
+            name="aad_revoke_grant",
+            description="Remove one grant an Entra service principal holds: "
+            "grant:<principal>/<grant>, the grant written as "
+            "aad_get_service_principal writes it (an app permission, one delegated "
+            "scope, or a directory role). Answers revoked with the Graph ids "
+            "aad_restore_grant takes, or failed with why",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "grant": {"type": "string"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["grant"],
+            },
+        ),
+        types.Tool(
+            name="aad_restore_grant",
+            description="Put back a grant aad_revoke_grant removed, from the "
+            "restore field of its answer (undo a revoke)",
+            inputSchema={
+                "type": "object",
+                "properties": {"restore": {"type": "object"}},
+                "required": ["restore"],
             },
         ),
         types.Tool(
@@ -479,6 +718,18 @@ async def handle_call_tool(name: str, arguments: dict | None):
             if user_path(principal) is None:
                 return result({"error": "invalid principal"})
             return result(get_service_principal(principal, headers))
+
+        elif name == "aad_revoke_grant":
+            grant = args.get("grant")
+            if not isinstance(grant, str) or not grant.strip():
+                return result({"error": "grant required"})
+            return result(revoke_grant(grant.strip(), headers))
+
+        elif name == "aad_restore_grant":
+            restore = args.get("restore")
+            if not isinstance(restore, dict):
+                return result({"error": "restore required"})
+            return result(restore_grant(restore, headers))
 
         elif name == "aad_disable_user":
             uid = args.get("user_id")
