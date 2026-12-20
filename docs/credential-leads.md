@@ -10,7 +10,7 @@ else holds the identity's credential. The hunt changes nothing for the identity.
 It is the third kind on the threat-hunt lead list, beside insider and
 [decoy](decoys.md) leads. The row is `workflows.credential_leads` in
 SystemConfig: `{sources, rule_names, readers, teams}`, the same shape as the
-insider row. Edit it in the console (Workflows → Threat hunt → Credential
+insider row. Edit it in the console (Agents & workflows → Threat Hunt → Credential
 leads) or with `PUT /api/workflows/threat-hunt/insider-leads` and a
 `credential` body. A save without `credential` leaves the saved row as it is.
 
