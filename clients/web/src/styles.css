@@ -4000,43 +4000,44 @@
       color: var(--tx0);
    }
 
-   .int-banner-more { margin-left: 8px; color: var(--tx2); }
-
-   /* one line where the audit feed form was; it moved to Settings › Audit */
-   .int-pointer { margin: 0; font-size: 12px; line-height: 1.4; color: var(--tx2); }
-   .int-pointer a { color: var(--accent-2); text-decoration: underline; }
+   /* a declared change waiting on a person: not a fault, so Fair rather than Poor */
+   .int-banner.wait { background: var(--fair-bg); border-color: var(--fair-ln); color: var(--fair); }
    /* a head button scrolls here: keep the tablist above it in view */
    .int-panel { scroll-margin-top: 56px; outline: none; }
    /* four tabs overflow a narrow-tier column before the 699px wrap rule applies */
    .int-tabs { flex-wrap: wrap; row-gap: 0; }
 
-   .int-tiles {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
-      gap: 12px;
-   }
-
-   .int-tile {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      padding: 12px 14px;
-      border-radius: 12px;
-      background: var(--bg1);
-      border: 1px solid var(--ln0);
-   }
-
-   .int-tile-k {
-      font-size: 12px;
-      font-weight: 600;
-      line-height: 1.3;
+   /* status counts: plain words that set the Status filter; the applied one reads in full colour */
+   .int-counts { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+   .int-count {
+      padding: 2px 0;
+      background: none;
+      border: 0;
+      font-size: 13px;
+      font-weight: 500;
       color: var(--tx2);
+      cursor: pointer;
    }
+   .int-count:hover { color: var(--tx1); }
+   .int-count[aria-pressed="true"] { color: var(--tx0); font-weight: 650; }
+   .int-count:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; border-radius: 4px; }
 
-   .int-tile-v {
-      font-size: 20px;
-      font-weight: 700;
-      font-family: var(--font-mono);
+   /* one filter bar in both views: the same tracks, so search keeps its width when filters or views change */
+   .int-filterbar { display: flex; flex-direction: column; gap: 8px; }
+   .int-filters {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 240px));
+      align-items: stretch;
+      gap: 8px;
+   }
+   .int-filters .search { min-width: 0; padding-top: 0; padding-bottom: 0; height: 34px; }
+   .int-filters .drop.field-drop.toolbar,
+   .int-filters .field-select.toolbar { width: 100%; }
+   .int-applied { display: flex; flex-wrap: wrap; gap: 6px; }
+   @container main (max-width: 699px) {
+      .int-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      .int-filters .search { grid-column: 1 / -1; }
+      .int-filters > span:empty { display: none; }
    }
 
    .int-table {
@@ -4078,33 +4079,37 @@
    }
 
    .int-table-wrap .int-table {
-      --int-tracks: 678px;
+      --int-tracks: 480px;
       min-width: calc(var(--int-tracks) + var(--col-main-min));
       border: 0;
       border-radius: 0;
       background: none;
    }
 
-   .int-table-wrap th:nth-child(2) { width: 96px; }
-   .int-table-wrap th:nth-child(3) { width: 168px; }
-   .int-table-wrap th:nth-child(4) { width: 130px; }
-   .int-table-wrap th:nth-child(5) { width: 120px; }
-   .int-table-wrap th:nth-child(6) { width: 52px; }
-   .int-table-wrap th:nth-child(7) { width: 112px; }
+   .int-table-wrap th:nth-child(2) { width: 176px; }
+   .int-table-wrap th:nth-child(3) { width: 112px; }
+   .int-table-wrap th:nth-child(4) { width: 60px; }
+   .int-table-wrap th:nth-child(5) { width: 132px; }
 
    @container main (min-width: 1400px) {
-      .int-table-wrap .int-table { --int-tracks: 868px; }
-      .int-table-wrap th:nth-child(4) { width: 240px; }
-      .int-table-wrap th:nth-child(5) { width: 200px; }
+      .int-table-wrap .int-table { --int-tracks: 664px; }
+      .int-table-wrap th:nth-child(2) { width: 300px; }
+      .int-table-wrap th:nth-child(3) { width: 172px; }
    }
 
-   /* Last verified and the agents description step aside while Ask Vigil is docked.
+   /* Last verified steps aside while Ask Vigil is docked.
       It scrolls only below the full tier, where it can't fit: a scroll box clips the ⓘ popover. */
    @container main (max-width: 1399px) {
       .int-table-wrap { overflow-x: auto; }
 
-      .main.chat-open .int-table-wrap .int-table { --int-tracks: 380px; }
+      .main.chat-open .int-table-wrap .int-table { --int-tracks: 368px; }
    }
+
+   /* a row opens its details on click, Enter or Space */
+   .int-row { cursor: pointer; }
+   .int-row:hover > td { background: var(--hover); }
+   .int-row:focus-visible { outline: 2px solid var(--ac); outline-offset: -2px; }
+   .int-row .int-note { margin-top: 4px; }
 
    .int-name {
       display: flex;
@@ -4123,8 +4128,6 @@
       color: var(--tx2);
    }
 
-   /* what a collector read from the source itself (OpenCTI's freshness, backlog, version) */
-   .int-facts { margin-top: 2px; color: var(--tx1); }
 
    /* vendor logo or category icon beside a name; logos sit on white
       in both themes, as the Overview board draws source logos */
@@ -4329,8 +4332,8 @@
       -webkit-line-clamp: unset;
    }
 
-   /* Configure and an instance's Remove, stacked to fit the action column */
-   .int-acts { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+   /* the row's one inline action (Fix, Fetch rules) beside its ⋯ menu */
+   .int-acts { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 
    .int-act {
       height: 28px;
@@ -8623,12 +8626,21 @@
    }
 }
 
-   /* Add integration: category chips and search over a card grid */
-   .int-filters { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
-   /* chips wrap inside their own block so search stays at their right until the row is too narrow */
-   .int-cats { display: flex; flex: 1 1 360px; flex-wrap: wrap; gap: 6px; }
-   .int-filters-end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-   .int-filters-end .search { width: 260px; max-width: 100%; }
+   /* Catalog: the builder's way in, above the card grid */
+   .int-custom-cta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: var(--bg1);
+      border: 1px solid var(--ln0);
+      font-size: 13px;
+      color: var(--tx0);
+   }
+   .int-custom-cta .int-sub { font-size: 12px; margin-top: 2px; }
 
    /* four columns once the row can hold four 200px cards, fewer below that */
    .int-grid {
@@ -8648,25 +8660,32 @@
       border: 1px solid var(--ln0);
    }
    .int-card-head { display: flex; align-items: center; gap: 8px; align-self: stretch; min-width: 0; }
+   /* a name wraps to two lines rather than losing its end */
    .int-card-name {
       flex: 1;
       min-width: 0;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
       overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      overflow-wrap: anywhere;
+      line-height: 1.3;
       font-size: 13px;
       font-weight: 700;
       color: var(--tx0);
    }
-   .int-card-state { flex-shrink: 0; font-size: 11px; font-weight: 650; color: var(--tx2); white-space: nowrap; }
+   .int-card-state { font-weight: 650; color: var(--tx2); }
    .int-card-state.on { color: var(--good); }
    .int-card-state.stopped { color: var(--fair); }
+   /* two lines, then the rest while focus is on the card's button (DESIGN.md §7) */
    .int-card-line {
       align-self: stretch;
       margin: 0;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
       overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      overflow-wrap: anywhere;
       font-size: 12px;
       line-height: 1.45;
       color: var(--tx2);
@@ -8680,7 +8699,26 @@
       color: var(--tx2);
       overflow-wrap: anywhere;
    }
-   .int-card-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 4px; }
+   .int-card:focus-within .int-card-line { -webkit-line-clamp: unset; }
+   .int-card-foot { display: flex; align-items: center; gap: 8px; align-self: stretch; margin-top: auto; padding-top: 4px; }
+   /* category, then the card's state on its own line */
+   .int-card-cat { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 11px; line-height: 1.4; color: var(--tx2); }
+
+   /* Advanced: reloads and the declared directory, below the view */
+   .int-advanced { scroll-margin-top: 56px; outline: none; padding-top: 8px; border-top: 1px solid var(--ln0); }
+   .int-advanced-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px; }
+   .int-advanced-title { margin: 0 0 2px; font-size: 13px; font-weight: 650; color: var(--tx0); }
+   .int-advanced-head .int-sub { font-size: 12px; }
+   .int-advanced-head a { color: var(--accent-2); text-decoration: underline; }
+
+   /* details drawer */
+   .int-detail-p { font-size: 13px; line-height: 1.5; color: var(--tx1); overflow-wrap: anywhere; }
+   .int-detail-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 12px; line-height: 1.45; }
+   .int-detail-kv dt { color: var(--tx2); }
+   .int-detail-kv dd { margin: 0; color: var(--tx1); overflow-wrap: anywhere; }
+   .int-detail-kv dd.poor { color: var(--poor); }
+   .int-detail-lines { display: flex; flex-direction: column; gap: 2px; }
+   .int-detail-foot { margin-top: auto; }
 
 /* FindingDetails: what a finding is about, under its source evidence */
 .fd { display: grid; gap: 12px; margin-top: 10px; }

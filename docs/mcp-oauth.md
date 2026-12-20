@@ -11,7 +11,7 @@ OAuth is off by default, and it stays off until an operator turns it on.
 
 OAuth goes on only when all three of these hold. Vigil checks them each time a request arrives, not just when the switch is flipped:
 
-1. **The MCP surface is open.** Settings → Integrations → Vigil MCP server, or `VIGIL_MCP_ENABLED`.
+1. **The MCP surface is open.** Settings → Connect clients to Vigil, or `VIGIL_MCP_ENABLED`.
 2. **The public base URL is https or loopback.** That URL is `VIGIL_FRONTEND_URL`; unset, it falls back to the console on `localhost`, which counts as loopback. Under a sub-path deploy it carries the same prefix as `VIGIL_CONTEXT_PATH`, and it has no query or fragment. Plain `http` is accepted only for `localhost`, `127.0.0.1` and `::1`.
 3. **`mcp.oauth_enabled` is on.** Use the **OAuth for MCP clients** switch on the same panel. `VIGIL_MCP_OAUTH_ENABLED` sets the value an install boots with, and a value saved from Settings wins over it.
 
@@ -128,7 +128,7 @@ The `redirect_uri` in each request must be one the document lists. A loopback UR
 A client names the redirect URIs it will use, in its metadata document or when it registers. Vigil accepts only two kinds:
 
 - **Loopback**: `http` or `https` on `localhost`, `127.0.0.1` or `::1`, on any port. Desktop and CLI clients use these, and they need no setup.
-- **The URIs an operator allows**, matched exactly. The list is `mcp.oauth_redirect_allowlist`, under **Redirect URIs allowed** on the Vigil MCP server panel. It starts empty, and no vendor's callback is built in. Each entry must be an absolute `https` URI with no fragment, and the list holds up to 50.
+- **The URIs an operator allows**, matched exactly. The list is `mcp.oauth_redirect_allowlist`, under **Redirect URIs allowed** in Settings → Connect clients to Vigil. It starts empty, and no vendor's callback is built in. Each entry must be an absolute `https` URI with no fragment, and the list holds up to 50.
 
 The same rule applies to both kinds of client. A metadata document passes only if every redirect URI it lists is loopback or allowed, unless its `client_id` is a trusted client ID (below).
 
