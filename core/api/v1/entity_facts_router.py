@@ -47,6 +47,9 @@ class EntityFactSource(BaseModel):
     unavailable: int
     hit_rate: Optional[float] = None
     last_failure: Optional[EntityFactFailure] = None
+    # Entity Links this source's reads stated (#6581), ended ones included.
+    links: int = 0
+    newest_link_stated_at: Optional[datetime] = None
 
 
 class EntityFactRow(BaseModel):

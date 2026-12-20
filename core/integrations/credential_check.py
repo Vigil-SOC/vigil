@@ -1051,14 +1051,12 @@ async def _identity_line(kind: str, integration_id: str, left: float) -> str:
 
     if kind == "azure-ad":
         from core.integrations.azure_ad.descriptor import AZURE_AD as descriptor
+        from core.integrations.azure_ad.identity import PROBED as what
         from core.integrations.azure_ad.identity import probe
-
-        what = "MFA registration and sign-in activity"
     else:
         from core.integrations.okta.descriptor import OKTA as descriptor
+        from core.integrations.okta.identity import PROBED as what
         from core.integrations.okta.identity import probe
-
-        what = "admin roles and last sign-in"
     if IDENTITY.id in disabled_module_ids():
         return ""
     if left < 2.0:

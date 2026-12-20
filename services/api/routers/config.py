@@ -2708,6 +2708,20 @@ class SiteBlindSpot(BaseModel):
     line: int
 
 
+class SiteSubject(BaseModel):
+    """Keys naming one subject (#6581): its selectors link to each other as
+    Entity Links; a not key is a split no stated link may join."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str
+    selectors: list[str]
+    not_: list[str] = Field(default_factory=list, alias="not")
+    why: Optional[str] = None
+    file: str
+    line: int
+
+
 class SiteLink(BaseModel):
     """An expected link (#6517): two ends and a service; it forbids nothing."""
 
@@ -2753,6 +2767,11 @@ class SiteAgentReach(BaseModel):
     held_by: dict[str, SiteAgentGrantHolders] = Field(default_factory=dict)
     # The parts the source names as not read.
     not_read: list[str] = Field(default_factory=list)
+    # Per identity read: owners, last sign-in, last rotated, credential end
+    # date, as the source states them; None is not read (#6579).
+    identity_details: dict[str, dict[str, Optional[list[str]]]] = Field(
+        default_factory=dict
+    )
     # Only when the declaration lists grants. Declared, not granted is empty
     # while a part not read, or an identity unread, could hide one.
     granted_not_declared: Optional[list[str]] = None
@@ -2775,6 +2794,8 @@ class SiteAgent(BaseModel):
     # Declared only: held grants per grant source, or why none are shown.
     reach: list[SiteAgentReach] = Field(default_factory=list)
     grants_unobserved: Optional[str] = None
+    # Declared only: literal identities other declared agents also list, and which.
+    shared_identities: dict[str, list[str]] = Field(default_factory=dict)
     file: Optional[str] = None
     line: Optional[int] = None
     owners: list[SiteOwnerRef] = Field(default_factory=list)
@@ -2903,6 +2924,8 @@ class SiteContextResponse(BaseModel):
     roles: list[SiteRole] = Field(default_factory=list)
     # Expected links between declared ends (#6517).
     links: list[SiteLink] = Field(default_factory=list)
+    # Keys declared to name one subject (#6581).
+    subjects: list[SiteSubject] = Field(default_factory=list)
     role_names: list[SiteRoleName] = Field(default_factory=list)
     files: list[SiteFile] = Field(default_factory=list)
     # The latest Day 1 Report's site checks and evidence; None before one ran.

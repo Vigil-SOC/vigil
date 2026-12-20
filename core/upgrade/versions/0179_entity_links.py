@@ -1,11 +1,12 @@
-"""Entra's account lookup for disable_user is a read, as aad_get_user is.
+"""Entity Links: two Entity Keys a source states name one subject (#6581, epic #6573).
 
-Chains after ``0178_rss_entries``.
+One row per (unordered key pair, source), written and read only by
+``core/memory/entity_links.py``. Chains after ``0178_rss_entries``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0179_aad_account_read"
+revision = "0179_entity_links"
 down_revision = "0178_rss_entries"
 
 

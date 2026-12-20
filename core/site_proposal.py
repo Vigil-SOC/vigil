@@ -8,7 +8,7 @@ folder and commits it; Vigil applies it as any revision (``core/site.py``).
 
 Every item the folder adds, changes or removes against the applied revision
 rests on provenance: a cited call on the calling run's own ledger, or a
-person's answer in a chat turn. Crown jewels, owners and blind spots rest only
+person's answer in a chat turn. Crown jewels, owners, blind spots and subjects rest only
 on a person's answer, as does a link with an ``internet`` end or an admin-type
 link to a crown jewel (:func:`person_only_link`). Status and the diff are
 computed on read.
@@ -77,9 +77,11 @@ LABEL = {
     "roles": "name",
     # A link has no name: links from one end compare as a group.
     "links": "from",
+    "subjects": "name",
 }
 # Lists whose items only a person can state. An agent rests on a cited call too.
-PERSON_ONLY = frozenset({"crown_jewels", "owners", "blind_spots"})
+# A subject's split (#6581) unjoins what a source states, so it is a person's.
+PERSON_ONLY = frozenset({"crown_jewels", "owners", "blind_spots", "subjects"})
 _ADMIN_NAMES = frozenset(ADMIN_PORTS.values())
 
 

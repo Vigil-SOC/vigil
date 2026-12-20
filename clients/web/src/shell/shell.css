@@ -1611,7 +1611,8 @@
   animation: vg-side-slide .16s ease-out;
 }
 
-.vg-side-panel p {
+.vg-side-panel p,
+.sk-editor p {
   margin: 0;
 }
 
@@ -1679,7 +1680,8 @@ input.vg-side-input {
   color: var(--tx0);
 }
 
-.vg-side-panel .vg-skill-file {
+.vg-side-panel .vg-skill-file,
+.sk-editor .vg-skill-file {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1695,11 +1697,13 @@ input.vg-side-input {
   cursor: pointer;
 }
 
-.vg-side-panel .vg-skill-file:hover {
+.vg-side-panel .vg-skill-file:hover,
+.sk-editor .vg-skill-file:hover {
   background: var(--bg3);
 }
 
-.vg-side-panel .vg-skill-file[aria-current='true'] {
+.vg-side-panel .vg-skill-file[aria-current='true'],
+.sk-editor .vg-skill-file[aria-current='true'] {
   border-color: var(--ln1);
 }
 
