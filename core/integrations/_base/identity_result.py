@@ -4,7 +4,7 @@ Counts only. A reader returns one of these or a ``NotRead`` with its reason; no
 user name, ID or address is ever part of either.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -33,6 +33,23 @@ class Stale:
     guests: int
     read: int
     total: Optional[int]
+
+
+# The application identity conditions (#6577), in the order the report shows them.
+CONDITIONS = ("no_owner", "unused", "old_credential", "expiring")
+
+
+@dataclass
+class Apps:
+    """Application identities read, and how many meet each condition. A condition
+    the provider can't answer has a reason in ``unread`` and no count, never 0."""
+
+    read: int  # application identities read
+    total: Optional[int]
+    counted: int  # the ones the conditions cover
+    apart: dict[str, int] = field(default_factory=dict)  # by design, by kind
+    counts: dict[str, int] = field(default_factory=dict)
+    unread: dict[str, str] = field(default_factory=dict)
 
 
 def cutoff(days: int) -> datetime:

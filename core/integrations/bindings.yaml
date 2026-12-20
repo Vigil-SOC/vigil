@@ -185,6 +185,8 @@ azure-ad:
               directory roles: directoryRoles
               created: created
               last rotated: lastRotated
+              next expiry: nextExpiry
+              last sign-in: lastSignIn
               not read: unread
         email: *entra
       # The fields that are an identity's reach (#5806).
