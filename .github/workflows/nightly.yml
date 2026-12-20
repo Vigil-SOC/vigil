@@ -4,8 +4,6 @@ on:
   schedule:
     # Run at 2 AM UTC every day
     - cron: '0 2 * * *'
-  push:  # TEMPORARY: verification runs for #5146, removed before review
-    branches: [factory/5146-nightly-run-compose-with-no-route-cd01ab3c]
   workflow_dispatch:  # Allow manual trigger
     inputs:
       local_sheets:
@@ -78,7 +76,7 @@ jobs:
       WORK: /tmp/egress-check
       # Scheduled runs have no inputs (null == false here): the sheets stay local
       # unless a dispatch turns them off.
-      BIFROST_LOCAL_SHEETS: ''  # TEMPORARY: the deliberate red run
+      BIFROST_LOCAL_SHEETS: ${{ (github.event_name != 'workflow_dispatch' || inputs.local_sheets) && 'true' || '' }}
     steps:
       - uses: actions/checkout@v7
 
