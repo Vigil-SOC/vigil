@@ -226,6 +226,36 @@ jobs:
         with:
           dockerfile: infra/docker/Dockerfile.agent
 
+      # Base images by digest (#6626): every FROM / COPY --from= that names an
+      # image, not an earlier stage or scratch, carries @sha256:, and the python
+      # tag matches .python-version (Dependabot moves digests, not versions).
+      - name: Base images pinned by digest
+        run: |
+          want="python:$(cut -d. -f1,2 < .python-version | tr -d '[:space:]')-slim"
+          fail=0
+          for f in infra/docker/Dockerfile.*; do
+            out=$(awk -v want="$want" '
+              function check(ref) {
+                if (ref == "scratch" || (ref in stages)) return
+                if (ref !~ /@sha256:[0-9a-f]+$/ || length(ref) - index(ref, "@sha256:") != 71)
+                  printf "::error file=%s,line=%d::%s is not pinned by digest\n", FILENAME, FNR, ref
+                split(ref, p, "@")
+                if (p[1] ~ /^python:/ && p[1] != want)
+                  printf "::error file=%s,line=%d::%s does not match .python-version (%s)\n", FILENAME, FNR, p[1], want
+              }
+              toupper($1) == "FROM" {
+                i = 2; while ($i ~ /^--/) i++
+                check($i)
+                if (toupper($(i+1)) == "AS") stages[$(i+2)] = 1
+              }
+              toupper($1) == "COPY" {
+                for (i = 2; i <= NF && $i ~ /^--/; i++)
+                  if ($i ~ /^--from=/) check(substr($i, 8))
+              }' "$f")
+            if [ -n "$out" ]; then echo "$out"; fail=1; fi
+          done
+          exit "$fail"
+
   # ============================================================================
   # Agent Image — build, scan, smoke test
   # ============================================================================
@@ -307,10 +337,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - name: Read the Python pin
-        id: pin
-        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
-
       - name: Build backend image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -319,8 +345,6 @@ jobs:
           push: false
           load: true
           tags: vigil-backend:ci
-          build-args: |
-            PYTHON_VERSION=${{ steps.pin.outputs.version }}
           cache-from: type=gha,scope=backend
           cache-to: type=gha,scope=backend,mode=max
 
@@ -352,10 +376,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - name: Read the Python pin
-        id: pin
-        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
-
       - name: Build daemon image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -364,8 +384,6 @@ jobs:
           push: false
           load: true
           tags: vigil-daemon:ci
-          build-args: |
-            PYTHON_VERSION=${{ steps.pin.outputs.version }}
           cache-from: type=gha,scope=daemon
           cache-to: type=gha,scope=daemon,mode=max
 
@@ -397,10 +415,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - name: Read the Python pin
-        id: pin
-        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
-
       - name: Build mcp-runner image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -409,8 +423,6 @@ jobs:
           push: false
           load: true
           tags: vigil-mcp-runner:ci
-          build-args: |
-            PYTHON_VERSION=${{ steps.pin.outputs.version }}
           cache-from: type=gha,scope=mcp-runner
           cache-to: type=gha,scope=mcp-runner,mode=max
 

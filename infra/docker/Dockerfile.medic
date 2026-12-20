@@ -13,14 +13,15 @@
 # filesystem: the only write path is the data dir, a volume or PVC (C4 §6.2).
 # =============================================================================
 
+# uv, as a named stage so Dependabot can move its tag and digest.
+FROM ghcr.io/astral-sh/uv:0.11.7@sha256:240fb85ab0f263ef12f492d8476aa3a2e4e1e333f7d67fbdd923d00a506a516a AS uv
+
 # ---------------------------------------------------------------------------
 # Stage 1: Medic's venv, from its own lock
 # ---------------------------------------------------------------------------
-# PYTHON_VERSION as in the other images: .python-version is the repo's pin.
-ARG PYTHON_VERSION=3.12
-FROM python:${PYTHON_VERSION}-slim AS deps
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS deps
 
-COPY --from=ghcr.io/astral-sh/uv:0.11.7 /uv /usr/local/bin/uv
+COPY --from=uv /uv /usr/local/bin/uv
 
 WORKDIR /build
 ENV UV_PROJECT_ENVIRONMENT=/opt/medic/venv \
@@ -34,7 +35,7 @@ RUN uv sync --frozen --no-dev --no-cache
 # ---------------------------------------------------------------------------
 # Stage 2: runtime image
 # ---------------------------------------------------------------------------
-FROM python:${PYTHON_VERSION}-slim AS runtime
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS runtime
 
 ARG VIGIL_VERSION=
 LABEL org.opencontainers.image.version="${VIGIL_VERSION}"

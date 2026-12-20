@@ -105,8 +105,6 @@ x-intent-env: &intent-env
 x-backend-build: &backend-build
   context: ../..
   dockerfile: infra/docker/Dockerfile.backend
-  args:
-    PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
 
 x-logging: &logging
   driver: json-file
@@ -581,8 +579,6 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.daemon
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
     container_name: deeptempo-daemon
     environment:
       <<: *intent-env
@@ -965,8 +961,6 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.medic
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
     container_name: deeptempo-medic
     user: "10001:10001"
     # Reads the API key file (root:10010 0640 on Linux) through this group,
@@ -1032,8 +1026,6 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.medic-gateway
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
     container_name: deeptempo-medic-gateway
     user: "10002:10002"
     read_only: true
@@ -1089,8 +1081,6 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.medic-dockerproxy
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
     container_name: deeptempo-medic-dockerproxy
     user: "10003:10003"
     group_add: ["${VIGIL_MEDIC_DOCKER_GID:-0}"]
@@ -1217,8 +1207,6 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.mcp-runner
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
     entrypoint:
       - /bin/sh
       - -ec
