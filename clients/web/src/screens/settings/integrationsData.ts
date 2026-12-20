@@ -118,7 +118,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   'alienvault-otx': 'Query AlienVault OTX for community-sourced threat intelligence pulses, IOCs, and threat reports.',
   misp: 'Connect to a MISP instance for threat sharing, IOC lookups, and collaborative threat intelligence.',
   'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',
-  'gcp-scc': 'Google Cloud Security Command Center for cloud asset inventory, vulnerability findings, and threat detection.',
+  'gcp-scc': 'Search Google Cloud Security Command Center findings by resource, class, category and state, read their details and remediation, and mute or unmute a finding.',
   'palo-alto': "Read threat logs from one Palo Alto firewall (vsys1) and block single IPs via the 'vigil-block' tag.",
   agentgateway: "Deny one AI agent's JWT identity at agentgateway by an expression in the one policy you created for Vigil, and remove it again.",
   okta: 'Query Okta for user authentication events, suspicious sign-ins, and identity-based threat investigation.',

@@ -204,8 +204,8 @@
 
     "gcp-scc": {
       "command": "uvx",
-      "_comment": "Pin mcp 1.x: this server uses the v1 mcp.server.fastmcp API, which mcp 2.x removed.",
-      "args": ["--with", "mcp==1.29.1", "--from", "scc-mcp==0.1.1", "scc_mcp"],
+      "_comment": "Git pin: PyPI stops at scc-mcp 0.1.1, which has no search_findings; upstream at this commit adds it, still versioned 0.1.1. Pin mcp 1.x: this server still uses the v1 mcp.server.fastmcp API, which mcp 2.x removed.",
+      "args": ["--with", "mcp==1.29.1", "--from", "git+https://github.com/google/mcp-security.git@7bc425808ec1ddcbe4e4863500aaceb2743519ca#subdirectory=server/scc", "scc_mcp"],
       "env": {}
     },
 

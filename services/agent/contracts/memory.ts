@@ -67,7 +67,7 @@ export type GapDisposition = (typeof GAP_DISPOSITIONS)[number];
 // `user` and `email` are case-folded on purpose, including keys a person types.
 // Adding either here, in both halves, passes the parity check and splits account
 // history. Why, and what that costs, is the Entity Key entry in CONTEXT.md.
-export const KEY_CASE_SENSITIVE_TYPES = ["arn", "aws_key"] as const;
+export const KEY_CASE_SENSITIVE_TYPES = ["arn", "aws_key", "gcp_resource"] as const;
 
 // Both ends inclusive. Separate from a conclusion date, because a sweep that
 // concluded today about last March is not newly relevant.

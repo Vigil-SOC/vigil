@@ -10,6 +10,8 @@ const PER_RECORD_CAP = 25;
 const PATTERNS: readonly [EntityType, RegExp][] = [
   ["arn", /\barn:aws:[a-z0-9-]*:[^\s"',]*/gi],
   ["aws_key", /\b(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}\b/g],
+  // A Google Cloud full resource name; the lookbehind refuses the `//host/...` of an http(s) URL.
+  ["gcp_resource", /(?<![\w:])\/\/[a-z0-9-]+\.googleapis\.com\/[^\s"'<>,]+/gi],
   ["url", /\bhttps?:\/\/[^\s"'<>]+/gi],
   ["email", /\b[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,24}\b/gi],
   ["hash", /\b(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})\b/gi],
