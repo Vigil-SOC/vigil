@@ -511,14 +511,13 @@ def read_apps(
             apart = {"first_party": 0, "other_tenant": 0, "managed": 0}
             counts = {"no_owner": 0, "unused": 0, "old_credential": 0, "expiring": 0}
             counted = 0
-            keys: dict[str, list[str]] = {c: [] for c in keys_for}
+            keys: dict[str, list[tuple[str, str]]] = {c: [] for c in keys_for}
 
             def meets(condition: str) -> None:
                 counts[condition] += 1
-                if condition in keys and (
-                    key := entity_key("user", str(sp.get("appId")))
-                ):
-                    keys[condition].append(key)
+                app_id = str(sp.get("appId"))
+                if condition in keys and (key := entity_key("user", app_id)):
+                    keys[condition].append((key, app_id))
 
             for sp in _paced(
                 client,

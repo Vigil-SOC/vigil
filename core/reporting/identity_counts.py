@@ -234,6 +234,22 @@ def set_finding_switches(switches: dict[str, bool], user_id: str) -> bool:
     return saved
 
 
+class _WithholdKeys(logging.Filter):
+    """The finding store logs a failed insert's text, whose SQL parameters carry
+    these Findings' keys: an identity Finding's line says only that it failed."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if FINDING_SOURCE in record.getMessage():
+            record.msg, record.args = (
+                "Identity Findings not stored; the details are withheld",
+                (),
+            )
+        return True
+
+
+logging.getLogger("core.storage.service").addFilter(_WithholdKeys())
+
+
 def _switched_on() -> frozenset[str]:
     try:
         return frozenset(c for c, on in finding_switches().items() if on)
@@ -257,9 +273,8 @@ def _raise(provider: str, found, days: int, rotation: int) -> None:
         label = _FINDING_TEXT[condition].format(
             days=days, rotation=rotation, warn=EXPIRY_WARN_DAYS
         )
-        for key in keys:
+        for key, raw in keys:
             external_id = f"{provider}:{condition}:{key}"
-            kind, _, value = key.partition(":")
             rows.append(
                 {
                     "finding_id": "identity-"
@@ -276,7 +291,8 @@ def _raise(provider: str, found, days: int, rotation: int) -> None:
                         f"{_UNVERIFIED[provider][1:]}."
                     ),
                     "entity_context": {
-                        kind: value,
+                        # The provider's own id, case kept: Okta's are case-sensitive.
+                        "user": raw,
                         "identity_provider": provider,
                         "condition": condition,
                     },

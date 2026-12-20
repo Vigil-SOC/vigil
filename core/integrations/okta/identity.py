@@ -384,7 +384,7 @@ def read_apps(
         rotated = cutoff(rotation_days)
         unread = dict(_NOT_RECORDED)
         old = counted = 0
-        old_keys: list[str] = []
+        old_keys: list[tuple[str, str]] = []
         seen: set[str] = set()
         sources = (
             ("apps read", "/api/v1/apps", "/api/v1/apps/{}/credentials/secrets"),
@@ -438,7 +438,7 @@ def read_apps(
                     if "old_credential" in keys_for and (
                         key := entity_key("user", str(item["id"]))
                     ):
-                        old_keys.append(key)
+                        old_keys.append((key, str(item["id"])))
         if "old_credential" in unread:
             return Apps(read, read, counted, {}, {}, unread)
         keys = {"old_credential": old_keys} if "old_credential" in keys_for else {}

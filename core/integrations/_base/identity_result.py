@@ -52,8 +52,8 @@ class Apps:
     apart: dict[str, int] = field(default_factory=dict)  # by design, by kind
     counts: dict[str, int] = field(default_factory=dict)
     unread: dict[str, str] = field(default_factory=dict)
-    # Entity Keys per measured condition, only for conditions asked for (#6580).
-    keys: dict[str, list[str]] = field(default_factory=dict, repr=False)
+    # (Entity Key, the provider's own id) per measured condition, only for conditions asked for (#6580).
+    keys: dict[str, list[tuple[str, str]]] = field(default_factory=dict, repr=False)
 
 
 def cutoff(days: int) -> datetime:
