@@ -251,6 +251,27 @@ crown jewel, no person rejected a fix on that key in the last seven days, and
 the workflow's cap, its bar and the hourly cap allow it. A failed fix may be
 approved again.
 
+### Confirming a fix
+
+The daemon's `fix_confirm` task (#6589) reads each delivered fix hourly until
+it has a final outcome. A PR is read on the repository the site declares now;
+a repository it no longer declares is not asked, and the row says why. A PR
+closed unmerged is **rejected**, with its last comment as the reason. A ticket
+resolved Fixed or Done counts as merged; any other resolution is **rejected**
+with that name. After the merge (or at once for a fix already on the default
+branch) the one control is read on the resource in Security Hub, filtered to
+that control so it is never lost past the top ten, suppressed findings
+included: no failing finding is **cleared**;
+failing again on a later read is **reopened**. Reading stops 14 days after the
+merge; a control still failing then is left as `last_read: failing`, with no
+outcome. A Security Hub read that fails is no outcome: the row keeps the
+reason and the next tick reads it again, as does a PR or ticket read that
+fails. Each outcome is in
+`parameters.fix_outcome` (`outcome, reason, at, merged_at, last_read, final`)
+and on the case as `fix_cleared`, `fix_reopened` or `fix_rejected`.
+`list_approval_actions(control_id=...)` returns past fixes for a control with
+their outcomes.
+
 ## Changes
 
 This form changes only by addition: a field is never removed or given a new

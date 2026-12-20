@@ -1676,6 +1676,7 @@ async def create_approval_action(
 def list_approval_actions(
     status: Optional[str] = None,
     action_type: Optional[str] = None,
+    control_id: Optional[str] = None,
 ) -> str:
     """List approval actions.
 
@@ -1684,15 +1685,37 @@ def list_approval_actions(
     ``confidence`` is the step score's value and ``step_score`` the score an
     investigation filed with its containment (band, lowest factor, what would
     raise it, factors); both are null on a row without one.
+
+    ``control_id`` (a Security Hub control such as S3.8) keeps the cloud fixes
+    drafted for that control. An ``open_fix`` row carries ``fix``: its control,
+    resource type, repository, PR URL or Jira key, and how it ended (``outcome``
+    cleared, reopened or rejected, with ``reason``; null while unconfirmed).
     """
     try:
         from core.response.approval_service import screen_actions
+
+        def fix_of(a) -> Optional[dict]:
+            fix = (a.parameters or {}).get("fix")
+            if a.action_type != "open_fix" or not fix:
+                return None
+            result = a.execution_result or {}
+            outcome = a.parameters.get("fix_outcome") or {}
+            return {
+                "control_id": fix.get("control_id"),
+                "resource_type": fix.get("resource_type"),
+                "repository": (fix.get("repository") or {}).get("name"),
+                "pr_url": result.get("pr_url"),
+                "issue_key": result.get("issue_key"),
+                "outcome": outcome.get("outcome"),
+                "reason": outcome.get("reason"),
+            }
 
         svc = ApprovalService()
         actions = screen_actions(
             svc.list_actions(
                 status=ActionStatus(status) if status else None,
                 action_type=ActionType(action_type) if action_type else None,
+                control_id=control_id or None,
             )
         )
         return jdump(
@@ -1709,6 +1732,7 @@ def list_approval_actions(
                         "step_score": (a.parameters or {}).get("step_score"),
                         "status": a.status,
                         "created_at": a.created_at,
+                        **({"fix": fix} if (fix := fix_of(a)) else {}),
                     }
                     for a in actions
                 ],
