@@ -24,11 +24,13 @@ from core.response.proposal_targets import (
     UNDONE_STATE,
     _agent,
     _domain,
+    _grant,
     _host,
     _ip,
     _is_ip,
     _tool,
     _user,
+    grant_identity,
     tool_scope,
 )
 from core.storage.models import ApprovalAction as ApprovalActionRow
@@ -72,6 +74,12 @@ def note_key(kind: str, target: Optional[str]) -> Optional[str]:
         key = tool_scope(t)
         if key is None:
             return None
+    elif shape is _grant:
+        # The identity's own key, as _user keys it, so its history carries it (#6585).
+        identity = grant_identity(t)
+        if identity is None:
+            return None
+        key = f"{'email' if _UPN.fullmatch(identity) else 'user'}:{identity}"
     elif _is_ip(t) and shape in (_host, _ip):
         key = f"ip:{t}"
     elif shape is _host:

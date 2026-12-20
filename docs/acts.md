@@ -2,7 +2,7 @@
 
 An act is a containment Vigil carries out once a person, or the autonomy
 ceiling, approves it: isolate a host, disable an account, block an address or a
-domain, end an account's sessions, quarantine a file, block or slow an AI agent, block an MCP tool. Which integration carries
+domain, end an account's sessions, quarantine a file, block or slow an AI agent, block an MCP tool, revoke one grant an application identity holds. Which integration carries
 an act is a **carrier**, a binding on the act tool's own row. A person sets it
 with `PUT /api/v1/autonomy/tools/{name}` (`binding`); Vigil ships the carriers
 for Defender, Carbon Black, Entra ID, Cloudflare (WAF, Gateway, Access), Palo
@@ -53,7 +53,7 @@ and has no lookup:
 
 | Field | | |
 |---|---|---|
-| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`, `agent` (an `agent:` key), `tool` (a `tool:` key). Any other target is refused on the row, in a sentence made from the label. |
+| `takes` | list of strings | The target kinds the act takes: `address`, `network`, `domain`, `email`, `url`, `hash`, `path`, `account`, `object_id`, `single_label`, `text`, `not_an_address`, `token`, `agent` (an `agent:` key), `tool` (a `tool:` key), `grant` (a `grant:` key). Any other target is refused on the row, in a sentence made from the label. |
 
 ### A reading
 
@@ -88,6 +88,7 @@ on it, `failed` when it refused, or the act's own words below.
 | `block_agent` | `blocked` | `unblocked` | `unblocked` | Unblock |
 | `slow_agent` | `slowed` | `restored` | `restored` | Unblock |
 | `block_tool` | `blocked` | `unblocked` | `unblocked` | Unblock |
+| `revoke_grant` | `revoked` | `restored` | `restored` | Restore |
 
 `quarantine_file` ships with no carrier: until one is bound, a proposed
 quarantine stays a proposal for a person.
@@ -153,6 +154,39 @@ change to Vigil. The contract:
   block had one) and `note_arg`.
 - It reports `blocked`, through `act_state` or `read_state`, only once the deny
   is enforced; until then, `requested`.
+
+`revoke_grant` takes `grant:<identity>/<grant>`, split at the first `/`. The
+identity is an account as `disable_user` takes one (an object id, an app id, a
+name); the grant is written as the identity's fact read writes it
+([entity facts](entity-facts.md)), so an `agent-grant` Finding's grant text is
+the target unchanged: `<resource>: <permission>`, `<resource>: <scope>
+(admin|<upn>)`, or `Entra ID: <role>` with ` (<scope>)` when the role is scoped
+below the tenant. The target is the carrier's key: one candidate, no lookup. A
+person's reversal hold matches the whole target; the crown-jewel hold and the
+Restore's note read the identity's own key. Entra carries it with
+`aad_revoke_grant`, which removes that one grant: an app role assignment, one
+scope of a delegated grant (the grant goes when it was its last scope), or a
+directory role assignment. Its answer is final, so there is no state read, and
+its `restore` field holds the Graph ids that `aad_restore_grant` takes back to
+put the same grant back. Vigil stores nothing else. A grant that matches none of
+the identity's, or more than one, is refused with a sentence saying so, as is a
+delegated grant whose consenter is written `a user` (one the fact read could
+not name). A directory role scoped to an app is restored to that app scope. Both tools are classed
+irreversible at first.
+
+### Carrying `revoke_grant`
+
+Any MCP server can carry `revoke_grant` once a person binds its tools. The
+contract:
+
+- The act tool takes `id_arg`, set to the whole target, and `note_arg`. It
+  removes that one grant and nothing else, and refuses a grant text that names
+  none or several.
+- It answers through `act_state`: `revoked` once the grant is gone, `failed`
+  with the provider's refusal or the reason otherwise.
+- Its answer carries what the undo needs to put the same grant back
+  (`undo_from`): provider ids only, never a token or secret. The undo answers
+  `restored`, read by the same `act_state`.
 
 ## When an act ends
 

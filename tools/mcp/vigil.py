@@ -1560,7 +1560,9 @@ async def create_approval_action(
     are delayed and some time out; the target as for block_agent),
     block_tool (deny one MCP tool, ``tool:<server>/<tool>``, or every tool on
     a server, ``tool:<server>/*``, for every caller, or only for one declared
-    agent with ``@agent:<name>`` after it), open_fix, custom.
+    agent with ``@agent:<name>`` after it), revoke_grant (remove one grant an
+    application identity holds, ``grant:<identity>/<grant>`` with the grant
+    written as its fact read writes it), open_fix, custom.
 
     open_fix proposes the fix for a cloud misconfiguration. The target is the
     resource's Entity Key (``arn:arn:aws:...``) and ``fix`` is required:
