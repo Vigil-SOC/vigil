@@ -1882,15 +1882,17 @@ export interface WeakLinkSource {
   last_seen?: string
 }
 /** One next step, offered and never started: a hunt on the entry or zone, the view's own test_next item,
- *  or (standing undeclared admin access) declaring it at the crown jewel's file and line beside a hunt. */
+ *  (standing undeclared admin access) declaring it at the crown jewel's file and line beside a hunt,
+ *  or (failing cloud control) the open case of its Security Hub alert; case_id null when the reader can't read it. */
 export interface WeakNext {
   hunt?: { hypothesis: string; subjects: string[]; zone?: string }
+  case?: { case_id: string | null; title?: string; restricted?: boolean }
   test?: CrownJewelTestNext
   declare?: { file?: string | null; line?: number | null; what: string }
 }
 /** One weak point; fields beyond kind, route and entry depend on the kind. */
 export interface WeakPoint {
-  kind: 'combined' | 'new_undeclared_admin' | 'sensor' | 'flaw' | 'tested_not_caught' | 'standing_undeclared_admin' | 'second_hop_blind_spot' | 'not_tested' | string
+  kind: 'combined' | 'new_undeclared_admin' | 'sensor' | 'flaw' | 'failing_cloud_control' | 'tested_not_caught' | 'standing_undeclared_admin' | 'second_hop_blind_spot' | 'not_tested' | string
   /** On a sensor item: a declared blind spot, not a sensor gone quiet. */
   blind_spot?: boolean
   route: WeakRoute
@@ -1931,6 +1933,17 @@ export interface WeakPoint {
   /** Second-hop blind spot: the declared blind spot, and the services its zone reached the crown jewel over. */
   spot?: string
   services?: string[]
+  /** Failing cloud control (#6586): the arn: selector read, the resource and the control, as AWS Security Hub answers. */
+  selector?: string
+  resource?: string
+  control?: string
+  title?: string
+  severity?: string
+  remediation_url?: string
+  /** An open Finding from another source names the resource. */
+  named_by_open_finding?: boolean
+  /** No alert of it reached Vigil: there is no next step. */
+  not_alerted?: string
 }
 export interface WeakStrength {
   kind: 'tested_and_caught' | 'heard_from'

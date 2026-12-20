@@ -925,36 +925,44 @@ def aws_rows(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:
     integration is set up, and how many ARN keys were past the cap. None set up:
     no rows at all. Blocking: call off the loop."""
     from core.integrations import health
-    from core.integrations.aws_security_hub import failing_controls as fc
     from core.time import utcnow
 
     arns = [p for p in pairs if _kind(p[0]) == "arn"]
     if not arns or not health.pulled_switched_on(AWS_SOURCE):
         return [], 0
-    limits = read_limits()
-    cap = arns[: limits.max_keys]
+    cap = arns[: read_limits().max_keys]
     now = utcnow()
-    held = _skipped(AWS_SOURCE)
-    if held:
-        reads = {v: fc.NotRead(held) for _, v in cap}
-    else:
-        try:
-            reads = fc.failing_controls(
-                [v for _, v in cap],
-                DEFAULTS.budget_seconds,
-                lambda: _take_call(AWS_SOURCE, limits),
-            )
-        except Exception as exc:  # noqa: BLE001 - the client could not be built
-            logger.warning("AWS failing controls not read: %s", type(exc).__name__)
-            reads = {v: fc.NotRead(fc.UNREACHABLE) for _, v in cap}
-        hard = next(
-            (r for r in reads.values() if getattr(r, "reason", None) in fc.HARD), None
-        )
-        if hard:
-            _fail(AWS_SOURCE, hard.reason, limits)
+    reads = aws_controls([v for _, v in cap])
     return [_aws_fact(k, v, reads[v], now) for k, v in cap], max(
         0, len(arns) - len(cap)
     )
+
+
+def aws_controls(arns: List[str], prefixes: Tuple[str, ...] = ()) -> Dict[str, Any]:
+    """Each ARN's ``failing_controls`` read inside the source's call rate and
+    failed-source skip; the caller checks it is set up. Blocking: call off the loop."""
+    from core.integrations.aws_security_hub import failing_controls as fc
+
+    limits = read_limits()
+    held = _skipped(AWS_SOURCE)
+    if held:
+        return {v: fc.NotRead(held) for v in arns}
+    try:
+        reads = fc.failing_controls(
+            arns,
+            DEFAULTS.budget_seconds,
+            lambda: _take_call(AWS_SOURCE, limits),
+            prefixes,
+        )
+    except Exception as exc:  # noqa: BLE001 - the client could not be built
+        logger.warning("AWS failing controls not read: %s", type(exc).__name__)
+        reads = {v: fc.NotRead(fc.UNREACHABLE) for v in arns}
+    hard = next(
+        (r for r in reads.values() if getattr(r, "reason", None) in fc.HARD), None
+    )
+    if hard:
+        _fail(AWS_SOURCE, hard.reason, limits)
+    return reads
 
 
 def aws_timed_out(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:

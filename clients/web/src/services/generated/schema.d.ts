@@ -5332,13 +5332,16 @@ export interface paths {
          *     ``weak_points``: its weak points in a fixed order (a silent sensor or flaw
          *     on the crown jewel combined with undeclared admin access to it, new
          *     undeclared admin access, silent sensor or blind spot from the newest Day 1
-         *     record, known-exploited flaw, tested and not caught, standing undeclared
+         *     record, known-exploited flaw, failing cloud control (AWS Security Hub
+         *     controls on the arn: selectors of the crown jewel, its administrators and
+         *     dependencies, read live, with the case of its alert when one arrived),
+         *     tested and not caught, standing undeclared
          *     admin access, then counts of blind spots in second-hop zones and of
          *     techniques not tested or not checked; the traffic kinds from that record's
          *     site traffic section), each with its evidence,
          *     date, owners and one next step, plus strengths, when each source was last
          *     read and what was not checked. It needs platform.read too, checked before
-         *     the site is read; flaw items need findings.read, else that kind reads
+         *     the site is read; flaw and cloud control items need findings.read, else each kind reads
          *     "needs findings.read" with no count. Read-only.
          */
         get: operations["get_api_detection-rules_coverage"];

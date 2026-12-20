@@ -2552,8 +2552,11 @@ async def get_detection_coverage(
     ``weak_points`` lists its weak points in a fixed order: a silent sensor or
     declared blind spot (newest Day 1 record with the site module, dated), a
     known-exploited flaw (KEV rows matched through host: selectors, ransomware
-    first; needs findings.read, else "needs findings.read" with no count),
-    tested and not caught, then not_tested as a count with its items; each with
+    first; needs findings.read, else "needs findings.read" with no count), a
+    failing cloud control (AWS Security Hub's failing controls on each arn:
+    selector of the crown jewel, its administrators and dependencies, read
+    live, worst first; the case of its alert as next step when one arrived;
+    needs findings.read too), tested and not caught, then not_tested as a count with its items; each with
     evidence, date, owners and one next step (a hunt, or the test_next item);
     strengths, sources with when each was last read, not_checked with reasons.
     Traffic is not read yet. Nothing is stored and nothing starts a run."""
