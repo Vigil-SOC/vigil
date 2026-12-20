@@ -107,7 +107,7 @@ jobs:
           manifest-file: .github/.release-please-manifest.json
 
       - name: Checkout release-notes attribution script
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           sparse-checkout: scripts/attribute_release_notes.py
           sparse-checkout-cone-mode: false

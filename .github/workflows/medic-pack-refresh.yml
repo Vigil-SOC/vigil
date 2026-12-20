@@ -18,4 +18,5 @@ permissions:
 jobs:
   release:
     uses: ./.github/workflows/medic-pack-release.yml
-    secrets: inherit
+    secrets:
+      RELEASE_PLEASE_PRIVATE_KEY: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}

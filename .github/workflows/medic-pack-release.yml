@@ -28,6 +28,9 @@ on:
       - "services/medic/packs/medic-core/**"
   workflow_dispatch:
   workflow_call:
+    secrets:
+      RELEASE_PLEASE_PRIVATE_KEY:
+        required: false
 
 # The Release and tag use GITHUB_TOKEN; the PR uses the App token below.
 permissions:
@@ -260,6 +263,8 @@ jobs:
 
       - name: Fail the run when the release did not publish
         if: steps.rel.outcome == 'failure'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          echo "::error::medic-core ${{ steps.version.outputs.version }} was not released (see the build step); merge the rebuilt release PR to release it."
+          echo "::error::medic-core ${VERSION} was not released (see the build step); merge the rebuilt release PR to release it."
           exit 1
