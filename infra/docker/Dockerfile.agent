@@ -93,7 +93,7 @@ RUN mkdir -p /run/vigil-shell/sock && chmod 0700 /run/vigil-shell
 # 6990 worker: probes only.
 EXPOSE 6989 6990
 
-# node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e already ships uid 1000 as `node`, so no useradd layer is needed.
+# node:22-slim already ships uid 1000 as `node`, so no useradd layer is needed.
 # Numeric to match the chart's podSecurityContext runAsUser literally.
 USER 1000:1000
 

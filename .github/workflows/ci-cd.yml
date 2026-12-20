@@ -236,7 +236,7 @@ jobs:
           for f in infra/docker/Dockerfile.*; do
             out=$(awk -v want="$want" '
               function check(ref) {
-                if (ref == "scratch" || (ref in stages)) return
+                if (ref == "scratch" || (tolower(ref) in stages)) return
                 if (ref !~ /@sha256:[0-9a-f]+$/ || length(ref) - index(ref, "@sha256:") != 71)
                   printf "::error file=%s,line=%d::%s is not pinned by digest\n", FILENAME, FNR, ref
                 split(ref, p, "@")
@@ -246,7 +246,7 @@ jobs:
               toupper($1) == "FROM" {
                 i = 2; while ($i ~ /^--/) i++
                 check($i)
-                if (toupper($(i+1)) == "AS") stages[$(i+2)] = 1
+                if (toupper($(i+1)) == "AS") stages[tolower($(i+2))] = 1
               }
               toupper($1) == "COPY" {
                 for (i = 2; i <= NF && $i ~ /^--/; i++)
