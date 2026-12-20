@@ -172,40 +172,87 @@ def get_service_principal(principal: str, headers: dict) -> dict:
         return _service_principal(principal, http, pool)
 
 
-def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
-    select = (
-        "id,appId,displayName,servicePrincipalType,accountEnabled,"
-        "passwordCredentials,keyCredentials"
-    )
-    data = None
+def find_service_principal(principal: str, http: httpx.Client, select: str):
+    """``(record, None)`` for a service principal by object id, app id or exact
+    display name; ``(None, answer)`` when there is none or Graph refused."""
     if _GUID.match(principal):
         resp = http.get(
             f"/servicePrincipals/{user_path(principal)}", params={"$select": select}
         )
         if resp.status_code == 200:
+            return resp.json(), None
+        if resp.status_code != 404:
+            return None, refusal(resp)
+    # Not an object id: an app id, else an exact display name.
+    field = "appId" if _GUID.match(principal) else "displayName"
+    resp = http.get(
+        "/servicePrincipals",
+        params={
+            "$filter": f"{field} eq {odata_string(principal)}",
+            "$select": select,
+            "$top": 2,
+        },
+    )
+    if resp.is_error:
+        return None, refusal(resp)
+    found = resp.json().get("value", [])
+    if len(found) > 1:
+        # Display names are not unique: name none rather than guess.
+        return None, {"error": f"more than one service principal is named {principal}"}
+    if not found or not found[0].get("id"):
+        return None, {"principal": principal, "found": False}
+    return found[0], None
+
+
+def get_account(account: str, headers: dict) -> dict:
+    """A user, else a service principal: id, one name, and accountEnabled.
+    The disable_user carrier's lookup; no owners, grants or roles."""
+    with httpx.Client(base_url=GRAPH, headers=headers, timeout=30) as http:
+        resp = http.get(
+            f"/users/{user_path(account)}",
+            params={"$select": "id,userPrincipalName,accountEnabled"},
+        )
+        if resp.status_code == 200:
             data = resp.json()
+            name, kind = data.get("userPrincipalName"), "user"
         elif resp.status_code != 404:
             return refusal(resp)
+        else:
+            data, answer = find_service_principal(
+                account, http, "id,appId,displayName,accountEnabled"
+            )
+            if data is None:
+                return answer  # found: false, or Graph's refusal
+            name, kind = data.get("displayName"), "service principal"
+    return {
+        "found": True,
+        "id": data.get("id"),
+        "name": name,
+        "kind": kind,
+        "appId": data.get("appId"),
+        "accountEnabled": data.get("accountEnabled"),
+    }
+
+
+def set_account_enabled(uid: str, enabled: bool, headers: dict):
+    """PATCH accountEnabled on a user, or on a 404 the service principal with that
+    object id (unique across directory objects). Graph's answer to the last call."""
+    body = {"accountEnabled": enabled}
+    with httpx.Client(base_url=GRAPH, headers=headers, timeout=30) as http:
+        resp = http.patch(f"/users/{user_path(uid)}", json=body)
+        if resp.status_code == 404 and _GUID.match(uid):
+            resp = http.patch(f"/servicePrincipals/{user_path(uid)}", json=body)
+        return resp
+
+
+def _service_principal(principal: str, http: httpx.Client, pool) -> dict:
+    select = (
+        "id,appId,displayName,servicePrincipalType,accountEnabled,"
+        "passwordCredentials,keyCredentials"
+    )
+    data, answer = find_service_principal(principal, http, select)
     if data is None:
-        # Not an object id: an app id, else an exact display name.
-        field = "appId" if _GUID.match(principal) else "displayName"
-        resp = http.get(
-            "/servicePrincipals",
-            params={
-                "$filter": f"{field} eq {odata_string(principal)}",
-                "$select": select,
-                "$top": 2,
-            },
-        )
-        if resp.is_error:
-            return refusal(resp)
-        found = resp.json().get("value", [])
-        if len(found) > 1:
-            # Display names are not unique: name none rather than guess.
-            return {"error": f"more than one service principal is named {principal}"}
-        if not found or not found[0].get("id"):
-            return {"principal": principal, "found": False}
-        data = found[0]
+        return answer
     sp = user_path(data["id"])
 
     def get(path: str, params: dict | None = None):
@@ -374,8 +421,19 @@ async def handle_list_tools():
             },
         ),
         types.Tool(
+            name="aad_get_account",
+            description="Look up an Entra account to disable or enable: a user by "
+            "id or UPN, else a service principal by object id, app id or exact "
+            "display name. Answers id, name, kind and accountEnabled",
+            inputSchema={
+                "type": "object",
+                "properties": {"account": {"type": "string"}},
+                "required": ["account"],
+            },
+        ),
+        types.Tool(
             name="aad_disable_user",
-            description="Disable Azure AD user",
+            description="Disable an Entra user or service principal (by object id)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -387,8 +445,8 @@ async def handle_list_tools():
         ),
         types.Tool(
             name="aad_enable_user",
-            description="Enable Azure AD user (undo a disable); aad_get_user's "
-            "accountEnabled reads the state",
+            description="Enable an Entra user or service principal (undo a "
+            "disable); aad_get_account's accountEnabled reads the state",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -533,40 +591,29 @@ async def handle_call_tool(name: str, arguments: dict | None):
                 return result({"error": "invalid principal"})
             return result(get_service_principal(principal, headers))
 
-        elif name == "aad_disable_user":
-            uid = args.get("user_id")
-            if not uid:
-                return result({"error": "user_id required"})
-            path = user_path(uid)
-            if path is None:
-                return result({"error": "invalid user_id"})
-            resp = httpx.patch(
-                f"https://graph.microsoft.com/v1.0/users/{path}",
-                headers=headers,
-                json={"accountEnabled": False},
-                timeout=30,
-            )
-            resp.raise_for_status()
-            return result({"success": True, "user_id": uid, "action": "disabled"})
+        elif name == "aad_get_account":
+            account = args.get("account")
+            if not account:
+                return result({"error": "account required"})
+            if user_path(account) is None:
+                return result({"error": "invalid account"})
+            return result(get_account(account, headers))
 
-        elif name == "aad_enable_user":
+        elif name in ("aad_disable_user", "aad_enable_user"):
             uid = args.get("user_id")
             if not uid:
                 return result({"error": "user_id required"})
-            path = user_path(uid)
-            if path is None:
+            if user_path(uid) is None:
                 return result({"error": "invalid user_id"})
-            resp = httpx.patch(
-                f"https://graph.microsoft.com/v1.0/users/{path}",
-                headers=headers,
-                json={"accountEnabled": True},
-                timeout=30,
-            )
+            enable = name == "aad_enable_user"
+            resp = set_account_enabled(uid, enable, headers)
             if resp.status_code == 404:
                 return result({"error": "user not found", "status": 404})
             if resp.is_error:
                 return result(refusal(resp))
-            return result({"user_id": uid, "accountEnabled": True})
+            if enable:
+                return result({"user_id": uid, "accountEnabled": True})
+            return result({"success": True, "user_id": uid, "action": "disabled"})
 
         elif name == "aad_get_sign_ins":
             # `or 20`, not a .get default: a tool call may carry "limit": null,

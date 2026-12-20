@@ -59,6 +59,8 @@ When Graph knows no user by that value, the same read asks for an application id
 
 A part Graph refuses is left out and named under **not read**, so a refused part never reads as one the identity does not hold. A part it answered empty is simply absent. App permissions, delegated grants and directory roles are this read's `grants`: each is `resource: permission`, so one pattern can name any grant.
 
+`disable_user` reaches a service principal too (docs/acts.md): its carrier's lookup is `aad_get_account`, not this read. It answers only the id, a name (UPN or display name) and `accountEnabled`, by object id, app id or exact display name, and needs `Application.Read.All` for a service principal; disabling or enabling one needs `Application.ReadWrite.All`. A 403 reads as `failed`, with Graph's refusal on the row.
+
 **Okta** (`okta: get_okta_user`, bound as `identity_lookup`, for user and email entities), from `get_okta_user` and `list_okta_user_groups`:
 
 | Field | From |

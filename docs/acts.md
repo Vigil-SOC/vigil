@@ -92,6 +92,16 @@ on it, `failed` when it refused, or the act's own words below.
 `quarantine_file` ships with no carrier: until one is bound, a proposed
 quarantine stays a proposal for a person.
 
+`disable_user` on Entra ID reaches a person's account or an application
+identity. Its lookup, `aad_get_account`, reads the target as a user and, when
+Graph knows no user by it, as a service principal by object id, app id or exact
+display name; the candidate names the user's UPN or the service principal's
+display name. The act and its Enable set `accountEnabled` on
+`/users/{id}`, or on `/servicePrincipals/{id}` when no user has that object id.
+A service principal needs `Application.ReadWrite.All` (`Application.Read.All`
+for the lookup alone). A refusal (a 403 without
+the permission) reads as `failed`, with Graph's message on the row.
+
 `block_agent` takes an agent's Entity Key, prefix included (`agent:svc/bot`),
 never one holding `*`. Its target is not the vendor's key: each literal
 `user:` identity the declared site lists for that agent (`site/*.md`

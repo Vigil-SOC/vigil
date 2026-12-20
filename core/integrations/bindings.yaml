@@ -143,7 +143,7 @@ opencti:
   opencti_search_entities: intel_entities
   opencti_get_related: intel_relationships
 
-# One account read; aad_disable_user carries disable_user and answers nothing.
+# Account reads; aad_disable_user carries disable_user and answers nothing.
 # A fact read (docs/entity-facts.md) is how entity facts reads a bound tool, and
 # its fields are the allowlist of what is stored.
 azure-ad:
@@ -195,14 +195,17 @@ azure-ad:
       links: {user principal name: email}
   aad_get_service_principal:
     capability: identity_lookup
+  # The carrier's lookup: a user, else a service principal, with one name field.
+  aad_get_account:
+    capability: identity_lookup
   aad_disable_user:
     act: disable_user
     id_arg: user_id
     note_arg: reason
-    lookup: aad_get_user
-    lookup_arg: user
+    lookup: aad_get_account
+    lookup_arg: account
     id: id
-    name: userPrincipalName
+    name: name
     state:
       read: [{field: accountEnabled, map: {true: enabled}}]
       default: disabled
