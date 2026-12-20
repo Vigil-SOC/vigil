@@ -1531,7 +1531,22 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         required: true,
         placeholder: 'https://sqs.us-east-1.amazonaws.com/123456789012/vigil-webhooks',
         helpText:
-          'An SQS Standard queue (not FIFO) that carries the relay envelope (docs/sqs-relay.md). Vigil does not create the queue: give it a dead-letter queue (redrive policy) and a visibility timeout well above processing time. AWS credentials come from the daemon\'s default AWS credential chain (instance or pod role, environment), never from this form.',
+          'An SQS Standard queue (not FIFO) that carries the relay envelope (docs/sqs-relay.md). Vigil does not create the queue: give it a dead-letter queue (redrive policy) and a visibility timeout well above processing time. AWS credentials come from the default AWS credential chain (instance or pod role, a mounted shared config, environment), never from this form; set a Role ARN below to assume a queue-specific role from it.',
+      },
+      {
+        name: 'role_arn',
+        label: 'Role ARN',
+        type: 'text',
+        required: false,
+        placeholder: 'arn:aws:iam::123456789012:role/vigil-sqs-relay',
+        helpText: 'Optional. A role to assume for this queue, from the default AWS credentials; unset, those credentials read the queue themselves. The daemon and the Vigil backend must share that credential source: the daemon polls, the backend runs Test, which reads only the queue\'s attributes.',
+      },
+      {
+        name: 'external_id',
+        label: 'External ID',
+        type: 'text',
+        required: false,
+        helpText: 'Optional. Sent when assuming the role above, if its trust policy requires one.',
       },
       {
         name: 'region',

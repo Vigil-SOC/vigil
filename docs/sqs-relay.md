@@ -49,6 +49,8 @@ fields:
 | `queue_url` | Required. `https://sqs.<region>.amazonaws.com/<account id>/<queue name>` (or the legacy `<region>.queue.amazonaws.com` and VPC endpoint forms). FIFO queues are refused. |
 | `region` | Unset: the region in the queue URL. |
 | `endpoint_url` | Only for an SQS VPC endpoint DNS name or an SQS-compatible emulator. Refused when it resolves to the cloud-metadata address, on save and again at connect. |
+| `role_arn` | Optional. An IAM role (`arn:aws:iam::<account id>:role/<name>`, or the `aws-cn` / `aws-us-gov` partitions) to assume for this queue. Unset: the default chain reads the queue itself. |
+| `external_id` | Optional. Sent as the STS External ID when `role_arn` is assumed: 2–1224 of letters, digits and `+=,.@:/-_`. Refused without `role_arn`. |
 | `min_severity` | Findings below it, or with no severity, are deleted from the queue unstored and counted on Integration Health. |
 | `severity_bands` | Numeric severity, as for [HTTP Push](http-push.md#numeric-severity). |
 | `*_path` | The field map, as for [HTTP Push](http-push.md#the-field-map), into the envelope's `payload`. There is no `id_path`: the envelope's `delivery_id` is the finding's id. |
@@ -65,6 +67,43 @@ and `sqs:GetQueueAttributes`. Give the relay `sqs:SendMessage` alone. A
 deployment with no public internet egress reaches SQS through an SQS
 interface VPC endpoint (`com.amazonaws.<region>.sqs`); with private DNS on it,
 the regional queue URL needs no endpoint override.
+
+**A role per queue.** Set `role_arn` and the daemon assumes that role, from
+its default chain, for that queue only (session name `vigil-sqs-relay-<label>`,
+STS called in the queue's region), refreshing the credentials before they
+expire. Each queue can name a different role, in another account if need be.
+Grant the queue permissions above to the role, and let the daemon's base
+identity assume it with a trust policy such as:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "AWS": "arn:aws:iam::<vigil account id>:role/<daemon role>" },
+    "Action": "sts:AssumeRole",
+    "Condition": { "StringEquals": { "sts:ExternalId": "<external id>" } }
+  }]
+}
+```
+
+The `Condition` is only needed when you set `external_id`; the base identity
+also needs `sts:AssumeRole` on the role in its own policy.
+
+**Test.** Test in Settings makes one call, `GetQueueAttributes` for the
+visibility timeout: the consumer's own connect, with the same session and
+client. It never receives, deletes or changes the visibility of a message.
+Test runs on the Vigil backend, polling runs in the daemon: both need the same
+base AWS credential source, and the backend's identity needs
+`sqs:GetQueueAttributes` on the queue (or `sts:AssumeRole` on its role).
+A failure names the AWS error code (`AccessDenied`, `AWS.SimpleQueueService.NonExistentQueue`),
+never AWS's message text.
+
+**Off AWS.** A daemon outside AWS can use IAM Roles Anywhere today with no
+Vigil setting: mount an AWS shared config whose profile runs AWS's
+`aws_signing_helper` as its `credential_process`, and set `AWS_CONFIG_FILE` and
+`AWS_PROFILE` for the daemon and the backend. The default chain then picks up
+those credentials, and a `role_arn` here is assumed from them.
 
 ## The envelope (version 1)
 
