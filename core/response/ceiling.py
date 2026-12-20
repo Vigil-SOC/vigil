@@ -1815,11 +1815,14 @@ def _string_values(value: Any) -> Iterable[str]:
 
 def _act_values(args: Any) -> list[str]:
     """An act's string values, plus the agent key a scoped block_tool target
-    names (#6229): the identity alone may not be the declared crown jewel."""
-    from core.response.proposal_targets import tool_scope
+    names (#6229): the identity alone may not be the declared crown jewel; and
+    the identity a revoke_grant target names (#6585)."""
+    from core.response.proposal_targets import grant_identity, tool_scope
 
     values = list(_string_values(args))
-    return values + [k for k in map(tool_scope, values) if k]
+    return values + [
+        k for f in (tool_scope, grant_identity) for k in map(f, values) if k
+    ]
 
 
 def unattended_refusal(

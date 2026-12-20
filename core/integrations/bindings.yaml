@@ -143,7 +143,8 @@ opencti:
   opencti_search_entities: intel_entities
   opencti_get_related: intel_relationships
 
-# Account reads; aad_disable_user carries disable_user and answers nothing.
+# Account reads; aad_disable_user carries disable_user and answers nothing;
+# aad_revoke_grant carries revoke_grant.
 # A fact read (docs/entity-facts.md) is how entity facts reads a bound tool, and
 # its fields are the allowlist of what is stored.
 azure-ad:
@@ -212,6 +213,20 @@ azure-ad:
     # No state read: the lookup's accountEnabled says when it holds.
     act_state: {default: requested}
     undo: aad_enable_user
+  # Keyless (#6585): the target grant:<principal>/<grant> is the key. Graph
+  # answers the removal at once, so no state read; the grant's Graph ids ride in
+  # the answer's restore, which the Restore is called with.
+  aad_revoke_grant:
+    act: revoke_grant
+    carrier: Entra
+    takes: [grant]
+    id_arg: grant
+    note_arg: reason
+    act_state:
+      read: [{field: state, map: {revoked: revoked, restored: restored}}]
+      default: failed
+    undo: aad_restore_grant
+    undo_from: restore
 # fctr-id/okta-mcp-server's names at the tag mcp-config.json pins.
 okta:
   get_okta_user:
