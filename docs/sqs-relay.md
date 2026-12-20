@@ -73,22 +73,8 @@ its default chain, for that queue only (session name `vigil-sqs-relay-<label>`,
 STS called in the queue's region), refreshing the credentials before they
 expire. Each queue can name a different role, in another account if need be.
 Grant the queue permissions above to the role, and let the daemon's base
-identity assume it with a trust policy such as:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Principal": { "AWS": "arn:aws:iam::<vigil account id>:role/<daemon role>" },
-    "Action": "sts:AssumeRole",
-    "Condition": { "StringEquals": { "sts:ExternalId": "<external id>" } }
-  }]
-}
-```
-
-The `Condition` is only needed when you set `external_id`; the base identity
-also needs `sts:AssumeRole` on the role in its own policy.
+identity assume it: the trust policy, the External ID and which processes need
+the base chain are in [aws-credentials.md](aws-credentials.md#assuming-a-role).
 
 **Test.** Test in Settings makes one call, `GetQueueAttributes` for the
 visibility timeout: the consumer's own connect, with the same session and

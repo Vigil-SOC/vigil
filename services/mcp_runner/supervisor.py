@@ -27,9 +27,10 @@ from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 
+from core.integrations._base.aws_profile import HOST_PREFIX
 from core.integrations.mcp.child_env import (
+    AWS_CHAIN_SERVERS,
     KEY_FILE_DIR,
-    SECURITY_LAKE_SERVER,
     aws_pointer_env,
     key_file_name,
     take_key_files,
@@ -53,7 +54,7 @@ EXIT_POLL_SECONDS = 0.5
 # By path: a bare name would be looked up on the child env's PATH, as root.
 SETPRIV = "/usr/bin/setpriv"
 
-# The Security Lake server's AWS file pointers. What they name (an IRSA or Pod
+# The AWS file pointers of the AWS_CHAIN_SERVERS. What they name (an IRSA or Pod
 # Identity token projected root-owned 0600, a config mounted root-owned 0600) is
 # readable by this root process but not by the server's uid, and the runner can
 # neither chown nor chmod it. So the server gets a private copy in its own 0700
@@ -290,21 +291,20 @@ class Supervisor:
             return (action if child.state == "running" else "failed"), child
 
     def _credential_uids(self, name: str, entry: str, uid: int) -> List[int]:
-        """The uids that may reach the AWS credential endpoint: the Security
-        Lake server's, its live instances', and ``name``'s when it is one."""
+        """The uids that may reach the AWS credential endpoint: those of the
+        AWS_CHAIN_SERVERS, their live instances', and ``name``'s when it is one."""
         if not self.switch_uid:
             return [os.getuid()]
         uids = {
             c.uid
             for c in self.children.values()
             if c.name != name
-            and (c.of or c.name) == SECURITY_LAKE_SERVER
+            and (c.of or c.name) in AWS_CHAIN_SERVERS
             and c.uid >= 0
             and not c.done.is_set()
         }
-        if SECURITY_LAKE_SERVER in self.uids:
-            uids.add(self.uids[SECURITY_LAKE_SERVER])
-        if entry == SECURITY_LAKE_SERVER:
+        uids.update(self.uids[s] for s in AWS_CHAIN_SERVERS if s in self.uids)
+        if entry in AWS_CHAIN_SERVERS:
             uids.add(uid)
         return sorted(uids)
 
@@ -420,14 +420,16 @@ class Supervisor:
         entry = child.of or child.name
         launch = self.catalog.launch(entry, child.env, str(home))
         command, args = launch.command, launch.args
-        if self.switch_uid and entry == SECURITY_LAKE_SERVER:
+        if self.switch_uid and entry in AWS_CHAIN_SERVERS:
             # Only paths from this runner's own env: root must never read a
             # path the request env names (it may override a pointer, and then
-            # the child reads that path as its own uid).
-            own = aws_pointer_env(entry)
-            for var in AWS_FILE_VARS:
-                if (src := own.get(var)) and launch.env.get(var) == src:
-                    dst = str(home / AWS_COPY_DIR / var.lower())
+            # the child reads that path as its own uid). aws-security's arrive
+            # under HOST_PREFIX names (its own name the bridge profile), and
+            # are copied under those.
+            for var, src in aws_pointer_env(entry).items():
+                bare = var.removeprefix(HOST_PREFIX)
+                if bare in AWS_FILE_VARS and launch.env.get(var) == src:
+                    dst = str(home / AWS_COPY_DIR / bare.lower())
                     child.copies[var] = [src, dst, None]
                     launch.env[var] = dst
         self._key_files(child, home, launch.env)

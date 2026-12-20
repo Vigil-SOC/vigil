@@ -1077,17 +1077,48 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     functionality_type: 'Cloud Security Posture',
     fields: [
       {
+        name: 'auth_mode',
+        label: 'Authentication',
+        type: 'select',
+        default: 'iam_role',
+        // a card saved before this choice existed keeps its keys
+        defaultIfSaved: { fields: ['access_key_id', 'secret_access_key'], value: 'access_keys' },
+        options: [
+          { value: 'iam_role', label: 'IAM Role' },
+          { value: 'access_keys', label: 'IAM Access Keys' },
+        ],
+        helpText: 'IAM Role: the AWS credentials of the hosts Vigil runs on (instance or pod role, a mounted shared config), optionally assuming a role; saved access keys are never used. IAM Access Keys: a key pair saved here. See docs/aws-credentials.md.',
+      },
+      {
+        name: 'role_arn',
+        label: 'Role ARN',
+        type: 'text',
+        required: false,
+        placeholder: 'arn:aws:iam::123456789012:role/vigil-security-hub',
+        helpText: 'Optional. A role to assume from the host\'s AWS credentials; unset, those credentials read Security Hub themselves. The backend, the daemon and the MCP runner each need that credential source.',
+        showWhen: { field: 'auth_mode', values: ['iam_role'] },
+      },
+      {
+        name: 'external_id',
+        label: 'External ID',
+        type: 'text',
+        required: false,
+        helpText: 'Optional. Sent when assuming the role above, if its trust policy requires one.',
+        showWhen: { field: 'auth_mode', values: ['iam_role'] },
+      },
+      {
         name: 'access_key_id',
         label: 'AWS Access Key ID',
         type: 'text',
         required: true,
-        helpText: 'Besides reading findings, the Day 1 Report reads which accounts and Regions this reaches, with ListFindingAggregators, GetFindingAggregator and ListMembers (or the AWS-managed read-only policy). Use the delegated administrator\'s keys and its home Region and the existing poll brings in every member account\'s findings as alerts. The shipped aws-security tool server uses the same keys, then reads the whole Organization; it stays off by default and is switched on by an audited act.',
+        showWhen: { field: 'auth_mode', values: ['access_keys'] },
       },
       {
         name: 'secret_access_key',
         label: 'AWS Secret Access Key',
         type: 'password',
         required: true,
+        showWhen: { field: 'auth_mode', values: ['access_keys'] },
       },
       {
         name: 'region',
@@ -1096,6 +1127,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         required: true,
         default: 'us-east-1',
         placeholder: 'e.g., us-east-1',
+        helpText: 'Use the aggregation Region (the delegated administrator\'s home Region) and the existing poll brings in every member account\'s findings as alerts. Besides reading findings, the Day 1 Report reads which accounts and Regions this reaches, with ListFindingAggregators, GetFindingAggregator and ListMembers (or the AWS-managed read-only policy). The shipped aws-security tool server signs in the same way, then reads the whole Organization; it stays off by default and is switched on by an audited act.',
       },
     ],
     docs_url: 'https://docs.aws.amazon.com/securityhub/',

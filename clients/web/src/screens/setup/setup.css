@@ -525,6 +525,13 @@
   overflow-wrap: anywhere;
 }
 
+/* the reflow tier (DESIGN.md §7): one field per row */
+@container su-col (max-width: 699px) {
+  .su-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .su-more-settings {
   display: flex;
   flex-direction: column;

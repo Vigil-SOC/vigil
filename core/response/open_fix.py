@@ -570,13 +570,21 @@ def _iso_now() -> str:
 def _control_fails(action: PendingAction) -> Any:
     """True or False for the fix's one control on the resource, or a NotRead."""
     from core.integrations.aws_security_hub.failing_controls import (
+        UNREACHABLE,
         Controls,
+        NotRead,
         failing_controls,
     )
 
     fix = (action.parameters or {}).get("fix") or {}
     arn = action.target.partition(":")[2]
-    read = failing_controls([arn], timeout=10, control_id=fix["control_id"])[arn]
+    try:
+        read = failing_controls([arn], timeout=10, control_id=fix["control_id"])[arn]
+    except (
+        Exception
+    ) as exc:  # noqa: BLE001 - the client could not be built (no credentials)
+        logger.warning("AWS failing controls not read: %s", type(exc).__name__)
+        return NotRead(UNREACHABLE)
     if not isinstance(read, Controls):
         return read
     # Filtered to the one control: any finding back means it still fails.

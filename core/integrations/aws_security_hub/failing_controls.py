@@ -130,27 +130,19 @@ def failing_controls(
     suppressed findings included. A refused or unreachable
     call ends the pass: the ARNs after it are not asked. Raises only when the
     client cannot be built."""
-    import boto3
     from botocore.config import Config
 
+    from core.integrations.aws_security_hub import client as hub
+
     config = resolve(AWS_SECURITY_HUB)
-    keys = (
-        {
-            "aws_access_key_id": config["access_key_id"],
-            "aws_secret_access_key": config["secret_access_key"],
-        }
-        if config.get("access_key_id") and config.get("secret_access_key")
-        else {}  # the default credential chain
-    )
-    client = boto3.client(
+    client = hub.session(config).client(
         "securityhub",
-        region_name=config.get("region") or "us-east-1",
+        region_name=hub.region(config),
         config=Config(
             connect_timeout=timeout,
             read_timeout=timeout,
             retries={"total_max_attempts": 1},
         ),
-        **keys,
     )
     out: Dict[str, Union[Controls, NotRead]] = {}
     stopped: Optional[NotRead] = None

@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from typing import Dict, List
 
 import core.integrations.mcp.service as _service
+from core.integrations._base.aws_profile import PYTHON
 from core.integrations.mcp.child_env import (
     PROXY_ENV_NAMES,
     aws_pointer_env,
@@ -128,10 +129,14 @@ class Catalog:
         # sets drops both forwarded spellings, so NO_PROXY and no_proxy agree.
         overridden = {k.upper() for k in own if k in PROXY_ENV_NAMES}
         env = {k: v for k, v in proxy_env().items() if k.upper() not in overridden}
-        # The Security Lake server signs in with the runner's own AWS chain (instance
-        # role, IRSA, Pod Identity, a mounted config): pointers only, never keys.
+        # The Security Lake and aws-security servers sign in with the runner's own
+        # AWS chain (instance role, IRSA, Pod Identity, a mounted config):
+        # pointers only, never keys.
         env.update(aws_pointer_env(name))
         env.update(own)
+        if PYTHON in env:
+            # aws-security's bridge profile runs under this image's interpreter.
+            env[PYTHON] = str(self._service.python_exe)
         env.update(ca_bundle_env())
         env.update(HOME=home, PYTHONPATH=root, TMPDIR=str(Path(home) / TMP_DIR))
         return Launch(command, args, cwd, env)

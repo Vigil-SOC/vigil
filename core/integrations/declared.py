@@ -275,6 +275,11 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
 
                 if why := relay_refusal(field, value):
                     raise IntegrationRejected(name, where, f"{field} {why}")
+            if owner == "aws-security-hub":
+                from core.integrations._base.aws import field_refusal as aws_refusal
+
+                if why := aws_refusal(field, value):
+                    raise IntegrationRejected(name, where, f"{field} {why}")
             if owner == "jira":
                 from core.integrations.jira.resolution_map import (
                     field_refusal as jira_refusal,
@@ -284,8 +289,8 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
                     raise IntegrationRejected(name, where, f"{field} {why}")
             fields[field] = value
             lines[f"fields.{field}"] = where
-        if owner == "sqs-relay":
-            from core.integrations.sqs_relay.fields import role_refusal
+        if owner in ("sqs-relay", "aws-security-hub"):
+            from core.integrations._base.aws import role_refusal
 
             if why := role_refusal(fields):
                 raise IntegrationRejected(
