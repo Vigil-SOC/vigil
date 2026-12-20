@@ -78,7 +78,7 @@ jobs:
       WORK: /tmp/egress-check
       # Scheduled runs have no inputs (null == false here): the sheets stay local
       # unless a dispatch turns them off.
-      BIFROST_LOCAL_SHEETS: ${{ (github.event_name != 'workflow_dispatch' || inputs.local_sheets) && 'true' || '' }}
+      BIFROST_LOCAL_SHEETS: ''  # TEMPORARY: the deliberate red run
     steps:
       - uses: actions/checkout@v7
 
