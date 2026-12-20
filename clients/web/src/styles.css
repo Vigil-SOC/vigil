@@ -3119,6 +3119,12 @@
       backdrop-filter: blur(2px);
    }
 
+   /* Popup centered: an editor that should sit mid-screen */
+   .modal-overlay-centered {
+      align-items: center;
+      padding-block: 0;
+   }
+
    .modal {
       max-width: calc(100vw - 40px);
       max-height: 86vh;

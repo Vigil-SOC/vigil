@@ -117,6 +117,7 @@ export function Popup({
   children,
   width = 560,
   dismissible = true,
+  centered = false,
 }: {
   open: boolean
   onClose: () => void
@@ -127,6 +128,8 @@ export function Popup({
   width?: number | string
   // false: only the dialog's own buttons close it (a step the person must finish)
   dismissible?: boolean
+  // true: centered vertically too, rather than hanging from the top
+  centered?: boolean
 }) {
   const panelRef = useRef<HTMLDivElement>(null)
   const escapeLayerRef = useRef(Symbol('popup'))
@@ -161,7 +164,7 @@ export function Popup({
   if (!open) return null
   return (
     <OverlayPortal>
-      <div className="modal-overlay" onClick={dismissible ? onClose : undefined}>
+      <div className={`modal-overlay${centered ? ' modal-overlay-centered' : ''}`} onClick={dismissible ? onClose : undefined}>
         <div
           ref={panelRef}
           className="modal"
