@@ -1,0 +1,19 @@
+# zizmor config for the gate in ci-cd.yml's lint-backend job.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin
+  # Audits outside the build-inputs epic (#6622) that fire today; fixing them is separate work.
+  artipacked:
+    disable: true # checkouts keep persisted credentials; not narrowed per job yet
+  cache-poisoning:
+    disable: true # setup-node/setup-uv package caches in ci-cd.yml
+  github-app:
+    disable: true # create-github-app-token without permission-* inputs
+  dangerous-triggers:
+    disable: true # backport.yml's pull_request_target, required to label merged PRs
+  self-repository:
+    disable: true # local ./.github/workflows/ calls (the suggested syntax is new)
+  superfluous-actions:
+    disable: true # softprops/action-gh-release in release.yml
