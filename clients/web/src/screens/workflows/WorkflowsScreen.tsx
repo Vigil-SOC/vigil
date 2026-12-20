@@ -388,7 +388,7 @@ function WorkflowCatalog({ feed, onCreate, goSettings }: { feed: Feed<Workflow>;
 
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
 const EMPTY_LIST: LeadList = { sources: [], rule_names: [], readers: [], teams: [] }
-type LeadKind = 'insider' | 'decoy'
+type LeadKind = 'insider' | 'decoy' | 'credential'
 type LeadDraft = { sources: string; rule_names: string; readers: string[]; teams: string[] }
 const toDraft = (l: LeadList): LeadDraft => ({ sources: l.sources.join('\n'), rule_names: l.rule_names.join('\n'), readers: l.readers, teams: l.teams })
 const fromDraft = (d: LeadDraft): LeadList => ({ sources: lines(d.sources), rule_names: lines(d.rule_names), readers: d.readers, teams: d.teams })
@@ -714,7 +714,7 @@ function DecoyCoveragePanel() {
   )
 }
 
-/** The threat-hunt workflow's lead list (#4778, #5872): which findings are insider or decoy leads
+/** The threat-hunt workflow's lead list (#4778, #5872, #6588): which findings are insider, decoy or credential leads
  *  and who reads the cases each kind opens. Anyone who can read workflows sees it; automation.write
  *  edits it, both kinds in one save. */
 function InsiderLeadsPanel() {
@@ -722,14 +722,14 @@ function InsiderLeadsPanel() {
   const { names } = useReaderNames()
   const [saved, setSaved] = useState<InsiderLeads | null>(null)
   const [yields, setYields] = useState<InsiderLeadsRead['lead_yield'] | null>(null)
-  const [draft, setDraft] = useState<Record<LeadKind, LeadDraft>>({ insider: toDraft(EMPTY_LIST), decoy: toDraft(EMPTY_LIST) })
+  const [draft, setDraft] = useState<Record<LeadKind, LeadDraft>>({ insider: toDraft(EMPTY_LIST), decoy: toDraft(EMPTY_LIST), credential: toDraft(EMPTY_LIST) })
   const [steps, setSteps] = useState<DecoySteps | null>(null)
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const take = (l: InsiderLeads) => {
     setSaved(l)
-    setDraft({ insider: toDraft(l), decoy: toDraft(l.decoy ?? EMPTY_LIST) })
+    setDraft({ insider: toDraft(l), decoy: toDraft(l.decoy ?? EMPTY_LIST), credential: toDraft(l.credential ?? EMPTY_LIST) })
     setSteps(l.decoy?.steps ?? null)
   }
   const load = () => {
@@ -740,14 +740,14 @@ function InsiderLeadsPanel() {
   const save = () => {
     setBusy(true)
     setErr(null)
-    workflowApi.setInsiderLeads({ ...fromDraft(draft.insider), decoy: { ...fromDraft(draft.decoy), ...(steps ? { steps } : {}) } as InsiderLeads['decoy'] })
+    workflowApi.setInsiderLeads({ ...fromDraft(draft.insider), decoy: { ...fromDraft(draft.decoy), ...(steps ? { steps } : {}) } as InsiderLeads['decoy'], credential: fromDraft(draft.credential) })
       .then(load, (e) => setErr(errMsg(e))).finally(() => setBusy(false))
   }
   const text = (list: string[]) => (list.length ? list.join(', ') : 'None')
   const edit = (kind: LeadKind, patch: Partial<LeadDraft>) => setDraft((d) => ({ ...d, [kind]: { ...d[kind], ...patch } }))
   // One kind's matchers and readers: read-only without automation.write.
   const list = (kind: LeadKind) => {
-    const view = (kind === 'decoy' ? saved?.decoy : saved) ?? EMPTY_LIST
+    const view = (kind === 'insider' ? saved : saved?.[kind]) ?? EMPTY_LIST
     if (!canWrite) {
       return (
         <dl className="m-0 grid gap-x-4 gap-y-2 text-[12.5px] [grid-template-columns:max-content_minmax(0,1fr)]">
@@ -804,6 +804,14 @@ function InsiderLeadsPanel() {
           {steps && <DecoyStepMap steps={steps} onChange={canWrite ? setSteps : undefined} />}
           {yields && <LeadYield rows={yields.decoy} />}
           <DecoyCoveragePanel />
+          <div className="flex flex-col gap-1 border-t border-line pt-3" role="group" aria-labelledby="credential-leads-title">
+            <h3 id="credential-leads-title" className="m-0 text-[13px] leading-[1.35] text-tx" style={{ fontWeight: 650 }}>Credential leads</h3>
+            <p className="m-0 text-[12px] leading-[1.45] text-tx-3">
+              Findings that say an application identity signed in or called from a new source start a quiet hunt on the hypothesis that someone else holds its credential. The hunt takes the finding’s account, else its ARN, else its email, and changes nothing for the identity.
+            </p>
+          </div>
+          {list('credential')}
+          {yields?.credential && <LeadYield rows={yields.credential} />}
           {!canWrite && <p className="m-0 text-[12.5px] text-tx-3">Changing this needs automation.write.</p>}
           {canWrite && (
             <>
@@ -1609,7 +1617,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
               {leading ? 'Reading…' : "From finding's account"}
             </button>
             <span className="text-[12px] leading-[1.5]" style={{ color: leadNote ? 'var(--high)' : 'var(--tx-3)' }} data-testid="lead-note">
-              {leadNote ?? 'Fills Hypothesis from the lead list and restricts the case: each account’s data movement, or for a decoy finding, the agent, account or source address that read it.'}
+              {leadNote ?? 'Fills Hypothesis from the lead list and restricts the case: each account’s data movement; for a decoy finding, the agent, account or source address that read it; for a credential finding, whether someone else holds each named identity’s credential.'}
             </span>
           </div>
         )}
