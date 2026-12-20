@@ -5045,6 +5045,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/day1-report/selection/identity-findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Identity Findings */
+        get: operations["get_api_day1-report_selection_identity-findings"];
+        /**
+         * Put Identity Findings
+         * @description Turn Findings on or off per condition. Turning one on asks for a read now.
+         */
+        put: operations["put_api_day1-report_selection_identity-findings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/day1-report/status": {
         parameters: {
             query?: never;
@@ -17286,6 +17307,34 @@ export interface components {
             is_false_positive: boolean;
             /** Value */
             value: string;
+        };
+        /**
+         * IdentityFindings
+         * @description Findings raised per application identity condition; all off by default.
+         */
+        IdentityFindings: {
+            /** Expiring */
+            expiring: boolean;
+            /** No Owner */
+            no_owner: boolean;
+            /** Old Credential */
+            old_credential: boolean;
+            /** Unused */
+            unused: boolean;
+        };
+        /**
+         * IdentityFindingsWrite
+         * @description The switches to change; one left out stays as it is.
+         */
+        IdentityFindingsWrite: {
+            /** Expiring */
+            expiring?: boolean | null;
+            /** No Owner */
+            no_owner?: boolean | null;
+            /** Old Credential */
+            old_credential?: boolean | null;
+            /** Unused */
+            unused?: boolean | null;
         };
         /**
          * ImportDeleteOut
@@ -33033,6 +33082,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SelectionView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_day1-report_selection_identity-findings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityFindings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_day1-report_selection_identity-findings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IdentityFindingsWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityFindings"];
                 };
             };
             /** @description Validation Error */

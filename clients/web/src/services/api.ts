@@ -1064,6 +1064,10 @@ export const day1Api = {
   selection: () => api.get<SelectionView>('/day1-report/selection'),
   setSelection: (data: SelectionDraft) =>
     api.put<SelectionView>('/day1-report/selection', data),
+  // Findings per application identity condition, all off by default (#6580).
+  identityFindings: () => api.get<Schema<'IdentityFindings'>>('/day1-report/selection/identity-findings'),
+  setIdentityFindings: (data: Schema<'IdentityFindingsWrite'>) =>
+    api.put<Schema<'IdentityFindings'>>('/day1-report/selection/identity-findings', data),
 }
 
 export const cappedRecheckApi = {
