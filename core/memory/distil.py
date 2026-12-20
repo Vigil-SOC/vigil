@@ -1296,9 +1296,7 @@ def raise_agent_identities() -> int:
         agent_name = akey.partition(":")[2]
         identity = ukey.partition(":")[2]
         servers = [s for o in owners for s in o.get("mcp_servers") or []]
-        severity = (
-            "high" if crown_jewel(servers, exact=True) else "medium"
-        )
+        severity = "high" if crown_jewel(servers, exact=True) else "medium"
         stamp = found.timestamp
         lines = [
             f"Declared AI agent {agent_name!r} acted with identity {identity!r}, "
