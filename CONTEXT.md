@@ -517,6 +517,17 @@ A `shared_iocs` key is the same shape on a different vocabulary and is not one
 of these.
 _Avoid_: IOC key, indicator, entity id
 
+**Entity Link**:
+Two **Entity Keys** that name one subject, with the source that states it: a
+fact read field its binding marks under `links` (a host's primary address in
+NetBox, a user's principal name in Entra), or a `subjects` item of the
+**Declared Site**. A stated link keeps the key whose read stated it, when it was
+first and last stated, and when a later good read stopped stating it. A
+subject's `not` splits a stated link. Each key stays as minted; an agent and the
+identity it acts as are never linked. One module holds it:
+`core/memory/entity_links.py`, read through `linked()`.
+_Avoid_: link (alone; the site's `links` are expected network links), alias, merge
+
 **Recall**:
 One read of **Episodic Memory** on exact entity keys. A run performs one at start
 and renders it into the frozen prefix; a worker performs one mid-run through the

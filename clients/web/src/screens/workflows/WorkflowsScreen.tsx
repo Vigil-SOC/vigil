@@ -5,7 +5,7 @@ import { InfoTip } from '../../shared/InfoTip'
 import { utcDay } from '../../shared/utc'
 import { ago } from '../supervisory/words'
 import { LevelBadge } from '../../shared/LevelBadge'
-import { EmptyState, Popup, TextInput, Toggle, activateOnKey } from '../../shared/ui'
+import { EmptyState, Popup, Select, TextInput, Toggle, activateOnKey } from '../../shared/ui'
 import { Markdown } from '../../shared/Markdown'
 import { type Workflow, type AgentTemplate, type Skill, prettyHandle, skillUsageText } from '../../data/appData'
 import { useWorkflows, useAgents, useAgentMeta, AgentRowsProvider, useSkills, workflowsOffered, modelSource, type Phase } from './useWorkflowsData'
@@ -388,7 +388,7 @@ function WorkflowCatalog({ feed, onCreate, goSettings }: { feed: Feed<Workflow>;
 
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
 const EMPTY_LIST: LeadList = { sources: [], rule_names: [], readers: [], teams: [] }
-type LeadKind = 'insider' | 'decoy'
+type LeadKind = 'insider' | 'decoy' | 'credential'
 type LeadDraft = { sources: string; rule_names: string; readers: string[]; teams: string[] }
 const toDraft = (l: LeadList): LeadDraft => ({ sources: l.sources.join('\n'), rule_names: l.rule_names.join('\n'), readers: l.readers, teams: l.teams })
 const fromDraft = (d: LeadDraft): LeadList => ({ sources: lines(d.sources), rule_names: lines(d.rule_names), readers: d.readers, teams: d.teams })
@@ -714,7 +714,7 @@ function DecoyCoveragePanel() {
   )
 }
 
-/** The threat-hunt workflow's lead list (#4778, #5872): which findings are insider or decoy leads
+/** The threat-hunt workflow's lead list (#4778, #5872, #6588): which findings are insider, decoy or credential leads
  *  and who reads the cases each kind opens. Anyone who can read workflows sees it; automation.write
  *  edits it, both kinds in one save. */
 function InsiderLeadsPanel() {
@@ -722,14 +722,14 @@ function InsiderLeadsPanel() {
   const { names } = useReaderNames()
   const [saved, setSaved] = useState<InsiderLeads | null>(null)
   const [yields, setYields] = useState<InsiderLeadsRead['lead_yield'] | null>(null)
-  const [draft, setDraft] = useState<Record<LeadKind, LeadDraft>>({ insider: toDraft(EMPTY_LIST), decoy: toDraft(EMPTY_LIST) })
+  const [draft, setDraft] = useState<Record<LeadKind, LeadDraft>>({ insider: toDraft(EMPTY_LIST), decoy: toDraft(EMPTY_LIST), credential: toDraft(EMPTY_LIST) })
   const [steps, setSteps] = useState<DecoySteps | null>(null)
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const take = (l: InsiderLeads) => {
     setSaved(l)
-    setDraft({ insider: toDraft(l), decoy: toDraft(l.decoy ?? EMPTY_LIST) })
+    setDraft({ insider: toDraft(l), decoy: toDraft(l.decoy ?? EMPTY_LIST), credential: toDraft(l.credential ?? EMPTY_LIST) })
     setSteps(l.decoy?.steps ?? null)
   }
   const load = () => {
@@ -740,14 +740,14 @@ function InsiderLeadsPanel() {
   const save = () => {
     setBusy(true)
     setErr(null)
-    workflowApi.setInsiderLeads({ ...fromDraft(draft.insider), decoy: { ...fromDraft(draft.decoy), ...(steps ? { steps } : {}) } as InsiderLeads['decoy'] })
+    workflowApi.setInsiderLeads({ ...fromDraft(draft.insider), decoy: { ...fromDraft(draft.decoy), ...(steps ? { steps } : {}) } as InsiderLeads['decoy'], credential: fromDraft(draft.credential) })
       .then(load, (e) => setErr(errMsg(e))).finally(() => setBusy(false))
   }
   const text = (list: string[]) => (list.length ? list.join(', ') : 'None')
   const edit = (kind: LeadKind, patch: Partial<LeadDraft>) => setDraft((d) => ({ ...d, [kind]: { ...d[kind], ...patch } }))
   // One kind's matchers and readers: read-only without automation.write.
   const list = (kind: LeadKind) => {
-    const view = (kind === 'decoy' ? saved?.decoy : saved) ?? EMPTY_LIST
+    const view = (kind === 'insider' ? saved : saved?.[kind]) ?? EMPTY_LIST
     if (!canWrite) {
       return (
         <dl className="m-0 grid gap-x-4 gap-y-2 text-[12.5px] [grid-template-columns:max-content_minmax(0,1fr)]">
@@ -804,6 +804,14 @@ function InsiderLeadsPanel() {
           {steps && <DecoyStepMap steps={steps} onChange={canWrite ? setSteps : undefined} />}
           {yields && <LeadYield rows={yields.decoy} />}
           <DecoyCoveragePanel />
+          <div className="flex flex-col gap-1 border-t border-line pt-3" role="group" aria-labelledby="credential-leads-title">
+            <h3 id="credential-leads-title" className="m-0 text-[13px] leading-[1.35] text-tx" style={{ fontWeight: 650 }}>Credential leads</h3>
+            <p className="m-0 text-[12px] leading-[1.45] text-tx-3">
+              Findings that say an application identity signed in or called from a new source start a quiet hunt on the hypothesis that someone else holds its credential. The hunt takes the finding’s account, else its ARN, else its email, and changes nothing for the identity.
+            </p>
+          </div>
+          {list('credential')}
+          {yields?.credential && <LeadYield rows={yields.credential} />}
           {!canWrite && <p className="m-0 text-[12.5px] text-tx-3">Changing this needs automation.write.</p>}
           {canWrite && (
             <>
@@ -1609,7 +1617,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
               {leading ? 'Reading…' : "From finding's account"}
             </button>
             <span className="text-[12px] leading-[1.5]" style={{ color: leadNote ? 'var(--high)' : 'var(--tx-3)' }} data-testid="lead-note">
-              {leadNote ?? 'Fills Hypothesis from the lead list and restricts the case: each account’s data movement, or for a decoy finding, the agent, account or source address that read it.'}
+              {leadNote ?? 'Fills Hypothesis from the lead list and restricts the case: each account’s data movement; for a decoy finding, the agent, account or source address that read it; for a credential finding, whether someone else holds each named identity’s credential.'}
             </span>
           </div>
         )}
@@ -4769,10 +4777,10 @@ function AgentDeleteModal({ agent, onClose, onDeleted }: { agent: AgentTemplate;
   )
 }
 
-const SKILL_GRANT_INFO = 'Each of these is offered the whole library, not a chosen set. Every workflow run except playbooks is also offered the skills you add, beside the built-in ones its kind uses. How much each skill is used is on its card.'
+const SKILL_GRANT_INFO = 'Each of these is offered the whole library, not a chosen set. Every workflow run except playbooks is also offered the skills you add, beside the built-in ones its kind uses. How much each skill is used is on its row.'
 const SKILL_USAGE_INFO = 'Reads of the skill body by an agent, counted over the last 7 days. Reads of a supporting file do not count again.'
 
-// The card's usage line (#1560): skill reads are recorded now, so this
+// The row's usage line (#1560): skill reads are recorded now, so this
 // renders the 7-day counts the API returns.
 function SkillUsage({ skill, align }: { skill: Skill; align: 'start' | 'end' }) {
   return (
@@ -4783,28 +4791,31 @@ function SkillUsage({ skill, align }: { skill: Skill; align: 'start' | 'end' }) 
   )
 }
 
-// Skills installed from one repo folder at one ref share a card; a lone one stays a plain card.
-type SkillCard = { kind: 'skill'; skill: Skill } | { kind: 'library'; key: string; skills: Skill[] }
+// Skills installed from one repo folder at one ref form a group, even a group of one;
+// the rest group by where they live. Repo groups come first.
+type SkillKind = 'repo' | 'bundled' | 'local' | 'managed'
+type SkillGroup = { key: string; title: string; sub: string; repo: boolean; skills: Skill[] }
 
-function groupSkillCards(rows: Skill[]): SkillCard[] {
-  const key = (s: Skill) => (s.library ? JSON.stringify([s.library.label, s.library.ref, s.library.path]) : null)
-  const groups = new Map<string, Skill[]>()
+const skillKind = (s: Skill): SkillKind => (s.library ? 'repo' : s.bundled ? 'bundled' : s.managed ? 'managed' : 'local')
+const STANDALONE: { kind: Exclude<SkillKind, 'repo'>; title: string; option: string }[] = [
+  { kind: 'bundled', title: 'Built-in skills', option: 'Built-in' },
+  { kind: 'local', title: 'Local skills', option: 'Local' },
+  { kind: 'managed', title: 'Git-managed skills', option: 'Git-managed' },
+]
+const SKILL_HELD_TIP = 'Held: agents cannot use this skill until its scan clears it or someone approves it. Open it for the scan.'
+
+function groupSkills(rows: Skill[]): SkillGroup[] {
+  const repos = new Map<string, SkillGroup>()
   for (const s of rows) {
-    const k = key(s)
-    if (k) groups.set(k, [...(groups.get(k) ?? []), s])
+    const lib = s.library
+    if (!lib) continue
+    const key = JSON.stringify([lib.label, lib.ref, lib.path])
+    const g = repos.get(key)
+    if (g) g.skills.push(s)
+    else repos.set(key, { key, title: lib.label, sub: [lib.ref, lib.path].filter(Boolean).join(' · '), repo: true, skills: [s] })
   }
-  const out: SkillCard[] = []
-  const placed = new Set<string>()
-  for (const s of rows) {
-    const k = key(s)
-    const members = k ? groups.get(k)! : []
-    if (!k || members.length < 2) out.push({ kind: 'skill', skill: s })
-    else if (!placed.has(k)) {
-      placed.add(k)
-      out.push({ kind: 'library', key: k, skills: members })
-    }
-  }
-  return out
+  const rest = STANDALONE.map(({ kind, title }) => ({ key: kind, title, sub: '', repo: false, skills: rows.filter((s) => skillKind(s) === kind) }))
+  return [...repos.values(), ...rest].filter((g) => g.skills.length > 0)
 }
 
 function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: Feed<Workflow>; agents: ReturnType<typeof useAgents> }) {
@@ -4814,7 +4825,6 @@ function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: 
   const [editName, setEditName] = useOpenItem('skill', 'skills')
   const [building, setBuilding] = useState(false)
   const [deleteSkill, setDeleteSkill] = useState<Skill | null>(null)
-  const [deleteLibrary, setDeleteLibrary] = useState<Skill | null>(null)
   const [libraryKey, setLibraryKey] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
@@ -4826,11 +4836,39 @@ function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: 
     ? workflowsOffered(workflows.rows, agents.grants)
     : null
   const offeredText = offered === null ? '…' : offered.join(', ')
-  const cards = useMemo(() => groupSkillCards(rows), [rows])
+  const groups = useMemo(() => groupSkills(rows), [rows])
+  const [query, setQuery] = useState('')
+  const [picked, setFilter] = useState<'all' | 'held' | SkillKind>('all')
+  const filterOptions = [
+    { value: 'all', label: 'All skills' },
+    { value: 'held', label: 'Held' },
+    ...(rows.some((s) => s.library) ? [{ value: 'repo', label: 'From repositories' }] : []),
+    ...STANDALONE.filter((o) => rows.some((s) => skillKind(s) === o.kind)).map((o) => ({ value: o.kind, label: o.option })),
+  ]
+  // a delete can take away the picked kind's last skill, and with it the option
+  const filter = filterOptions.some((o) => o.value === picked) ? picked : 'all'
+  // what the user opened; a search or filter opens every group with a match on top of this
+  const [opened, setOpened] = useState<Set<string>>(() => new Set())
+  const needle = query.trim().toLowerCase()
+  const narrowed = !!needle || filter !== 'all'
+  // groups closed by hand while narrowed, for the search and filter they were closed under
+  const narrowKey = `${filter}\n${needle}`
+  const [shutFor, setShutFor] = useState<{ key: string; set: Set<string> }>({ key: '', set: new Set() })
+  const shut = shutFor.key === narrowKey ? shutFor.set : new Set<string>()
+  const matches = (s: Skill) =>
+    (filter === 'all' || (filter === 'held' ? s.held : skillKind(s) === filter)) &&
+    (!needle || [s.name, s.desc, s.library?.label ?? ''].some((t) => t.toLowerCase().includes(needle)))
+  const shown = groups.map((g) => ({ ...g, visible: narrowed ? g.skills.filter(matches) : g.skills })).filter((g) => g.visible.length > 0)
+  const heldTotal = rows.filter((s) => s.held).length
+  const toggle = (key: string) => {
+    const flip = (set: Set<string>) => { const next = new Set(set); if (next.has(key)) next.delete(key); else next.add(key); return next }
+    if (narrowed) setShutFor({ key: narrowKey, set: flip(shut) })
+    else setOpened(flip)
+  }
   // Skills under the declared directory change by commit there; every write control is off with this reason.
   const managed = rows.find((r) => r.managed)?.managed ?? null
   const managedText = managed ? skillsManagedText(managed) : undefined
-  const openLibrary = cards.find((c): c is Extract<SkillCard, { kind: 'library' }> => c.kind === 'library' && c.key === libraryKey)
+  const openLibrary = groups.find((g) => g.repo && g.key === libraryKey)
 
   const importFile = (file: File | undefined) => {
     if (!file) return
@@ -4881,66 +4919,65 @@ function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: 
       {phase === 'error' && <StateMsg><EmptyState error icon="alert" title="Couldn’t load skills" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} /></StateMsg>}
       {phase === 'ready' && rows.length === 0 && <StateMsg><EmptyState icon="sparkle" title="No skills found" body="Add skill files to the repository or the mounted skills directory and refresh." primary={{ label: 'Refresh', onClick: reload, icon: 'refresh' }} /></StateMsg>}
       {phase === 'ready' && rows.length > 0 && (
-        <div className="grid gap-x-5 gap-y-[26px] px-[22px] pt-4 pb-24 [grid-template-columns:repeat(4,minmax(0,1fr))]">
-          {cards.map((c, i) => {
-            // the last of the four columns opens its popover leftwards to stay on screen
-            const align = i % 4 === 3 ? 'end' : 'start'
-            if (c.kind === 'library') {
-              const first = c.skills[0]
-              const lib = first.library!
-              const heldCount = c.skills.filter((m) => m.held).length
-              // Agents are counted per skill, so the library shows the busiest skill's count, not a sum.
-              const usage: Skill = { ...first, reads7d: c.skills.reduce((n, m) => n + m.reads7d, 0), agents7d: Math.max(...c.skills.map((m) => m.agents7d)) }
-              const names = c.skills.map((m) => m.name).join(', ')
-              return (
-                <div className="sk-card sk-custom sk-lib" key={c.key}>
-                  <button type="button" className="sk-open" aria-label={`Open ${lib.label}`} onClick={() => setLibraryKey(c.key)}>
-                    <span className="sk-folder" aria-hidden="true">
-                      <span className="sk-ghost g1" />
-                      {c.skills.length >= 3 && <span className="sk-ghost g2" />}
-                      <span className="sk-tab" />
-                      <span className="sk-back" />
-                      <span className="sk-paper"><span className="sk-paper-name">SKILL.md</span><i /><i /><i /></span>
-                      <span className="sk-flap"><span className="sk-origin" title={heldCount > 0 ? 'Held: agents cannot use these skills until their scan clears them or someone approves them. Open the library to see which.' : undefined}>{heldCount > 0 ? `Held · ${heldCount}` : 'Yours'}</span><span className="sk-files">{c.skills.length} skills</span></span>
-                    </span>
-                    <span className="sk-text">
-                      <span className="sk-name" title={lib.label}>{lib.label}</span>
-                      <span className="sk-desc" title={names}>{names}</span>
+        <div className="sk-list px-[22px] pt-4 pb-24">
+          <div className="sk-tools">
+            <label className="sk-search">
+              <Icon name="search" />
+              <input type="search" aria-label="Search skills" placeholder="Search skills…" value={query} onChange={(e) => setQuery(e.target.value)} />
+              {query && <button type="button" aria-label="Clear search" onClick={() => setQuery('')}><Icon name="close" /></button>}
+            </label>
+            <div className="sk-filter"><Select label="Filter skills" value={filter} options={filterOptions} onSelect={(v) => setFilter(v as typeof filter)} /></div>
+            {heldTotal > 0 && (
+              <button type="button" className="btn ghost sk-held-btn" aria-pressed={filter === 'held'} title="Show only held skills" onClick={() => setFilter(filter === 'held' ? 'all' : 'held')}>
+                <Icon name="alert" /> {heldTotal} held
+              </button>
+            )}
+          </div>
+          {shown.length === 0 && <div className="sk-none">No skills match{needle ? ` “${query.trim()}”` : ''}.</div>}
+          {shown.map((g) => {
+            const isOpen = narrowed ? !shut.has(g.key) : opened.has(g.key)
+            const held = g.visible.filter((s) => s.held).length
+            const n = g.skills.length
+            return (
+              <section className="sk-grp" key={g.key}>
+                <div className="sk-grp-head">
+                  <button type="button" className="sk-grp-toggle" aria-expanded={isOpen} onClick={() => toggle(g.key)}>
+                    <Icon name={isOpen ? 'chevD' : 'chevR'} className="sk-chev" />
+                    <span className="sk-ico"><Icon name={g.repo ? 'link' : 'folder'} /></span>
+                    <span className="sk-txt">
+                      <span className="sk-title" title={g.title}>{g.title}</span>
+                      {g.sub && <span className="sk-sub" title={g.sub}>{g.sub}</span>}
                     </span>
                   </button>
-                  <div className="sk-meta">
-                    <SkillUsage skill={usage} align={align} />
-                    {managed
-                      ? <span className="sk-ro" title={managedText}>Managed</span>
-                      : canWrite && <button className="btn ghost" onClick={() => setDeleteLibrary(first)}>Delete</button>}
+                  <span className="sk-side">
+                    {held > 0 && <span className="sk-pill" title={SKILL_HELD_TIP}>{held} held</span>}
+                    <span className="sk-count">{narrowed && g.visible.length < n ? `${g.visible.length} of ${plural(n, 'skill')}` : plural(n, 'skill')}</span>
+                    {/* Update library / Delete library live in the side panel until a Sources view replaces it (#6596) */}
+                    {g.repo && <button type="button" className="btn ghost sk-act" title={canWrite ? 'Update or delete this library' : 'The library this group was installed from'} aria-label={`Library ${g.title}`} onClick={() => setLibraryKey(g.key)}>{canWrite ? 'Manage' : 'Details'}</button>}
+                  </span>
+                </div>
+                {isOpen && g.visible.map((s) => (
+                  <div className="sk-row" key={s.id}>
+                    <button type="button" className="sk-row-open" aria-label={`Open ${s.name}`} onClick={() => setEditName(s.name)}>
+                      <span className="sk-ico"><Icon name="folder" /></span>
+                      <span className="sk-txt">
+                        <span className="sk-title" title={s.name}>{s.name}</span>
+                        <span className="sk-sub" title={s.desc}>{s.desc}</span>
+                      </span>
+                    </button>
+                    <span className="sk-side">
+                      {s.held && <span className="sk-pill" title={SKILL_HELD_TIP}>Held</span>}
+                      <SkillUsage skill={s} align="end" />
+                      <button type="button" className="sk-icon-btn" aria-hidden="true" tabIndex={-1} onClick={() => setEditName(s.name)}><Icon name="chevR" /></button>
+                      {s.bundled
+                        ? null
+                        : managed
+                          ? <span className="sk-ro" title={managedText}>Managed</span>
+                          : canWrite && <button type="button" className="sk-icon-btn" aria-label={`Delete ${s.name}`} title="Delete" onClick={() => setDeleteSkill(s)}><Icon name="trash" /></button>}
+                    </span>
                   </div>
-                </div>
-              )
-            }
-            const s = c.skill
-            return (
-              <div className={`sk-card${s.bundled ? '' : ' sk-custom'}`} key={s.id}>
-                <button type="button" className="sk-open" aria-label={`Edit ${s.name}`} onClick={() => setEditName(s.name)}>
-                  <span className="sk-folder" aria-hidden="true">
-                    <span className="sk-tab" />
-                    <span className="sk-back" />
-                    <span className="sk-paper"><span className="sk-paper-name">SKILL.md</span><i /><i /><i /></span>
-                    <span className="sk-flap"><span className="sk-origin" title={s.held ? 'Held: agents cannot use this skill until its scan clears it or someone approves it. Open it for the scan.' : undefined}>{s.bundled ? 'Built in' : s.held ? 'Held' : 'Yours'}</span><span className="sk-files">{s.fileCount} {s.fileCount === 1 ? 'file' : 'files'}</span></span>
-                  </span>
-                  <span className="sk-text">
-                    <span className="sk-name" title={s.name}>{s.name}</span>
-                    <span className="sk-desc" title={s.desc}>{s.desc}</span>
-                  </span>
-                </button>
-                <div className="sk-meta">
-                  <SkillUsage skill={s} align={align} />
-                  {s.bundled
-                    ? <span className="sk-ro">Read-only</span>
-                    : managed
-                      ? <span className="sk-ro" title={managedText}>Managed</span>
-                      : canWrite && <button className="btn ghost" onClick={() => setDeleteSkill(s)}>Delete</button>}
-                </div>
-              </div>
+                ))}
+              </section>
             )
           })}
         </div>
@@ -4972,14 +5009,6 @@ function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: 
           onClose={() => setLibraryKey(null)}
           onOpenSkill={(name) => { setLibraryKey(null); setEditName(name) }}
           onChanged={() => { setLibraryKey(null); reload() }}
-        />
-      )}
-      {deleteLibrary && (
-        <SkillDeleteModal
-          skill={deleteLibrary}
-          wholeLibrary
-          onClose={() => setDeleteLibrary(null)}
-          onDeleted={() => { setDeleteLibrary(null); reload() }}
         />
       )}
       {deleteSkill && (
