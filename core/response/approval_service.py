@@ -723,8 +723,10 @@ class ApprovalService:
         workflow_run_id: Optional[str] = None,
         held: Optional[bool] = None,
         limit: int = 500,
+        control_id: Optional[str] = None,
     ) -> List[PendingAction]:
-        """List actions with optional filters, newest first."""
+        """List actions with optional filters, newest first. ``control_id``
+        keeps the cloud fixes (``parameters.fix.control_id``) for that control."""
         try:
             db = get_db_manager()
             with db.session_scope() as session:
@@ -745,6 +747,11 @@ class ApprovalService:
                     )
                 if held is not None:
                     stmt = stmt.where(ApprovalActionRow.held.is_(held))
+                if control_id:
+                    stmt = stmt.where(
+                        ApprovalActionRow.parameters["fix"]["control_id"].astext
+                        == control_id
+                    )
                 stmt = stmt.order_by(ApprovalActionRow.created_at.desc()).limit(limit)
                 rows = session.execute(stmt).scalars().all()
                 return [_row_to_pending(r) for r in rows]

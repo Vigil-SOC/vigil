@@ -13,11 +13,15 @@ or, with no repository, no files, or a host that is not GitHub, a Jira issue in
 the project of the case's ``jira`` link. With no link the text stays on the row
 and the case says so. The PR URL or issue key goes in ``execution_result``.
 Vigil never merges, and never writes cloud configuration directly.
+
+:func:`confirm` later reads the PR or ticket and the control again, and records
+cleared, reopened or rejected in ``parameters.fix_outcome`` and on the case.
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from core.response.approval_service import (
@@ -425,3 +429,280 @@ def on_decided(action: PendingAction, who: str) -> PendingAction:
     if action.action_type != OPEN_FIX or action.status != "approved":
         return action
     return carry_out(action, who)
+
+
+# ---- Confirming it (#6589) -----------------------------------------------
+#
+# The daemon calls :func:`confirm` hourly. Each executed fix with a PR or ticket
+# and no final outcome is read: the PR's merge or close, or the ticket's
+# resolution, then the one control on the resource in Security Hub. The result
+# goes in ``parameters.fix_outcome`` and, when it changes, on each case:
+#   rejected  closed unmerged, or resolved other than Fixed/Done; final.
+#   cleared   the control no longer fails; read until REOPEN_DAYS after merge.
+#   reopened  the control fails again after it cleared; final.
+# A merged fix whose control still fails at REOPEN_DAYS stops being read with
+# ``last_read: failing``. A read that fails leaves the row pending with why.
+
+REOPEN_DAYS = 14
+DELIVERED = ("pr_opened", "in_repo", "ticket_opened")
+FIXED_RESOLUTIONS = ("fixed", "done")
+NO_COMMENT = "closed without merging, and no comment says why"
+
+
+def _when(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        # Jira's 2026-12-20T10:00:00.000+0000
+        at = datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%S.%f%z")
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def _to_confirm() -> List[str]:
+    """Ids of delivered fixes with no final outcome, oldest first. In SQL: the
+    list tool's 500-row cap would hide the oldest."""
+    from sqlalchemy import func, select
+
+    from core.storage.models import ApprovalAction as Row
+    from core.storage.unit_of_work import unit_of_work
+
+    final = func.coalesce(Row.parameters["fix_outcome"]["final"].astext, "false")
+    with unit_of_work() as session:
+        return list(
+            session.execute(
+                select(Row.action_id)
+                .where(
+                    Row.action_type == OPEN_FIX,
+                    Row.status == "executed",
+                    Row.execution_result["state"].astext.in_(DELIVERED),
+                    final != "true",
+                )
+                .order_by(Row.executed_at.asc())
+            ).scalars()
+        )
+
+
+def _pr_state(action: PendingAction) -> Dict[str, Any]:
+    """{merged_at} or {outcome: rejected, reason} or {pending: why} of the PR."""
+    from core import site
+    from core.detections import github_rest
+    from core.secrets import get_secret
+
+    fix = (action.parameters or {}).get("fix") or {}
+    result = action.execution_result or {}
+    repo = fix.get("repository") or {}
+    # As in _deliver: the token goes only where the repository is declared now.
+    now = site.repositories_for(action.target)
+    keys = ("name", "git_url", "github_enterprise", "subdirectory")
+    if len(now) != 1 or any(now[0].get(k) != repo.get(k) for k in keys):
+        return {
+            "pending": f"the site no longer declares {repo.get('name')} for "
+            f"{action.target}: the PR is not read"
+        }
+    refused = github_rest.refused(repo)
+    if refused:
+        return {"pending": f"{repo.get('name')}: {refused}"}
+    token = get_secret("GITHUB_TOKEN")
+    if not token:
+        return {"pending": "no GitHub token: set the github integration's token"}
+    http, r, owner = github_rest.connect(repo, token)
+    with http:
+        prs = github_rest.pulls(http, r, owner, result.get("branch") or "")
+        pr = next((p for p in prs if p.get("html_url") == result.get("pr_url")), None)
+        if pr is None:
+            return {"pending": f"{result.get('pr_url')} was not found"}
+        if pr.get("merged_at"):
+            return {"merged_at": pr["merged_at"]}
+        if pr.get("state") == "open":
+            return {"pending": "the PR is open"}
+        # The PR's last comment says why; GitHub pages oldest first.
+        issue = github_rest.ok(http.get(f"{r}/issues/{pr['number']}")).json()
+        count = int(issue.get("comments") or 0)
+        last = (
+            github_rest.ok(
+                http.get(
+                    f"{r}/issues/{pr['number']}/comments",
+                    params={"per_page": 1, "page": count},
+                )
+            ).json()
+            if count
+            else []
+        )
+        body = str((last[-1] if last else {}).get("body") or "").strip()
+        return {"outcome": "rejected", "reason": body[:1000] or NO_COMMENT}
+
+
+def _ticket_state(action: PendingAction) -> Dict[str, Any]:
+    """{merged_at} or {outcome: rejected, reason} or {pending: why} of the ticket."""
+    import httpx
+
+    from core.integrations._base.config import resolve
+    from core.integrations.jira.descriptor import JIRA
+
+    jira = resolve(JIRA)
+    url, username, token = jira.get("url"), jira.get("username"), jira.get("api_token")
+    if not all([url, username, token]):
+        return {"pending": "Jira is not configured: the ticket is not read"}
+    key = (action.execution_result or {}).get("issue_key")
+    response = httpx.get(
+        f"{url}/rest/api/2/issue/{key}",
+        params={"fields": "resolution,resolutiondate,comment"},
+        auth=(str(username), str(token)),
+        timeout=10,
+        follow_redirects=True,
+    )
+    response.raise_for_status()
+    fields = response.json().get("fields") or {}
+    resolution = str((fields.get("resolution") or {}).get("name") or "")
+    if not resolution:
+        return {"pending": f"{key} is not resolved"}
+    if resolution.casefold() in FIXED_RESOLUTIONS:
+        return {"merged_at": fields.get("resolutiondate") or _iso_now()}
+    return {"outcome": "rejected", "reason": resolution}
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _control_fails(action: PendingAction) -> Any:
+    """True or False for the fix's one control on the resource, or a NotRead."""
+    from core.integrations.aws_security_hub.failing_controls import (
+        Controls,
+        failing_controls,
+    )
+
+    fix = (action.parameters or {}).get("fix") or {}
+    arn = action.target.partition(":")[2]
+    read = failing_controls([arn], timeout=10, control_id=fix["control_id"])[arn]
+    if not isinstance(read, Controls):
+        return read
+    # Filtered to the one control: any finding back means it still fails.
+    return bool(read.controls or read.more or read.paged)
+
+
+def _read(action: PendingAction, was: Dict[str, Any]) -> Dict[str, Any]:
+    """The row's next ``fix_outcome`` from one read of the PR or ticket and control."""
+    from core.integrations.kev_rows import NotRead
+
+    now = _iso_now()
+    out = {k: v for k, v in was.items() if k != "pending"}
+    out["read_at"] = now
+    state = (action.execution_result or {}).get("state")
+    if not out.get("merged_at"):
+        try:
+            if state == "in_repo":
+                delivered: Dict[str, Any] = {"merged_at": action.executed_at}
+            elif state == "pr_opened":
+                delivered = _pr_state(action)
+            else:
+                delivered = _ticket_state(action)
+        except Exception as exc:  # noqa: BLE001 — read again next tick
+            what = "PR" if state == "pr_opened" else "ticket"
+            why = (str(exc) or type(exc).__name__)[:300]
+            delivered = {"pending": f"the {what} could not be read: {why}"}
+        if "pending" in delivered:
+            return {**out, "pending": delivered["pending"]}
+        if delivered.get("outcome") == "rejected":
+            return {**out, **delivered, "at": now, "final": True}
+        out["merged_at"] = delivered["merged_at"]
+    fails = _control_fails(action)
+    if isinstance(fails, NotRead):
+        return {**out, "pending": fails.reason}
+    out["last_read"] = "failing" if fails else "passing"
+    if not fails and out.get("outcome") != "cleared":
+        out.update(outcome="cleared", reason="the control no longer fails", at=now)
+    elif fails and out.get("outcome") == "cleared":
+        out.update(
+            outcome="reopened",
+            reason="the control fails again after it cleared",
+            at=now,
+            final=True,
+        )
+    merged = _when(out["merged_at"])
+    if merged and _when(now) >= merged + timedelta(days=REOPEN_DAYS):
+        out["final"] = True  # cleared stays cleared; failing is left as last read
+    return out
+
+
+def _record(action_id: str, was: Dict[str, Any], new: Dict[str, Any]) -> bool:
+    """Write ``new`` if the row still holds ``was``; another replica that read it
+    in the meantime wins. True when written."""
+    from core.storage.models import ApprovalAction as Row
+    from core.storage.unit_of_work import unit_of_work
+
+    with unit_of_work() as session:
+        row = (
+            session.query(Row)
+            .filter(Row.action_id == action_id)
+            .with_for_update(skip_locked=True)
+            .one_or_none()
+        )
+        if row is None or row.status != "executed":
+            return False
+        params = dict(row.parameters or {})
+        if (params.get("fix_outcome") or {}) != was:
+            return False
+        params["fix_outcome"] = new
+        row.parameters = params
+    return True
+
+
+_OUTCOME_SAID = {
+    "cleared": "cleared: Security Hub no longer reports {control} failing",
+    "reopened": "reopened: {control} fails again after it cleared",
+    "rejected": "rejected: {reason}",
+}
+
+
+def _confirm_one(action_id: str) -> Optional[str]:
+    """Read one fix and record it; its new outcome when that changed."""
+    from core.workflows.run_bridge_router import _add_activity
+
+    action = ApprovalService().get_action(action_id)
+    if action is None:
+        return None
+    was = dict((action.parameters or {}).get("fix_outcome") or {})
+    new = _read(action, was)
+    if not _record(action_id, was, new) or new.get("outcome") == was.get("outcome"):
+        return None
+    outcome = new["outcome"]
+    fix = (action.parameters or {}).get("fix") or {}
+    result = action.execution_result or {}
+    said = _OUTCOME_SAID[outcome].format(
+        control=fix.get("control_id"), reason=new.get("reason")
+    )
+    where = result.get("pr_url") or result.get("issue_key") or result.get("branch")
+    for case_id in case_ids_for(action):
+        try:
+            _add_activity(
+                case_id,
+                f"fix_{outcome}",
+                f"{action.title} ({where}): {said}",
+                {"action_id": action_id, "control_id": fix.get("control_id"), **new},
+            )
+        except Exception:  # noqa: BLE001 — the row records it either way
+            logger.exception("fix %s outcome not noted on case %s", action_id, case_id)
+    return outcome
+
+
+def confirm() -> int:
+    """Read every delivered fix with no final outcome once; how many changed
+    outcome. A failed read waits for the next tick. Blocking."""
+    from core.auth.permissions import builtin_reader
+
+    changed = 0
+    # Vigil's own unattended work: it notes on restricted cases too.
+    with builtin_reader():
+        for action_id in _to_confirm():
+            try:
+                changed += bool(_confirm_one(action_id))
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 — one fix's failure is not the tick's
+                logger.warning(
+                    "fix %s not confirmed; read next tick: %s", action_id, exc
+                )
+    return changed
