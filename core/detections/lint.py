@@ -21,6 +21,7 @@ from typing import Any, Iterable, Optional
 import yaml
 
 from core.detections import wazuh_xml
+from core.detections.engineering import sigma_text
 from core.detections.inventory.record import normalize_query
 
 # The same instruction on both strings that tell the agent to add an exception.
@@ -366,6 +367,8 @@ def lint_sigma(*, rule_yaml: Optional[str] = None) -> dict[str, Any]:
 
 
 def _lint_yaml(text: str) -> dict[str, Any]:
+    if unsafe := sigma_text.unsafe_because(text):
+        return {"passed": False, "error": unsafe}
     try:
         parsed = yaml.safe_load(text)
     except yaml.YAMLError as exc:
