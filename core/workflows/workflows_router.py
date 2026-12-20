@@ -253,20 +253,27 @@ class DecoyListBody(LeadListBody):
 
 
 class InsiderLeadsBody(LeadListBody):
-    # Absent: the decoy list is left as saved, so an older client never wipes it.
+    # Absent: that list is left as saved, so an older client never wipes it.
     decoy: Optional[DecoyListBody] = None
+    credential: Optional[LeadListBody] = None
 
 
 @router.get("/workflows/threat-hunt/insider-leads")
 async def get_insider_leads():
     """Which findings are leads and who reads the cases they open: the insider
     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
-    list under ``decoy``, with its ``steps`` map. With no source or rule name,
+    list under ``decoy``, with its ``steps`` map, and the credential list under
+    ``credential`` (#6588). With no source or rule name,
     that kind is off. ``lead_yield`` is, per kind and entry, what its leads came to, read as the
     caller: an entry they may not see all of is ``not_shown_to_you``."""
     from core.workflows.insider_lead import lead_yield, leads
 
-    return {**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()}
+    return {
+        **leads(),
+        "decoy": leads("decoy"),
+        "credential": leads("credential"),
+        "lead_yield": lead_yield(),
+    }
 
 
 @router.get("/workflows/threat-hunt/decoy-coverage")
@@ -305,18 +312,20 @@ async def schedule_decoy_test(body: DecoyTestBody):
 async def set_insider_leads(
     body: InsiderLeadsBody, current_user: User = Depends(get_current_user)
 ):
-    """Replace the insider list, and the decoy list when ``decoy`` is given.
+    """Replace the insider list, and the decoy and credential lists when given.
     Adding anything is a person's own act, not a token's; a list left on needs a
     reader or team, each checked as for a restricted case; one matcher is on one
     kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
-    account or host is refused. Both rows are checked before either is written."""
+    account or host is refused. Every row is checked before any is written."""
     from core.cases.case_readers import ReadersRefused, http_restricter
     from core.storage.unit_of_work import unit_of_work
     from core.workflows.insider_lead import LeadRefused, save_lists
 
-    rows = {"insider": body.model_dump(exclude={"decoy"})}
+    rows = {"insider": body.model_dump(exclude={"decoy", "credential"})}
     if body.decoy is not None:
         rows["decoy"] = body.decoy.model_dump()
+    if body.credential is not None:
+        rows["credential"] = body.credential.model_dump()
     try:
         with unit_of_work() as session:
             saved = save_lists(
@@ -329,7 +338,11 @@ async def set_insider_leads(
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from None
     except LeadRefused as refused:
         raise HTTPException(status_code=refused.status, detail=refused.detail) from None
-    return {**saved["insider"], "decoy": saved["decoy"]}
+    return {
+        **saved["insider"],
+        "decoy": saved["decoy"],
+        "credential": saved["credential"],
+    }
 
 
 # -----------------------------------------------------------------------------
@@ -495,7 +508,9 @@ async def propose_feed_hunts(limit: int = 200):
 async def propose_lead_hunt(finding_id: str):
     """An execute body on a restricted case, of the kind the lead list puts the
     finding on: a decoy finding hunts the agent, account or source address that
-    read the decoy, any other the data movement of each account it names. Read-only; 404 for an
+    read the decoy, a credential finding whether someone else holds the
+    credential of each identity it names, any other the data movement of each
+    account it names. Read-only; 404 for an
     unknown finding, 400 for one naming no key its kind can hunt."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 

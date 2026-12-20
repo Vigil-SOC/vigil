@@ -6,19 +6,25 @@ Key on the finding, that key its subject, on a restricted case. Nothing here
 starts a hunt or asks the identity provider anything: the hunt does that.
 
 The lead list (#4778) is one SystemConfig row per kind (#5872): insider,
-``workflows.insider_leads``, and decoy, ``workflows.decoy_leads``, each
-``{sources, rule_names, readers, teams}``, the decoy row also ``steps``, the
+``workflows.insider_leads``, decoy, ``workflows.decoy_leads``, and credential,
+``workflows.credential_leads`` (#6588), each ``{sources, rule_names, readers,
+teams}``, the decoy row also ``steps``, the
 step map of ``core.workflows.decoy_steps``. A finding is a lead when its
 ``data_source`` is in ``sources`` or its title is in ``rule_names``. No row, an
 unreadable one, or no matchers is off: there is no separate switch. The readers
 and teams are checked when a person writes the row, and are who read the cases
-those leads open. One matcher is on one kind only; when a finding matches both,
+those leads open. One matcher is on one kind only; when a finding matches two,
 the rule name beats the source.
 
 A decoy lead hunts whichever ``agent:`` key read the decoy, else the ``user``
 key it was read as, else the source address it was read from (#6350 decision
 5), with two claims per subject naming what the applied site declares about it
 (#5863 decisions 1 and 6).
+
+A credential lead hunts the application identity an alert says was used from a
+new source: the finding's ``user`` keys, else its ``arn``, else its ``email``,
+one claim each that someone else holds its credential, naming the finding's
+source addresses (or hosts) and any declared agent listing the identity.
 """
 
 from __future__ import annotations
@@ -35,13 +41,21 @@ logger = logging.getLogger(__name__)
 
 LEADS_KEY = "workflows.insider_leads"
 DECOY_LEADS_KEY = "workflows.decoy_leads"
-LIST_KEYS = {"insider": LEADS_KEY, "decoy": DECOY_LEADS_KEY}
+CREDENTIAL_LEADS_KEY = "workflows.credential_leads"
+LIST_KEYS = {
+    "insider": LEADS_KEY,
+    "decoy": DECOY_LEADS_KEY,
+    "credential": CREDENTIAL_LEADS_KEY,
+}
 PERSON_MUST_LEADS = (
     "A person must do this: adding a source, rule name, reader or team widens "
     "which findings start an insider hunt and who reads its cases"
 )
 NO_ACCOUNT = "names no account, so it is not an insider lead"
 NO_READER_KEY = "names no agent, account or source address, so it is not a decoy lead"
+NO_IDENTITY = (
+    "names no identity (account, ARN or email), so it is not a credential lead"
+)
 # Names past this many are counted, so a claim stays one readable line.
 NAMED = 5
 
@@ -128,6 +142,17 @@ def decoy_subjects(
             if not any(selector_matches(s, k) for s in selectors)
         ]
         if keys:
+            return keys
+    return []
+
+
+def credential_subjects(
+    finding: Dict[str, Any], refused: Optional[List[str]] = None
+) -> List[str]:
+    """The identity whose credential was used: the finding's ``user`` keys, else
+    its ``arn`` keys, else its ``email`` keys, those the subject rule takes."""
+    for kind in ("user", "arn", "email"):
+        if keys := _keys(finding, kind, "credential", refused):
             return keys
     return []
 
@@ -248,6 +273,30 @@ def _decoy_claims(key: str, finding_id: str) -> List[str]:
     ]
 
 
+def _credential_claim(key: str, finding: Dict[str, Any], finding_id: str) -> str:
+    """One line: someone else used ``key``'s credential from the finding's source
+    addresses, else its hosts. A declared agent listing ``key`` literally is
+    named, as ``_decoy_claims`` names declarations."""
+    from core.storage.entity_context import context_candidates
+
+    found = context_candidates(finding)
+    sources = list(dict.fromkeys(v for _, v, t in found if t == "src_ip")) or list(
+        dict.fromkeys(v for k, v, _ in found if k == "host")
+    )
+    names = [
+        str(a.get("name"))
+        for a in _declared_agents()
+        if key in [i for i in a.get("identities") or [] if "*" not in i]
+    ]
+    whose = f", an identity of declared {_agents(names)}," if names else ""
+    where = _listed(sources) if sources else "a source the finding does not name"
+    return _one_line(
+        f"The credential of {key}{whose} was used from {where} by a party other "
+        f"than the workloads that usually hold it, in the days around finding "
+        f"{finding_id}"
+    )
+
+
 def _proposal(finding_id: str, claims: Sequence[Tuple[str, str]]) -> Dict[str, Any]:
     """The execute proposal for ``(key, claim)`` pairs, one hypothesis each."""
     hypotheses: List[str] = []
@@ -276,6 +325,22 @@ def lead_for(
     names no key the kind can hunt. ``entry`` is the matched ``{kind, by,
     value}``, carried on a decoy body."""
     refused: List[str] = []  # `key: reason`, for what the rule left out
+    if kind == "credential":
+        keys = credential_subjects(finding, refused)
+        if not keys:
+            raise LeadRefused(400, f"Finding {finding_id} {NO_IDENTITY}")
+        return {
+            "execute_path": EXECUTE_PATH,
+            "kind": "credential",
+            "by": (entry or {}).get("by"),
+            "value": (entry or {}).get("value"),
+            "subjects": keys,
+            "refused": refused,
+            "proposal": _proposal(
+                finding_id,
+                [(k, _credential_claim(k, finding, finding_id)) for k in keys],
+            ),
+        }
     if kind == "decoy":
         keys = decoy_subjects(finding, refused, (entry or {}).get("decoy"))
         if not keys:
@@ -318,6 +383,8 @@ def lead_proposal(finding_id: str) -> Dict[str, Any]:
         if decoy := tie(finding, entry):
             entry = {**entry, "decoy": decoy}
         return lead_for(finding_id, finding, "decoy", entry)
+    if entry and entry["kind"] == "credential":
+        return lead_for(finding_id, finding, "credential", entry)
     return lead_for(finding_id, finding)
 
 
@@ -479,10 +546,10 @@ def save_lists(
     that a row's saved value lacks widens, and is a person's own act. A list left
     on needs a reader or team, and every reader and team on it is checked, so a
     stale one is named and can be removed. Removing, or emptying the matchers,
-    needs nothing more. A matcher on both kinds is refused, compared as
+    needs nothing more. A matcher on two kinds is refused, compared as
     submitted. A decoy row with no ``steps`` keeps the saved map; ``slow``
     for an account or host is refused. Raises ``ReadersRefused`` (its
-    ``status_code``), or ``LeadRefused`` 400 for a matcher on both kinds or a
+    ``status_code``), or ``LeadRefused`` 400 for a matcher on two kinds or a
     refused step map, 500 when a save fails.
     """
     from core.storage.config_service import get_config_service
@@ -500,16 +567,19 @@ def save_lists(
         except StepsRefused as refused:
             raise LeadRefused(400, f"Step map: {refused}") from None
     whole = {kind: new.get(kind) or leads(kind) for kind in LIST_KEYS}
-    insider, decoy = whole["insider"], whole["decoy"]
-    both = [s for s in insider["sources"] if s in decoy["sources"]]
-    folded = {r.lower() for r in decoy["rule_names"]}
-    both += [r for r in insider["rule_names"] if r.lower() in folded]
-    if both:
-        raise LeadRefused(
-            400,
-            f"{both[0]} is on both the insider and the decoy list: one matcher "
-            "is one kind of lead",
-        )
+    kinds = list(LIST_KEYS)
+    for i, one in enumerate(kinds):
+        for other in kinds[i + 1 :]:
+            a, b = whole[one], whole[other]
+            folded = {r.lower() for r in b["rule_names"]}
+            both = [s for s in a["sources"] if s in b["sources"]]
+            both += [r for r in a["rule_names"] if r.lower() in folded]
+            if both:
+                raise LeadRefused(
+                    400,
+                    f"{both[0]} is on both the {one} and the {other} list: one "
+                    "matcher is one kind of lead",
+                )
     for kind, row in new.items():
         _check_row(session, actor, kind, row)
     for kind, row in new.items():
@@ -518,7 +588,7 @@ def save_lists(
             value=row,
             description=f"Findings that start {_a(kind)} hunt, and who reads its cases",
             config_type="workflows",
-            # In the caller's session: both rows commit together or not at all.
+            # In the caller's session: the rows commit together or not at all.
             session=session,
             change_reason=(
                 f"{kind.capitalize()} leads: {len(row['sources'])} sources, "

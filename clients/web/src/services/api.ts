@@ -2642,14 +2642,15 @@ interface HuntDocument {
   condensed: boolean
 }
 
-export type LeadList = Required<Omit<Schema<'InsiderLeadsBody'>, 'decoy'>>
+export type LeadList = Required<Omit<Schema<'InsiderLeadsBody'>, 'decoy' | 'credential'>>
 export type DecoyPlace = 'off_path' | 'path' | 'jewel'
 export type DecoyReader = 'agent' | 'account' | 'host'
 export type DecoyStep = 'watch' | 'slow' | 'stop'
 /** The step a decoy read's reader gets proposed, by where the read landed and what read it (#6421). */
 export type DecoySteps = Record<DecoyPlace, Record<DecoyReader, DecoyStep>>
-/** The insider list at the top level; the decoy list, of the same shape plus its step map, under ``decoy`` (#5872). */
-export type InsiderLeads = LeadList & { decoy: LeadList & { steps: DecoySteps } }
+/** The insider list at the top level; the decoy list, of the same shape plus its step map, under ``decoy`` (#5872);
+ *  the credential list under ``credential`` (#6588). */
+export type InsiderLeads = LeadList & { decoy: LeadList & { steps: DecoySteps }; credential: LeadList }
 export type LeadOutcome = 'proven' | 'disproven' | 'inconclusive' | 'handed_off' | 'running' | 'none'
 /** What one source or rule name yielded, read as the caller (#5874). Only ``counted`` and
  *  ``no_leads`` carry numbers; ``not_shown_to_you`` is never a zero. */
@@ -2680,7 +2681,7 @@ export type LeadPrecedent = {
   false_person: number
   bound: number
 }
-export type InsiderLeadsRead = InsiderLeads & { lead_yield: Record<'insider' | 'decoy', LeadYieldRow[]> }
+export type InsiderLeadsRead = InsiderLeads & { lead_yield: Record<'insider' | 'decoy' | 'credential', LeadYieldRow[]> }
 /** One suggested kind and place for a path no confirmed decoy is on, and the worked example that fits (#6353). */
 export type DecoySuggestion = { kind: string; place: string; example: string; doc: string | null }
 export type DecoyPath = { relation: 'zone' | 'depends_on' | 'administered_by' | 'agent' } & (

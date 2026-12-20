@@ -3051,8 +3051,9 @@ def _queue_caseless(hypothesis: Optional[str], context: Optional[str]) -> dict:
 def propose_lead_hunt(finding_id: str) -> str:
     """A ``start_run`` body (with ``workflow_id`` threat-hunt) on a new restricted
     case, of the kind the lead list puts the finding on: a decoy finding hunts
-    the agent, account or source address that read the decoy, any other each
-    account's data movement. Starts nothing."""
+    the agent, account or source address that read the decoy, a credential
+    finding whether someone else holds each named identity's credential, any
+    other each account's data movement. Starts nothing."""
     from core.workflows.insider_lead import LeadRefused, lead_proposal
 
     try:
@@ -3067,14 +3068,22 @@ def insider_leads() -> str:
     """Which sources and rule names are leads, and the readers and teams of the
     cases they open: the insider list's ``{sources, rule_names, readers, teams}``
     and the same for the decoy list under ``decoy``, with its ``steps`` map
-    (``set_decoy_steps`` changes it). With no source or rule name, that kind
+    (``set_decoy_steps`` changes it), and the credential list under
+    ``credential``. With no source or rule name, that kind
     is off. A person sets the rest in the console. ``lead_yield`` is, per
     kind and entry, how many leads it produced, how their hunts ended and which
     matching findings started nothing, read as the caller: an entry they may not
     see all of is ``not_shown_to_you``."""
     from core.workflows.insider_lead import lead_yield, leads
 
-    return jdump({**leads(), "decoy": leads("decoy"), "lead_yield": lead_yield()})
+    return jdump(
+        {
+            **leads(),
+            "decoy": leads("decoy"),
+            "credential": leads("credential"),
+            "lead_yield": lead_yield(),
+        }
+    )
 
 
 @tool("Set the decoy step map")
