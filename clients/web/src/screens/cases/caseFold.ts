@@ -144,6 +144,8 @@ export interface RecallProvenance {
   kind: string
   id: string
   concludedAt: string
+  /** Reached only through an Entity Link (#6582): the linked key and who states the link. */
+  via?: { key: string; linkedKey: string; source: string }
 }
 
 export interface RecalledSighting extends RecallProvenance {
@@ -187,6 +189,8 @@ interface RecallView {
   peers: RecalledPeer[]
   /** Why there are no peers: no site declared, or one that could not be read; null otherwise. */
   peerSite: 'none' | 'unreadable' | null
+  /** The entity links could not be read, so only the asked keys were. */
+  linksUnreadable: boolean
   unavailable: string | null
 }
 
@@ -630,7 +634,14 @@ function callsOf(raw: unknown): CallRow[] {
 }
 
 function provenanceOf(o: Record<string, unknown>): RecallProvenance {
-  return { kind: str(o.investigation_kind), id: str(o.investigation_id), concludedAt: str(o.concluded_at) }
+  const via = o.via && typeof o.via === 'object' ? (o.via as Record<string, unknown>) : null
+  return {
+    kind: str(o.investigation_kind),
+    id: str(o.investigation_id),
+    concludedAt: str(o.concluded_at),
+    // A ledger journaled before links has no via: a direct row.
+    ...(via && str(via.linked_key) ? { via: { key: str(via.key), linkedKey: str(via.linked_key), source: str(via.source) } } : {}),
+  }
 }
 
 /** Rows of one recalled kind; a bare string is a statement with no provenance. */
@@ -673,10 +684,11 @@ function recallOf(raw: unknown): RecallView | null {
       : null,
   )
   const peerSite = peerSection.site === 'none' || peerSection.site === 'unreadable' ? peerSection.site : null
+  const linksUnreadable = !!o.links && typeof o.links === 'object' && (o.links as Record<string, unknown>).condition === 'unreadable'
   const unavailable = typeof o.unavailable === 'string' ? o.unavailable : null
   // A journaled empty result is known-to-be-none. An absent payload is not a recall.
   if (unavailable === null && !Array.isArray(o.keys)) return null
-  return { keys, notes, gaps, sightings, verdicts, peers, peerSite, unavailable }
+  return { keys, notes, gaps, sightings, verdicts, peers, peerSite, linksUnreadable, unavailable }
 }
 
 function checkpointOf(raw: unknown): OpenCheckpointRow | null {

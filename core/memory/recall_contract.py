@@ -175,6 +175,8 @@ RECALL_RESULT_KEYS: Tuple[str, ...] = (
     "ranking",
     # Verdicts on other entities sharing a declared role and zone; see PEER_FIELDS.
     "peers",
+    # What the keys link to and which links were followed; see LINKS_FIELDS.
+    "links",
 )
 
 # On every row, not the envelope: one read returns rows from many
@@ -264,6 +266,29 @@ SITE_CONDITIONS: Tuple[str, ...] = ("declared", "none", "unreadable")
 PEER_VERDICT_FIELDS: Tuple[str, ...] = tuple(
     f for f in VERDICT_FIELDS if f != "burst"
 ) + ("peer_keys", "role", "zone", "count")
+
+# Entity Links (#6582, epic #6573 D6-D7): a read also returns the rows of each key
+# linked to an asked one, one hop. `keys` stays as asked. `condition` is "read",
+# or "unreadable" when the links could not be read and only the asked keys were.
+# Absent on a result journaled before links, and read as none.
+LINKS_FIELDS: Tuple[str, ...] = ("condition", "entries")
+LINK_CONDITIONS: Tuple[str, ...] = ("read", "unreadable")
+# One per (asked key, linked key, source). `subject` names a declared site
+# subject (source `site`); `window` is an address link's {from, to} or null;
+# `refused` is the subject whose `not` splits the link, which is then not followed.
+LINK_ENTRY_FIELDS: Tuple[str, ...] = (
+    "key",
+    "linked_key",
+    "source",
+    "subject",
+    "first_stated_at",
+    "ended_at",
+    "window",
+    "refused",
+)
+# On a row of any kind reached only through a link: absent on a row that matches
+# an asked key directly, and on every row journaled before links.
+VIA_FIELDS: Tuple[str, ...] = ("key", "linked_key", "source")
 
 # Per kind, and per reason: the reasons mean different things to a caller.
 # A total is the sum and is not restated. Notes are capped per key only, so their
