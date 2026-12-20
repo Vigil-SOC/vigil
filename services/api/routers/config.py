@@ -286,6 +286,9 @@ class PostgreSQLConfig(BaseModel):
     """PostgreSQL database backend configuration."""
 
     connection_string: str
+    # Not stored: proves the saver already holds the current database login
+    # when redirecting the platform database (see set_postgresql_config).
+    database_password: str = ""
 
 
 class DemoModeConfig(BaseModel):
@@ -2326,6 +2329,74 @@ def get_postgresql_config():
         return {"configured": False, "error": INTERNAL_ERROR_DETAIL}
 
 
+_SSLMODE_STRENGTH = {
+    "disable": 0,
+    "allow": 1,
+    "prefer": 2,
+    "require": 3,
+    "verify-ca": 4,
+    "verify-full": 5,
+}
+
+
+def _require_postgresql_credentials(config: PostgreSQLConfig) -> None:
+    """Validate the DSN and require the current DB password when redirecting.
+
+    Mirrors ``_require_proxy_credentials``: a ``platform.write`` save must not
+    point the platform database at a new host, port, database or user, or
+    weaken TLS, unless the caller re-enters the current database password.
+    """
+    from core.storage.connection import DatabaseConfig, parse_connection_string
+
+    try:
+        parsed = parse_connection_string(config.connection_string)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid PostgreSQL connection string: {exc}"
+        ) from exc
+
+    current = DatabaseConfig()
+    new_sslmode = (parsed.query.get("sslmode") or current.ssl_mode or "prefer").lower()
+    old_sslmode = (current.ssl_mode or "prefer").lower()
+    tls_weakened = _SSLMODE_STRENGTH.get(new_sslmode, 0) < _SSLMODE_STRENGTH.get(
+        old_sslmode, 0
+    )
+    moved = (
+        parsed.host != current.host
+        or parsed.port != current.port
+        or parsed.database != current.database
+        or parsed.user != current.user
+        or tls_weakened
+    )
+    if not moved:
+        return
+
+    if not parsed.password:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "A connection string pointing to a new database target must "
+                "include its password explicitly"
+            ),
+        )
+
+    expected = current.password or os.environ.get(
+        "PGPASSWORD", ""
+    )  # noqa: ENV001 - libpq var
+    if (
+        not expected
+        or not config.database_password
+        or not hmac.compare_digest(config.database_password.encode(), expected.encode())
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "The PostgreSQL connection now points somewhere new or weakens "
+                "TLS; enter the current database password (database_password)"
+            ),
+        )
+
+
 @router.post("/postgresql", dependencies=_PLATFORM_WRITE)
 def set_postgresql_config(
     config: PostgreSQLConfig,
@@ -2340,6 +2411,7 @@ def set_postgresql_config(
     Returns:
         Success status
     """
+    _require_postgresql_credentials(config)
     with _audited(
         current_user,
         "database",

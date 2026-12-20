@@ -100,7 +100,7 @@ def _stage_refusal(spl: str, macro_calls: bool = False) -> Optional[str]:
     if (
         '\\"' not in spl
         and spl.count('"') % 2 == 0
-        and not any("'" in q for q in quoted)
+        and not any("'" in q or "`" in q for q in quoted)
     ):
         spl = re.sub(r'"[^"]*"', '""', spl)
     for found in _STAGE.finditer(spl):
@@ -110,6 +110,36 @@ def _stage_refusal(spl: str, macro_calls: bool = False) -> Optional[str]:
         shown = command or "an empty pipe stage"
         return f"Refused: '{shown}' is not a read-only Splunk search command; searches here only read"
     return None
+
+
+def _refuse_quote_comment_overlap(query: str) -> None:
+    """Refuse SPL where double quotes and ```` ``` ```` comments overlap.
+
+    Quote blanking and comment stripping would otherwise disagree on which
+    tokens are live commands.
+    """
+    if "```" not in query:
+        return
+    if query.count("```") % 2 != 0:
+        raise ValueError("unclosed ``` comment")
+    for match in re.finditer(r"```(.*?)```", query, flags=re.S):
+        if '"' in match.group(1):
+            raise ValueError("double quote inside ``` comment")
+    in_quote = False
+    i = 0
+    while i < len(query):
+        ch = query[i]
+        if in_quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_quote = False
+            elif query[i : i + 3] == "```":
+                raise ValueError("``` inside quoted string")
+        elif ch == '"':
+            in_quote = True
+        i += 1
 
 
 def _expand(query: str, macros: List[Dict]) -> str:
@@ -152,6 +182,7 @@ def _expand(query: str, macros: List[Dict]) -> str:
         return body
 
     for _ in range(_MACRO_DEPTH):
+        _refuse_quote_comment_overlap(query)
         query = re.sub(r"```.*?```", " ", query, flags=re.S)
         if "`" not in query:
             return query

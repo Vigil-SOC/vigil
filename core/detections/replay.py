@@ -9,6 +9,8 @@ from typing import Any, Callable, Dict, List, NoReturn, Optional
 
 import yaml
 
+from core.detections.engineering import sigma_text
+
 # Sigma's single-event detection: named selections joined by a boolean condition.
 # Anything outside it raises _Unevaluable, which the replay reports and never passes.
 
@@ -71,6 +73,9 @@ def _replay(
 
 
 def _compile_rule(rule_yaml: str) -> Matcher:
+    why = sigma_text.unsafe_because(rule_yaml)
+    if why:
+        raise _Unevaluable(why)
     try:
         docs = [d for d in yaml.safe_load_all(rule_yaml) if d is not None]
     except yaml.YAMLError as exc:
@@ -299,16 +304,18 @@ def _re_test(key: str, pattern: str, mods: List[str]) -> Callable[[Any], bool]:
 
 
 _QUANT = re.compile(r"\*|\+|\?|\{(\d*)(,?)(\d*)\}")
+_INLINE_FLAG_GROUP = re.compile(r"\(\?([aiLmsux]*)(?:-[imsx]*)?[:)]")
 
 
 def _re_cost(key: str, pattern: str) -> tuple:
     """Bound a pattern's backtracking: (unbounded quantifiers, product of bounded ones).
 
     Python's re has no timeout, so a repeated group holding a quantifier or an
-    alternation, and backreferences, are refused rather than risked.
+    alternation, comments or verbose flags that hide syntax from the scanner,
+    and backreferences are refused rather than risked.
     """
     unsafe = _Unevaluable(f"|re pattern on {key!r} could backtrack without bound")
-    unbounded, choices, i, in_class = 0, 1, 0, False
+    unbounded, choices, i, in_class, class_start = 0, 1, 0, False, 0
     groups: List[bool] = []  # per open group: does its body repeat or branch
     risky_group = after_quant = False
     while i < len(pattern):
@@ -319,7 +326,8 @@ def _re_cost(key: str, pattern: str) -> tuple:
                 raise unsafe
             i += 2
         elif in_class:
-            in_class = ch != "]"
+            if ch == "]" and i > class_start:
+                in_class = False
             i += 1
         elif quant and ch == "?" and after_quant:
             i += 1  # lazy marker, not a quantifier
@@ -341,8 +349,18 @@ def _re_cost(key: str, pattern: str) -> tuple:
             risky_group, after_quant = False, True
             continue
         elif ch == "(":
-            groups.append(False)
-            i += 2 if pattern[i + 1 : i + 2] == "?" else 1
+            if pattern[i + 1 : i + 2] == "?":
+                ext = pattern[i + 2 : i + 3]
+                if ext in ("#", "(") or pattern[i + 2 : i + 4] == "P=":
+                    raise unsafe
+                flag_match = _INLINE_FLAG_GROUP.match(pattern, i)
+                if flag_match and "x" in flag_match.group(1):
+                    raise unsafe
+                groups.append(False)
+                i += 2
+            else:
+                groups.append(False)
+                i += 1
         elif ch == ")":
             risky_group = groups.pop() if groups else False
             if groups and risky_group:
@@ -353,7 +371,9 @@ def _re_cost(key: str, pattern: str) -> tuple:
         else:
             if ch == "|" and groups:
                 groups[-1] = True
-            in_class = ch == "["
+            if ch == "[":
+                in_class = True
+                class_start = i + 2 if pattern[i + 1 : i + 2] == "^" else i + 1
             i += 1
         risky_group = after_quant = False
     if choices > _RE_STEP_BUDGET:

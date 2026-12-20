@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional
 import yaml
 
 from core.detections import wazuh_xml
+from core.detections.engineering import sigma_text
 from core.detections.gaps import TACTICS, normalize_label
 from core.detections.inventory.record import RuleRecord
 from core.threat_intel.mitre_lookup import ID_SHAPE, TECHNIQUE_IN_TEXT
@@ -391,6 +392,9 @@ def parse_file(fmt: str, path: Path, rel: str, text: str) -> List[RuleRecord]:
 
 
 def _yaml_records(fmt: str, text: str, rel: str) -> List[RuleRecord]:
+    why = sigma_text.unsafe_because(text)
+    if why:
+        raise ValueError(why)
     docs = list(yaml.load_all(text, Loader=_YAML_LOADER))  # nosec B506
     if len(docs) == 1:
         one = _yaml_doc(fmt, docs[0], rel) if isinstance(docs[0], dict) else None
