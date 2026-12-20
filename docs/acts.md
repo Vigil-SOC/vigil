@@ -253,6 +253,59 @@ lookup argument with the target quoted, as in
 a host Falcon knows by its full name finds nothing, and the proposal is filed.
 A state lookup is never called to act.
 
+## A drafted fix
+
+`open_fix` (#6587) proposes the fix for a cloud misconfiguration on the
+resource's `arn:` Entity Key. It has no carrier and no done state: Vigil opens
+a pull request or a ticket, and merging stays with the customer's change
+process. It is filed only through `create_approval_action`, with `fix`:
+`{control_id, resource_type, files: [{path, contents}], text, depends_on,
+not_read}`. Before the row is filed, every file's contents, the text and each
+line that reaches the PR or ticket are checked against the credential shapes
+in `core/telemetry_sanitizer.py` (`SECRET_SHAPES`); a match refuses the draft
+and asks for the secret store's path instead. A file under `.github/` is
+refused: a workflow would run on the branch before anyone merges.
+
+The repository comes from the site, never the agent: a `repositories` entry
+(`name`, `git_url`, `selectors`, optional `subdirectory` and
+`github_enterprise`) whose selectors match the key. Two matching refuse the
+draft and name both. Once approved, the fix opens on branch
+`vigil/fix-<action id>`, one commit per file, with a body that lists what
+depends on the resource and what was not read. With no repository, only a text
+step, or a host that is neither github.com nor marked Enterprise, it opens a
+Jira issue in the project of the case's `jira` link instead; it never becomes
+the case's own link. With no link, the text stays on the row and the case says
+so. The PR URL or issue key is in `execution_result`. A repository the site no
+longer declares as drafted fails the fix, and a draft already on the default
+branch opens no PR.
+
+The act is reversible. A run no person started has it released only when the
+ceiling lets it take a reversible act, four-eyes is off, the ARN names no
+crown jewel, no person rejected a fix on that key in the last seven days, and
+the workflow's cap, its bar and the hourly cap allow it. A failed fix may be
+approved again.
+
+### Confirming a fix
+
+The daemon's `fix_confirm` task (#6589) reads each delivered fix hourly until
+it has a final outcome. A PR is read on the repository the site declares now;
+a repository it no longer declares is not asked, and the row says why. A PR
+closed unmerged is **rejected**, with its last comment as the reason. A ticket
+resolved Fixed or Done counts as merged; any other resolution is **rejected**
+with that name. After the merge (or at once for a fix already on the default
+branch) the one control is read on the resource in Security Hub, filtered to
+that control so it is never lost past the top ten, suppressed findings
+included: no failing finding is **cleared**;
+failing again on a later read is **reopened**. Reading stops 14 days after the
+merge; a control still failing then is left as `last_read: failing`, with no
+outcome. A Security Hub read that fails is no outcome: the row keeps the
+reason and the next tick reads it again, as does a PR or ticket read that
+fails. Each outcome is in
+`parameters.fix_outcome` (`outcome, reason, at, merged_at, last_read, final`)
+and on the case as `fix_cleared`, `fix_reopened` or `fix_rejected`.
+`list_approval_actions(control_id=...)` returns past fixes for a control with
+their outcomes.
+
 ## Changes
 
 This form changes only by addition: a field is never removed or given a new

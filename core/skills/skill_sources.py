@@ -16,7 +16,12 @@ reads its Basic username and token from ``SKILL_SOURCE_<HOST>_USER`` and
 store, then the environment): ``<HOST>`` is the hostname uppercased, with "."
 as ``_D_`` and "-" as ``_H_``, so ``gitlab.example.net`` reads
 ``SKILL_SOURCE_GITLAB_D_EXAMPLE_D_NET_USER`` and ``..._TOKEN``. Both must be
-set; an IP literal gets no credential. A server behind an internal CA is
+set; an IP literal gets no credential. A stored credential is sent only to a
+repo ``vigil_skill_source_repos`` names (``owner/repo``, ``owner/*``,
+``host/group/repo``, ``host/group/*``, or ``*`` for every repo): it is the
+deployment's, and an operator who may import skills is not thereby entitled to
+every repo it reads. Any other repo is read anonymously, so public repos still
+read. A server behind an internal CA is
 trusted through ``GIT_SSL_CAINFO`` (or ``SSL_CERT_FILE``/``SSL_CERT_DIR``).
 
 Only hosts in ``vigil_skill_source_hosts`` are fetched from, over https only.
@@ -214,13 +219,15 @@ def parse_source(text: str, settings: Optional[Settings] = None) -> RepoSource:
         )
     if guess:
         # Only now that the host is allowed: the one network call.
-        ref, sub = _split_tree(url, host, guess)
+        ref, sub = _split_tree(url, host, label, guess)
     if ref is not None and (not _REF_RE.match(ref) or ".." in ref):
         raise SkillError(f"{ref!r} is not a branch or tag name Vigil accepts")
     return RepoSource(url=url, label=label, host=host, ref=ref, path="/".join(sub))
 
 
-def _split_tree(url: str, host: str, segments: List[str]) -> tuple[str, List[str]]:
+def _split_tree(
+    url: str, host: str, label: str, segments: List[str]
+) -> tuple[str, List[str]]:
     """Split ``<branch>/<folder>`` at the longest prefix that is a ref on the remote.
 
     A link cannot say where a branch name holding "/" ends, so, as git does,
@@ -233,7 +240,7 @@ def _split_tree(url: str, host: str, segments: List[str]) -> tuple[str, List[str
     patterns = [f"refs/{kind}/{p}" for p in prefixes for kind in ("heads", "tags")]
     scratch = Path(tempfile.mkdtemp(prefix="vigil-skill-repo-"))
     try:
-        out = _git(["ls-remote", url, *patterns], scratch, host=host)
+        out = _git(["ls-remote", url, *patterns], scratch, host=host, repo=label)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     found = set()
@@ -298,6 +305,23 @@ def _credential(host: Optional[str]) -> Optional[tuple[str, str]]:
     return (user, token) if user and token else None
 
 
+def _granted(host: Optional[str], repo: Optional[str]) -> bool:
+    """Whether ``vigil_skill_source_repos`` lets ``repo`` (a RepoSource label)
+    on ``host`` be read with the stored credential."""
+    if not host or not repo:
+        return False
+    repo = repo.lower()  # github.com: owner/repo; elsewhere host/path
+    for entry in get_settings().vigil_skill_source_repos:
+        entry = entry.strip().lower().removesuffix(".git").strip("/")
+        if host == GITHUB:
+            entry = entry.removeprefix(f"{GITHUB}/")
+        if entry == "*" or entry == repo:
+            return True
+        if entry.endswith("/*") and repo.startswith(entry[:-1]):
+            return True
+    return False
+
+
 def _inherited(name: str) -> bool:
     """An env var the git child must not inherit: a token, or config and
     credential-helper or trace overrides that could leak or redirect it."""
@@ -318,7 +342,7 @@ def _inherited(name: str) -> bool:
     )
 
 
-def _git_env(host: Optional[str] = None) -> dict:
+def _git_env(host: Optional[str] = None, repo: Optional[str] = None) -> dict:
     # Keeps proxy and CA variables (GIT_SSL_CAINFO, SSL_CERT_FILE, SSL_CERT_DIR):
     # a self-hosted git server often sits behind an internal CA.
     env = {
@@ -338,7 +362,7 @@ def _git_env(host: Optional[str] = None) -> dict:
             "GIT_LFS_SKIP_SMUDGE": "1",
         }
     )
-    cred = _credential(host)
+    cred = _credential(host) if _granted(host, repo) else None
     if cred:
         # Through the environment only, scoped to the exact host: never argv,
         # the URL, a log line or a message.
@@ -405,6 +429,7 @@ def _git(
     scratch: Path,
     cwd: Optional[Path] = None,
     host: Optional[str] = None,
+    repo: Optional[str] = None,
 ) -> str:
     """Run git; stop it past the time limit or once ``scratch`` outgrows the cap.
 
@@ -413,7 +438,7 @@ def _git(
     it; if the host refuses it (expired, or a placeholder), the call is tried
     once without, so a bad token does not stop public repos from reading.
     """
-    env = _git_env(host)
+    env = _git_env(host, repo)
     tokened = "GIT_CONFIG_COUNT" in env
     code, err = _run_git(args, scratch, cwd, env)
     refused = code != 0 and any(r in err for r in _REFUSED)
@@ -427,7 +452,7 @@ def _git(
             )
     if code != 0:
         if refused:
-            raise SkillError(_refusal(host, tokened))
+            raise SkillError(_refusal(host, tokened, _granted(host, repo)))
         if "Remote branch" in err and "not found" in err:
             raise SkillError("The repo has no branch or tag by that name")
         for marks, message in _TRANSPORT:
@@ -442,8 +467,14 @@ def _git(
     return (scratch / ".git-out").read_text(errors="replace").strip()
 
 
-def _refusal(host: Optional[str], tokened: bool) -> str:
+def _refusal(host: Optional[str], tokened: bool, granted: bool = True) -> str:
     """Why a refused read failed, naming what the operator can set."""
+    if not granted and _credential(host):
+        return (
+            "No repo by that name that Vigil can read anonymously. The stored "
+            f"credential for {host} is used only for repos an admin lists in "
+            "VIGIL_SKILL_SOURCE_REPOS"
+        )
     if host == GITHUB:
         return (
             "No repo by that name that Vigil can read: the GitHub token set "
@@ -534,6 +565,7 @@ def cloned(source: RepoSource) -> Iterator[tuple[Path, str]]:
             + ["--", source.url, str(repo)],
             scratch,
             host=source.host,
+            repo=source.label,
         )
         yield repo, _git(["rev-parse", "HEAD"], scratch, cwd=repo)
     finally:
@@ -949,7 +981,10 @@ def remote_commit(source: RepoSource) -> Optional[str]:
     scratch = Path(tempfile.mkdtemp(prefix="vigil-skill-repo-"))
     try:
         out = _git(
-            ["ls-remote", source.url, source.ref or "HEAD"], scratch, host=source.host
+            ["ls-remote", source.url, source.ref or "HEAD"],
+            scratch,
+            host=source.host,
+            repo=source.label,
         )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

@@ -342,9 +342,16 @@ def crown_jewel_held(
         row = site.applied_site(strict=True)
         if not site.declared(row):
             return None
-        jewel = site.crown_jewel(
-            values() if callable(values) else values, row, exact=exact
+        named = list(
+            dict.fromkeys(
+                v
+                for v in (values() if callable(values) else values)
+                if isinstance(v, str)
+            )
         )
+        jewel, link = site.crown_jewel(named, row, exact=exact), None
+        if jewel is None:
+            jewel, link = _linked_jewel(named, row, exact=exact)
     except Exception as exc:  # noqa: BLE001 — no answer is not permission
         logger.error("crown jewels not checked; act held: %s", exc)
         return f"declared crown jewels could not be checked ({type(exc).__name__})"
@@ -353,10 +360,40 @@ def crown_jewel_held(
     # A pattern match still holds, but says so: a person judges a fitted name.
     selector = jewel.get("matched_by") or ""
     by = f", matched by pattern {selector}" if "*" in selector else ""
-    return (
+    reason = (
         f"{jewel['name']} is a declared crown jewel "
         f"({jewel.get('file')}:{jewel.get('line')}, revision {jewel.get('revision')}{by})"
     )
+    if link:
+        from core.memory.entity_links import said_by
+
+        reason += f", linked to {link['value']} by {said_by(link)}"
+    return reason
+
+
+def _linked_jewel(
+    values: list[str], row: dict, *, exact: bool
+) -> tuple[Optional[dict], Optional[dict]]:
+    """The crown jewel a link in force joins one of ``values`` to, with that
+    link (#6583). A refused link never holds; a link only adds a hold. Raises
+    when the links can't be read, so the caller holds."""
+    from core import site
+    from core.memory.entity_links import linked
+
+    asked: dict[str, str] = {}
+    for value in values:
+        for key in site._value_keys(value)[0]:
+            if key:
+                asked.setdefault(key, value)
+    if not asked:
+        return None, None
+    for link in linked(asked, now_only=True):
+        if link["refused"]:
+            continue
+        jewel = site.crown_jewel([link["linked_key"]], row, exact=exact)
+        if jewel:
+            return jewel, {**link, "value": asked.get(link["key"], link["key"])}
+    return None, None
 
 
 def finding_keys(

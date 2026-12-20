@@ -44,6 +44,14 @@ REASON_SENTENCES = {
         "the target is not a grant (grant:<identity>/<grant>, the grant written"
         " as the identity's fact read writes it)"
     ),
+    "target_not_an_arn": (
+        "the target is not a cloud resource's Entity Key"
+        " (arn:arn:<partition>:<service>:<region>:<account>:<resource>)"
+    ),
+    "fix_refused": (
+        "a fix is proposed with create_approval_action, which carries its files"
+        " or text and checks them"
+    ),
 }
 
 # How each kind reads in "The run asked to ..." on the case.
@@ -58,6 +66,7 @@ ACTION_PHRASES = {
     "slow_agent": "slow an agent",
     "block_tool": "block a tool",
     "revoke_grant": "revoke a grant",
+    "open_fix": "open a fix for a cloud resource",
     "custom": "take an action",
 }
 
@@ -206,6 +215,15 @@ def grant_identity(value: Any) -> Optional[str]:
     return found[0] if found else None
 
 
+def _arn(t: str) -> Optional[str]:
+    # The resource's Entity Key, as Security Hub alerts carry it (#6587).
+    kind, _, arn = t.partition(":")
+    parts = arn.split(":", 5)
+    if kind != "arn" or len(parts) < 6 or parts[0] != "arn" or not parts[5]:
+        return "target_not_an_arn"
+    return "target_is_a_pattern" if "*" in arn else None
+
+
 def _custom(t: str) -> Optional[str]:
     return None
 
@@ -223,6 +241,7 @@ TARGET_RULES: Dict[str, Tuple[int, Callable[[str], Optional[str]]]] = {
     "block_tool": (520, _tool),
     # An identity (256) and a grant: a resource and scope or a role and its scope.
     "revoke_grant": (1024, _grant),
+    "open_fix": (2048, _arn),
     "custom": (1000, _custom),
 }
 
@@ -269,6 +288,8 @@ def target_kind(target: Any) -> str:
         return "tool"
     if t.partition(":")[0] == "grant":
         return "grant"
+    if t.startswith("arn:"):
+        return "arn"
     if _URL.match(t):
         return "url"
     if _is_ip(t):
@@ -316,6 +337,7 @@ TARGET_KIND_NOUNS = {
     "agent": "an agent's key",
     "tool": "a tool's key",
     "grant": "a grant",
+    "arn": "a cloud resource's key",
 }
 
 

@@ -1547,6 +1547,7 @@ async def create_approval_action(
     reason: str,
     evidence: Optional[list] = None,
     until: Optional[str] = None,
+    fix: Optional[dict] = None,
 ) -> str:
     """Submit action to approval queue.
 
@@ -1561,7 +1562,20 @@ async def create_approval_action(
     a server, ``tool:<server>/*``, for every caller, or only for one declared
     agent with ``@agent:<name>`` after it), revoke_grant (remove one grant an
     application identity holds, ``grant:<identity>/<grant>`` with the grant
-    written as its fact read writes it), custom.
+    written as its fact read writes it), open_fix, custom.
+
+    open_fix proposes the fix for a cloud misconfiguration. The target is the
+    resource's Entity Key (``arn:arn:aws:...``) and ``fix`` is required:
+    ``{control_id, resource_type, files: [{path, contents}], text, depends_on,
+    not_read}``. ``files`` are paths from the repository root with their whole
+    new contents, read first through the github server; ``text`` is the
+    provider's remediation step, for a resource no declared repository holds.
+    Give files, text or both. ``depends_on`` lists what depends on the
+    resource (entity facts, the crown jewels' depends_on); ``not_read`` what
+    you could not read. Vigil picks the repository from the site; you never
+    name it. A draft holding a secret is refused: name its path in the secret
+    store instead. Once approved, Vigil opens a pull request on the declared
+    repository, or a Jira ticket through the case's link.
 
     ``until`` is an optional ISO 8601 end time (UTC when it has no offset),
     for a kind with an undo: once carried out, Vigil undoes the act then, or
@@ -1584,6 +1598,20 @@ async def create_approval_action(
     if code:
         return jdump({"error": REASON_SENTENCES[code], "reason_code": code})
     target = checked
+    drafted = None
+    if action_type == "open_fix":
+        from core.response import open_fix
+
+        try:
+            drafted = await asyncio.to_thread(
+                open_fix.draft, target, fix, title=title, description=description
+            )
+        except open_fix.FixRefused as e:
+            return jdump({"error": str(e), "reason_code": "fix_refused"})
+    elif fix is not None:
+        return jdump(
+            {"error": "fix is only for open_fix", "reason_code": "fix_refused"}
+        )
     ends = None
     if until not in (None, ""):
         ends, why = check_until(action_type, until)
@@ -1599,6 +1627,8 @@ async def create_approval_action(
         )
         if ends:
             params = {**(params or {}), "until": ends}
+        if drafted:
+            params = {**(params or {}), "fix": drafted}
         action, inserted = await asyncio.to_thread(
             ApprovalService()._put_action,
             action_type=ActionType(action_type),
@@ -1612,8 +1642,10 @@ async def create_approval_action(
             parameters=params,
             # A run no person started asks each act once, as its conclusion does:
             # a retried call finds the row and is not carried out twice.
+            # A fix is one per control: a resource may fail several.
             idempotency_key=(
                 f"run-proposal:{run_claims.run_id}:{action_type}:{target}"
+                + (f":{drafted['control_id']}" if drafted else "")
                 if run_claims
                 else None
             ),
@@ -1646,6 +1678,7 @@ async def create_approval_action(
 def list_approval_actions(
     status: Optional[str] = None,
     action_type: Optional[str] = None,
+    control_id: Optional[str] = None,
 ) -> str:
     """List approval actions.
 
@@ -1654,15 +1687,37 @@ def list_approval_actions(
     ``confidence`` is the step score's value and ``step_score`` the score an
     investigation filed with its containment (band, lowest factor, what would
     raise it, factors); both are null on a row without one.
+
+    ``control_id`` (a Security Hub control such as S3.8) keeps the cloud fixes
+    drafted for that control. An ``open_fix`` row carries ``fix``: its control,
+    resource type, repository, PR URL or Jira key, and how it ended (``outcome``
+    cleared, reopened or rejected, with ``reason``; null while unconfirmed).
     """
     try:
         from core.response.approval_service import screen_actions
+
+        def fix_of(a) -> Optional[dict]:
+            fix = (a.parameters or {}).get("fix")
+            if a.action_type != "open_fix" or not fix:
+                return None
+            result = a.execution_result or {}
+            outcome = a.parameters.get("fix_outcome") or {}
+            return {
+                "control_id": fix.get("control_id"),
+                "resource_type": fix.get("resource_type"),
+                "repository": (fix.get("repository") or {}).get("name"),
+                "pr_url": result.get("pr_url"),
+                "issue_key": result.get("issue_key"),
+                "outcome": outcome.get("outcome"),
+                "reason": outcome.get("reason"),
+            }
 
         svc = ApprovalService()
         actions = screen_actions(
             svc.list_actions(
                 status=ActionStatus(status) if status else None,
                 action_type=ActionType(action_type) if action_type else None,
+                control_id=control_id or None,
             )
         )
         return jdump(
@@ -1679,6 +1734,7 @@ def list_approval_actions(
                         "step_score": (a.parameters or {}).get("step_score"),
                         "status": a.status,
                         "created_at": a.created_at,
+                        **({"fix": fix} if (fix := fix_of(a)) else {}),
                     }
                     for a in actions
                 ],

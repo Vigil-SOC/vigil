@@ -166,6 +166,10 @@ class Settings(BaseSettings):
     # (core.skills.skill_sources), over https only; SKILL_SOURCE_<HOST>_USER/_TOKEN
     # credentials apply to both. Empty turns reading from a repo off.
     vigil_skill_source_hosts: Annotated[List[str], NoDecode] = ["github.com"]
+    # Repos the stored credential (GITHUB_TOKEN, SKILL_SOURCE_<HOST>_*) is sent
+    # to: owner/repo or owner/* on github.com, host/group/repo or host/group/*
+    # elsewhere, "*" for all. Empty, the default, reads every repo anonymously.
+    vigil_skill_source_repos: Annotated[List[str], NoDecode] = []
     # The SkillSpector program that scans a skill folder (core.skills.skill_scan).
     # Empty, the default, turns scanning off; the backend image sets it to the
     # copy it installs. A path that does not exist reads as "scanner
@@ -460,6 +464,7 @@ class Settings(BaseSettings):
     @field_validator(
         "extension_connector_allowlist",
         "vigil_skill_source_hosts",
+        "vigil_skill_source_repos",
         "daemon_investigate_severities",
         "kafka_topics",
         mode="before",

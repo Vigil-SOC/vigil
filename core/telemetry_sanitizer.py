@@ -80,20 +80,25 @@ _CONTENT_KEY_SUBSTRINGS: frozenset[str] = frozenset(
     }
 )
 
-# Value-based regexes that detect secret material regardless of key name
-_SECRET_VALUE_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"sk-ant-", re.IGNORECASE),  # Anthropic API key prefix
-    re.compile(
-        r"eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+"
-    ),  # JWT (base64url.base64url.base64url)
-    re.compile(
+# Shapes that are a credential wherever they appear. A drafted cloud fix is
+# refused on any of them (core/response/open_fix.py, #6587).
+SECRET_SHAPES: dict[str, re.Pattern[str]] = {
+    "an Anthropic API key": re.compile(r"sk-ant-", re.IGNORECASE),
+    "a JWT": re.compile(r"eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+"),
+    "a connection string with credentials": re.compile(
         r"(postgresql|postgres|redis|mysql|mongodb)://[^\s]+:[^\s]+@",
         re.IGNORECASE,
-    ),  # Database / cache connection strings with credentials
-    re.compile(
-        r"(?<![a-fA-F0-9])[a-fA-F0-9]{32,}(?![a-fA-F0-9])"
-    ),  # Long hex tokens (API keys, hashes used as secrets)
-    re.compile(r"AKIA[0-9A-Z]{16}"),  # AWS access key ID
+    ),
+    "an AWS access key ID": re.compile(r"AKIA[0-9A-Z]{16}"),
+    "a private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----"),
+}
+
+# Value-based regexes that detect secret material regardless of key name. Long
+# hex also covers hashes used as secrets, so it is not a shape: a commit SHA or
+# digest pinned in code reads the same.
+_SECRET_VALUE_PATTERNS: list[re.Pattern[str]] = [
+    *SECRET_SHAPES.values(),
+    re.compile(r"(?<![a-fA-F0-9])[a-fA-F0-9]{32,}(?![a-fA-F0-9])"),
 ]
 
 # Separator characters used when splitting key segments

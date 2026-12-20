@@ -49,17 +49,24 @@ class Controls:
         self.paged = paged  # AWS held a further page this read did not take
 
 
-def _filters(arn: str) -> Dict[str, Any]:
-    return {
+def _filters(arn: str, control_id: Optional[str] = None) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
         "ResourceId": [{"Value": arn, "Comparison": "EQUALS"}],
         "ComplianceStatus": [{"Value": "FAILED", "Comparison": "EQUALS"}],
         "RecordState": [{"Value": "ACTIVE", "Comparison": "EQUALS"}],
+    }
+    if control_id:
+        # Whether one control still fails: a suppressed finding still fails.
+        out["ComplianceSecurityControlId"] = [
+            {"Value": control_id, "Comparison": "EQUALS"}
+        ]
+    else:
         # SUPPRESSED is the customer's accepted risk: left out.
-        "WorkflowStatus": [
+        out["WorkflowStatus"] = [
             {"Value": "NEW", "Comparison": "EQUALS"},
             {"Value": "NOTIFIED", "Comparison": "EQUALS"},
-        ],
-    }
+        ]
+    return out
 
 
 def _rank(label: str) -> int:
@@ -115,9 +122,12 @@ def failing_controls(
     arns: List[str],
     timeout: float,
     allow: Callable[[], bool] = lambda: True,
+    control_id: Optional[str] = None,
 ) -> Dict[str, Union[Controls, NotRead]]:
     """Each ARN's failing controls, or why it was not read. ``allow`` is asked
-    before every call (False: the call limit is spent). A refused or unreachable
+    before every call (False: the call limit is spent). ``control_id`` asks
+    about that one control only, so it is never lost past the top ``SHOWN``,
+    suppressed findings included. A refused or unreachable
     call ends the pass: the ARNs after it are not asked. Raises only when the
     client cannot be built."""
     import boto3
@@ -152,7 +162,9 @@ def failing_controls(
         else:
             try:
                 out[arn] = _controls(
-                    client.get_findings(Filters=_filters(arn), MaxResults=PAGE)
+                    client.get_findings(
+                        Filters=_filters(arn, control_id), MaxResults=PAGE
+                    )
                 )
             except Exception as exc:  # noqa: BLE001 - answered as "not checked"
                 logger.warning("AWS Security Hub read failed: %s", type(exc).__name__)

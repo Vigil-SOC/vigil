@@ -26,6 +26,8 @@ SITE_REFRESH_INTERVAL = 86400
 SCHEDULED_COMPARISON_INTERVAL = 60
 # Jira read-back (#6223): fixed, never faster than once a minute.
 JIRA_READBACK_INTERVAL = 120
+# Security Hub re-evaluates a control at most daily: hourly is plenty (#6589).
+FIX_CONFIRM_INTERVAL = 3600
 # An act with an end time is undone within this long of it (#6359).
 END_ACTS_INTERVAL = 60
 SLACK_READBACK_INTERVAL = 120
@@ -238,6 +240,15 @@ class TaskScheduler:
                 name="jira_readback",
                 func=self._run_jira_readback,
                 interval=JIRA_READBACK_INTERVAL,
+            )
+        )
+
+        # Fixed, no setting (#6589): each tick returns at once with no delivered fix.
+        self._tasks.append(
+            ScheduledTask(
+                name="fix_confirm",
+                func=self._run_fix_confirm,
+                interval=FIX_CONFIRM_INTERVAL,
             )
         )
 
@@ -587,6 +598,14 @@ class TaskScheduler:
         read = await asyncio.to_thread(poll)
         if read:
             logger.info("Read back %d Jira issue(s)", read)
+
+    async def _run_fix_confirm(self):
+        """Confirm delivered cloud fixes: cleared, reopened or rejected (#6589)."""
+        from core.response.open_fix import confirm
+
+        changed = await asyncio.to_thread(confirm)
+        if changed:
+            logger.info("Recorded %d cloud fix outcome(s)", changed)
 
     async def _run_slack_readback(self):
         """Turn replies in cases' Slack threads into case comments (#6224)."""
