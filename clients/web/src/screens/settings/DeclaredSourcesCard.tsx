@@ -9,6 +9,7 @@ import { errorText } from '../../shared/errorText'
 import { LevelBadge } from '../../shared/LevelBadge'
 import { ConfirmDialog, PasswordInput, SettingsCard } from '../../shared/ui'
 import ConsoleSourceForm from './ConsoleSourceForm'
+import OAuthSignIn, { type OAuthOutcome } from './OAuthSignIn'
 import { healthLevel, healthPhrase } from './integrationHealth'
 import type { SectionProps } from './types'
 
@@ -136,6 +137,7 @@ export default function DeclaredSourcesCard({
   healthFailed,
   saveCredentials,
   onChanged,
+  oauthOutcome,
 }: {
   notify: SectionProps['notify']
   /** the section's one GET /api/integration-health read */
@@ -145,6 +147,8 @@ export default function DeclaredSourcesCard({
   saveCredentials: (integrationId: string, values: Record<string, string>) => Promise<unknown>
   /** after an accept or a save: the section re-reads servers and health */
   onChanged: () => void
+  /** the OAuth callback's result, for the source it names */
+  oauthOutcome?: OAuthOutcome | null
 }) {
   const [view, setView] = useState<DeclaredSources | null>(null)
   const [failed, setFailed] = useState(false)
@@ -251,6 +255,17 @@ export default function DeclaredSourcesCard({
       })
   }
 
+  // an accepted source with oauth runs as the server <name>; a pending new one, or a pending oauth change, is not running yet
+  const signIn = (s: DeclaredSource) =>
+    s.oauth && s.accepted && !s.pending?.changes.includes('oauth') && (
+      <>
+        <dt>Sign-in</dt>
+        <dd>
+          <OAuthSignIn server={s.name} notify={notify} onChanged={onChanged} outcome={oauthOutcome?.server === s.name ? oauthOutcome : null} />
+        </dd>
+      </>
+    )
+
   const saved = (next: DeclaredSources) => {
     setView(next)
     setEditing(null)
@@ -313,6 +328,7 @@ export default function DeclaredSourcesCard({
                   <dd>
                     <Credentials source={s} canWrite={canWrite} saving={saving === s.name} onSave={(v) => save(s, v)} note="" />
                   </dd>
+                  {signIn(s)}
                 </dl>
               </div>
             ),
@@ -420,6 +436,7 @@ export default function DeclaredSourcesCard({
                 <dd>
                   <Credentials source={s} canWrite={canWrite} saving={saving === s.name} onSave={(v) => save(s, v)} />
                 </dd>
+                {signIn(s)}
               </dl>
               {s.pending && <Change pending={s.pending} />}
             </div>

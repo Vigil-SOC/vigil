@@ -159,6 +159,9 @@ async def get_servers_status(mcp_client=Depends(provide_mcp_client)):
             "status": status,
             "enabled": bool(enabled.get(name, False)),
         }
+        # Connected, it has no setup_action: this keeps Disconnect on its card.
+        if signs_in:
+            row["oauth"] = True
         if needs:
             row["setup"] = needs
             row["setup_action"] = mcp_service.setup_action(name)
