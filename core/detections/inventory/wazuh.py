@@ -33,6 +33,10 @@ _LOCAL_DIR = "etc/"
 
 RULES_INDEX = "wazuh-threatintel-rules*"
 FINDINGS = "wazuh-findings-v5-*"
+EVENTS = "wazuh-events-v5*"
+# The event's integration on 5.x: the title of the integration whose decoders read
+# it (``system-auth``), a rule's ``logsource.product`` when that is the same one.
+EVENTS_INTEGRATION = "wazuh.integration.name"
 RUNNING_SPACES = ("standard", "custom")
 V5_XML = "not checked: Wazuh 5 doesn't run XML rules"
 V5_NO_API = "Wazuh 5's manager API no longer has {}"
