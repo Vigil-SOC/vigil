@@ -48,8 +48,23 @@ be reproduced exactly), a ``type`` other than the element's own, osregex with
 metacharacters, negation, CIDR and IPv6 addresses (the archive keeps the
 decoded text), escapes in a value, and any element not listed.
 
-Against a Wazuh 5 manager no copy is translated: 5.x doesn't run XML rules, so
-rollout writes each shadow copy's runs and Sees as ``wazuh.V5_XML``.
+Against a Wazuh 5 manager no XML copy is translated: 5.x doesn't run XML rules,
+so rollout writes those copies' runs and Sees as ``wazuh.V5_XML``.
+
+A Wazuh 5 copy is a Wazuh 5 Sigma rule in YAML (the content-manager's form,
+``wazuh-indexer-plugins`` ``docs/ref/modules/ruleset-management/rules.md`` at
+v5.0.0): ``metadata.title``, ``status``, ``level`` as a word, ``logsource``
+whose ``product`` is the title of an integration, and a ``detection`` over
+Wazuh Common Schema fields. Its form is read by shape (``is_sigma``).
+``translate_v5`` makes its detection a query over ``wazuh-events-v5*``, whose
+fields are the rule's own (both are WCS), with ``replay``'s condition parser.
+Wazuh 5 compares strings case-sensitively, so the query does too. Translated:
+equality, lists, ``contains`` / ``startswith`` / ``endswith`` / ``all`` and
+Sigma's ``*`` / ``?`` on keyword fields, a plain number, boolean or single
+address on a field of that type, and ``and`` / ``or`` / ``not`` / ``1 of`` /
+``all of``. Refused with its reason: keyword lists (Wazuh looks in every
+indexed field), ``re``, every other modifier, null, analysed text, a field
+the stream doesn't map, and anything unknown.
 """
 
 from __future__ import annotations
@@ -57,13 +72,31 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
-from core.detections import wazuh_xml
+import yaml
+
+from core.detections import replay, wazuh_xml
+from core.detections.engineering import sigma_text
 
 ARCHIVES = "wazuh-archives-*"
 CANT = "can't validate: "
 ARCHIVES_OFF = f"{CANT}archives off ({ARCHIVES} has no events in the last 7 days)"
+EVENTS = "wazuh-events-v5*"
+EVENTS_OFF = f"{CANT}no {EVENTS} index on the indexer"
+V4_SIGMA = (
+    "a Wazuh 5 (YAML) copy can't run here: this Wazuh manager is 4.x and runs XML rules"
+)
+V5_UNWRITTEN = "Vigil doesn't write rules to Wazuh 5 yet"
+STATUSES = ("stable", "experimental", "test", "deprecated", "unsupported")
+LEVELS = ("informational", "low", "medium", "high", "critical")
+# Field types a value is compared on exactly; any other is refused.
+_KEYWORD = {"keyword", "constant_keyword", "wildcard"}
+_NUMBER = {
+    "long", "integer", "short", "byte", "double", "float", "half_float",
+    "scaled_float", "unsigned_long",
+}  # fmt: skip
+_TRANSLATED = replay._MODIFIERS - {"re"}
 
 _DECODER = "decoder.name"
 # Wazuh folds ASCII case in osmatch; OpenSearch's keyword queries are exact unless told.
@@ -233,3 +266,215 @@ def translate(text: str) -> Translation:
     if reasons:
         return Translation(reasons=reasons)
     return Translation(query={"bool": {"filter": filters}})
+
+
+def is_sigma(text: str) -> bool:
+    """Whether a Wazuh copy is the Wazuh 5 (YAML) form rather than 4.x XML."""
+    return not text.lstrip("\ufeff \t\r\n").startswith("<")
+
+
+def rule_v5(text: str) -> Dict[str, Any]:
+    """The Wazuh 5 rule mapping in ``text``; ValueError says why there is none."""
+    if unsafe := sigma_text.unsafe_because(text):
+        raise ValueError(unsafe)
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"not valid YAML: {exc}") from None
+    if not isinstance(doc, dict):
+        raise ValueError("not a YAML mapping")
+    return doc
+
+
+def form_problem(doc: Dict[str, Any]) -> Optional[str]:
+    """What keeps ``doc`` from being a Wazuh 5 Sigma rule, or None."""
+    meta = doc.get("metadata")
+    if not isinstance(meta, dict) or not str(meta.get("title") or "").strip():
+        return "metadata.title is required (Wazuh 5 keeps the title under metadata)"
+    if "title" in doc:
+        return "title goes under metadata, not at the top level"
+    if doc.get("status") not in STATUSES:
+        return f"status must be one of {', '.join(STATUSES)}, not {doc.get('status')!r}"
+    if doc.get("level") not in LEVELS:
+        return f"level must be one of {', '.join(LEVELS)}, not {doc.get('level')!r}"
+    if "enabled" in doc and not isinstance(doc["enabled"], bool):
+        return "enabled must be true or false"
+    if not isinstance(doc.get("logsource"), dict) or not product(doc):
+        return "logsource.product is required: the title of the integration it runs on"
+    detection = doc.get("detection")
+    if not isinstance(detection, dict) or not detection.get("condition"):
+        return "detection needs its selections and a condition"
+    return None
+
+
+def product(doc: Mapping[str, Any]) -> str:
+    logsource = doc.get("logsource")
+    value = logsource.get("product") if isinstance(logsource, dict) else None
+    return value.strip() if isinstance(value, str) else ""
+
+
+def detection_fields(doc: Mapping[str, Any]) -> List[str]:
+    """The field names the detection's selections compare, without modifiers."""
+    detection = doc.get("detection")
+    if not isinstance(detection, dict):
+        return []
+    found: List[str] = []
+    for name, body in detection.items():
+        if name == "condition":
+            continue
+        for part in body if isinstance(body, list) else [body]:
+            if isinstance(part, dict):
+                found += [str(k).split("|")[0] for k in part]
+    return [f for f in dict.fromkeys(found) if f]
+
+
+def _any_of(parts: List[Dict[str, Any]]) -> Dict[str, Any]:
+    if len(parts) == 1:
+        return parts[0]
+    return {"bool": {"should": parts, "minimum_should_match": 1}}
+
+
+def _all_of(parts: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return parts[0] if len(parts) == 1 else {"bool": {"filter": parts}}
+
+
+def _negate(inner: Dict[str, Any]) -> Dict[str, Any]:
+    return {"bool": {"must_not": [inner]}}
+
+
+def _keyword(path: str, value: str, mods: List[str]) -> Dict[str, Any]:
+    """A Sigma string on a keyword field: ``*`` / ``?`` wildcards, ``\\`` escapes,
+    compared case-sensitively as Wazuh 5 compares it."""
+    literal: List[str] = []
+    pattern: List[str] = []
+    wild, i = False, 0
+    while i < len(value):
+        ch = value[i]
+        if ch == "\\" and i + 1 < len(value) and value[i + 1] in "*?\\":
+            ch, i = value[i + 1], i + 2
+            literal.append(ch)
+            pattern.append("\\" + ch)
+            continue
+        if ch in "*?":
+            wild = True
+            pattern.append(ch)
+        else:
+            literal.append(ch)
+            pattern.append("\\\\" if ch == "\\" else ch)
+        i += 1
+    if "startswith" in mods and "endswith" in mods:
+        raise ValueError(f"|startswith with |endswith on {path} isn't translated")
+    head = "contains" in mods or "endswith" in mods
+    tail = "contains" in mods or "startswith" in mods
+    if not wild and not head and not tail:
+        return {"term": {path: {"value": "".join(literal)}}}
+    if not wild and tail and not head:
+        return {"prefix": {path: {"value": "".join(literal)}}}
+    glob = ("*" if head else "") + "".join(pattern) + ("*" if tail else "")
+    return {"wildcard": {path: {"value": glob}}}
+
+
+def _value(path: str, kind: str, mods: List[str], value: Any) -> Dict[str, Any]:
+    if value is None or isinstance(value, (dict, list)):
+        raise ValueError(f"value {value!r} on {path} isn't translated")
+    matching = [m for m in mods if m != "all"]
+    if kind in _KEYWORD:
+        if isinstance(value, bool):
+            raise ValueError(f"a boolean on keyword field {path} isn't exact")
+        return _keyword(path, str(value), matching)
+    if matching:
+        raise ValueError(f"|{matching[0]} on {kind} field {path} isn't exact")
+    if (
+        kind in _NUMBER
+        and isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    ):
+        return {"term": {path: value}}
+    if kind == "boolean" and isinstance(value, bool):
+        return {"term": {path: value}}
+    if kind == "ip" and isinstance(value, str) and "/" not in value:
+        try:
+            ipaddress.ip_address(value)
+        except ValueError:
+            raise ValueError(f"{value!r} on {path} is not one address") from None
+        return {"term": {path: value}}
+    if kind == "ip":
+        raise ValueError(f"{value!r} on ip field {path} isn't one address")
+    if kind in ("text", "match_only_text"):
+        raise ValueError(f"{path} is analysed text, which can't be matched exactly")
+    raise ValueError(f"{value!r} on {kind} field {path} isn't exact")
+
+
+def _field(key: str, value: Any, types: Mapping[str, List[str]]) -> Dict[str, Any]:
+    path, *mods = key.split("|")
+    if not path:
+        raise ValueError(f"field {key!r} has no name")
+    if "re" in mods:
+        raise ValueError(f"|re on {path} isn't translated")
+    unknown = [m for m in mods if m not in _TRANSLATED]
+    if unknown:
+        raise ValueError(f"modifier |{unknown[0]} on {path} isn't translated")
+    kinds = types.get(path) or []
+    if not kinds:
+        raise ValueError(f"{path} is not a field of {EVENTS}")
+    if len(kinds) > 1:
+        raise ValueError(f"{path} is mapped as {' and '.join(kinds)} across {EVENTS}")
+    if kinds[0] in ("text", "match_only_text"):
+        raise ValueError(f"{path} is analysed text, which can't be matched exactly")
+    if kinds[0].endswith("(not indexed)"):
+        raise ValueError(f"{path} isn't indexed, so it can't be searched")
+    values = value if isinstance(value, list) else [value]
+    if not values:
+        raise ValueError(f"{path} has an empty value list")
+    clauses = [_value(path, kinds[0], mods, v) for v in values]
+    return _all_of(clauses) if "all" in mods else _any_of(clauses)
+
+
+def _selection(name: str, body: Any, types: Mapping[str, List[str]]) -> Dict[str, Any]:
+    if isinstance(body, dict) and body:
+        return _all_of([_field(str(k), v, types) for k, v in body.items()])
+    if isinstance(body, list) and body and all(isinstance(b, dict) for b in body):
+        return _any_of([_selection(name, b, types) for b in body])
+    if isinstance(body, (list, str, int, float)):
+        raise ValueError(
+            "a keyword list is matched on every indexed field: not reproduced"
+        )
+    raise ValueError("is not a map or a list of maps")
+
+
+def translate_v5(text: str, types: Mapping[str, List[str]]) -> Translation:
+    """The ``wazuh-events-v5*`` query for the Wazuh 5 rule in ``text``, or why it
+    has none. ``types``: each detection field's mapped types (field caps); the
+    caller adds the integration filter and the time window."""
+    try:
+        doc = rule_v5(text)
+    except ValueError as exc:
+        return Translation(reasons=[str(exc)])
+    if why := form_problem(doc):
+        return Translation(reasons=[why])
+    detection = doc["detection"]
+    if "timeframe" in detection:
+        return Translation(reasons=["timeframe needs an aggregation"])
+    condition = detection["condition"]
+    if isinstance(condition, list):
+        condition = " or ".join(f"({c})" for c in condition)
+    if not isinstance(condition, str) or "|" in condition:
+        return Translation(reasons=[f"condition {condition!r} isn't translated"])
+    reasons: List[str] = []
+    selections: Dict[str, Any] = {}
+    for name, body in detection.items():
+        if name == "condition":
+            continue
+        try:
+            selections[str(name)] = _selection(str(name), body, types)
+        except ValueError as exc:
+            reasons.append(f"{name}: {exc}")
+    if reasons:
+        return Translation(reasons=reasons)
+    try:
+        query = replay._ConditionParser(
+            condition, selections, _any_of, _all_of, _negate
+        ).parse()
+    except replay._Unevaluable as exc:
+        return Translation(reasons=[str(exc)])
+    return Translation(query=query)

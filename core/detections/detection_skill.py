@@ -44,7 +44,7 @@ from core.auth import signing_key, trail_events
 from core.detections import exceptions as excepts
 from core.detections import overlay, proof_card
 from core.detections.detection_rules_service import DetectionRulesService
-from core.detections.inventory import readers, sync, wazuh
+from core.detections.inventory import readers, sync, wazuh, wazuh_shadow
 from core.integrations.mcp.surface import acting_as
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion
@@ -420,10 +420,16 @@ def _save(
     """Save the skill's copies as one new rule, all or nothing; Refused when held
     or refused by the save."""
     copies = skill["copies"]
-    # Wazuh 5 doesn't run XML rules: its Wazuh copy is left out, the rest saved.
-    dropped = any(c["language"] == "wazuh" for c in copies) and wazuh.is_v5()
+    # Wazuh 5 doesn't run XML rules: an XML Wazuh copy is left out, the rest saved.
+    # A Wazuh 5 (YAML) copy goes to the save, which checks it against the manager.
+    xml = [
+        c
+        for c in copies
+        if c["language"] == "wazuh" and not wazuh_shadow.is_sigma(c["text"])
+    ]
+    dropped = bool(xml) and wazuh.is_v5()
     if dropped:
-        copies = [c for c in copies if c["language"] != "wazuh"]
+        copies = [c for c in copies if c not in xml]
         if not any(c["language"] in ("splunk", "elastic") for c in copies):
             raise Refused(
                 f"Its only SIEM copy is Wazuh XML: {wazuh.V5_XML}, so there is "

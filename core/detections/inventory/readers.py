@@ -266,6 +266,62 @@ def wazuh_records(text: str, rel: str) -> List[RuleRecord]:
     return [record for record in found if record]
 
 
+def _wazuh5_shaped(doc: Dict[str, Any], rel: str) -> bool:
+    """A Wazuh 5 Sigma rule under a ``wazuh/`` folder: ``metadata.title`` in place
+    of Sigma's top-level ``title``, with ``logsource`` and ``detection``."""
+    meta = doc.get("metadata")
+    return (
+        rel.split("/", 1)[0] == "wazuh"
+        and isinstance(meta, dict)
+        and "title" in meta
+        and "title" not in doc
+        and "logsource" in doc
+        and "detection" in doc
+    )
+
+
+def _mitre_ids(block: Any) -> List[str]:
+    """Ids of one Wazuh 5 ``mitre`` category: ``{id: [...]}``, ``[{id: ...}]`` or ``[...]``."""
+    if isinstance(block, dict):
+        block = block.get("id")
+    items = block if isinstance(block, list) else [block]
+    ids = [i.get("id") if isinstance(i, dict) else i for i in items]
+    return [i for i in ids if isinstance(i, str) and i]
+
+
+def _wazuh5(doc: Dict[str, Any], rel: str, text: str) -> RuleRecord:
+    """A Wazuh copy in Wazuh 5's Sigma form, kept as written for rollout to read."""
+    mitre = doc.get("mitre") if isinstance(doc.get("mitre"), dict) else {}
+    tags = [t for t in doc.get("tags") or [] if isinstance(t, str)]
+    tactic = mitre.get("tactic")
+    if isinstance(tactic, dict):
+        names = tactic.get("name")
+    else:
+        names = [t.get("name") for t in tactic or [] if isinstance(t, dict)]
+    return RuleRecord(
+        native_key=str(doc.get("id") or rel),
+        name=str(doc["metadata"].get("title") or rel),
+        language="wazuh",
+        path=rel,
+        query=_dump(doc.get("detection")),
+        techniques=_techniques(
+            _mitre_ids(mitre.get("technique"))
+            + _mitre_ids(mitre.get("subtechnique"))
+            + [t[len("attack.") :] for t in tags if t.startswith("attack.t")]
+        ),
+        tactics=_tactics(
+            (names if isinstance(names, list) else [names])
+            + [t[len("attack.") :] for t in tags if t.startswith("attack.")]
+        ),
+        logic={
+            "level": doc.get("level"),
+            "status": doc.get("status"),
+            "logsource": doc.get("logsource"),
+        },
+        content={**_json_safe(doc), "_content": text},
+    )
+
+
 def _kql_yaml(doc: Dict[str, Any], rel: str) -> RuleRecord:
     return RuleRecord(
         native_key=str(doc.get("id") or rel),
@@ -397,6 +453,10 @@ def _yaml_records(fmt: str, text: str, rel: str) -> List[RuleRecord]:
     if unsafe := sigma_text.unsafe_because(text):
         raise ValueError(f"{rel}: {unsafe}")
     docs = list(yaml.load_all(text, Loader=_YAML_LOADER))  # nosec B506
+    if len(docs) == 1 and fmt == "auto" and isinstance(docs[0], dict):
+        # Read by shape: a Wazuh 5 rule in wazuh/ is a wazuh copy, not a Sigma one.
+        if _wazuh5_shaped(docs[0], rel):
+            return [_wazuh5(docs[0], rel, text)]
     if len(docs) == 1:
         one = _yaml_doc(fmt, docs[0], rel) if isinstance(docs[0], dict) else None
         return [one] if one else []
