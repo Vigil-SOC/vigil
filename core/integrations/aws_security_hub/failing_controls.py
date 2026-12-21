@@ -9,7 +9,7 @@ the exception's type is logged. Blocking: call off the loop.
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Collection, Dict, List, Optional, Union
 
 from core.integrations._base.config import resolve
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
@@ -31,6 +31,7 @@ RATE_LIMITED = (
     "AWS Security Hub is limiting reads, or Vigil's call limit for it is spent"
 )
 ERRORED = "AWS Security Hub answered with an error"
+NOT_SET_UP = "AWS Security Hub is not set up or not switched on"
 # Failures that put the source on the failed-source skip.
 HARD = (DENIED, UNREACHABLE)
 _THROTTLES = {
@@ -43,15 +44,28 @@ _THROTTLES = {
 class Controls:
     """What one resource's read found: ranked controls, and what was left out."""
 
-    def __init__(self, controls: List[Dict[str, str]], more: int, paged: bool):
+    def __init__(
+        self,
+        controls: List[Dict[str, str]],
+        more: int,
+        paged: bool,
+        resources: Optional[List[Dict[str, str]]] = None,
+        resources_more: int = 0,
+    ):
         self.controls = controls  # at most SHOWN, worst first
         self.more = more  # distinct controls past SHOWN
         self.paged = paged  # AWS held a further page this read did not take
+        # One row per (resource ARN, control), with the finding's Id (#6586):
+        # at most SHOWN, worst first; resources_more is the rest.
+        self.resources = resources or []
+        self.resources_more = resources_more
 
 
-def _filters(arn: str, control_id: Optional[str] = None) -> Dict[str, Any]:
+def _filters(
+    arn: str, control_id: Optional[str] = None, prefix: bool = False
+) -> Dict[str, Any]:
     out: Dict[str, Any] = {
-        "ResourceId": [{"Value": arn, "Comparison": "EQUALS"}],
+        "ResourceId": [{"Value": arn, "Comparison": "PREFIX" if prefix else "EQUALS"}],
         "ComplianceStatus": [{"Value": "FAILED", "Comparison": "EQUALS"}],
         "RecordState": [{"Value": "ACTIVE", "Comparison": "EQUALS"}],
     }
@@ -73,10 +87,12 @@ def _rank(label: str) -> int:
     return SEVERITIES.index(label) if label in SEVERITIES else len(SEVERITIES)
 
 
-def _controls(page: Dict[str, Any]) -> Controls:
+def _controls(page: Dict[str, Any], arn: str = "", prefix: bool = False) -> Controls:
     """The page's findings as one row per control, worst first. Two standards
-    failing the same control are one control, at its worst severity."""
+    failing the same control are one control, at its worst severity. Beside
+    them, one row per (resource the filter matched, control)."""
     found: Dict[str, Dict[str, str]] = {}
+    per: Dict[tuple, Dict[str, str]] = {}
     for f in page.get("Findings") or []:
         title = str(f.get("Title") or "")
         cid = str((f.get("Compliance") or {}).get("SecurityControlId") or "")
@@ -88,9 +104,27 @@ def _controls(page: Dict[str, Any]) -> Controls:
         held = found.get(cid or title)
         if held is None or _rank(label) < _rank(held["severity"]):
             found[cid or title] = row
+        for r in f.get("Resources") or []:
+            rid = str(r.get("Id") or "")
+            if not (rid.startswith(arn) if prefix else rid == arn):
+                continue
+            held = per.get((rid, cid or title))
+            if held is None or _rank(label) < _rank(held["severity"]):
+                per[(rid, cid or title)] = {
+                    **row,
+                    "resource": rid,
+                    "finding_id": str(f.get("Id") or ""),
+                }
     ranked = sorted(found.values(), key=lambda r: (_rank(r["severity"]), r["id"]))
+    rows = sorted(
+        per.values(), key=lambda r: (_rank(r["severity"]), r["resource"], r["id"])
+    )
     return Controls(
-        ranked[:SHOWN], max(0, len(ranked) - SHOWN), bool(page.get("NextToken"))
+        ranked[:SHOWN],
+        max(0, len(ranked) - SHOWN),
+        bool(page.get("NextToken")),
+        rows[:SHOWN],
+        max(0, len(rows) - SHOWN),
     )
 
 
@@ -122,9 +156,11 @@ def failing_controls(
     arns: List[str],
     timeout: float,
     allow: Callable[[], bool] = lambda: True,
+    prefixes: Collection[str] = (),
     control_id: Optional[str] = None,
 ) -> Dict[str, Union[Controls, NotRead]]:
-    """Each ARN's failing controls, or why it was not read. ``allow`` is asked
+    """Each ARN's failing controls, or why it was not read. An ARN in
+    ``prefixes`` reads every resource whose ARN starts with it. ``allow`` is asked
     before every call (False: the call limit is spent). ``control_id`` asks
     about that one control only, so it is never lost past the top ``SHOWN``,
     suppressed findings included. A refused or unreachable
@@ -153,10 +189,13 @@ def failing_controls(
             out[arn] = NotRead(RATE_LIMITED)
         else:
             try:
+                prefix = arn in prefixes
                 out[arn] = _controls(
                     client.get_findings(
-                        Filters=_filters(arn, control_id), MaxResults=PAGE
-                    )
+                        Filters=_filters(arn, control_id, prefix), MaxResults=PAGE
+                    ),
+                    arn,
+                    prefix,
                 )
             except Exception as exc:  # noqa: BLE001 - answered as "not checked"
                 logger.warning("AWS Security Hub read failed: %s", type(exc).__name__)

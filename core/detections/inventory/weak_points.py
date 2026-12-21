@@ -21,6 +21,7 @@ COMBINED = "combined"
 NEW_ADMIN = "new_undeclared_admin"
 SENSOR = "sensor"
 FLAW = "flaw"
+CLOUD = "failing_cloud_control"
 NOT_CAUGHT = "tested_not_caught"
 STANDING_ADMIN = "standing_undeclared_admin"
 SECOND_HOP = "second_hop_blind_spot"
@@ -34,6 +35,7 @@ ORDER = [
     {"kind": NEW_ADMIN, "label": "new undeclared admin access"},
     {"kind": SENSOR, "label": "silent sensor or declared blind spot"},
     {"kind": FLAW, "label": "known-exploited flaw"},
+    {"kind": CLOUD, "label": "failing cloud control"},
     {"kind": NOT_CAUGHT, "label": "tested and not caught"},
     {"kind": STANDING_ADMIN, "label": "standing undeclared admin access"},
     {"kind": SECOND_HOP, "label": "declared blind spot in a second-hop zone"},
@@ -52,6 +54,9 @@ NO_OWNER = "no owner"
 OWNERS_UNREAD = "owners not read"
 NEEDS = "needs findings.read"
 BY_ADDRESS = "flaws not checked: declared by address or account"
+NOT_ALERTED = "this failure never arrived in Vigil as an alert"
+NO_OPEN_CASE = "its alert arrived, but is marked noise or on no open case"
+CLOUD_WHAT = "failing AWS Security Hub controls"
 _BLIND = "not checked: a declared blind spot covers it"
 _NOT_CAUGHT = (
     "missed",
@@ -81,7 +86,8 @@ SOURCE = (
     "The routes are the crown jewel, its administered_by entries, its "
     "depends_on entries, and the declared zones the newest Day 1 record's site "
     "traffic saw reaching it over admin-type access; no other link is inferred, "
-    "and a dependency gets the sensor and flaw kinds only. Kinds in a fixed "
+    "and a dependency gets the sensor, flaw and cloud control kinds only. Kinds "
+    "in a fixed "
     "order: (1) a silent sensor or known-exploited flaw on the crown jewel, "
     "together with undeclared admin access to it: one item that replaces and "
     "names what it combines, formed from a flaw only for a findings.read "
@@ -91,9 +97,14 @@ SOURCE = (
     "module, its date beside it; silent is not heard from within 7 days, or "
     "never heard from in that record); (4) a known-exploited flaw (the KEV "
     "store's rows per source matched through host: selectors only, ransomware "
-    "first, then newest added); (5) tested and not caught (this view's own path "
-    "rows); (6) standing undeclared admin access; (7) a count of declared blind "
-    "spots on the zone end of an admin line to the crown jewel; (8) a count of "
+    "first, then newest added); (5) a failing cloud control (AWS Security Hub's "
+    "failed, active, unsuppressed controls on each arn: selector, read live: a "
+    "literal one exactly, one whose only * is last by prefix; worst severity "
+    "first, then a resource an open Finding from another source names; its next "
+    "step the case of that failure's alert, when one arrived); (6) tested and not "
+    "caught (this view's own path rows); (7) standing undeclared admin access; "
+    "(8) a count of declared blind spots on the zone end of an admin line to the "
+    "crown jewel; (9) a count of "
     "techniques not tested in the last 30 days or not checked, with reasons, "
     "never read as missed. The traffic kinds read the stored traffic section of "
     "that same Day 1 record, never a traffic store: each source's days stay "
@@ -477,6 +488,242 @@ def _flaws(
     return items, lines
 
 
+# --- failing cloud controls: AWS Security Hub, read live (#6586) -------------
+
+
+def _arn_read(selector: str) -> Tuple[Optional[str], bool]:
+    """The ARN to read and whether by prefix; None for a pattern that cannot be read."""
+    value = selector.partition(":")[2]
+    if "*" not in value:
+        return value, False
+    if value.count("*") == 1 and value.endswith("*") and len(value) > 1:
+        return value[:-1], True
+    return None, False
+
+
+def _alerts(session, finding_ids: List[str]) -> Tuple[Dict[str, Dict[str, Any]], set]:
+    """Each Security Hub finding Id's open case, from its stored alert (a case the
+    reader cannot read is withheld, as a run on one is), and the Ids with any
+    stored alert."""
+    from core.auth.permissions import may_read_case
+    from core.cases.case_status import CLOSED
+    from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
+    from core.storage.models import Case, Finding, case_findings
+
+    by_ext = {fit_id("", f"aws-sh-{i}", EXTERNAL_ID_MAX): i for i in finding_ids}
+    rows = (
+        session.query(Finding.external_id, Case)
+        .join(case_findings, case_findings.c.finding_id == Finding.finding_id)
+        .join(Case, Case.case_id == case_findings.c.case_id)
+        .filter(
+            Finding.external_id.in_(list(by_ext)),
+            Finding.noise_marked_at.is_(None),
+            Case.status != CLOSED,
+        )
+        .order_by(Case.created_at.desc())
+    )
+    stored = {
+        by_ext[e]
+        for (e,) in session.query(Finding.external_id).filter(
+            Finding.external_id.in_(list(by_ext))
+        )
+    }
+    out: Dict[str, Dict[str, Any]] = {}
+    for ext, case in rows:
+        fid = by_ext[ext]
+        if may_read_case(case):
+            if not out.get(fid, {}).get("case_id"):
+                out[fid] = {"case_id": case.case_id, "title": case.title}
+        else:
+            out.setdefault(fid, {"case_id": None, "restricted": True})
+    return out, stored
+
+
+def _named(session, arn: str) -> bool:
+    """Whether an open Finding from a source other than Security Hub names the ARN:
+    not noise-marked, and not linked only to closed cases."""
+    from sqlalchemy import Text, and_, cast, exists, func, or_
+
+    from core.cases.case_status import CLOSED
+    from core.storage.models import Case, Finding, case_findings
+
+    linked = case_findings.c.finding_id == Finding.finding_id
+    return bool(
+        session.query(
+            exists().where(
+                Finding.noise_marked_at.is_(None),
+                ~Finding.finding_id.startswith("aws-sh-"),
+                ~func.coalesce(Finding.external_id, "").startswith("aws-sh-"),
+                # A whole JSON string, so a longer ARN never reads as this one.
+                cast(Finding.entity_context, Text).contains(
+                    f'"{arn}"', autoescape=True
+                ),
+                or_(
+                    ~exists().where(linked),
+                    exists().where(
+                        and_(
+                            linked,
+                            Case.case_id == case_findings.c.case_id,
+                            Case.status != CLOSED,
+                        )
+                    ),
+                ),
+            )
+        ).scalar()
+    )
+
+
+def _cloud(
+    routes: List[Tuple[str, str, List[str]]], allowed: bool, not_checked: list
+) -> Tuple[List[dict], List[Dict[str, Any]]]:
+    """One item per (resource ARN, control) failing on an ``arn:`` selector of a
+    route, read live; nothing stored."""
+    from core.integrations import entity_facts, health
+    from core.integrations.aws_security_hub import failing_controls as fc
+    from core.storage.unit_of_work import unit_of_work
+    from core.time import utcnow
+
+    line = {"source": "aws_security_hub", "label": "AWS Security Hub"}
+    if not allowed:
+        not_checked.append(
+            {"kind": CLOUD, "what": CLOUD_WHAT, "since": None, "reason": NEEDS}
+        )
+        return [], [{**line, "read_at": None, "state": NEEDS}]
+    wanted: List[Tuple[str, str, str, str, bool]] = []
+    for route, entry, sel in routes:
+        for s in sel:
+            if not s.startswith("arn:"):
+                continue
+            arn, prefix = _arn_read(s)
+            if arn is None:
+                not_checked.append(
+                    {
+                        "kind": CLOUD,
+                        "route": route,
+                        "entry": entry,
+                        "since": None,
+                        "reason": f"the pattern {s} is not read: only a literal "
+                        "ARN or one whose only * is last can be asked of AWS "
+                        "Security Hub",
+                    }
+                )
+            else:
+                wanted.append((route, entry, s, arn, prefix))
+    if not wanted:
+        return [], [{**line, "read_at": None, "state": "no arn: selector to read"}]
+    try:
+        if not health.pulled_switched_on(entity_facts.AWS_SOURCE):
+            not_checked.append(
+                {
+                    "kind": CLOUD,
+                    "what": CLOUD_WHAT,
+                    "since": None,
+                    "reason": fc.NOT_SET_UP,
+                }
+            )
+            return [], [{**line, "read_at": None, "state": "not set up"}]
+        # Literal and prefix reads apart: the same text can be both.
+        prefixes = list(dict.fromkeys(a for *_, a, p in wanted if p))
+        literals = list(dict.fromkeys(a for *_, a, p in wanted if not p))
+        reads = {
+            True: (
+                entity_facts.aws_controls(prefixes, tuple(prefixes)) if prefixes else {}
+            ),
+            False: entity_facts.aws_controls(literals) if literals else {},
+        }
+        now = f"{utcnow().isoformat(timespec='seconds')}Z"
+        items: List[dict] = []
+        failed = 0
+        for route, entry, s, arn, prefix in wanted:
+            read = reads[prefix][arn]
+            gap = {"kind": CLOUD, "route": route, "entry": entry, "since": None}
+            if not isinstance(read, fc.Controls):
+                failed += 1
+                not_checked.append({**gap, "reason": f"{s}: {read.reason}"})
+                continue
+            if read.resources_more:
+                not_checked.append(
+                    {
+                        **gap,
+                        "since": now,
+                        "reason": f"{s}: {read.resources_more} more failing "
+                        "controls not shown",
+                    }
+                )
+            if read.paged:
+                not_checked.append(
+                    {
+                        **gap,
+                        "since": now,
+                        "reason": f"{s}: AWS Security Hub held a further page "
+                        "this read did not take",
+                    }
+                )
+            for r in read.resources:
+                # A prefix read can hold a literal selector's ARN and others.
+                if not (prefix or r["resource"] == arn):
+                    continue
+                items.append(
+                    {
+                        "kind": CLOUD,
+                        "route": route,
+                        "entry": entry,
+                        "selector": s,
+                        "resource": r["resource"],
+                        "control": r["id"],
+                        "title": r["title"],
+                        "severity": r["severity"],
+                        "remediation_url": r["remediation_url"],
+                        "finding": r["finding_id"],
+                        "source": "AWS Security Hub",
+                        "at": now,
+                        "at_means": "read now",
+                        "evidence": f"{r['id'] or 'no control ID'} "
+                        f"({r['severity'] or 'no severity'}) failing on "
+                        f"{r['resource']}: {r['title']}",
+                        "unverified_source": fc.UNVERIFIED,
+                    }
+                )
+        with unit_of_work() as session:
+            cases, stored = _alerts(session, list({i["finding"] for i in items}))
+            named = {a: _named(session, a) for a in {i["resource"] for i in items}}
+        for i in items:
+            fid = i.pop("finding")
+            i["named_by_open_finding"] = named[i["resource"]]
+            if fid in cases:
+                i["next"] = {"case": cases[fid]}
+            else:
+                i["not_alerted"] = NO_OPEN_CASE if fid in stored else NOT_ALERTED
+    except Exception as exc:  # noqa: BLE001 - said, never read as none failing
+        logger.error("Weak points: cloud controls not read: %s", type(exc).__name__)
+        not_checked.append(
+            {
+                "kind": CLOUD,
+                "what": CLOUD_WHAT,
+                "since": None,
+                "reason": f"could not be read: {type(exc).__name__}",
+            }
+        )
+        return [], [{**line, "read_at": None, "state": "could not be read"}]
+    items.sort(
+        key=lambda i: (
+            _route_rank(i["route"]),
+            fc._rank(i["severity"]),
+            not i["named_by_open_finding"],
+            i["resource"],
+            i["control"],
+        )
+    )
+    state = (
+        "read"
+        if not failed
+        else f"{len(wanted) - failed} of {len(wanted)} selectors read"
+    )
+    return items, [
+        {**line, "read_at": now if failed < len(wanted) else None, "state": state}
+    ]
+
+
 # --- kinds 3 and 4, and strengths: the view's own path rows ----------------
 
 
@@ -784,6 +1031,7 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
         jewel, routes, not_checked, record
     )
     flaw, kev_lines = _flaws(routes, flaws, not_checked)
+    cloud, cloud_lines = _cloud(routes, flaws, not_checked)
     missed, untested, strong = _paths(body, COULD_NOT_READ)
     undeclared, second_hop, zone_owners, traffic_lines = _traffic(
         jewel, row, record, not_checked
@@ -810,7 +1058,8 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
         )
         # A silent entry's other items, and a path whose target (the crown jewel) is silent.
         on_path = item["kind"] in (NOT_CAUGHT, NOT_TESTED, "tested_and_caught")
-        if item["kind"] not in (SENSOR, COMBINED) and (
+        # A control read from AWS does not hang on a sensor.
+        if item["kind"] not in (SENSOR, COMBINED, CLOUD) and (
             entry in silent or (on_path and jewel["name"] in silent)
         ):
             item["unverified"] = UNVERIFIED
@@ -962,6 +1211,7 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
             *_newest_first(new_admin),
             *_newest_first(sensor),
             *flaw,
+            *cloud,
             *_newest_first(missed),
             *_newest_first(standing),
         ]
@@ -982,6 +1232,7 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
         "sources": [
             day1,
             *kev_lines,
+            *cloud_lines,
             paths_line,
             *traffic_lines,
         ],

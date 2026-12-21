@@ -141,8 +141,9 @@ class SecurityDetectionsTools:
         result (``engagements.result``); compare_to then names another engagement.
         ``crown_jewel`` (a declared name) implies the by-layer map and adds its
         administrator paths, names included: the agents already read crown jewels,
-        and its weak_points in a fixed order, flaw items included (agents read an
-        alert's hosts' KEV entries at triage already).
+        and its weak_points in a fixed order, flaw and failing cloud control items
+        included (agents read an alert's hosts' KEV entries and resources' AWS
+        Security Hub controls at triage already).
         """
         if engagement_id:
             from core.detections import engagements
