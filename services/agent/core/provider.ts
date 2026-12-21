@@ -37,6 +37,8 @@ export interface TurnRequest {
   // Pass the answer's text on as the model writes it: a person is reading. A call that
   // breaks after its first words is then not retried, so only a conversation sets it.
   live?: boolean;
+  // Last recorded message to mark for the conversation cache. Absent: system prompt only.
+  cacheThrough?: number;
   signal?: AbortSignal;
 }
 
