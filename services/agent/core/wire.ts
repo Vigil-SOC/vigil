@@ -337,15 +337,41 @@ function effortOf(profile: Profile | undefined, effort: Effort | undefined): obj
   return {};
 }
 
-// One breakpoint on the system message. Anthropic's cache key runs tools, system,
-// messages, so it caches the tools and the system prompt together. A prefix under
-// the model's minimum just does not cache.
-function cacheable(messages: Body["messages"]): Body["messages"] {
+// System breakpoint as today, plus the conversation through `through` when set.
+// Never marks an empty text block: Anthropic refuses those, so the marker walks back.
+function cacheable(messages: Body["messages"], through?: number): Body["messages"] {
   const at = messages.findLastIndex((message) => message.role === "system");
   const system = messages[at];
-  if (system === undefined || typeof system.content !== "string") return messages;
-  const block = { type: "text", text: system.content, cache_control: { type: "ephemeral" } };
-  return messages.map((message, i) => (i === at ? ({ ...message, content: [block] } as typeof message) : message));
+  let marked = messages;
+  if (system !== undefined && typeof system.content === "string") {
+    const block = { type: "text", text: system.content, cache_control: { type: "ephemeral" } };
+    marked = messages.map((message, i) => (i === at ? ({ ...message, content: [block] } as typeof message) : message));
+  }
+  if (through === undefined) return marked;
+  const mark = conversationAt(marked, through, at);
+  if (mark < 0) return marked;
+  return marked.map((message, i) => (i === mark ? withCache(message) : message));
+}
+
+// Last non-empty message at or before `through`, skipping the system breakpoint.
+function conversationAt(messages: Body["messages"], through: number, systemAt: number): number {
+  for (let i = Math.min(through, messages.length - 1); i >= 0; i -= 1) {
+    if (i === systemAt) continue;
+    if (spoken(messages[i]) !== "") return i;
+  }
+  return -1;
+}
+
+function spoken(message: Body["messages"][number] | undefined): string {
+  if (message === undefined) return "";
+  if (typeof message.content === "string") return message.content;
+  if (!Array.isArray(message.content)) return "";
+  return message.content.map((block) => (typeof block === "object" && block !== null && "text" in block ? String(block.text ?? "") : "")).join("");
+}
+
+function withCache(message: Body["messages"][number]): Body["messages"][number] {
+  const text = spoken(message);
+  return { ...message, content: [{ type: "text", text, cache_control: { type: "ephemeral" } }] } as unknown as typeof message;
 }
 
 export function openAiSurface(
@@ -448,7 +474,7 @@ class OpenAiSurface implements Provider {
     const body = (tools: readonly ToolSchema[]) => ({ model: this.wire_model, messages: wire(request.messages), ...(tools.length === 0 ? {} : { tools: wireTools(tools) }) });
     if (request.answer === true) return await this.answer(request, body, heard);
     const forced = request.tools.find((tool) => tool.id === request.force);
-    if (forced === undefined) return turnOf(await this.call(body(request.tools), request.signal, heard));
+    if (forced === undefined) return turnOf(await this.call(body(request.tools), request.signal, heard, undefined, request.cacheThrough));
     // "only_tool" means the route refuses a forced choice, "prompt" that it refuses tools at all.
     // Each is kept once the next rung has gone through: a 400 about something else is not a refusal.
     const { rung, went, refused } = await this.ladder("forced_tool");
@@ -632,11 +658,11 @@ class OpenAiSurface implements Provider {
   // Streamed, and not for the deltas: a buffered completion is subject to the gateway's
   // non-streaming ceiling -- 30 seconds in Bifrost, returned as a 504.
   // `mode` marks an emission's call on its chat span; asks and answers carry none.
-  private async call(body: Body, signal?: AbortSignal, heard?: Heard, mode?: EmitMode): Promise<OpenAI.Chat.ChatCompletion> {
+  private async call(body: Body, signal?: AbortSignal, heard?: Heard, mode?: EmitMode, cacheThrough?: number): Promise<OpenAI.Chat.ChatCompletion> {
     // Before the limiter, not only inside the request: a call still queued behind
     // a rate limit is the cheapest one to give up on.
     signal?.throwIfAborted();
-    if (this.profile?.["cache_marker"]?.value === true) body = { ...body, messages: cacheable(body.messages) };
+    if (this.profile?.["cache_marker"]?.value === true) body = { ...body, messages: cacheable(body.messages, cacheThrough) };
     try {
       return await this.capped(body, signal, heard, mode);
     } catch (error) {

@@ -330,9 +330,11 @@ class Run<T, Kinds extends Record<string, unknown>> {
       const messages = this.assembled(tail ?? "");
       if (this.lastFold > 0) yield { type: "folded", folded: this.lastFold, remaining: messages.length };
 
+      // Search rounds whose history has not folded: mark the last recorded message, never the tail.
+      const cacheThrough = !closing && this.lastFold === 0 ? (tail == null ? messages.length - 1 : messages.length - 2) : undefined;
       let turn;
       try {
-        turn = yield* this.burn({ messages, tools: this.prefix.tools, ...(closing ? (prose ? { answer: true } : { force: SUBMIT_TOOL }) : {}) }, tail);
+        turn = yield* this.burn({ messages, tools: this.prefix.tools, ...(cacheThrough === undefined ? {} : { cacheThrough }), ...(closing ? (prose ? { answer: true } : { force: SUBMIT_TOOL }) : {}) }, tail);
       } catch (error) {
         // A model whose tool call could not be read, twice, has not failed the run: what it gathered
         // stands. The search ends and the answer is asked for as an emission (a prose role gets its

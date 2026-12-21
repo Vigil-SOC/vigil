@@ -30,7 +30,7 @@ const KIND: Record<string, { label: string; applies: string }> = {
   },
   cache_marker: {
     label: 'Request cache marker',
-    applies: `Marks the request’s system block for caching. Not the catalogue’s “Prompt caching” chip, which says what a model supports. ${AGENT_ONLY}`,
+    applies: `Marks the system prompt and the conversation so far for caching. Not the catalogue’s “Prompt caching” chip, which says what a model supports. ${AGENT_ONLY}`,
   },
   thinking_flag: {
     label: 'Thinking flag',
