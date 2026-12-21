@@ -234,7 +234,9 @@ url: https://mcp.example.com/mcp
 oauth: true            # or: oauth: {scope: "read:findings"}
 ```
 
-An entry with `oauth` may not also set an `Authorization` header; Vigil refuses it. No shipped catalogue entry has the key. For a declared source, `oauth` is part of its launch, so adding or changing it waits for a person to accept, as a new URL does.
+An entry with `oauth` may not also set an `Authorization` header; Vigil refuses it. For a declared source, `oauth` is part of its launch, so adding or changing it waits for a person to accept, as a new URL does.
+
+**Wiz** is the first shipped entry with the key: `wiz`, at `https://mcp.app.wiz.io/` (the `resource` in Wiz's protected-resource metadata, trailing slash included), with `oauth: {scope: "read:all offline_access"}`. Wiz also offers `create:penetration_test_findings`; Vigil does not ask for it, so the grant cannot write to Wiz. Its tools are unclassified until an admin classes them. The server is Wiz's hosted one, so a site with no outbound connection leaves the entry not connected.
 
 **Connect.** Until an admin connects it, the server is held with the reason "not connected": `GET /api/mcp/servers/status` reads `not_set_up` with `setup_action: oauth_connect`, and nothing is sent to it.
 

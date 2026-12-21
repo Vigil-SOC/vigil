@@ -64,6 +64,12 @@
       "_setup_note": "Splunk Official MCP Server. Deploy via Azure Marketplace (Splunk-hosted) or self-managed, then configure it in Settings on the Splunk (Official MCP) card: its URL (https) and the bearer it accepts, stored encrypted as SPLUNK_MCP_URL and SPLUNK_MCP_TOKEN and read at each connect, so no restart. Those environment variables still work as a fallback. Remote: the backend and daemon connect over streamable HTTP themselves, no process and no runner. See: https://www.splunk.com/en_us/blog/artificial-intelligence/unlocking-ai-driven-operations-with-splunk-mcp-server-on-azure-marketplace.html"
     },
 
+    "wiz": {
+      "url": "https://mcp.app.wiz.io/",
+      "oauth": {"scope": "read:all offline_access"},
+      "_setup_note": "Wiz's hosted MCP server, read-only. An admin connects it from the Wiz card in Settings (Connect in its details drawer); the sign-in uses Wiz's dynamic registration. A tenant that refuses unregistered clients takes a client ID (and an optional secret) saved for the server with Connect. Vigil connects to Wiz's hosted server, so a site with no outbound connection leaves it not connected. The URL is the resource in Wiz's protected-resource metadata, trailing slash included. See docs/mcp-oauth.md"
+    },
+
     "splunk-selfhosted": {
       "command": "python3",
       "args": ["core/integrations/splunk/tool.py"],

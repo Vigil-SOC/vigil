@@ -7,7 +7,7 @@ import {
   prettyServerName,
   serverForIntegration,
 } from './integrationsData'
-import type { ServerRow } from './integrationHealth'
+import { OAUTH_CONNECT, type ServerRow } from './integrationHealth'
 
 /** One card of Add integration. `integration` is set when Connect opens the
  *  setup drawer; a server with no integration descriptor is only switched on. */
@@ -22,6 +22,8 @@ export interface CatalogEntry {
    *  computed: clearing it would show Available and Connect and count the card
    *  as available to add. The chip reads Not running instead. */
   notRunning: boolean
+  /** switched on, but the server waits on an OAuth sign-in: the chip must not read Connected */
+  awaitsSignIn?: boolean
   /** vendor logo; absent shows the category icon */
   logo?: string
   integration?: IntegrationMetadata
@@ -69,6 +71,7 @@ export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], 
       description: SERVER_DESCRIPTIONS.get(r.name) ?? 'Custom MCP integration.',
       connected: r.connected,
       notRunning: false,
+      awaitsSignIn: r.setupAction === OAUTH_CONNECT,
       logo: logoForServer(r.name),
     }))
   const rank = (e: CatalogEntry) => {
