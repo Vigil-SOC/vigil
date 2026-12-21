@@ -31,8 +31,8 @@ jobs:
       LIVE_CONNECTORS_REPORT: live-search-backends.json
       LIVE_ENV_FILE: tests/live/ci/.env.search_backends
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version-file: .python-version
           cache: 'pip'
@@ -55,13 +55,13 @@ jobs:
       - name: Stop MCP runner
         if: always()
         run: bash tests/live/ci/mcp_runner.sh down
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: mcp-runner-log-search-backends
           path: mcp-runner.log
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: live-search-backends
@@ -77,8 +77,8 @@ jobs:
       LIVE_CONNECTORS_REPORT: live-opencti.json
       LIVE_ENV_FILE: tests/live/ci/.env.opencti
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version-file: .python-version
           cache: 'pip'
@@ -100,13 +100,13 @@ jobs:
       - name: Stop MCP runner
         if: always()
         run: bash tests/live/ci/mcp_runner.sh down
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: mcp-runner-log-opencti
           path: mcp-runner.log
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: live-opencti
@@ -124,12 +124,12 @@ jobs:
       # The run's own token: public-repo reads are all the probe makes.
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version-file: .python-version
           cache: 'pip'
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Install dependencies
@@ -151,13 +151,13 @@ jobs:
       - name: Stop MCP runner
         if: always()
         run: bash tests/live/ci/mcp_runner.sh down
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: mcp-runner-log-local
           path: mcp-runner.log
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: live-local
@@ -187,15 +187,15 @@ jobs:
       LIVE_AWS_ROLE_ARN: ${{ secrets.LIVE_AWS_ROLE_ARN }}
       LIVE_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.LIVE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version-file: .python-version
           cache: 'pip'
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install dependencies
         run: pip install -r requirements.lock
       - name: Start MCP runner
@@ -204,13 +204,13 @@ jobs:
         run: LIVE_ENV_FILE="$GITHUB_ENV" bash tests/live/ci/mcp_runner.sh up
       - name: Log in to AWS
         if: env.LIVE_AWS_ROLE_ARN != ''
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6
         with:
           role-to-assume: ${{ env.LIVE_AWS_ROLE_ARN }}
           aws-region: us-east-1
       - name: Log in to Google Cloud
         if: env.LIVE_GCP_WORKLOAD_IDENTITY_PROVIDER != ''
-        uses: google-github-actions/auth@v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ env.LIVE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.LIVE_GCP_SERVICE_ACCOUNT }}
@@ -219,13 +219,13 @@ jobs:
       - name: Stop MCP runner
         if: always()
         run: bash tests/live/ci/mcp_runner.sh down
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: mcp-runner-log-free-tier
           path: mcp-runner.log
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: live-free-tier
@@ -238,18 +238,18 @@ jobs:
     needs: [search-backends, opencti, local, free-tier]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version-file: .python-version
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: live-*
           merge-multiple: true
       - name: Merge results
         run: |
           python -m tests.live.matrix connector-matrix.json live-*.json >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: connector-matrix
           path: connector-matrix.json
@@ -273,7 +273,7 @@ jobs:
           private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}
           owner: Vigil-SOC
           repositories: vigil-soc.github.io
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: steps.reports.outputs.complete == 'true'
         with:
           repository: Vigil-SOC/vigil-soc.github.io
@@ -307,7 +307,7 @@ jobs:
     steps:
       - name: Notify Slack
         if: env.SLACK_WEBHOOK_URL != ''
-        uses: slackapi/slack-github-action@v4
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook

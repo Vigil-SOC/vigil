@@ -814,6 +814,8 @@ PROPOSAL_TITLES = {
     "block_agent": "Block agent",
     "slow_agent": "Slow agent",
     "block_tool": "Block tool",
+    "revoke_grant": "Revoke grant",
+    "open_fix": "Open a fix for",
     "custom": "Act on",
 }
 
@@ -831,6 +833,9 @@ def _proposal(raw: Any) -> Union[Dict[str, Any], Tuple[str, str]]:
     target, code = check_target(action_type, raw.get("target"))
     if code is None and (not isinstance(reason, str) or not reason.strip()):
         code = "reason_missing"
+    # A fix's files or text come with it, and are checked, at create_approval_action.
+    if code is None and action_type == "open_fix":
+        code = "fix_refused"
     # An end time (#6359), when the proposer states one: the decoy step's slow.
     until = None
     if code is None and raw.get("until"):

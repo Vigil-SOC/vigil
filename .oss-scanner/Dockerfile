@@ -44,8 +44,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY . /src
 WORKDIR /src
 
-# Python deps: the same lock CI installs, plus the lint/type toolchain.
-RUN pip install -r requirements.lock -r requirements-dev.txt
+# Python deps: the same lock CI installs, plus the lint/type toolchain. Two
+# installs: the lock is hashed, so pip refuses unhashed lines beside it.
+RUN pip install -r requirements.lock && pip install -r requirements-dev.txt
 
 # Web client deps (eslint, the build toolchain) fetched now; the scan
 # has no registry access.

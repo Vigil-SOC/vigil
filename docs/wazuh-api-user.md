@@ -31,6 +31,11 @@ One custom policy, on one custom role:
 
 Sign-in and `GET /` need no permission. Settings' Test is those two calls.
 
+A Wazuh 5.x manager has no `rules:read` or `logtest:run` action
+(`GET /security/actions`) and refuses a policy that names one, so on 5.x create
+the policy with `agent:read` on `agent:id:*` alone. That is all the Day 1
+Report's sensor health reads.
+
 A resource of `agent:group:<name>` instead of `agent:id:*` leaves Vigil seeing
 only the agents in that group. Agent `000` (the manager) is included only when
 it belongs to one of those groups.
@@ -100,3 +105,35 @@ server API for the manager this dashboard is connected to.
 Save that username and password in Settings › Integrations › Wazuh, with the
 manager API URL (`https://<manager>:55000`). Test there signs in and reads
 `GET /`.
+
+## The indexer user (optional)
+
+The Known-exploited vulnerabilities module of the Day 1 Report reads the
+indexer's vulnerability state, on Wazuh 4.8 or a later 4.x and on Wazuh 5.x.
+Vigil asks the manager its version (`GET /`) and reads the same index on both;
+on 5.x it groups by `wazuh.agent.name` and `wazuh.agent.id` instead of
+`agent.name` and `agent.id`. Save the indexer URL (`https://<indexer>:9200`), a
+username and its password on the same Wazuh card.
+
+That user needs one indexer role and nothing more: index permission `read` on
+`wazuh-states-vulnerabilities-*` (4.x names the index
+`wazuh-states-vulnerabilities-<cluster>`, 5.x `wazuh-states-vulnerabilities-a`;
+the pattern covers both). Not `admin`. With the indexer's security REST API, as
+its administrator:
+
+```sh
+IDX=https://wazuh-indexer.example.com:9200
+ADMIN='admin:the-indexer-admin-password'
+VULN_PASS='Change-Me.1'   # replace
+
+curl -sk -u "$ADMIN" -X PUT "$IDX/_plugins/_security/api/roles/vigil_vulnerabilities" \
+  -H 'Content-Type: application/json' -d '{
+  "index_permissions": [
+    {"index_patterns": ["wazuh-states-vulnerabilities-*"], "allowed_actions": ["read"]}
+  ]
+}'
+curl -sk -u "$ADMIN" -X PUT "$IDX/_plugins/_security/api/internalusers/vigil-vulnerabilities" \
+  -H 'Content-Type: application/json' -d "{\"password\": \"${VULN_PASS}\"}"
+curl -sk -u "$ADMIN" -X PUT "$IDX/_plugins/_security/api/rolesmapping/vigil_vulnerabilities" \
+  -H 'Content-Type: application/json' -d '{"users": ["vigil-vulnerabilities"]}'
+```

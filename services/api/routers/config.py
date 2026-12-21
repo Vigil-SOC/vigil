@@ -44,7 +44,10 @@ from core.deps import (
 from core.detections.detection_rules_service import DetectionRulesService
 from core.integrations import health as source_health
 from core.integrations import loglm_status
+from core.integrations._base import aws
 from core.integrations._base.descriptor import iter_descriptors
+from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LAKE
+from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
 from core.integrations.credential_check import NotChecked, check_credentials, has_check
 from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
 from core.integrations.declared import (
@@ -82,6 +85,9 @@ from core.integrations.jira.resolution_map import (
 )
 from core.integrations.metrics_endpoint import client as metrics_client
 from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
+from core.integrations.opensearch.descriptor import OPENSEARCH
+from core.integrations.opensearch.descriptor import field_refusal as opensearch_refusal
+from core.integrations.opensearch.descriptor import unread_secrets
 from core.integrations.readiness import evaluate, sources_settled
 from core.integrations.rss import client as rss_client
 from core.integrations.rss.descriptor import RSS
@@ -106,6 +112,7 @@ from core.response.config import applied_intent, managed_widening, settle_pendin
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.secrets import (
     SECRET_WRITE_REFUSED_DETAIL,
+    delete_secret,
     get_secret,
     secret_write_failure_detail,
     secret_writes_refused,
@@ -290,6 +297,10 @@ class PostgreSQLConfig(BaseModel):
     """PostgreSQL database backend configuration."""
 
     connection_string: str
+    # Not stored: proves the saver holds the current database login when the
+    # save moves it somewhere new or weakens TLS (mirrors
+    # PlatformDatabaseProxyConfig.database_password).
+    database_password: str = ""
 
 
 class DemoModeConfig(BaseModel):
@@ -1536,6 +1547,7 @@ def set_integrations_config(
     # one requires the caller to supply the credential again. Checked for every
     # integration before anything is written.
     declared_row = applied_integrations(fresh=True)
+    unread: list[str] = []  # secret store keys to drop once every check passed
     for integration_id, raw_config in config.integrations.items():
         # The syslog feed has its own route and audit.forward. A settings save
         # must not retarget it, and must not write a second trail entry for it.
@@ -1624,6 +1636,47 @@ def set_integrations_config(
                     raise HTTPException(
                         status_code=400, detail=f"SQS Webhook Relay: {field} {why}."
                     )
+            if why := aws.role_refusal(raw_config or {}):
+                raise HTTPException(
+                    status_code=400, detail=f"SQS Webhook Relay: {why}."
+                )
+        if AWS_SECURITY_HUB.id in (integration_id, base_of(integration_id)):
+            for field, value in (raw_config or {}).items():
+                if why := aws.field_refusal(field, value):
+                    raise HTTPException(
+                        status_code=400, detail=f"AWS Security Hub: {field} {why}."
+                    )
+            if why := aws.role_refusal(raw_config or {}):
+                raise HTTPException(status_code=400, detail=f"AWS Security Hub: {why}.")
+        if AMAZON_SECURITY_LAKE.id in (integration_id, base_of(integration_id)):
+            # Only a change is checked: a row saved before these rules existed
+            # must not block a toggle, which re-saves every row.
+            saved = stored.get("config") or {}
+            asked = raw_config or {}
+            changed = {f: v for f, v in asked.items() if v != saved.get(f)}
+            for field, value in changed.items():
+                if why := aws.field_refusal(field, value, aws.ROLE_MODES):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Amazon Security Lake: {field} {why}.",
+                    )
+            if changed and (why := aws.role_refusal(asked)):
+                raise HTTPException(
+                    status_code=400, detail=f"Amazon Security Lake: {why}."
+                )
+        if OPENSEARCH.id in (integration_id, base_of(integration_id)):
+            # Only a change is checked, as for Security Lake above. basic is
+            # OpenSearch's own mode, beside the shared AWS ones.
+            saved = stored.get("config") or {}
+            asked = raw_config or {}
+            changed = {f: v for f, v in asked.items() if v != saved.get(f)}
+            for field, value in changed.items():
+                if why := opensearch_refusal(field, value):
+                    raise HTTPException(
+                        status_code=400, detail=f"OpenSearch: {field} {why}."
+                    )
+            if changed and (why := aws.role_refusal(asked)):
+                raise HTTPException(status_code=400, detail=f"OpenSearch: {why}.")
         if JIRA.id in (integration_id, base_of(integration_id)):
             if why := resolution_map_refusal(
                 RESOLUTION_MAP, (raw_config or {}).get(RESOLUTION_MAP)
@@ -1634,6 +1687,13 @@ def set_integrations_config(
         missing = credentials_to_resupply(
             integration_id, stored.get("config") or {}, raw_config or {}
         )
+        # A secret an OpenSearch card's mode never reads (its form hides it) is
+        # not asked for, but dropped so it cannot follow the card to where it
+        # now connects.
+        if OPENSEARCH.id in (integration_id, base_of(integration_id)):
+            drop = [f for f in missing if f in unread_secrets(raw_config or {})]
+            unread += [secret_fields_for(integration_id)[f] for f in drop]
+            missing = [f for f in missing if f not in drop]
         if missing:
             raise HTTPException(
                 status_code=400,
@@ -1651,6 +1711,8 @@ def set_integrations_config(
         for value in split_secrets(integration_id, raw_config)[0].values()
     ):
         raise HTTPException(status_code=500, detail=SECRET_WRITE_REFUSED_DETAIL)
+    for env_key in unread:
+        delete_secret(env_key)
 
     # Build a sanitized integrations dict (no secrets) for DB/JSON
     # persistence. Apply secret writes to the encrypted store.
@@ -1700,7 +1762,7 @@ def set_integrations_config(
                 kev_changed.append(integration_id)
         for provider, source in identity_counts.SOURCE.items():
             if integration_id == source and enabled:
-                # Same rule as above: a changed save of Entra or Okta starts that provider's identity refresh (#6168, #6169).
+                # Same rule as above: a changed save of an identity provider's integration starts that provider's identity refresh (#6168, #6169, #6578).
                 before = config_service.get_integration_config(integration_id) or {}
                 if (
                     credential_changed
@@ -2343,6 +2405,65 @@ def get_postgresql_config():
         return {"configured": False, "error": INTERNAL_ERROR_DETAIL}
 
 
+# Weakest first: a save that steps down this order must re-enter the login.
+_TLS_RANK = {
+    "disable": 0,
+    "allow": 1,
+    "prefer": 2,
+    "require": 3,
+    "verify-ca": 4,
+    "verify-full": 5,
+}
+
+
+def _require_postgresql_password(config: PostgreSQLConfig, new_dsn) -> None:
+    """Refuse a save that moves the platform database without its login.
+
+    A new host, port, database, or user sends the stored credential somewhere
+    its owner did not choose, and a weaker sslmode exposes it in transit, so
+    either must carry the current database password again, as on the
+    platform-database route. A moved DSN must also carry its own password:
+    without one the backend would fall back to libpq's own sources.
+    """
+    from core.storage.connection import DatabaseConfig
+
+    current = DatabaseConfig()
+    moved = (new_dsn.host, new_dsn.port, new_dsn.database, new_dsn.user) != (
+        current.host,
+        current.port,
+        current.database,
+        current.user,
+    )
+    want_tls = (
+        new_dsn.query.get("sslmode") or get_settings().postgres_ssl_mode
+    ).lower()
+    have_tls = (current.ssl_mode or "prefer").lower()
+    weakened = _TLS_RANK.get(want_tls, -1) < _TLS_RANK.get(have_tls, 2)
+    if not (moved or weakened):
+        return
+    if moved and not new_dsn.password:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "The connection string points somewhere new but carries no "
+                "password; give one explicitly"
+            ),
+        )
+    # A login without a stored password comes from libpq's own sources
+    # (PGPASSWORD, .pgpass); an empty entry never matches, so such a move is refused.
+    expected = current.password or os.environ.get("PGPASSWORD", "")  # noqa: ENV001
+    if not config.database_password or not hmac.compare_digest(
+        config.database_password.encode(), expected.encode()
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "The database now points somewhere new or no longer verifies "
+                "TLS as before; enter its current password again"
+            ),
+        )
+
+
 @router.post("/postgresql", dependencies=_PLATFORM_WRITE)
 def set_postgresql_config(
     config: PostgreSQLConfig,
@@ -2357,6 +2478,13 @@ def set_postgresql_config(
     Returns:
         Success status
     """
+    from core.storage.connection import parse_connection_string
+
+    try:
+        new_dsn = parse_connection_string(config.connection_string)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _require_postgresql_password(config, new_dsn)
     with _audited(
         current_user,
         "database",
@@ -2708,6 +2836,20 @@ class SiteBlindSpot(BaseModel):
     line: int
 
 
+class SiteSubject(BaseModel):
+    """Keys naming one subject (#6581): its selectors link to each other as
+    Entity Links; a not key is a split no stated link may join."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str
+    selectors: list[str]
+    not_: list[str] = Field(default_factory=list, alias="not")
+    why: Optional[str] = None
+    file: str
+    line: int
+
+
 class SiteLink(BaseModel):
     """An expected link (#6517): two ends and a service; it forbids nothing."""
 
@@ -2718,6 +2860,18 @@ class SiteLink(BaseModel):
     to: str
     # A port, an admin-type service name, or "any".
     service: Union[int, str]
+    file: str
+    line: int
+
+
+class SiteRepository(BaseModel):
+    """A repository holding resources' infrastructure as code (#6587)."""
+
+    name: str
+    git_url: str
+    selectors: list[str]
+    subdirectory: Optional[str] = None
+    github_enterprise: Optional[bool] = None
     file: str
     line: int
 
@@ -2753,6 +2907,11 @@ class SiteAgentReach(BaseModel):
     held_by: dict[str, SiteAgentGrantHolders] = Field(default_factory=dict)
     # The parts the source names as not read.
     not_read: list[str] = Field(default_factory=list)
+    # Per identity read: owners, last sign-in, last rotated, credential end
+    # date, as the source states them; None is not read (#6579).
+    identity_details: dict[str, dict[str, Optional[list[str]]]] = Field(
+        default_factory=dict
+    )
     # Only when the declaration lists grants. Declared, not granted is empty
     # while a part not read, or an identity unread, could hide one.
     granted_not_declared: Optional[list[str]] = None
@@ -2775,6 +2934,8 @@ class SiteAgent(BaseModel):
     # Declared only: held grants per grant source, or why none are shown.
     reach: list[SiteAgentReach] = Field(default_factory=list)
     grants_unobserved: Optional[str] = None
+    # Declared only: literal identities other declared agents also list, and which.
+    shared_identities: dict[str, list[str]] = Field(default_factory=dict)
     file: Optional[str] = None
     line: Optional[int] = None
     owners: list[SiteOwnerRef] = Field(default_factory=list)
@@ -2903,6 +3064,10 @@ class SiteContextResponse(BaseModel):
     roles: list[SiteRole] = Field(default_factory=list)
     # Expected links between declared ends (#6517).
     links: list[SiteLink] = Field(default_factory=list)
+    # Where a drafted cloud fix opens its pull request (#6587).
+    repositories: list[SiteRepository] = Field(default_factory=list)
+    # Keys declared to name one subject (#6581).
+    subjects: list[SiteSubject] = Field(default_factory=list)
     role_names: list[SiteRoleName] = Field(default_factory=list)
     files: list[SiteFile] = Field(default_factory=list)
     # The latest Day 1 Report's site checks and evidence; None before one ran.

@@ -105,8 +105,6 @@ x-intent-env: &intent-env
 x-backend-build: &backend-build
   context: ../..
   dockerfile: infra/docker/Dockerfile.backend
-  args:
-    PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
 
 x-logging: &logging
   driver: json-file
@@ -121,9 +119,11 @@ services:
   # nothing once postgres_db holds the new cluster, or on a fresh install. `up`
   # stops the old postgres container (recreating it) before this starts.
   # The scripts are the chart's (infra/helm/vigil/files/postgres), not copies.
+  # VIGIL_POSTGRES_PREVIOUS_IMAGE (a 16 image) is for an install with no registry:
+  # an image loaded into Docker has no multi-arch index for this digest to name.
   postgres-export:
     logging: *logging
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: ${VIGIL_POSTGRES_PREVIOUS_IMAGE:-postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d}
     container_name: deeptempo-postgres-export
     entrypoint: ["/bin/sh", "/pg-export.sh"]
     environment:
@@ -581,8 +581,6 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.daemon
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
     container_name: deeptempo-daemon
     environment:
       <<: *intent-env
@@ -965,8 +963,6 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.medic
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
     container_name: deeptempo-medic
     user: "10001:10001"
     # Reads the API key file (root:10010 0640 on Linux) through this group,
@@ -1032,8 +1028,6 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.medic-gateway
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
     container_name: deeptempo-medic-gateway
     user: "10002:10002"
     read_only: true
@@ -1089,8 +1083,6 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.medic-dockerproxy
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
     container_name: deeptempo-medic-dockerproxy
     user: "10003:10003"
     group_add: ["${VIGIL_MEDIC_DOCKER_GID:-0}"]
@@ -1217,8 +1209,6 @@ services:
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.mcp-runner
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION:-3.12}
     entrypoint:
       - /bin/sh
       - -ec
@@ -1312,7 +1302,7 @@ services:
       all_proxy:
       no_proxy:
       # AWS credential pointers (AWS_POINTER_VARS), forwarded to the Security
-      # Lake server only. Pass-through; empty means unset. Never the raw keys
+      # Lake and aws-security servers only (docs/aws-credentials.md). Pass-through; empty means unset. Never the raw keys
       # (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN). A file
       # they name is copied, as root, into that server's own HOME: mount it
       # root-owned 0600 (0640 root:1000 to share it with the backend), read-only.
@@ -1357,11 +1347,13 @@ services:
 
   # PgAdmin for database management (optional, can be commented out in production)
   pgadmin:
-    image: dpage/pgadmin4:9.19.0
+    image: dpage/pgadmin4:9.20.0
     container_name: deeptempo-pgadmin
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@deeptempo.ai}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
+      # dc() in scripts/lib.sh fills an empty PGADMIN_PASSWORD in .env; pgAdmin
+      # stores it on first start. No default: the entrypoint refuses an empty one.
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-}
       # SERVER_MODE is deliberately left at pgAdmin's default (True). Setting it
       # to 'False' selects desktop mode, which disables the login prompt
       # entirely -- the container logs "Configuring authentication for DESKTOP
@@ -1372,13 +1364,18 @@ services:
       # console reaches the database over deeptempo-network by service name, so
       # it is inside the perimeter that the loopback binds establish -- an
       # unauthenticated console published on 0.0.0.0 would route straight around
-      # them, using the default password committed above.
+      # them.
       - "127.0.0.1:5050:80"
+    # Not "${PGADMIN_PASSWORD:?}", which would stop every compose command. Exits
+    # once (no restart policy) instead of looping on a refused start.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'if [ -z "$$PGADMIN_DEFAULT_PASSWORD" ]; then echo "pgadmin: PGADMIN_PASSWORD is empty - run ./start.sh once, which sets it in .env" >&2; exit 1; fi; exec /entrypoint.sh'
     volumes:
       - pgadmin_data:/var/lib/pgadmin
     depends_on:
       - postgres
-    restart: unless-stopped
     networks:
       - deeptempo-network
     profiles:
@@ -1389,7 +1386,7 @@ services:
   # OpenTelemetry Collector — receives OTLP spans/metrics, fans out to Jaeger + Prometheus
   otel-collector:
     logging: *logging
-    image: otel/opentelemetry-collector-contrib:0.166.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     container_name: deeptempo-otel-collector
     command: ["--config=/etc/otel/otel-collector.yaml"]
     volumes:
@@ -1489,7 +1486,9 @@ services:
     environment:
       - SPLUNK_START_ARGS=--accept-license
       - SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com
-      - SPLUNK_PASSWORD=${SPLUNK_PASSWORD:-changeme123}
+      # dc() in scripts/lib.sh fills an empty SPLUNK_PASSWORD in .env unless
+      # SPLUNK_URL names another Splunk. Splunk stores it on first start.
+      - SPLUNK_PASSWORD=${SPLUNK_PASSWORD:-}
       - SPLUNK_HEC_TOKEN=00000000-0000-0000-0000-000000000000
     ports:
       - "127.0.0.1:8000:8000"   # Web UI (host 6990 is taken by the agent worker health port)
@@ -1499,7 +1498,11 @@ services:
     volumes:
       - splunk_data:/opt/splunk/var
       - splunk_etc:/opt/splunk/etc
-    restart: unless-stopped
+    # Refuses an empty password once (no restart policy), as grafana does.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'if [ -z "$$SPLUNK_PASSWORD" ]; then echo "splunk: SPLUNK_PASSWORD is empty - run ./start.sh once, which sets it in .env" >&2; exit 1; fi; exec /sbin/entrypoint.sh start-service'
     networks:
       - deeptempo-network
     healthcheck:
@@ -1711,6 +1714,8 @@ services:
   # https://localhost:8443 (admin@admin.test / admin), generate an Auth Key
   # (Administration → Auth Keys), put it in .env as MISP_API_KEY, then enable
   # the `misp` MCP server. First boot takes several minutes to initialise.
+  # An existing 2.5 install (misp_db volume) needs a one-way database upgrade
+  # before it serves on 3.0: docs/upgrading.md, "MISP 3.0 under --profile misp".
   misp-db:
     image: mariadb:11.4.14
     container_name: deeptempo-misp-db
@@ -1741,7 +1746,7 @@ services:
       - misp
 
   misp-modules:
-    image: ghcr.io/misp/misp-docker/misp-modules:v3.1.6
+    image: ghcr.io/misp/misp-docker/misp-modules:v3.1.9
     container_name: deeptempo-misp-modules
     environment:
       - REDIS_BACKEND=misp-redis
@@ -1754,7 +1759,7 @@ services:
       - misp
 
   misp-core:
-    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-core:v3.0.1
     container_name: deeptempo-misp-core
     environment:
       - BASE_URL=https://localhost:8443
@@ -1791,7 +1796,9 @@ services:
   # misp-nginx serves HTTPS only with a certificate; mint a self-signed one
   # once, readable by its nginx user (101).
   misp-certs:
-    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-core:v3.0.1
+    # The 3.0 image runs as www-data; root is needed to write and chown the certs.
+    user: root
     entrypoint:
       - /bin/sh
       - -c
@@ -1803,7 +1810,7 @@ services:
       - misp
 
   misp-nginx:
-    image: ghcr.io/misp/misp-docker/misp-nginx:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-nginx:v3.0.1
     container_name: deeptempo-misp-nginx
     user: nginx
     read_only: true

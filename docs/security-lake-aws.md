@@ -6,14 +6,17 @@ from the runner's environment: `AWS_PROFILE`, `AWS_CONFIG_FILE`,
 `AWS_SHARED_CREDENTIALS_FILE`, `AWS_ROLE_ARN`, `AWS_WEB_IDENTITY_TOKEN_FILE`,
 the `AWS_CONTAINER_*` variables, `AWS_REGION` and `AWS_DEFAULT_REGION`
 (`AWS_POINTER_VARS` in `core/integrations/mcp/child_env.py`). It never gets
-`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`, and no
-other server gets any of them.
+`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`. Only it and `aws-security` get
+them (`aws-security` through its own profile). Which processes need the base
+chain, and the trust policy for an assumed role, are in
+[aws-credentials.md](aws-credentials.md).
 
 The runner gives each server its own uid, with no supplementary groups. A file
 that a pointer names (a token, a config, a credentials file) is readable by the
 runner's root process but usually not by that uid. So the runner reads the file
 as root and writes a private copy, as the server's uid and mode 0600, into the
-server's own 0700 HOME (`/var/lib/vigil/mcp/amazon-security-lake/.aws-vigil/`).
+server's own 0700 HOME (`/var/lib/vigil/mcp/amazon-security-lake/.aws-vigil/`,
+and the same under `aws-security`'s).
 It then points the variable at the copy, and re-reads the source every 60 s, so
 a rotated token or an edited config carries through. The server rebuilds its AWS session when
 the config or credentials copy changes, so it stops using the keys it held before. Only paths set in the
@@ -25,6 +28,11 @@ those instead.
 The Settings test runs on the backend's chain, not the runner's. Give both the
 same source. If the backend resolves static keys from its environment, the test
 says the server will not receive them and runs no discovery.
+
+**Off AWS**, set **Authentication** to **IAM Roles Anywhere** and save a
+certificate and key on the card instead: the server and the test exchange them
+for the role's credentials and read no base chain, so none of the above applies.
+Setting it up is in [aws-credentials.md](aws-credentials.md#iam-roles-anywhere).
 
 ## Compose
 

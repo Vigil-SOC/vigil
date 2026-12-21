@@ -1451,12 +1451,13 @@ def close_case(
 
     from core.cases.case_workflow_service import CaseWorkflowService
 
-    if data.expected:
-        case = _case_to_edit(session, case_id)
-        if not case:
-            raise HTTPException(status_code=404, detail="Case not found")
-        if conflicts := _stale_fields(case, data.expected):
-            return _conflict_response(conflicts)
+    # Always through the read check: without it, omitting expected would close
+    # a restricted case the caller may not read (#6602).
+    case = _case_to_edit(session, case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+    if data.expected and (conflicts := _stale_fields(case, data.expected)):
+        return _conflict_response(conflicts)
 
     closure = CaseWorkflowService().close_case(
         session,

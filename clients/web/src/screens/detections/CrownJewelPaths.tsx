@@ -112,7 +112,7 @@ const restrictedSteps = (b: Body) => new Set(
 
 const ROUTE: Record<WeakRoute, string> = { crown_jewel: 'crown jewel', administrator: 'administrator', dependency: 'dependency', zone: 'zone' }
 const HUNT_WF = { id: 'threat-hunt', name: 'Threat hunt', huntLike: true, runKind: 'hunt' }
-const SOURCE_NAME: Record<string, string> = { day1_site: 'Day 1 site module', kev: 'Known-exploited list', aws_security_hub: 'AWS Security Hub', paths: 'Administrator paths', traffic: 'Site traffic' }
+const SOURCE_NAME: Record<string, string> = { day1_site: 'Day 1 site module', kev: 'Known-exploited list', paths: 'Administrator paths', traffic: 'Site traffic' }
 const owned = (o: string[] | string) => (Array.isArray(o) ? `owner ${o.join(', ')}` : o)
 const TITLE: Record<string, string> = {
   new_undeclared_admin: 'New undeclared admin access',
@@ -128,7 +128,6 @@ function weakTitle(w: Partial<WeakPoint>): string {
   }
   if (w.kind === 'sensor') return w.blind_spot ? 'Declared blind spot' : 'Silent sensor'
   if (w.kind === 'flaw') return `Known-exploited flaw${w.ransomware ? ', used by ransomware' : ''}`
-  if (w.kind === 'failing_cloud_control') return `Failing cloud control${w.severity ? `, ${w.severity.toLowerCase()}` : ''}`
   return TITLE[w.kind ?? ''] ?? (w.state ? RESULT[w.state].label : w.kind ?? '')
 }
 
@@ -154,12 +153,6 @@ function TrafficFacts({ w }: { w: Partial<WeakPoint> }) {
 
 /** The one next step, offered: a hunt opens the hunt start prefilled; a test reads as the view gives it. */
 function NextStep({ next, onHunt }: { next?: WeakNext | null; onHunt?: (h: NonNullable<WeakNext['hunt']>) => void }) {
-  if (next?.case) {
-    const c = next.case
-    return c.case_id
-      ? <div className="x1-muted">Next: its alert's case <Link className="de-link" to={`/cases?case=${encodeURIComponent(c.case_id)}`}>{c.title || c.case_id}</Link></div>
-      : <div className="x1-muted" title="Its alert is on a Case you can’t read: not linked">Next: its alert's case, restricted</div>
-  }
   if (next?.test) {
     const t = next.test
     return (
@@ -224,15 +217,6 @@ function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNe
       {w.hosts && <div className="x1-muted">From <span className="x1-mono">{w.hosts.from.join(', ') || 'no listed host'}</span> to <span className="x1-mono">{w.hosts.to.join(', ') || 'no listed host'}</span></div>}
       {w.reason && <div className="x1-muted">{w.kind === 'not_tested' ? 'Not checked: ' : ''}{w.reason}</div>}
       {w.must_change && <div className="x1-muted">First: {Array.isArray(w.must_change) ? w.must_change.join('; ') : w.must_change}</div>}
-      {w.kind === 'failing_cloud_control' && (
-        <>
-          {w.selector && w.selector !== w.entry && <div className="x1-muted">Read for <span className="x1-mono">{w.selector}</span></div>}
-          {w.named_by_open_finding && <div className="x1-muted">An open finding from another source names this resource.</div>}
-          {/* AWS finding data: link https only. */}
-          {w.remediation_url?.startsWith('https://') && <div className="x1-muted"><a className="de-link" href={w.remediation_url} target="_blank" rel="noreferrer">AWS’s remediation</a></div>}
-          {w.not_alerted && <div className="x1-muted">{w.not_alerted.charAt(0).toUpperCase() + w.not_alerted.slice(1)}.</div>}
-        </>
-      )}
       <div className="x1-muted">
         {w.source && <>{w.source} · </>}
         {/* A traffic line's first day is a day, not a time. */}

@@ -66,6 +66,9 @@ _E8 = (
     "https://www.cyber.gov.au/business-government/asds-cyber-security-frameworks/"
     "essential-eight/essential-eight-maturity-model"
 )
+_IAM3 = (
+    "https://docs.aws.amazon.com/securityhub/latest/userguide/iam-controls.html#iam-3"
+)
 _SESSIONS = "sessions.manage"
 
 # The citation block a record stored before scoped values. Frozen: a later
@@ -258,6 +261,19 @@ def _cited(
 
 
 _EVERY = None
+# The rotation period the application identity checks count against (#6577).
+_ROTATION = (
+    _cited(
+        _EVERY,
+        direction="ceiling",
+        bound=90,
+        cited_value="90 days or fewer",
+        source_id="CIS AWS Foundations Benchmark v3.0.0; AWS Security Hub",
+        clause="1.14; IAM.3",
+        link=_IAM3,
+        date_checked="2026-12-20",
+    ),
+)
 _PRIVILEGED = "required for privileged accounts"
 _EVERYONE = "required for every person"
 
@@ -281,7 +297,8 @@ KEV = ReportModule("kev", "integrations.read")
 # Switch for KEV follow-through, and home of its frozen totals (#6002): counts only,
 # no CVE, host, user or hunt result. The body is evidence["kev.follow_through"].
 KEV_FOLLOW = ReportModule("kev.follow_through", "integrations.read")
-# Each identity provider's admins without MFA and stale enabled accounts (#6168):
+# Each identity provider's admins without MFA, stale enabled accounts and
+# application identities (#6168, #6577):
 # counts only, no user, ID or name.
 IDENTITY = ReportModule("identity", "integrations.read")
 # The declared site against what a sensor lists. Counts and item states only.
@@ -970,7 +987,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         "identity.setup",
         IDENTITY.id,
         IDENTITY.permission,
-        "An identity provider is set up: Entra or Okta. With none, not checked.",
+        "An identity provider is set up: Entra, Okta, AWS Security Hub or Google Security Command Center. With none, not checked.",
     ),
     ReportCheck(
         "identity.entra.admins_mfa",
@@ -1021,6 +1038,34 @@ CHECKS: tuple[ReportCheck, ...] = (
         IDENTITY.id,
         IDENTITY.permission,
         "Enabled Okta accounts (ACTIVE, PASSWORD_EXPIRED, LOCKED_OUT, RECOVERY) with no last login (an empty one is read as never, then the account's creation) within the period settings.dormancy cites for the selection. Needs a person when any; pass when none. A read that stopped or is over 7 days old is not checked, never a partial count.",
+    ),
+    ReportCheck(
+        "identity.entra.apps",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "Enabled service principals of apps registered in the tenant: how many have no owner (on the service principal or its app registration), no sign-in within the period settings.dormancy cites (from the beta service principal sign-in report), a live secret or certificate older than the cited rotation period, or no live one lasting past 30 days. Microsoft first-party apps, apps registered in another tenant and managed identities are counted apart. Needs a person when any condition counts one; pass when every answered condition is 0. A condition Entra refuses is not checked, never 0. A read that stopped, is over 7 days old, or was counted for other periods is not checked.",
+        _ROTATION,
+    ),
+    ReportCheck(
+        "identity.okta.apps",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "Active Okta apps and API service integrations: how many hold an active client secret created before the cited rotation period. Okta records no owner, last use or secret end date, so those conditions are not checked, never 0. Needs a person when any; pass when none. A read that stopped, is over 7 days old, or was counted for other periods is not checked.",
+        _ROTATION,
+    ),
+    ReportCheck(
+        "identity.aws.apps",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "IAM users with an active access key unused within the period settings.dormancy cites or older than the cited rotation period (from the credential report), and IAM roles unused within the period (from each role's last use). IAM records no owner, and access keys have no end date, so those conditions are not checked, never 0. The list is in the AWS console under IAM → Users and IAM → Roles. Needs a person when any condition counts one; pass when every answered condition is 0. A read that stopped, is over 7 days old, or was counted for other periods is not checked.",
+        _ROTATION,
+    ),
+    ReportCheck(
+        "identity.gcp.apps",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "User-managed service account keys in the project the saved service account key names: how many are older than the cited rotation period, expiring within 30 days, or unused within the period settings.dormancy cites (last use from Policy Intelligence's serviceAccountKeyLastAuthentication activity, or the key's creation with none). Google Cloud records no owner for a key, so that condition is not checked, never 0. The list is in the Google Cloud console under IAM & Admin → Service accounts. With no service account key saved, every condition is not checked. Needs a person when any condition counts one; pass when every answered condition is 0. A read that stopped, is over 7 days old, or was counted for other periods is not checked.",
+        _ROTATION,
     ),
     ReportCheck(
         "site.crown_jewel_seen",

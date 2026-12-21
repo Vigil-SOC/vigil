@@ -877,6 +877,13 @@ async def distil_once(limit: int = DEFAULT_BATCH) -> Dict[str, int]:
         logger.error("Distil could not raise agent grants", exc_info=True)
         written["agent_grants"] = 0
 
+    # From stored findings alone, on every tick, so a failed filing comes back.
+    try:
+        written["agent_identities"] = await asyncio.to_thread(raise_agent_identities)
+    except Exception:
+        logger.error("Distil could not raise agent identities", exc_info=True)
+        written["agent_identities"] = 0
+
     return written
 
 
@@ -1171,6 +1178,184 @@ def raise_agent_grants() -> int:
     return count
 
 
+AGENT_IDENTITY_SOURCE = "agent-identity"
+# Own filers' output is never evidence: the filer reads what hunts saw, not
+# what Vigil filed itself.
+_AGENT_IDENTITY_SKIP_SOURCES = frozenset(
+    {AGENT_IDENTITY_SOURCE, AGENT_GRANT_SOURCE, UNDECLARED_AGENT_SOURCE}
+)
+# How far back each tick looks for pairings. A fixed recent window, not since
+# the last tick, so a pair a failed tick missed is still found on the next one.
+_AGENT_IDENTITY_WINDOW = timedelta(days=7)
+
+
+def _agent_identity_external_id(agent_key: str, identity_key: str) -> str:
+    return hashlib.sha256(f"{agent_key}\n{identity_key}".encode()).hexdigest()
+
+
+def raise_agent_identities() -> int:
+    """File one ``agent-identity`` Finding per declared agent acting with an
+    identity another declared agent lists (#6590). Returns how many were filed.
+
+    The pairing comes from one stored finding, never from co-occurrence across
+    a hunt: its ``entity_context`` names the agent and the identity together.
+    An agent the site does not declare is ``undeclared-agent``'s case, and an
+    identity the acting agent lists itself (shared identities included, #6579)
+    files nothing. The ``(data_source, external_id)`` dedupe makes it once per
+    agent key and identity pair, ever, and filing again after a failure safe.
+    """
+    from sqlalchemy import or_
+
+    from core.ingestion.ingestion_service import IngestionService, _content_finding_id
+    from core.memory.entity_keys import normalise_key
+    from core.site import applied_site, crown_jewel, declared, selector_matches
+    from core.storage.models import Finding
+
+    row = applied_site()
+    agents = (row.get("items") or {}).get("agents") or [] if declared(row) else []
+    agents = [a for a in agents if a.get("selectors")]
+    if not agents:
+        return 0
+
+    def literals(agent: Dict[str, Any]) -> List[str]:
+        out = []
+        for raw in agent.get("identities") or []:
+            if not isinstance(raw, str) or "*" in raw:
+                continue
+            key = normalise_key(raw)
+            if key.startswith("user:") and key.partition(":")[2]:
+                out.append(key)
+        return out
+
+    owned = [(a, literals(a)) for a in agents]
+
+    since = datetime.now(timezone.utc) - _AGENT_IDENTITY_WINDOW
+    with unit_of_work() as session:
+        findings = (
+            session.query(Finding)
+            .filter(
+                Finding.created_at >= since,
+                ~Finding.data_source.in_(sorted(_AGENT_IDENTITY_SKIP_SOURCES)),
+                Finding.entity_context.has_key("agents"),
+                or_(
+                    Finding.entity_context.has_key("usernames"),
+                    Finding.entity_context.has_key("users"),
+                ),
+            )
+            .order_by(Finding.created_at.desc())
+            .all()
+        )
+
+    todo: Dict[str, Tuple[str, str, List[Dict[str, Any]], Any]] = {}
+    for found in findings:
+        ctx = found.entity_context or {}
+        # The first spelling present wins, as context_candidates reads it.
+        users = ctx.get("usernames") or ctx.get("users") or []
+        names = [v for v in ctx.get("agents") or [] if v]
+        users = [v for v in users if v]
+        if not names or not users:
+            continue
+        for name in names:
+            akey = normalise_key(f"agent:{name}")
+            if not akey.partition(":")[2]:
+                continue
+            matched = [
+                a
+                for a, _ in owned
+                if any(selector_matches(s, akey) for s in a.get("selectors") or [])
+            ]
+            if not matched:
+                continue  # undeclared-agent's case
+            for user in users:
+                ukey = normalise_key(f"user:{user}")
+                if not ukey.partition(":")[2]:
+                    continue
+                if any(ukey in keys for a, keys in owned if a in matched):
+                    continue  # its own identity, shared ones included
+                owners = [a for a, keys in owned if ukey in keys]
+                if not owners:
+                    continue
+                eid = _agent_identity_external_id(akey, ukey)
+                todo.setdefault(eid, (akey, ukey, owners, found))
+    if not todo:
+        return 0
+    with unit_of_work() as session:
+        filed = {
+            eid
+            for (eid,) in session.query(Finding.external_id).filter(
+                Finding.data_source == AGENT_IDENTITY_SOURCE,
+                Finding.external_id.in_(list(todo)),
+            )
+        }
+
+    service = IngestionService()
+    count = 0
+    for external_id, (akey, ukey, owners, found) in todo.items():
+        if external_id in filed:
+            continue
+        agent_name = akey.partition(":")[2]
+        identity = ukey.partition(":")[2]
+        servers = [s for o in owners for s in o.get("mcp_servers") or []]
+        severity = "high" if crown_jewel(servers, exact=True) else "medium"
+        stamp = found.timestamp
+        lines = [
+            f"Declared AI agent {agent_name!r} acted with identity {identity!r}, "
+            "which the site declares for "
+            + ", ".join(repr(o.get("name")) for o in owners)
+            + ".",
+            "",
+            f"- agent: {akey}",
+            f"- identity: {ukey}",
+            "- declared by: "
+            + "; ".join(
+                f"{o.get('name')} ({o.get('file')}:{o.get('line')})" for o in owners
+            ),
+            f"- seen in finding {found.finding_id}: {found.title or 'untitled'} "
+            f"({found.data_source}, "
+            f"{stamp.isoformat() if stamp else 'no timestamp'})",
+            "",
+            "Add the identity to the agent's declaration if it is sanctioned, or "
+            "close its Case as a false positive (expected activity) so later runs "
+            "recall that.",
+        ]
+        try:
+            ok = service.ingest_finding(
+                {
+                    "finding_id": _content_finding_id(
+                        f"{AGENT_IDENTITY_SOURCE}:{external_id}"
+                    ),
+                    "external_id": external_id,
+                    "data_source": AGENT_IDENTITY_SOURCE,
+                    "timestamp": stamp.isoformat() if stamp else None,
+                    "severity": severity,
+                    "title": f"AI agent {agent_name} acted with identity {identity} "
+                    f"declared for {', '.join(str(o.get('name')) for o in owners)}",
+                    "description": "\n".join(lines),
+                    # Bare values: the credential lead mints its user keys
+                    # from usernames, as it mints agent keys from agents.
+                    "entity_context": {
+                        "agents": [agent_name],
+                        "usernames": [identity],
+                    },
+                }
+            )
+        except Exception:  # noqa: BLE001 - retried next tick
+            logger.error(
+                "Distil could not file identity %s of %s", ukey, akey, exc_info=True
+            )
+            continue
+        if ok:
+            count += 1
+            logger.info("Distil raised identity %s of agent %s", ukey, akey)
+        else:
+            logger.error(
+                "Distil could not file identity %s of %s; retrying next tick",
+                ukey,
+                akey,
+            )
+    return count
+
+
 async def write_with_retry(
     key: FailureKey,
     write: Callable[[], Dict[str, Any]],
@@ -1299,6 +1484,7 @@ __all__: Sequence[str] = (
     "distil_once",
     "pending",
     "raise_agent_grants",
+    "raise_agent_identities",
     "raise_undeclared_agents",
     "read_agent_grants",
     "record_failure",

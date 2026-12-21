@@ -98,6 +98,8 @@ subject(
     "case fold: case-sensitive types and every other type's fold",
     "arn:arn:aws:iam::123456789012:role/Admin", "ARN:arn:AWS:s3:::Bucket/Key",
     "aws_key:AKIAIOSFODNN7EXAMPLE", "AWS_KEY:AKIAIOSFODNN7EXAMPLE",
+    "gcp_resource://storage.googleapis.com/projects/_/buckets/Payroll-Exports",
+    "GCP_RESOURCE://Compute.googleapis.com/projects/P/zones/us-central1-a/instances/Web-1",
     "user:Alice@CORP", "host:WEB-01.Corp.Local", "email:Bob@Example.COM",
     "hash:D41D8CD98F00B204E9800998ECF8427E", "ip:2001:DB8::1", "domain:Evil.EXAMPLE.com",
     "IP:10.0.0.1", "Domain : x.com",
@@ -141,6 +143,14 @@ text(
     "akiaiosfodnn7example", "AKIAIOSFODNN7EXAMPL", "AKIAIOSFODNN7EXAMPLEX", "éAKIAIOSFODNN7EXAMPLE",
 )
 text(
+    "extraction pattern: gcp_resource (case kept; never the //host of an http(s) URL)",
+    "bucket //storage.googleapis.com/projects/_/buckets/Payroll-Exports and //compute.googleapis.com/projects/p/zones/us-central1-a/instances/Web-1.",
+    'x "//iam.googleapis.com/projects/p/serviceAccounts/SA@p.iam.gserviceaccount.com" y',
+    "https://storage.googleapis.com/bucket/Obj", "hxxps://storage[.]googleapis[.]com/bucket/Obj", "http[:]//storage.googleapis.com/b/O",
+    "(//storage.googleapis.com/projects/_/buckets/B);", "a//storage.googleapis.com/b/O", "//storage.googleapis.com/", "//Storage.GOOGLEAPIS.com/B/O",
+    "<//storage.googleapis.com/projects/_/buckets/B>", '<a href="//storage.googleapis.com/b/O">',
+)
+text(
     "extraction pattern: url",
     'see "https://x.com/a" ok', "<http://Example.COM/Path?Q=1#F>", "HTTPS://X.COM/Path",
     "https://x.com/a'b", "éhttps://x.com/a", "ftp://x.com/a", "https://",
@@ -179,8 +189,9 @@ text(
 text("defang: hxxp word boundary (V1)", "éhxxp://www.rfc-editor.org/rfc/rfc3986", "ahxxp://x.com 1hxxp://y.com")
 for c in BOUNDARY:
     text(
-        "extraction pattern: whitespace class around a url or ARN",
+        "extraction pattern: whitespace class around a url, ARN or Google Cloud resource",
         f"https://x.com/a{c}tail", f"arn:aws:s3:::b/k{c}tail", f"https://x.com/a{c}", f"a{c}https://x.com/b",
+        f"//storage.googleapis.com/b/O{c}tail", f"a{c}//storage.googleapis.com/b/O",
     )
 text(
     "second defang and trim of an extracted value (V3), and its order after the trailing-punctuation trim",

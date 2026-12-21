@@ -21,9 +21,7 @@
 # Compose adds it with `group_add` (S6) rather than baking a gid in here.
 # =============================================================================
 
-# PYTHON_VERSION as in the other images: .python-version is the repo's pin.
-ARG PYTHON_VERSION=3.12
-FROM python:${PYTHON_VERSION}-slim
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 
 ARG VIGIL_VERSION=
 LABEL org.opencontainers.image.version="${VIGIL_VERSION}"

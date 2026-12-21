@@ -180,7 +180,11 @@ class PushIntake:
         presented = request.match_info.get("secret") or (
             request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
         )
-        if not hmac.compare_digest(presented.encode(), str(secret).encode()):
+        # surrogatepass: invalid UTF-8 arrives as lone surrogates, which a strict
+        # encode raises on (a 500, uncounted) rather than refusing.
+        if not hmac.compare_digest(
+            presented.encode("utf-8", "surrogatepass"), str(secret).encode()
+        ):
             self._reject(request, BAD_TOKEN, f"source={source}")
             await self._count(source, Counter({BAD_TOKEN: 1}))
             return web.json_response({"error": "unauthorized"}, status=401)

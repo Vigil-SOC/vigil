@@ -417,9 +417,11 @@ closes, permits or acts. A crown jewel is held for a person (`crown_jewel_held`
 in `core/response/ceiling.py`, `hold_crown_jewels` on the ceiling, on by
 default): no model closes a case whose findings name it, and a run no person
 started may not add an exception, dismiss a finding or make a reversible or
-irreversible outside call naming it. Limits: a vendor device id is not read; a
-crown jewel declared only by name does not match a range, so declare its
-addresses too; a case whose findings name no crown jewel is not held; an
+irreversible outside call naming it. An **Entity Link** in force carries the
+hold, and a person's reversal, to the key it joins, naming the link and its
+source; a refused link carries nothing. Limits: a vendor device id is not read;
+a crown jewel declared only by name reaches an address only through a link in
+force, and never a range, so declare its ranges too; a case whose findings name no crown jewel is not held; an
 exception keyed on no host, address or account is not read. One module holds
 the site: `core/site.py`.
 _Avoid_: inventory, asset list, CMDB (Vigil keeps no list of hosts)
@@ -473,13 +475,15 @@ _Avoid_: not given, reason, disposition
 **Entity Key**:
 The `type:value` string an **Episodic Memory** row is written and queried on --
 `ip:10.0.0.5`, `host:dc01`. The types are `ENTITY_KEY_TYPES`: `ip`, `domain`,
-`host`, `url`, `email`, `hash`, `arn`, `aws_key`, `user`, `process` and `agent`.
+`host`, `url`, `email`, `hash`, `arn`, `aws_key`, `gcp_resource`, `user`, `process`
+and `agent`. A `gcp_resource` is a Google Cloud full resource name,
+`//<service>.googleapis.com/<path>`.
 An AI agent is spelled `agent:<service.name>[/<gen_ai.agent.name>]`, minted by
 the hunt from a row carrying a `gen_ai.*` field, never from ECS `agent.*` (the
 log shipper) or `gen_ai.agent.id`; the identity it acts as stays `user:`.
 Minted by one rule, defang then case-fold, so a stored
-key and a queried key cannot be normalised two ways. `arn` and `aws_key` keep
-case whole. `process` keeps it for an absolute POSIX path, and `url` keeps it
+key and a queried key cannot be normalised two ways. `arn`, `aws_key` and
+`gcp_resource` keep case whole. `process` keeps it for an absolute POSIX path, and `url` keeps it
 in its path, query and fragment. `agent` folds whole, its `/` included. `user`
 and `email` are case-folded by design,
 on every path a key enters by, including keys a person types.
@@ -516,6 +520,18 @@ inputs; non-ASCII names follow each runtime's own case tables.
 A `shared_iocs` key is the same shape on a different vocabulary and is not one
 of these.
 _Avoid_: IOC key, indicator, entity id
+
+**Entity Link**:
+Two **Entity Keys** that name one subject, with the source that states it: a
+fact read field its binding marks under `links` (a host's primary address in
+NetBox, a user's principal name in Entra), or a `subjects` item of the
+**Declared Site**. A stated link keeps the key whose read stated it, when it was
+first and last stated, and when a later good read stopped stating it. A
+subject's `not` splits a stated link. Each key stays as minted; an agent and the
+identity it acts as are never linked. Crown-jewel and reversal holds follow
+the links in force (#6583): a link can add a hold, never release one. One module
+holds it: `core/memory/entity_links.py`, read through `linked()`.
+_Avoid_: link (alone; the site's `links` are expected network links), alias, merge
 
 **Recall**:
 One read of **Episodic Memory** on exact entity keys. A run performs one at start
@@ -576,7 +592,8 @@ a fresh caseless row onto the Case before asking a source. It also carries
 keys included, each with its kind, name, owner, file, line and revision; they come
 from no source and are never stored. The prefix block and a replay render from
 this event, never from the table. Facts inform and settle nothing; a hunt reads
-declared rows only.
+declared rows only. The one reach past triage is the **Entity Links** a fact read
+states: a link in force can hold an act for a person, and never release one.
 _Avoid_: enrichment, entity context, Recall (facts are what a source says now, not
 what past work concluded)
 
@@ -987,7 +1004,7 @@ _Avoid_: page, tab, view
   still exist. A hunt run by current code can be a regression snapshot, never a
   Golden.
 - **`type:value` keys are minted by two rules that disagree.** An **Entity Key**
-  (`core/memory/entity_keys.py`) keeps case whole for `arn` and `aws_key`, and
+  (`core/memory/entity_keys.py`) keeps case whole for `arn`, `aws_key` and `gcp_resource`, and
   in part for `process` and `url`; a
   `shared_iocs` key (`core/storage/shared_ioc_repository.py`) folds everything,
   and spells a host `hostname` where memory spells it `host`. Both defang, by the

@@ -105,6 +105,8 @@ INVESTIGATE_CAPABILITIES = (
     "telemetry_search",
     "findings_search",
     "indicator_lookup",
+    # Vigil's own case write, held to the run's own case (#6686).
+    "add_case_ioc",
     # OpenCTI's graph, held when it is connected (OPTIONAL_CAPABILITIES).
     "intel_observable",
     "intel_indicator",

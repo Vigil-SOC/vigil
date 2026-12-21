@@ -47,6 +47,7 @@ from core.integrations.opensearch.descriptor import OPENSEARCH
 from core.integrations.palo_alto.descriptor import PALO_ALTO
 from core.integrations.rss.descriptor import RSS
 from core.integrations.splunk.descriptor import SPLUNK
+from core.integrations.sqs_relay.descriptor import SQS_RELAY
 from core.integrations.wazuh.descriptor import WAZUH, WAZUH_REQUIRED
 
 logger = logging.getLogger(__name__)
@@ -177,26 +178,26 @@ async def _elastic(iid: Optional[str] = None) -> Outcome:
 
 
 async def _opensearch(iid: Optional[str] = None) -> Outcome:
-    from core.integrations.opensearch.client import OpenSearchService
+    from core.integrations._base import aws
+    from core.integrations.opensearch.client import service_for
+    from core.integrations.opensearch.descriptor import auth_mode, field_refusal, signs
 
     config = resolve(OPENSEARCH, iid)
     if missing(config, "opensearch_url"):
         return _absent(("opensearch_url",))
+    if why := field_refusal("auth_mode", auth_mode(config)):
+        return False, f"auth_mode {why}", "config"
+    if signs(config):
+        # The signing region cannot be guessed from the domain's URL.
+        if missing(config, "region"):
+            return _absent(("region",))
+        if why := aws.setup_refusal(config):
+            return False, why, "config"
     # A cluster without the security plugin takes no login; half of one is a
     # mistake that would otherwise read as an anonymous 401.
-    absent = _half_set(config, "username", "password")
-    if absent:
+    elif absent := _half_set(config, "username", "password"):
         return _absent(absent)
-    verify = True if config.get("verify_ssl") is None else config["verify_ssl"]
-    service = OpenSearchService(
-        opensearch_url=config["opensearch_url"],
-        dashboards_url=config.get("dashboards_url"),
-        username=config.get("username"),
-        password=config.get("password"),
-        verify_ssl=verify,
-        ca_cert_path=config.get("ca_cert_path"),
-        timeout=_REQUEST_TIMEOUT,
-    )
+    service = service_for(config, timeout=_REQUEST_TIMEOUT)
     try:
         # GET / on OpenSearch (and /api/status on Dashboards when one is set)
         return await service.test_connection()
@@ -359,30 +360,30 @@ async def _sentinel(iid: Optional[str] = None) -> Outcome:
 
 
 async def _security_hub(iid: Optional[str] = None) -> Outcome:
+    from core.integrations._base import aws
+
     config = resolve(AWS_SECURITY_HUB, iid)
-    absent = _half_set(config, "access_key_id", "secret_access_key")
-    if absent:
-        return _absent(absent)
+    mode = aws.auth_mode(config)
+    if mode == aws.ACCESS_KEYS:
+        # Half a pair or none: this mode never falls back to the chain.
+        absent = missing(config, "access_key_id", "secret_access_key")
+        if absent:
+            return _absent(absent)
+    elif why := aws.setup_refusal(config):
+        return False, why, "config"
     try:
-        import boto3
         from botocore.config import Config
         from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
+
+        from core.integrations.aws_security_hub import client as hub
     except ImportError:
         return False, "boto3 not installed. Install: pip install boto3"
 
-    region = config.get("region") or "us-east-1"
-    # No keys saved: the default AWS credentials, as the adapter falls back to.
-    keys = (
-        {
-            "aws_access_key_id": config["access_key_id"],
-            "aws_secret_access_key": config["secret_access_key"],
-        }
-        if config.get("access_key_id")
-        else {}
-    )
+    region = hub.region(config)
+    role_arn = mode != aws.ACCESS_KEYS and config.get("role_arn")
 
     def read() -> None:
-        client = boto3.client(
+        client = hub.session(config, iid).client(
             "securityhub",
             region_name=region,
             config=Config(
@@ -390,7 +391,6 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
                 read_timeout=_REQUEST_TIMEOUT,
                 retries={"total_max_attempts": 1},
             ),
-            **keys,
         )
         # the adapter's own call, for one finding
         client.get_findings(MaxResults=1)
@@ -398,15 +398,19 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
     try:
         await asyncio.to_thread(read)
     except NoCredentialsError as exc:
-        return failed("No AWS credentials saved, and none found on this host", exc=exc)
+        return failed("No AWS credentials found on this host", exc=exc)
     except ClientError as exc:
         # The code says what is wrong (UnrecognizedClientException,
-        # AccessDeniedException, InvalidAccessException when the Hub is off).
+        # AccessDeniedException, InvalidAccessException when the Hub is off);
+        # a refused AssumeRole (a wrong External ID) is STS's, not the Hub's.
         error = exc.response.get("Error") or {}
         status = (exc.response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+        who = {
+            "AssumeRole": "AWS STS refused to assume role_arn",
+            "CreateSession": "IAM Roles Anywhere refused the certificate or role",
+        }.get(exc.operation_name, "AWS Security Hub refused the read")
         return failed(
-            f"AWS Security Hub refused the read "
-            f"(HTTP {status}, {error.get('Code') or 'no error code'})",
+            f"{who} (HTTP {status}, {error.get('Code') or 'no error code'})",
             exc=exc,
         )
     except BotoCoreError as exc:
@@ -414,7 +418,17 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
             f"AWS Security Hub in {region} could not be reached ({type(exc).__name__})",
             exc=exc,
         )
-    source = "" if keys else " (default AWS credentials)"
+    except ValueError as exc:  # an auth_mode this build does not know
+        return False, str(exc), "config"
+    source = (
+        ""
+        if mode == aws.ACCESS_KEYS
+        else (
+            f" as {role_arn} through IAM Roles Anywhere"
+            if mode == aws.ROLES_ANYWHERE
+            else f" as {role_arn}" if role_arn else " (default AWS credentials)"
+        )
+    )
     return True, f"Read AWS Security Hub findings in {region}{source}"
 
 
@@ -428,13 +442,19 @@ def _env_keys() -> bool:
 
 
 async def _security_lake(iid: Optional[str] = None) -> Outcome:
+    from core.integrations._base import aws
     from core.integrations.amazon_security_lake import lake
 
     config = resolve(AMAZON_SECURITY_LAKE, iid)
+    if why := aws.setup_refusal(config):
+        return False, why, "config"
     # Static keys in this backend's environment win its chain and are never
     # forwarded to the server: whatever they can read, the server cannot.
     # Checked on the base chain, not the session a role_arn wraps as "assume-role".
-    if await asyncio.to_thread(_env_keys):
+    # Roles Anywhere never reads the chain.
+    if aws.auth_mode(config) != aws.ROLES_ANYWHERE and await asyncio.to_thread(
+        _env_keys
+    ):
         return False, (
             "This backend signs in to AWS with static keys (AWS_ACCESS_KEY_ID), "
             "which the Security Lake server never receives: give it a role "
@@ -446,6 +466,42 @@ async def _security_lake(iid: Optional[str] = None) -> Outcome:
         lake.discover, lambda: lake.build_session(config), CHECK_TIMEOUT - 2.5
     )
     return lake.summary(found, lake.parse_regions(config.get("allowed_regions")))
+
+
+async def _sqs_relay(iid: Optional[str] = None) -> Outcome:
+    """The consumer's own connect: GetQueueAttributes only, so no message is
+    received, deleted or hidden. It runs on this backend's AWS chain, which
+    must match the daemon's."""
+    from botocore.config import Config
+
+    from core.integrations.sqs_relay.client import connect, describe_exc
+    from core.integrations.sqs_relay.fields import config_refusal
+
+    config = resolve(SQS_RELAY, iid)
+    if why := config_refusal(config):
+        return False, why, "config"
+    timeouts = Config(
+        connect_timeout=_REQUEST_TIMEOUT,
+        read_timeout=_REQUEST_TIMEOUT,
+        retries={"total_max_attempts": 1},
+    )
+    try:
+        _, visibility = await asyncio.to_thread(
+            connect, iid or SQS_RELAY.id, config, timeouts
+        )
+    except Exception as exc:  # noqa: BLE001 - named by code, never its text
+        return failed(f"Could not read the queue ({describe_exc(exc)})", exc=exc)
+    from core.integrations._base import aws
+
+    role = (
+        " as the queue's role through IAM Roles Anywhere"
+        if aws.auth_mode(config) == aws.ROLES_ANYWHERE
+        else " as the queue's role" if config.get("role_arn") else ""
+    )
+    return (
+        True,
+        f"Read the queue's attributes{role} (visibility timeout {visibility} s)",
+    )
 
 
 async def _defender(iid: Optional[str] = None) -> Outcome:
@@ -822,6 +878,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     AZURE_SENTINEL.id: _sentinel,
     AWS_SECURITY_HUB.id: _security_hub,
     AMAZON_SECURITY_LAKE.id: _security_lake,
+    SQS_RELAY.id: _sqs_relay,
     MICROSOFT_DEFENDER.id: _defender,
     CROWDSTRIKE.id: _crowdstrike,
     CLOUDFORCE_ONE.id: _cloudforce_one,
@@ -1051,14 +1108,12 @@ async def _identity_line(kind: str, integration_id: str, left: float) -> str:
 
     if kind == "azure-ad":
         from core.integrations.azure_ad.descriptor import AZURE_AD as descriptor
+        from core.integrations.azure_ad.identity import PROBED as what
         from core.integrations.azure_ad.identity import probe
-
-        what = "MFA registration and sign-in activity"
     else:
         from core.integrations.okta.descriptor import OKTA as descriptor
+        from core.integrations.okta.identity import PROBED as what
         from core.integrations.okta.identity import probe
-
-        what = "admin roles and last sign-in"
     if IDENTITY.id in disabled_module_ids():
         return ""
     if left < 2.0:

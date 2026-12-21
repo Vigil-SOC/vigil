@@ -5045,6 +5045,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/day1-report/selection/identity-findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Identity Findings */
+        get: operations["get_api_day1-report_selection_identity-findings"];
+        /**
+         * Put Identity Findings
+         * @description Turn Findings on or off per condition. Turning one on asks for a read now.
+         */
+        put: operations["put_api_day1-report_selection_identity-findings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/day1-report/status": {
         parameters: {
             query?: never;
@@ -7095,6 +7116,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mcp/oauth/{server_name}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Oauth Callback
+         * @description Exchange the code and go back to Settings with the outcome in the query.
+         */
+        get: operations["get_api_mcp_oauth_server_name_callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mcp/servers": {
         parameters: {
             query?: never;
@@ -7219,6 +7260,54 @@ export interface paths {
          */
         put: operations["put_api_mcp_servers_server_name_enabled"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/servers/{server_name}/oauth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Server Oauth
+         * @description Who granted access, when, the scopes, the last renewal and any refusal.
+         *     Never a token or the client secret.
+         */
+        get: operations["get_api_mcp_servers_server_name_oauth"];
+        put?: never;
+        post?: never;
+        /**
+         * Disconnect Server Oauth
+         * @description Ask the server to revoke the grant where it offers that, then delete it.
+         */
+        delete: operations["delete_api_mcp_servers_server_name_oauth"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/servers/{server_name}/oauth/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect Server Oauth
+         * @description Start the sign-in: returns the authorization URL to send the browser to.
+         *
+         *     The page it returns to is ``VIGIL_FRONTEND_URL`` + the callback path, never
+         *     a request header. A Lax cookie ties the callback to this browser.
+         */
+        post: operations["post_api_mcp_servers_server_name_oauth_connect"];
         delete?: never;
         options?: never;
         head?: never;
@@ -12213,18 +12302,19 @@ export interface paths {
          * Get Insider Leads
          * @description Which findings are leads and who reads the cases they open: the insider
          *     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
-         *     list under ``decoy``, with its ``steps`` map. With no source or rule name,
+         *     list under ``decoy``, with its ``steps`` map, and the credential list under
+         *     ``credential`` (#6588). With no source or rule name,
          *     that kind is off. ``lead_yield`` is, per kind and entry, what its leads came to, read as the
          *     caller: an entry they may not see all of is ``not_shown_to_you``.
          */
         get: operations["get_api_workflows_threat-hunt_insider-leads"];
         /**
          * Set Insider Leads
-         * @description Replace the insider list, and the decoy list when ``decoy`` is given.
+         * @description Replace the insider list, and the decoy and credential lists when given.
          *     Adding anything is a person's own act, not a token's; a list left on needs a
          *     reader or team, each checked as for a restricted case; one matcher is on one
          *     kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
-         *     account or host is refused. Both rows are checked before either is written.
+         *     account or host is refused. Every row is checked before any is written.
          */
         put: operations["put_api_workflows_threat-hunt_insider-leads"];
         post?: never;
@@ -12245,7 +12335,9 @@ export interface paths {
          * Propose Lead Hunt
          * @description An execute body on a restricted case, of the kind the lead list puts the
          *     finding on: a decoy finding hunts the agent, account or source address that
-         *     read the decoy, any other the data movement of each account it names. Read-only; 404 for an
+         *     read the decoy, a credential finding whether someone else holds the
+         *     credential of each identity it names, any other the data movement of each
+         *     account it names. Read-only; 404 for an
          *     unknown finding, 400 for one naming no key its kind can hunt.
          */
         get: operations["get_api_workflows_threat-hunt_lead-proposal"];
@@ -16429,8 +16521,15 @@ export interface components {
             /** Label */
             label: string;
             last_failure?: components["schemas"]["EntityFactFailure"] | null;
+            /**
+             * Links
+             * @default 0
+             */
+            links: number;
             /** Newest Fetched At */
             newest_fetched_at?: string | null;
+            /** Newest Link Stated At */
+            newest_link_stated_at?: string | null;
             /** Oldest Fetched At */
             oldest_fetched_at?: string | null;
             /** Rows */
@@ -17281,6 +17380,34 @@ export interface components {
             value: string;
         };
         /**
+         * IdentityFindings
+         * @description Findings raised per application identity condition; all off by default.
+         */
+        IdentityFindings: {
+            /** Expiring */
+            expiring: boolean;
+            /** No Owner */
+            no_owner: boolean;
+            /** Old Credential */
+            old_credential: boolean;
+            /** Unused */
+            unused: boolean;
+        };
+        /**
+         * IdentityFindingsWrite
+         * @description The switches to change; one left out stays as it is.
+         */
+        IdentityFindingsWrite: {
+            /** Expiring */
+            expiring?: boolean | null;
+            /** No Owner */
+            no_owner?: boolean | null;
+            /** Old Credential */
+            old_credential?: boolean | null;
+            /** Unused */
+            unused?: boolean | null;
+        };
+        /**
          * ImportDeleteOut
          * @description The import is gone. Its marked ledgers were kept.
          */
@@ -17514,6 +17641,7 @@ export interface components {
         };
         /** InsiderLeadsBody */
         InsiderLeadsBody: {
+            credential?: components["schemas"]["LeadListBody"] | null;
             decoy?: components["schemas"]["DecoyListBody"] | null;
             /** Readers */
             readers?: string[];
@@ -18501,6 +18629,17 @@ export interface components {
             /** Moves */
             moves?: components["schemas"]["LayerMove"][];
         };
+        /** LeadListBody */
+        LeadListBody: {
+            /** Readers */
+            readers?: string[];
+            /** Rule Names */
+            rule_names?: string[];
+            /** Sources */
+            sources?: string[];
+            /** Teams */
+            teams?: string[];
+        };
         /** LearnedRef */
         LearnedRef: {
             /** Kind */
@@ -19191,6 +19330,18 @@ export interface components {
             /** Ids */
             ids?: number[] | null;
         };
+        /**
+         * OAuthConnectRequest
+         * @description An admin's client ID (and secret) for a server that offers no dynamic
+         *     registration, or whose vendor issued one. Omitted: the one saved, else
+         *     dynamic registration.
+         */
+        OAuthConnectRequest: {
+            /** Client Id */
+            client_id?: string | null;
+            /** Client Secret */
+            client_secret?: string | null;
+        };
         /** OpenedOut */
         OpenedOut: {
             /** Case Id */
@@ -19874,6 +20025,11 @@ export interface components {
         PostgreSQLConfig: {
             /** Connection String */
             connection_string: string;
+            /**
+             * Database Password
+             * @default
+             */
+            database_password: string;
         };
         /** PriorityBreakdownRow */
         PriorityBreakdownRow: {
@@ -21383,6 +21539,10 @@ export interface components {
             reach?: components["schemas"]["SiteAgentReach"][];
             /** Selectors */
             selectors?: string[];
+            /** Shared Identities */
+            shared_identities?: {
+                [key: string]: string[];
+            };
             /** State */
             state?: string | null;
         };
@@ -21414,6 +21574,12 @@ export interface components {
             identities?: string[];
             /** Identities Unread */
             identities_unread?: string[];
+            /** Identity Details */
+            identity_details?: {
+                [key: string]: {
+                    [key: string]: string[] | null;
+                };
+            };
             /** Label */
             label: string;
             /** Not Read */
@@ -21479,6 +21645,8 @@ export interface components {
             report?: {
                 [key: string]: unknown;
             } | null;
+            /** Repositories */
+            repositories?: components["schemas"]["SiteRepository"][];
             /** Revision */
             revision?: string | null;
             /** Role Names */
@@ -21489,6 +21657,8 @@ export interface components {
             site_questions?: components["schemas"]["SiteQuestion"][];
             /** State */
             state: string;
+            /** Subjects */
+            subjects?: components["schemas"]["SiteSubject"][];
             /** Telemetry */
             telemetry?: components["schemas"]["SiteTelemetry"][];
             /** Zones */
@@ -21733,6 +21903,26 @@ export interface components {
             value: string;
         };
         /**
+         * SiteRepository
+         * @description A repository holding resources' infrastructure as code (#6587).
+         */
+        SiteRepository: {
+            /** File */
+            file: string;
+            /** Git Url */
+            git_url: string;
+            /** Github Enterprise */
+            github_enterprise?: boolean | null;
+            /** Line */
+            line: number;
+            /** Name */
+            name: string;
+            /** Selectors */
+            selectors: string[];
+            /** Subdirectory */
+            subdirectory?: string | null;
+        };
+        /**
          * SiteRole
          * @description What an entity is (#5839); every role an entity matches applies.
          */
@@ -21759,6 +21949,25 @@ export interface components {
             d3fend: string;
             /** Name */
             name: string;
+        };
+        /**
+         * SiteSubject
+         * @description Keys naming one subject (#6581): its selectors link to each other as
+         *     Entity Links; a not key is a split no stated link may join.
+         */
+        SiteSubject: {
+            /** File */
+            file: string;
+            /** Line */
+            line: number;
+            /** Name */
+            name: string;
+            /** Not */
+            not?: string[];
+            /** Selectors */
+            selectors: string[];
+            /** Why */
+            why?: string | null;
         };
         /** SiteTelemetry */
         SiteTelemetry: {
@@ -32969,6 +33178,72 @@ export interface operations {
             };
         };
     };
+    "get_api_day1-report_selection_identity-findings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityFindings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_day1-report_selection_identity-findings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IdentityFindingsWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityFindings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "get_api_day1-report_status": {
         parameters: {
             query?: never;
@@ -36732,6 +37007,42 @@ export interface operations {
             };
         };
     };
+    get_api_mcp_oauth_server_name_callback: {
+        parameters: {
+            query?: {
+                state?: string | null;
+                code?: string | null;
+                iss?: string | null;
+                error?: string | null;
+            };
+            header?: never;
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_mcp_servers: {
         parameters: {
             query?: never;
@@ -36839,6 +37150,109 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ServerEnabledRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_mcp_servers_server_name_oauth: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_api_mcp_servers_server_name_oauth: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_mcp_servers_server_name_oauth_connect: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthConnectRequest"];
             };
         };
         responses: {

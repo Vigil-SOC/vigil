@@ -121,9 +121,14 @@ _CLOUD_FILE_VARS = (
     "AWS_PROFILE",
 )
 
-# Credential pointers for the Security Lake server: where its default AWS chain
-# finds credentials (files, profile, web identity, container endpoint), never a key.
+# Credential pointers for the servers that sign in with this host's AWS chain:
+# where it finds credentials (files, profile, web identity, container
+# endpoint), never a key.
 SECURITY_LAKE_SERVER = "amazon-security-lake"
+AWS_SECURITY_SERVER = "aws-security"
+# OpenSearch signs with it only in auth_mode iam_role.
+OPENSEARCH_SERVER = "opensearch"
+AWS_CHAIN_SERVERS = (SECURITY_LAKE_SERVER, AWS_SECURITY_SERVER, OPENSEARCH_SERVER)
 AWS_POINTER_VARS = (
     "AWS_SHARED_CREDENTIALS_FILE",
     "AWS_CONFIG_FILE",
@@ -139,11 +144,17 @@ AWS_POINTER_VARS = (
 
 
 def aws_pointer_env(server_name: str) -> Dict[str, str]:
-    """The AWS credential pointers set here, for the Security Lake server only."""
-    if server_name != SECURITY_LAKE_SERVER:
+    """The AWS credential pointers set here, for the servers in AWS_CHAIN_SERVERS.
+
+    aws-security gets each but the Region under ``HOST_PREFIX`` + its name: the
+    server signs in only through its bridge profile, which puts them back."""
+    from core.integrations._base.aws_profile import HOST_PREFIX
+
+    if server_name not in AWS_CHAIN_SERVERS:
         return {}
+    prefix = HOST_PREFIX if server_name == AWS_SECURITY_SERVER else ""
     return {
-        name: value
+        (name if "REGION" in name else prefix + name): value
         for name in AWS_POINTER_VARS
         if (value := os.environ.get(name))  # noqa: ENV001 - MCP child process env
     }
@@ -215,8 +226,8 @@ def stdio_env(server, project_root: str) -> Dict[str, str]:
     ``PYTHONPATH``, as ``Catalog.launch`` adds them, plus what only a runner-less
     child needs: ``VIGIL_DIR`` (it shares the backend's state directory), the
     package launchers' settings, for in-repo servers the database and
-    secret-store variables, for ``gcp-*`` / ``aws-security`` the credential
-    file locations, for ``amazon-security-lake`` its AWS credential pointers,
+    secret-store variables, for ``gcp-*`` the credential file locations, for
+    ``amazon-security-lake`` and ``aws-security`` the AWS credential pointers,
     and a file field's value (``key_file_vars``) as a 0600 file under
     ``VIGIL_DIR``. Each extra is passed only when set in the backend. Anything
     else in the backend's environment, raw cloud keys included, stays there.
@@ -250,7 +261,7 @@ def stdio_env(server, project_root: str) -> Dict[str, str]:
 
     base = getattr(server, "instance_of", None)
     launched = (launched_server(base) if base else None) or server.name
-    if launched.startswith("gcp-") or launched == "aws-security":
+    if launched.startswith("gcp-"):
         extra += _CLOUD_FILE_VARS
     for name in extra:
         if value := os.environ.get(name):  # noqa: ENV001 - MCP child process env

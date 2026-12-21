@@ -10,6 +10,10 @@ rules that matched (``queries``, each with the rule's id, name and tags), the
 source index, the ids of the triggering documents (``related_doc_ids``), and a
 ``timestamp`` in epoch milliseconds — so ingestion reads the findings indices directly with the search API, the same
 way the Elastic slice reads a Wazuh indexer that has no Kibana.
+
+The same search also reads a Wazuh indexer (``wazuh-alerts-4.x-*``,
+``wazuh-findings-v5-*``): those documents are recognised by shape and go
+through the Elastic integration's Wazuh transform.
 """
 
 import logging
@@ -30,8 +34,14 @@ from core.integrations._base.ids import (
     fit_id,
     instance_prefix,
 )
-from core.integrations.elastic.ingestion import gen_ai_agent
-from core.integrations.opensearch.client import OpenSearchService
+from core.integrations.elastic.ingestion import (
+    gen_ai_agent,
+    is_wazuh_alert,
+    min_rule_level_from_config,
+    wazuh_finding,
+    wazuh_level_filter,
+)
+from core.integrations.opensearch.client import OpenSearchService, service_for
 from core.integrations.opensearch.descriptor import OPENSEARCH
 from core.time import utcnow
 
@@ -120,6 +130,32 @@ def finding_time(source: Mapping[str, Any]) -> Optional[datetime]:
         return None
 
 
+# One time per hit across both shapes, so a pattern spanning findings indices
+# and Wazuh indices still pages oldest first: a finding's epoch-ms
+# ``timestamp``, a Wazuh document's ``@timestamp`` (4.x also maps
+# ``timestamp``, as a date of the same instant).
+_TIME_SCRIPT = """
+if (doc.containsKey('@timestamp') && doc['@timestamp'].size() > 0) {
+  return doc['@timestamp'].value.toInstant().toEpochMilli();
+}
+if (doc.containsKey('timestamp') && doc['timestamp'].size() > 0) {
+  def v = doc['timestamp'].value;
+  return v instanceof Number ? ((Number) v).longValue() : v.toInstant().toEpochMilli();
+}
+return 0;
+"""
+
+
+def _time_sort(order: str) -> Dict[str, Any]:
+    return {
+        "_script": {
+            "type": "number",
+            "script": {"lang": "painless", "source": _TIME_SCRIPT},
+            "order": order,
+        }
+    }
+
+
 def _epoch_ms(moment: datetime) -> int:
     return int(moment.replace(tzinfo=timezone.utc).timestamp() * 1000)
 
@@ -137,6 +173,8 @@ class OpenSearchIngestion(SIEMIngestionService):
         super().__init__(integration_id)
         self.siem_name = "OpenSearch"
         self.config = resolve(OPENSEARCH, integration_id=integration_id)
+        # The card has no level setting, so Wazuh documents get the default floor.
+        self.min_rule_level = min_rule_level_from_config(self.config)
         self._opensearch_service: Optional[OpenSearchService] = None
 
     def _get_opensearch_service(self) -> Optional[OpenSearchService]:
@@ -151,23 +189,7 @@ class OpenSearchIngestion(SIEMIngestionService):
             return None
         report_config_complete(logger, "OpenSearch")
 
-        # resolve() always returns every declared field, so a .get(k, True)
-        # default would never fire — verify_ssl is present-but-None when unset.
-        verify = (
-            True
-            if self.config.get("verify_ssl") is None
-            else self.config.get("verify_ssl")
-        )
-        self._opensearch_service = OpenSearchService(
-            opensearch_url=host,
-            dashboards_url=self.config.get("dashboards_url"),
-            username=self.config.get("username"),
-            password=self.config.get("password"),
-            verify_ssl=verify,
-            index_pattern=self.config.get("index_pattern")
-            or ".opensearch-sap-*-findings-*",
-            ca_cert_path=self.config.get("ca_cert_path"),
-        )
+        self._opensearch_service = service_for(self.config)
         return self._opensearch_service
 
     async def fetch_alerts(
@@ -196,14 +218,40 @@ class OpenSearchIngestion(SIEMIngestionService):
             window: Dict[str, int] = {"gte": _epoch_ms(start_time)}
             if end_time:
                 window["lte"] = _epoch_ms(end_time)
+            iso: Dict[str, str] = {"gte": start_time.isoformat() + "Z"}
+            if end_time:
+                iso["lte"] = end_time.isoformat() + "Z"
+            # Security Analytics findings by their epoch-ms ``timestamp``, or
+            # Wazuh documents (4.x or 5.x) by ``@timestamp`` above the level floor.
             query: Dict[str, Any] = {
-                "bool": {"filter": [{"range": {"timestamp": window}}]}
+                "bool": {
+                    "should": [
+                        {
+                            "bool": {
+                                "filter": [{"range": {"timestamp": window}}],
+                                "must_not": [
+                                    {"exists": {"field": "rule.level"}},
+                                    {"exists": {"field": "wazuh.rule.level"}},
+                                ],
+                            }
+                        },
+                        {
+                            "bool": {
+                                "filter": [
+                                    {"range": {"@timestamp": iso}},
+                                    wazuh_level_filter(self.min_rule_level),
+                                ]
+                            }
+                        },
+                    ],
+                    "minimum_should_match": 1,
+                }
             }
             order = "asc" if oldest_first else "desc"
             result = await svc.search(
                 query=query,
                 size=limit,
-                sort=[{"timestamp": {"order": order}}, {"_doc": {"order": order}}],
+                sort=[_time_sort(order), {"_doc": {"order": order}}],
             )
             if result is None:
                 # The client returns None on any request failure.
@@ -224,6 +272,19 @@ class OpenSearchIngestion(SIEMIngestionService):
     ) -> Optional[Dict[str, Any]]:
         try:
             source = alert.get("_source", {})
+            if is_wazuh_alert(source):
+                hit_id = str(alert.get("_id") or uuid.uuid4().hex[:12])
+                return wazuh_finding(
+                    alert,
+                    source,
+                    hit_id,
+                    fit_id(
+                        instance_prefix("opensearch-", self.integration_id),
+                        hit_id,
+                        FINDING_ID_MAX,
+                    ),
+                    self.integration_id or "opensearch",
+                )
             # The finding's own id lives in the document; fall back to the
             # hit id, which is the same value in the findings indices.
             finding_ref = str(

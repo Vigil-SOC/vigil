@@ -633,6 +633,36 @@ export const mcpApi = {
   getTrustedClientIds: () => api.get<TrustedClientIds>('/mcp/surface/oauth/clients'),
   setTrustedClientIds: (clientIds: string[]) =>
     api.put<TrustedClientIds>('/mcp/surface/oauth/clients', { client_ids: clientIds }),
+
+  // A remote server that signs in with OAuth (#6678): its grant's metadata, never a token.
+  getServerOAuth: (name: string) => api.get<ServerOAuth>(`/mcp/servers/${encodeURIComponent(name)}/oauth`),
+  // Answers the URL to send this tab to; the cookie it sets binds the callback to this browser.
+  connectServerOAuth: (name: string, body: { client_id?: string; client_secret?: string }) =>
+    api.post<{ server: string; authorization_url: string }>(`/mcp/servers/${encodeURIComponent(name)}/oauth/connect`, body),
+  disconnectServerOAuth: (name: string) =>
+    api.delete<{ server: string; disconnected: boolean; revoked: boolean }>(`/mcp/servers/${encodeURIComponent(name)}/oauth`),
+}
+
+/** GET /api/mcp/servers/{name}/oauth (core/integrations/mcp/oauth_client.py status). */
+export interface ServerOAuth {
+  server: string
+  state: 'connected' | 'refused' | 'not_connected'
+  /** why reads are held, in the server's words; null when connected */
+  reason: string | null
+  granted_by: string | null
+  granted_at: string | null
+  /** space-separated, as the authorization server granted them */
+  scopes: string | null
+  renewed_at: string | null
+  /** when and why the authorization server refused the grant */
+  refused: { at: string; reason: string } | null
+  revocable: boolean
+  /** `from`: where the client ID came from (an admin's, or dynamic registration) */
+  client: { client_id: string | null; from: string | null; has_secret: boolean } | null
+  /** a sign-in started and not yet back */
+  pending: boolean
+  /** why Connect cannot work here (VIGIL_FRONTEND_URL not https or loopback) */
+  redirect_refused: string | null
 }
 
 export interface RedirectAllowlist {
@@ -1064,6 +1094,10 @@ export const day1Api = {
   selection: () => api.get<SelectionView>('/day1-report/selection'),
   setSelection: (data: SelectionDraft) =>
     api.put<SelectionView>('/day1-report/selection', data),
+  // Findings per application identity condition, all off by default (#6580).
+  identityFindings: () => api.get<Schema<'IdentityFindings'>>('/day1-report/selection/identity-findings'),
+  setIdentityFindings: (data: Schema<'IdentityFindingsWrite'>) =>
+    api.put<Schema<'IdentityFindings'>>('/day1-report/selection/identity-findings', data),
 }
 
 export const cappedRecheckApi = {
@@ -1882,17 +1916,15 @@ export interface WeakLinkSource {
   last_seen?: string
 }
 /** One next step, offered and never started: a hunt on the entry or zone, the view's own test_next item,
- *  (standing undeclared admin access) declaring it at the crown jewel's file and line beside a hunt,
- *  or (failing cloud control) the open case of its Security Hub alert; case_id null when the reader can't read it. */
+ *  or (standing undeclared admin access) declaring it at the crown jewel's file and line beside a hunt. */
 export interface WeakNext {
   hunt?: { hypothesis: string; subjects: string[]; zone?: string }
-  case?: { case_id: string | null; title?: string; restricted?: boolean }
   test?: CrownJewelTestNext
   declare?: { file?: string | null; line?: number | null; what: string }
 }
 /** One weak point; fields beyond kind, route and entry depend on the kind. */
 export interface WeakPoint {
-  kind: 'combined' | 'new_undeclared_admin' | 'sensor' | 'flaw' | 'failing_cloud_control' | 'tested_not_caught' | 'standing_undeclared_admin' | 'second_hop_blind_spot' | 'not_tested' | string
+  kind: 'combined' | 'new_undeclared_admin' | 'sensor' | 'flaw' | 'tested_not_caught' | 'standing_undeclared_admin' | 'second_hop_blind_spot' | 'not_tested' | string
   /** On a sensor item: a declared blind spot, not a sensor gone quiet. */
   blind_spot?: boolean
   route: WeakRoute
@@ -1933,17 +1965,6 @@ export interface WeakPoint {
   /** Second-hop blind spot: the declared blind spot, and the services its zone reached the crown jewel over. */
   spot?: string
   services?: string[]
-  /** Failing cloud control (#6586): the arn: selector read, the resource and the control, as AWS Security Hub answers. */
-  selector?: string
-  resource?: string
-  control?: string
-  title?: string
-  severity?: string
-  remediation_url?: string
-  /** An open Finding from another source names the resource. */
-  named_by_open_finding?: boolean
-  /** No alert of it reached Vigil: there is no next step. */
-  not_alerted?: string
 }
 export interface WeakStrength {
   kind: 'tested_and_caught' | 'heard_from'
@@ -2655,14 +2676,15 @@ interface HuntDocument {
   condensed: boolean
 }
 
-export type LeadList = Required<Omit<Schema<'InsiderLeadsBody'>, 'decoy'>>
+export type LeadList = Required<Omit<Schema<'InsiderLeadsBody'>, 'decoy' | 'credential'>>
 export type DecoyPlace = 'off_path' | 'path' | 'jewel'
 export type DecoyReader = 'agent' | 'account' | 'host'
 export type DecoyStep = 'watch' | 'slow' | 'stop'
 /** The step a decoy read's reader gets proposed, by where the read landed and what read it (#6421). */
 export type DecoySteps = Record<DecoyPlace, Record<DecoyReader, DecoyStep>>
-/** The insider list at the top level; the decoy list, of the same shape plus its step map, under ``decoy`` (#5872). */
-export type InsiderLeads = LeadList & { decoy: LeadList & { steps: DecoySteps } }
+/** The insider list at the top level; the decoy list, of the same shape plus its step map, under ``decoy`` (#5872);
+ *  the credential list under ``credential`` (#6588). */
+export type InsiderLeads = LeadList & { decoy: LeadList & { steps: DecoySteps }; credential: LeadList }
 export type LeadOutcome = 'proven' | 'disproven' | 'inconclusive' | 'handed_off' | 'running' | 'none'
 /** What one source or rule name yielded, read as the caller (#5874). Only ``counted`` and
  *  ``no_leads`` carry numbers; ``not_shown_to_you`` is never a zero. */
@@ -2693,7 +2715,7 @@ export type LeadPrecedent = {
   false_person: number
   bound: number
 }
-export type InsiderLeadsRead = InsiderLeads & { lead_yield: Record<'insider' | 'decoy', LeadYieldRow[]> }
+export type InsiderLeadsRead = InsiderLeads & { lead_yield: Record<'insider' | 'decoy' | 'credential', LeadYieldRow[]> }
 /** One suggested kind and place for a path no confirmed decoy is on, and the worked example that fits (#6353). */
 export type DecoySuggestion = { kind: string; place: string; example: string; doc: string | null }
 export type DecoyPath = { relation: 'zone' | 'depends_on' | 'administered_by' | 'agent' } & (
@@ -3169,6 +3191,8 @@ export interface DeclaredSource {
     credentials_removed?: string[]
   } | null
   accepted: { hash: string; revision: string; by_name: string; at: string } | null
+  /** set when the source signs in with OAuth: true, or its scope */
+  oauth?: true | { scope?: string } | null
 }
 
 /** GET /api/config/integrations/declared (core/integrations/declared.py integrations_view). Never a credential value. */

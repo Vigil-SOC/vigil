@@ -143,7 +143,8 @@ opencti:
   opencti_search_entities: intel_entities
   opencti_get_related: intel_relationships
 
-# One account read; aad_disable_user carries disable_user and answers nothing.
+# Account reads; aad_disable_user carries disable_user and answers nothing;
+# aad_revoke_grant carries revoke_grant.
 # A fact read (docs/entity-facts.md) is how entity facts reads a bound tool, and
 # its fields are the allowlist of what is stored.
 azure-ad:
@@ -184,26 +185,50 @@ azure-ad:
               directory roles: directoryRoles
               created: created
               last rotated: lastRotated
+              next expiry: nextExpiry
+              last sign-in: lastSignIn
               not read: unread
         email: *entra
       # The fields that are an identity's reach (#5806).
       grants: [app permissions, delegated grants, directory roles]
+      # The fields that state an Entity Link (#6581): the key read and the
+      # key each value mints name one subject.
+      links: {user principal name: email}
   aad_get_service_principal:
+    capability: identity_lookup
+  # The carrier's lookup: a user, else a service principal, with one name field.
+  aad_get_account:
+    capability: identity_lookup
+  aad_get_sign_ins:
     capability: identity_lookup
   aad_disable_user:
     act: disable_user
     id_arg: user_id
     note_arg: reason
-    lookup: aad_get_user
-    lookup_arg: user
+    lookup: aad_get_account
+    lookup_arg: account
     id: id
-    name: userPrincipalName
+    name: name
     state:
       read: [{field: accountEnabled, map: {true: enabled}}]
       default: disabled
     # No state read: the lookup's accountEnabled says when it holds.
     act_state: {default: requested}
     undo: aad_enable_user
+  # Keyless (#6585): the target grant:<principal>/<grant> is the key. Graph
+  # answers the removal at once, so no state read; the grant's Graph ids ride in
+  # the answer's restore, which the Restore is called with.
+  aad_revoke_grant:
+    act: revoke_grant
+    carrier: Entra
+    takes: [grant]
+    id_arg: grant
+    note_arg: reason
+    act_state:
+      read: [{field: state, map: {revoked: revoked, restored: restored}}]
+      default: failed
+    undo: aad_restore_grant
+    undo_from: restore
 # fctr-id/okta-mcp-server's names at the tag mcp-config.json pins.
 okta:
   get_okta_user:
@@ -277,6 +302,9 @@ netbox:
             fields:
               device: [assigned_object.device.name, assigned_object.virtual_machine.name]
               tenant: tenant.name
+      # The fields that state an Entity Link (#6581); an address is read
+      # without its mask.
+      links: {primary ipv4: ip, primary ipv6: ip, device: host}
       # What the Day 1 site module counts (#5426): every device and VM, 100 a
       # page (the server's most), read as Entity Keys and never stored.
       list:

@@ -3119,6 +3119,12 @@
       backdrop-filter: blur(2px);
    }
 
+   /* Popup centered: an editor that should sit mid-screen */
+   .modal-overlay-centered {
+      align-items: center;
+      padding-block: 0;
+   }
+
    .modal {
       max-width: calc(100vw - 40px);
       max-height: 86vh;
@@ -3994,43 +4000,44 @@
       color: var(--tx0);
    }
 
-   .int-banner-more { margin-left: 8px; color: var(--tx2); }
-
-   /* one line where the audit feed form was; it moved to Settings › Audit */
-   .int-pointer { margin: 0; font-size: 12px; line-height: 1.4; color: var(--tx2); }
-   .int-pointer a { color: var(--accent-2); text-decoration: underline; }
+   /* a declared change waiting on a person: not a fault, so Fair rather than Poor */
+   .int-banner.wait { background: var(--fair-bg); border-color: var(--fair-ln); color: var(--fair); }
    /* a head button scrolls here: keep the tablist above it in view */
    .int-panel { scroll-margin-top: 56px; outline: none; }
    /* four tabs overflow a narrow-tier column before the 699px wrap rule applies */
    .int-tabs { flex-wrap: wrap; row-gap: 0; }
 
-   .int-tiles {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
-      gap: 12px;
-   }
-
-   .int-tile {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      padding: 12px 14px;
-      border-radius: 12px;
-      background: var(--bg1);
-      border: 1px solid var(--ln0);
-   }
-
-   .int-tile-k {
-      font-size: 12px;
-      font-weight: 600;
-      line-height: 1.3;
+   /* status counts: plain words that set the Status filter; the applied one reads in full colour */
+   .int-counts { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+   .int-count {
+      padding: 2px 0;
+      background: none;
+      border: 0;
+      font-size: 13px;
+      font-weight: 500;
       color: var(--tx2);
+      cursor: pointer;
    }
+   .int-count:hover { color: var(--tx1); }
+   .int-count[aria-pressed="true"] { color: var(--tx0); font-weight: 650; }
+   .int-count:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; border-radius: 4px; }
 
-   .int-tile-v {
-      font-size: 20px;
-      font-weight: 700;
-      font-family: var(--font-mono);
+   /* one filter bar in both views: the same tracks, so search keeps its width when filters or views change */
+   .int-filterbar { display: flex; flex-direction: column; gap: 8px; }
+   .int-filters {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 240px));
+      align-items: stretch;
+      gap: 8px;
+   }
+   .int-filters .search { min-width: 0; padding-top: 0; padding-bottom: 0; height: 34px; }
+   .int-filters .drop.field-drop.toolbar,
+   .int-filters .field-select.toolbar { width: 100%; }
+   .int-applied { display: flex; flex-wrap: wrap; gap: 6px; }
+   @container main (max-width: 699px) {
+      .int-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      .int-filters .search { grid-column: 1 / -1; }
+      .int-filters > span:empty { display: none; }
    }
 
    .int-table {
@@ -4072,33 +4079,37 @@
    }
 
    .int-table-wrap .int-table {
-      --int-tracks: 678px;
+      --int-tracks: 480px;
       min-width: calc(var(--int-tracks) + var(--col-main-min));
       border: 0;
       border-radius: 0;
       background: none;
    }
 
-   .int-table-wrap th:nth-child(2) { width: 96px; }
-   .int-table-wrap th:nth-child(3) { width: 168px; }
-   .int-table-wrap th:nth-child(4) { width: 130px; }
-   .int-table-wrap th:nth-child(5) { width: 120px; }
-   .int-table-wrap th:nth-child(6) { width: 52px; }
-   .int-table-wrap th:nth-child(7) { width: 112px; }
+   .int-table-wrap th:nth-child(2) { width: 176px; }
+   .int-table-wrap th:nth-child(3) { width: 112px; }
+   .int-table-wrap th:nth-child(4) { width: 60px; }
+   .int-table-wrap th:nth-child(5) { width: 132px; }
 
    @container main (min-width: 1400px) {
-      .int-table-wrap .int-table { --int-tracks: 868px; }
-      .int-table-wrap th:nth-child(4) { width: 240px; }
-      .int-table-wrap th:nth-child(5) { width: 200px; }
+      .int-table-wrap .int-table { --int-tracks: 664px; }
+      .int-table-wrap th:nth-child(2) { width: 300px; }
+      .int-table-wrap th:nth-child(3) { width: 172px; }
    }
 
-   /* Last verified and the agents description step aside while Ask Vigil is docked.
+   /* Last verified steps aside while Ask Vigil is docked.
       It scrolls only below the full tier, where it can't fit: a scroll box clips the ⓘ popover. */
    @container main (max-width: 1399px) {
       .int-table-wrap { overflow-x: auto; }
 
-      .main.chat-open .int-table-wrap .int-table { --int-tracks: 380px; }
+      .main.chat-open .int-table-wrap .int-table { --int-tracks: 368px; }
    }
+
+   /* a row opens its details on click, Enter or Space */
+   .int-row { cursor: pointer; }
+   .int-row:hover > td { background: var(--hover); }
+   .int-row:focus-visible { outline: 2px solid var(--ac); outline-offset: -2px; }
+   .int-row .int-note { margin-top: 4px; }
 
    .int-name {
       display: flex;
@@ -4117,8 +4128,6 @@
       color: var(--tx2);
    }
 
-   /* what a collector read from the source itself (OpenCTI's freshness, backlog, version) */
-   .int-facts { margin-top: 2px; color: var(--tx1); }
 
    /* vendor logo or category icon beside a name; logos sit on white
       in both themes, as the Overview board draws source logos */
@@ -4323,8 +4332,8 @@
       -webkit-line-clamp: unset;
    }
 
-   /* Configure and an instance's Remove, stacked to fit the action column */
-   .int-acts { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+   /* the row's one inline action (Fix, Fetch rules) beside its ⋯ menu */
+   .int-acts { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 
    .int-act {
       height: 28px;
@@ -8511,221 +8520,62 @@
 .sk-pick label > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .sk-pick label > span > span { color: var(--tx2); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
-/* ---- Skills tab: folder cards. The tone is the
-   accent for a built-in skill and --vio for a custom one. A folder lifts its
-   SKILL.md out on hover or focus. Scoped to .sk-*, so no other screen moves. ---- */
-.soc-console .sk-card {
-   --sk-tone: var(--ac);
-   --sk-back: color-mix(in oklab, var(--sk-tone) 24%, var(--bg2));
-   --sk-front: color-mix(in oklab, var(--sk-tone) 30%, var(--bg4));
-   --sk-paper: color-mix(in oklab, var(--tx0) 12%, var(--bg4));
-   --sk-paper-fg: var(--tx0);
-   display: flex;
-   flex-direction: column;
-   gap: 4px;
-   min-width: 0;
-}
+/* ---- Skills tab: the Installed list. One collapsible group per source, compact skill rows. ---- */
+.soc-console .sk-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.soc-console .sk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 4px; }
+.soc-console .sk-search { display: flex; align-items: center; gap: 8px; flex: 0 1 360px; min-width: 0; height: var(--size-button); box-sizing: border-box; padding: 0 10px 0 12px; border-radius: var(--radius-button); background: var(--bg1); border: 1px solid var(--ln1); color: var(--tx3); }
+.soc-console .sk-search:focus-within { border-color: var(--ac-ln); }
+.soc-console .sk-search svg { width: 15px; height: 15px; flex: none; }
+.soc-console .sk-search input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: none; color: var(--tx0); font-size: 13px; }
+.soc-console .sk-search input::-webkit-search-cancel-button { display: none; }
+.soc-console .sk-search button { display: grid; place-items: center; padding: 2px; border-radius: 6px; color: var(--tx1); }
+.soc-console .sk-search button:hover { color: var(--tx0); background: var(--bg3); }
+.soc-console .sk-filter { flex: 0 0 170px; }
+.soc-console .sk-held-btn { margin-left: auto; height: var(--size-button); border-radius: var(--radius-button); border-color: var(--fair-ln); color: var(--fair); font-weight: 650; }
+.soc-console .sk-held-btn[aria-pressed="true"] { background: var(--fair-bg); }
+.soc-console .sk-none { padding: 18px 4px; font-size: 13px; color: var(--tx2); }
 
-.soc-console .sk-card.sk-custom {
-   --sk-tone: var(--vio);
-}
+.soc-console .sk-search button,
+.soc-console .sk-grp-toggle,
+.soc-console .sk-row-open,
+.soc-console .sk-icon-btn { background: none; border: 0; font: inherit; cursor: pointer; }
+.soc-console .sk-grp { background: var(--bg1); border: 1px solid var(--ln0); border-radius: var(--radius-panel); overflow: hidden; }
+.soc-console .sk-grp-head,
+.soc-console .sk-row { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 14px 0 0; }
+.soc-console .sk-grp-head { min-height: 56px; }
+.soc-console .sk-row { min-height: 52px; border-top: 1px solid var(--ln0); padding-left: 34px; }
+.soc-console .sk-grp-toggle,
+.soc-console .sk-row-open { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; align-self: stretch; padding: 8px 0 8px 14px; text-align: left; color: inherit; }
+.soc-console .sk-row-open { padding-left: 0; }
+.soc-console .sk-grp-toggle:hover .sk-title,
+.soc-console .sk-row-open:hover .sk-title { color: var(--ac); }
+.soc-console .sk-grp-toggle:focus-visible,
+.soc-console .sk-row-open:focus-visible { outline: 2px solid var(--ac); outline-offset: -2px; }
+.soc-console .sk-chev { width: 14px; height: 14px; flex: none; color: var(--tx2); }
+.soc-console .sk-ico { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 8px; background: var(--bg2); border: 1px solid var(--ln0); color: var(--tx1); }
+.soc-console .sk-ico svg { width: 15px; height: 15px; }
+.soc-console .sk-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.soc-console .sk-title { font-size: 13px; font-weight: 650; color: var(--tx0); overflow-wrap: anywhere; }
+/* prose wraps and stops at two lines; the row opens the skill, where the whole text is */
+.soc-console .sk-sub { font-size: 12px; color: var(--tx2); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.soc-console .sk-side { display: flex; align-items: center; gap: 10px; flex: none; font-size: 12px; color: var(--tx2); }
+.soc-console .sk-pill { display: inline-flex; align-items: center; height: var(--size-state-pill); padding: 0 9px; border-radius: var(--radius-round); background: var(--fair-bg); border: 1px solid var(--fair-ln); color: var(--fair); font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+.soc-console .sk-count { white-space: nowrap; }
+.soc-console .sk-act { height: var(--size-button-sm); padding: 0 10px; font-size: 12px; }
+.soc-console .sk-icon-btn { display: grid; place-items: center; width: var(--size-button-sm); height: var(--size-button-sm); border-radius: 8px; color: var(--tx1); }
+.soc-console .sk-icon-btn:hover { background: var(--bg3); color: var(--tx0); }
+.soc-console .sk-icon-btn[aria-label^="Delete"] { border: 1px solid var(--ln1); }
+.soc-console .sk-icon-btn[aria-label^="Delete"]:hover { color: var(--poor); border-color: var(--poor-ln); }
+.soc-console .sk-icon-btn svg { width: 15px; height: 15px; }
 
-.soc-console.vg-light .sk-card {
-   --sk-back: color-mix(in oklab, var(--sk-tone) 30%, var(--bg3));
-   --sk-front: color-mix(in oklab, var(--sk-tone) 16%, var(--bg2));
-   --sk-paper: var(--bg1);
-   --sk-paper-fg: var(--sk-tone);
-}
-
-.soc-console .sk-open {
-   display: flex;
-   flex-direction: column;
-   gap: 10px;
-   min-width: 0;
-   padding: 0;
-   border: 0;
-   border-radius: 14px;
-   background: transparent;
-   color: inherit;
-   cursor: pointer;
-   text-align: left;
-}
-
-.soc-console .sk-open:focus-visible {
-   outline: 2px solid var(--ac);
-   outline-offset: 3px;
-}
-
-.soc-console .sk-folder {
-   position: relative;
-   display: block;
-   height: 150px;
-   perspective: 700px;
-   /* the tilted flap bleeds a few px past the card; clip it so nothing overflows sideways */
-   overflow-x: clip;
-}
-
-.soc-console .sk-tab,
-.soc-console .sk-back,
-.soc-console .sk-paper,
-.soc-console .sk-flap {
-   position: absolute;
-}
-
-.soc-console .sk-tab {
-   left: 0;
-   top: 12px;
-   width: 40%;
-   height: 24px;
-   border-radius: 9px 12px 0 0;
-   background: var(--sk-back);
-}
-
-.soc-console .sk-back {
-   inset: 30px 0 0 0;
-   border-radius: 0 14px 14px 14px;
-   background: var(--sk-back);
-}
-
-.soc-console .sk-paper {
-   left: 25%;
-   right: 25%;
-   bottom: 20px;
-   height: 88px;
-   box-sizing: border-box;
-   padding: 9px 10px;
-   display: flex;
-   flex-direction: column;
-   gap: 6px;
-   border-radius: 8px;
-   background: var(--sk-paper);
-   border: 1px solid var(--ln1);
-   box-shadow: 0 6px 14px -8px var(--shadow);
-   transform-origin: 50% 100%;
-   transform: translateY(-4px);
-   transition: transform .3s cubic-bezier(.2, .8, .2, 1);
-}
-
-.soc-console .sk-paper-name {
-   font-family: var(--font-mono);
-   font-size: 10px;
-   font-weight: 500;
-   color: var(--sk-paper-fg);
-}
-
-.soc-console .sk-paper i {
-   display: block;
-   height: 3px;
-   border-radius: 2px;
-   background: var(--ln1);
-}
-
-.soc-console .sk-paper i:nth-of-type(1) { width: 82%; }
-.soc-console .sk-paper i:nth-of-type(2) { width: 64%; }
-.soc-console .sk-paper i:nth-of-type(3) { width: 74%; }
-
-.soc-console .sk-flap {
-   left: 0;
-   right: 0;
-   bottom: 0;
-   height: 90px;
-   box-sizing: border-box;
-   padding: 0 12px 11px;
-   display: flex;
-   align-items: flex-end;
-   justify-content: space-between;
-   gap: 8px;
-   border-radius: 10px 10px 14px 14px;
-   background: var(--sk-front);
-   border: 1px solid color-mix(in oklab, var(--sk-tone) 36%, var(--ln1));
-   box-shadow: 0 -10px 18px -14px var(--shadow);
-   transform-origin: 50% 100%;
-   transform: rotateX(-12deg);
-   transition: transform .3s cubic-bezier(.2, .8, .2, 1);
-}
-
-.soc-console .sk-origin {
-   display: inline-flex;
-   align-items: center;
-   height: 20px;
-   padding: 0 8px;
-   border-radius: 999px;
-   background: var(--bg1);
-   color: var(--tx1);
-   font-size: 11px;
-   font-weight: 700;
-   white-space: nowrap;
-}
-
-.soc-console .sk-files {
-   display: inline-flex;
-   align-items: center;
-   height: 20px;
-   font-size: 11px;
-   font-weight: 600;
-   color: var(--tx0);
-   white-space: nowrap;
-}
-
-.soc-console .sk-custom .sk-origin {
-   color: var(--vio);
-}
-
-.soc-console .sk-card:hover .sk-paper,
-.soc-console .sk-open:focus-visible .sk-paper {
-   transform: translateY(-40px);
-}
-
-.soc-console .sk-card:hover .sk-flap,
-.soc-console .sk-open:focus-visible .sk-flap {
-   transform: rotateX(-30deg);
-}
-
-.soc-console .sk-text {
-   display: flex;
-   flex-direction: column;
-   gap: 4px;
-   min-width: 0;
-   padding: 0 2px;
-}
-
-.soc-console .sk-name {
-   font-family: var(--font-mono);
-   font-size: 13px;
-   font-weight: 500;
-   color: var(--tx0);
-   overflow: hidden;
-   text-overflow: ellipsis;
-   white-space: nowrap;
-   transition: color .3s;
-}
-
-.soc-console .sk-card:hover .sk-name,
-.soc-console .sk-open:focus-visible .sk-name {
-   color: var(--sk-tone);
-}
-
-/* the description stops at two lines; the full text is on hover */
-.soc-console .sk-desc {
-   display: -webkit-box;
-   -webkit-box-orient: vertical;
-   -webkit-line-clamp: 2;
-   overflow: hidden;
-   font-size: 12px;
-   line-height: 1.45;
-   color: var(--tx1);
-}
-
-.soc-console .sk-meta {
-   display: flex;
-   align-items: center;
-   justify-content: space-between;
-   gap: 8px;
-   min-width: 0;
-   min-height: 24px;
-   padding: 0 2px;
-   font-size: 11px;
-   color: var(--tx2);
+/* narrow: the row's side items drop under its name */
+@container main (max-width: 699px) {
+   .soc-console .sk-row { flex-wrap: wrap; padding-left: 14px; padding-bottom: 8px; }
+   .soc-console .sk-row .sk-side { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end; }
+   .soc-console .sk-grp-head { flex-wrap: wrap; }
+   .soc-console .sk-grp-head .sk-side { flex: 1 1 100%; justify-content: flex-end; padding: 0 0 8px 14px; }
+   .soc-console .sk-filter { flex: 1 1 140px; }
+   .soc-console .sk-search { flex-basis: 100%; }
 }
 
 .soc-console .sk-offered {
@@ -8759,58 +8609,6 @@
    white-space: nowrap;
 }
 
-.soc-console .sk-meta .btn {
-   padding: 3px 9px;
-   font-size: 12px;
-}
-
-/* A library of skills reads as a stack: layers behind the folder, lighter then darker. */
-.soc-console .sk-lib {
-   --sk-g1: color-mix(in oklab, var(--sk-back) 74%, white);
-   --sk-g2: color-mix(in oklab, var(--sk-back) 60%, black);
-}
-
-.soc-console.vg-light .sk-lib {
-   --sk-g1: color-mix(in oklab, var(--sk-back) 55%, white);
-   --sk-g2: color-mix(in oklab, var(--sk-back) 78%, black);
-}
-
-.soc-console .sk-lib .sk-folder {
-   /* the top layer rises above the folder; the sideways clip stays so the tilted flap can't bleed */
-   overflow-y: visible;
-}
-
-.soc-console .sk-ghost {
-   position: absolute;
-   bottom: 0;
-   border-radius: 0 14px 14px 14px;
-   background: var(--sk-back);
-   border: 1px solid color-mix(in oklab, var(--sk-tone) 45%, var(--ln1));
-   box-shadow: 0 -4px 10px -6px var(--shadow);
-}
-
-.soc-console .sk-ghost.g1 {
-   top: 12px;
-   left: 10px;
-   right: 10px;
-   background: var(--sk-g1);
-}
-
-.soc-console .sk-ghost.g2 {
-   top: -2px;
-   left: 20px;
-   right: 20px;
-   background: var(--sk-g2);
-}
-
-@media (prefers-reduced-motion: reduce) {
-   .soc-console .sk-paper,
-   .soc-console .sk-flap,
-   .soc-console .sk-name {
-      transition: none;
-   }
-}
-
 /* Watch a run: the current step's segment fills over one replay step. */
 @keyframes wr-fill {
    from {
@@ -8828,12 +8626,21 @@
    }
 }
 
-   /* Add integration: category chips and search over a card grid */
-   .int-filters { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
-   /* chips wrap inside their own block so search stays at their right until the row is too narrow */
-   .int-cats { display: flex; flex: 1 1 360px; flex-wrap: wrap; gap: 6px; }
-   .int-filters-end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-   .int-filters-end .search { width: 260px; max-width: 100%; }
+   /* Catalog: the builder's way in, above the card grid */
+   .int-custom-cta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: var(--bg1);
+      border: 1px solid var(--ln0);
+      font-size: 13px;
+      color: var(--tx0);
+   }
+   .int-custom-cta .int-sub { font-size: 12px; margin-top: 2px; }
 
    /* four columns once the row can hold four 200px cards, fewer below that */
    .int-grid {
@@ -8853,25 +8660,32 @@
       border: 1px solid var(--ln0);
    }
    .int-card-head { display: flex; align-items: center; gap: 8px; align-self: stretch; min-width: 0; }
+   /* a name wraps to two lines rather than losing its end */
    .int-card-name {
       flex: 1;
       min-width: 0;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
       overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      overflow-wrap: anywhere;
+      line-height: 1.3;
       font-size: 13px;
       font-weight: 700;
       color: var(--tx0);
    }
-   .int-card-state { flex-shrink: 0; font-size: 11px; font-weight: 650; color: var(--tx2); white-space: nowrap; }
+   .int-card-state { font-weight: 650; color: var(--tx2); }
    .int-card-state.on { color: var(--good); }
    .int-card-state.stopped { color: var(--fair); }
+   /* two lines, then the rest while focus is on the card's button (DESIGN.md §7) */
    .int-card-line {
       align-self: stretch;
       margin: 0;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
       overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      overflow-wrap: anywhere;
       font-size: 12px;
       line-height: 1.45;
       color: var(--tx2);
@@ -8885,7 +8699,26 @@
       color: var(--tx2);
       overflow-wrap: anywhere;
    }
-   .int-card-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 4px; }
+   .int-card:focus-within .int-card-line { -webkit-line-clamp: unset; }
+   .int-card-foot { display: flex; align-items: center; gap: 8px; align-self: stretch; margin-top: auto; padding-top: 4px; }
+   /* category, then the card's state on its own line */
+   .int-card-cat { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 11px; line-height: 1.4; color: var(--tx2); }
+
+   /* Advanced: reloads and the declared directory, below the view */
+   .int-advanced { scroll-margin-top: 56px; outline: none; padding-top: 8px; border-top: 1px solid var(--ln0); }
+   .int-advanced-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px; }
+   .int-advanced-title { margin: 0 0 2px; font-size: 13px; font-weight: 650; color: var(--tx0); }
+   .int-advanced-head .int-sub { font-size: 12px; }
+   .int-advanced-head a { color: var(--accent-2); text-decoration: underline; }
+
+   /* details drawer */
+   .int-detail-p { font-size: 13px; line-height: 1.5; color: var(--tx1); overflow-wrap: anywhere; }
+   .int-detail-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 12px; line-height: 1.45; }
+   .int-detail-kv dt { color: var(--tx2); }
+   .int-detail-kv dd { margin: 0; color: var(--tx1); overflow-wrap: anywhere; }
+   .int-detail-kv dd.poor { color: var(--poor); }
+   .int-detail-lines { display: flex; flex-direction: column; gap: 2px; }
+   .int-detail-foot { margin-top: auto; }
 
 /* FindingDetails: what a finding is about, under its source evidence */
 .fd { display: grid; gap: 12px; margin-top: 10px; }

@@ -186,7 +186,11 @@ _LIVE_FIELDS = {
         ("status", "properties.status", "Status"),
         {"closed"},
     ),
-    "splunk": (("event_id", "_cd"), ("status_label", "status"), {"closed", "5"}),
+    "splunk": (
+        ("source_event_id", "event_id", "_cd"),
+        ("status_label", "status"),
+        {"closed", "5"},
+    ),
 }
 
 

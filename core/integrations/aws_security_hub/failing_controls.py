@@ -61,17 +61,26 @@ class Controls:
         self.resources_more = resources_more
 
 
-def _filters(arn: str, prefix: bool = False) -> Dict[str, Any]:
-    return {
+def _filters(
+    arn: str, control_id: Optional[str] = None, prefix: bool = False
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
         "ResourceId": [{"Value": arn, "Comparison": "PREFIX" if prefix else "EQUALS"}],
         "ComplianceStatus": [{"Value": "FAILED", "Comparison": "EQUALS"}],
         "RecordState": [{"Value": "ACTIVE", "Comparison": "EQUALS"}],
+    }
+    if control_id:
+        # Whether one control still fails: a suppressed finding still fails.
+        out["ComplianceSecurityControlId"] = [
+            {"Value": control_id, "Comparison": "EQUALS"}
+        ]
+    else:
         # SUPPRESSED is the customer's accepted risk: left out.
-        "WorkflowStatus": [
+        out["WorkflowStatus"] = [
             {"Value": "NEW", "Comparison": "EQUALS"},
             {"Value": "NOTIFIED", "Comparison": "EQUALS"},
-        ],
-    }
+        ]
+    return out
 
 
 def _rank(label: str) -> int:
@@ -148,33 +157,28 @@ def failing_controls(
     timeout: float,
     allow: Callable[[], bool] = lambda: True,
     prefixes: Collection[str] = (),
+    control_id: Optional[str] = None,
 ) -> Dict[str, Union[Controls, NotRead]]:
     """Each ARN's failing controls, or why it was not read. An ARN in
     ``prefixes`` reads every resource whose ARN starts with it. ``allow`` is asked
-    before every call (False: the call limit is spent). A refused or unreachable
+    before every call (False: the call limit is spent). ``control_id`` asks
+    about that one control only, so it is never lost past the top ``SHOWN``,
+    suppressed findings included. A refused or unreachable
     call ends the pass: the ARNs after it are not asked. Raises only when the
     client cannot be built."""
-    import boto3
     from botocore.config import Config
 
+    from core.integrations.aws_security_hub import client as hub
+
     config = resolve(AWS_SECURITY_HUB)
-    keys = (
-        {
-            "aws_access_key_id": config["access_key_id"],
-            "aws_secret_access_key": config["secret_access_key"],
-        }
-        if config.get("access_key_id") and config.get("secret_access_key")
-        else {}  # the default credential chain
-    )
-    client = boto3.client(
+    client = hub.session(config).client(
         "securityhub",
-        region_name=config.get("region") or "us-east-1",
+        region_name=hub.region(config),
         config=Config(
             connect_timeout=timeout,
             read_timeout=timeout,
             retries={"total_max_attempts": 1},
         ),
-        **keys,
     )
     out: Dict[str, Union[Controls, NotRead]] = {}
     stopped: Optional[NotRead] = None
@@ -187,7 +191,9 @@ def failing_controls(
             try:
                 prefix = arn in prefixes
                 out[arn] = _controls(
-                    client.get_findings(Filters=_filters(arn, prefix), MaxResults=PAGE),
+                    client.get_findings(
+                        Filters=_filters(arn, control_id, prefix), MaxResults=PAGE
+                    ),
                     arn,
                     prefix,
                 )

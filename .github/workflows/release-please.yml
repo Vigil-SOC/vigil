@@ -99,7 +99,7 @@ jobs:
           echo "::error::$BRANCH kept moving; gave up after 4 attempts."; exit 1
 
       - name: Run release-please
-        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v4
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v4
         with:
           token: ${{ steps.app-token.outputs.token }}
           target-branch: ${{ github.ref_name }}
@@ -107,7 +107,7 @@ jobs:
           manifest-file: .github/.release-please-manifest.json
 
       - name: Checkout release-notes attribution script
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           sparse-checkout: scripts/attribute_release_notes.py
           sparse-checkout-cone-mode: false

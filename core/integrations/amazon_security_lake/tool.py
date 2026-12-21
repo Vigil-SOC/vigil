@@ -16,13 +16,13 @@ if _REPO_ROOT not in sys.path:
 import asyncio
 import json
 import logging
-import os
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 import mcp.types as types
 
+from core.integrations._base import aws
 from core.integrations._base.config import resolve
 from core.integrations._base.failure_kind import failure_kind
 from core.integrations._base.stdio import serve_stdio, tool_server
@@ -36,8 +36,8 @@ _START_BUDGET_S = 12.0
 _REGION_BUDGET_S = 6.0
 
 _discovery: Optional[asyncio.Task] = None
-# (role_arn, external_id) -> (credential files' fingerprint, session)
-_sessions: Dict[Tuple[Any, Any], Tuple[Any, Any]] = {}
+# The card's session fields (aws.SESSION_FIELDS) -> (credential files' fingerprint, session)
+_sessions: Dict[Tuple[Any, ...], Tuple[Any, Any]] = {}
 
 
 def result(data):
@@ -55,26 +55,10 @@ def _config() -> Dict[str, Any]:
     }
 
 
-def _aws_files() -> Tuple[Any, ...]:
-    """A fingerprint of the shared config and credentials files. botocore loads
-    their keys once per session, so a replaced file (the runner swaps its copy in
-    with a rename) must rebuild the session to drop the previous identity."""
-    marks = []
-    for var, default in (
-        ("AWS_CONFIG_FILE", "~/.aws/config"),
-        ("AWS_SHARED_CREDENTIALS_FILE", "~/.aws/credentials"),
-    ):
-        try:
-            st = os.stat(os.path.expanduser(os.environ.get(var) or default))
-            marks.append((st.st_ino, st.st_mtime_ns, st.st_size))
-        except OSError:
-            marks.append(None)
-    return tuple(marks)
-
-
 def _session(config: Dict[str, Any]):
-    key = (config.get("role_arn"), config.get("external_id"))
-    files = _aws_files()
+    # Every field the session is built from, a new certificate or key included.
+    key = tuple(config.get(f) for f in aws.SESSION_FIELDS)
+    files = aws.chain_files()
     cached = _sessions.get(key)
     if cached is None or cached[0] != files:
         cached = _sessions[key] = (files, lake.build_session(config))

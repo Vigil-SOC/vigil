@@ -1119,6 +1119,8 @@ export function useMcpServers() {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [missingCredentials, setMissingCredentials] = useState<Record<string, string[]>>({})
   const [setups, setSetups] = useState<Record<string, McpSetup>>({})
+  // remote servers that sign in with OAuth, connected or not
+  const [signsIn, setSignsIn] = useState<Record<string, boolean>>({})
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
@@ -1136,6 +1138,7 @@ export function useMcpServers() {
         const errorDict: Record<string, string> = {}
         const missingDict: Record<string, string[]> = {}
         const setupDict: Record<string, McpSetup> = {}
+        const signsInDict: Record<string, boolean> = {}
         if (Array.isArray(statusList)) {
           statusList.forEach((item: {
             name?: string
@@ -1145,6 +1148,7 @@ export function useMcpServers() {
             missing_credentials?: string[]
             setup?: string
             setup_action?: string
+            oauth?: boolean
           }) => {
             if (item.name && item.status) statusDict[item.name] = item.status
             if (item.name) enabledDict[item.name] = !!item.enabled
@@ -1155,6 +1159,7 @@ export function useMcpServers() {
             if (item.name && item.setup) {
               setupDict[item.name] = { reason: item.setup, action: item.setup_action }
             }
+            if (item.name && item.oauth) signsInDict[item.name] = true
           })
         }
         setStatuses(statusDict)
@@ -1162,6 +1167,7 @@ export function useMcpServers() {
         setErrors(errorDict)
         setMissingCredentials(missingDict)
         setSetups(setupDict)
+        setSignsIn(signsInDict)
         setPhase('ready')
       })
       .catch((e) => {
@@ -1209,7 +1215,7 @@ export function useMcpServers() {
     [fetchAll],
   )
 
-  return { servers, statuses, enabled, errors, missingCredentials, setups, phase, error, reload, setServerEnabled }
+  return { servers, statuses, enabled, errors, missingCredentials, setups, signsIn, phase, error, reload, setServerEnabled }
 }
 
 export type CostTimeRange = '24h' | '7d' | '30d' | 'all'

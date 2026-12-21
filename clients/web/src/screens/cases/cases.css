@@ -541,7 +541,7 @@
 .side-note-form textarea { font: inherit; font-size: 12.5px; }
 .side-note-actions { display: flex; gap: 6px; }
 .case-side .text-crit { margin: 0; }
-.side-card .side-meta { margin-top: 2px; }
+.side-card .side-meta { margin-top: 2px; overflow-wrap: anywhere; }
 .side-people > .side-meta { color: var(--tx2); font-size: 12px; }
 
 .side-people-toggle {

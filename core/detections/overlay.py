@@ -51,6 +51,7 @@ from core.detections import exceptions as excepts
 from core.detections import save_proof
 from core.detections import wazuh_xml as wxml
 from core.detections.detection_rules_service import DetectionRulesService
+from core.detections.engineering import sigma_text
 from core.detections.inventory import readers, rollout, sync
 from core.detections.inventory.record import RuleRecord, fingerprint
 from core.detections.lint import lint_record, lint_sigma
@@ -170,6 +171,8 @@ def _with_id(language: str, text: str) -> str:
             return text
         # No TOML writer in the stdlib: the id goes on the line under [rule].
         return _RULE_TABLE.sub(lambda m: f'{m.group(0)}\nrule_id = "{fresh}"', text, 1)
+    if unsafe := sigma_text.unsafe_because(text):
+        raise Refused(f"{language} copy is refused: {unsafe}")
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError as exc:

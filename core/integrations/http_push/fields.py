@@ -23,6 +23,7 @@ PATH_FIELDS = {
     "src_ips_path": "src_ips",
     "hostnames_path": "hostnames",
     "arns_path": "arns",
+    "gcp_resources_path": "gcp_resources",
 }
 SEVERITIES = ("low", "medium", "high", "critical")
 PATH_MAX = 256

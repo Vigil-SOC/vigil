@@ -48,7 +48,7 @@ Example prompts, with no tool named:
 
 The `/mcp` surface is off on a fresh install. Open it and mint a credential in either of two ways:
 
-- **From the console:** Settings → Integrations, turn on **Vigil MCP server**, then mint a credential for yourself.
+- **From the console:** Settings → Connect clients to Vigil, turn on Vigil’s own MCP server, then mint a credential for yourself.
 - **From the shell**, on the host that runs Vigil, with no console needed:
 
   ```bash

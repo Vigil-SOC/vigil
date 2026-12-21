@@ -1,4 +1,5 @@
-"""Each identity provider's admins without MFA and stale enabled accounts, kept current (#6168).
+"""Each identity provider's admins without MFA, stale enabled accounts and
+application identities, kept current (#6168, #6577, #6578).
 
 One ``system_config`` row (``KEY``) holds a provider's last complete counts,
 how many accounts the read covered, when, and the last failure, under the
@@ -8,34 +9,47 @@ than 7 days reads "not checked". The report build reads this state and never
 calls a provider. While the module is switched off nothing is read or served.
 
 The refresh runs in the KEV task (services/api/kev.py) daily, and on a trigger:
-the module being switched on, a save of an Entra or Okta integration, and a
-change of the selection (the stale period follows it). Each provider's pass runs
-in its own thread under its own lock, so one never waits on the other or makes
+the module being switched on, a save of an integration of a provider it counts, and a
+change of the selection (the stale period and the rotation period follow it). Each provider's pass runs
+in its own thread under its own lock, so one never waits on another or makes
 a request wait. A second pass of a provider finds its lock taken and returns; a
-request that arrived during a pass is run when that pass ends.
+request that arrived during a pass is run when that pass ends. AWS and GCP have
+no person accounts, so their pass reads the apps part alone.
+
+Findings (#6580): a second row (``FINDINGS_KEY``) switches Findings on per
+application identity condition, all off by default. While one is on, a complete
+``apps`` read also returns the matching identities' Entity Keys, held in memory
+for the pass only, and each raises one Finding. Its ``(data_source,
+external_id)`` pair, ``<provider>:<condition>:<entity key>``, is unique in the
+findings table, so a Finding raised once, open or closed, is a skip after that.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Optional
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from core.integrations import health
-from core.integrations._base.identity_result import NotRead
+from core.integrations._base.identity_result import CONDITIONS, Apps, NotRead
+from core.integrations.aws_security_hub import identity as aws
 from core.integrations.azure_ad import identity as entra
+from core.integrations.gcp_scc import identity as gcp
 from core.integrations.okta import identity as okta
 from core.reporting.checks import IDENTITY, resolve, scope_label, spec_for
 from core.reporting.enablement import disabled_module_ids
 from core.reporting.kev_hosts import _at, _now, _time, _z
 from core.reporting.selection import read_view
+from core.storage.config_service import get_config_service
 from core.storage.connection import get_db_manager
+from core.storage.service import DatabaseService
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
@@ -47,17 +61,33 @@ KEEP = timedelta(days=7)
 DAILY = timedelta(days=1)
 ENTRA = "entra"
 OKTA = "okta"
-SOURCE = {ENTRA: "azure-ad", OKTA: "okta"}
-LABEL = {ENTRA: "Entra", OKTA: "Okta"}
-_UNVERIFIED = {ENTRA: entra.UNVERIFIED, OKTA: okta.UNVERIFIED}
-_READERS = {ENTRA: entra, OKTA: okta}
+AWS = "aws"
+GCP = "gcp"
+SOURCE = {ENTRA: "azure-ad", OKTA: "okta", AWS: "aws-security-hub", GCP: "gcp-scc"}
+LABEL = {ENTRA: "Entra", OKTA: "Okta", AWS: "AWS", GCP: "Google Cloud"}
+_UNVERIFIED = {
+    ENTRA: entra.UNVERIFIED,
+    OKTA: okta.UNVERIFIED,
+    AWS: aws.UNVERIFIED,
+    GCP: gcp.UNVERIFIED,
+}
+_READERS = {ENTRA: entra, OKTA: okta, AWS: aws, GCP: gcp}
+# Providers with person accounts: only these read the admins and stale parts.
+# AWS and GCP only count application identities (IAM keys/roles, service
+# account keys), so their pass runs and emits the apps part alone.
+_WITH_PEOPLE = frozenset({ENTRA, OKTA})
 
 PASS = "pass"
 FAIL = "fail"
 NOT_CHECKED = "not_checked"
 NEEDS_A_PERSON = "needs_a_person"
 _SETUP_ID = "identity.setup"
-NO_PROVIDER = "not checked: no identity provider set up; set up Entra or Okta"
+# A credential that ends within this many days is counted as expiring.
+EXPIRY_WARN_DAYS = 30
+NO_PROVIDER = (
+    "not checked: no identity provider set up; set up Entra, Okta, "
+    "AWS Security Hub or Google Security Command Center"
+)
 _UNREAD = "not checked: could not read which identity provider is set up"
 # What the counts leave out, stated beside them.
 _ADMIN_LIMITS = {
@@ -82,6 +112,67 @@ _STALE_LIMITS = {
         "last login is read as never, and counts once the account is older than the "
         "period. Service users all count."
     ),
+}
+
+_APP_LIMITS = {
+    ENTRA: (
+        "Service principals of apps registered in this tenant, enabled ones only; "
+        "owners and credentials of the service principal and its app registration count together. "
+        "Microsoft first-party apps, apps registered in another tenant and managed identities "
+        "have no owner or credential to rotate here by design, and are counted apart. "
+        "Last use is the beta servicePrincipalSignInActivities report (with none, the app's creation); "
+        "if it is refused only unused is not checked. A credential is old when a live secret or "
+        "certificate was added before the period, and expiring when no live one lasts past it; "
+        "one whose every credential has already expired is neither. "
+        "The list is in the Entra admin center under Enterprise applications and App registrations."
+    ),
+    OKTA: (
+        "Active apps and API service integrations; only OAuth clients' active client "
+        "secrets are dated, by when each was created. Okta records no owner, last use or "
+        "secret end date, so those read not checked. "
+        "The list is in the Okta Admin Console under Applications."
+    ),
+    AWS: (
+        "IAM users holding an active access key and IAM roles, from the credential "
+        "report (key age and last use in one read) and each role's last use. "
+        "Counts users with an active key unused within the period or older than the "
+        "rotation period, and roles unused within the period; service-linked roles "
+        "count like any other role. IAM records no owner, and access keys have no "
+        "end date, so those read not checked. "
+        "The list is in the AWS console under IAM → Users and IAM → Roles."
+    ),
+    GCP: (
+        "User-managed service account keys in the project the saved service account "
+        "key names, with each key's creation and expiry, and last use from Policy "
+        "Intelligence's serviceAccountKeyLastAuthentication activity (with none, "
+        "the key's creation). Counts keys older than the rotation period, expiring "
+        "within 30 days, or unused within the period. Google Cloud records no "
+        "owner for a key, so that reads not checked; last use reads not checked "
+        "where Policy Intelligence is refused or disabled. "
+        "The list is in the Google Cloud console under IAM & Admin → Service accounts. "
+        "With no service account key saved, every condition reads not checked."
+    ),
+}
+# The Finding switches: one row of per-condition booleans, all off by default.
+FINDINGS_KEY = "identity.findings"
+FINDING_SOURCE = "vigil-identity"
+_FINDING_TEXT = {
+    "no_owner": "has no owner",
+    "unused": "has not signed in within {days} days",
+    "old_credential": "has a credential older than {rotation} days",
+    "expiring": "has no credential lasting past {warn} days",
+}
+_CONDITION_TEXT = {
+    "no_owner": "no owner",
+    "unused": "no sign-in within {days} days",
+    "old_credential": "a credential older than {rotation} days",
+    "expiring": "a credential expiring within {warn} days",
+}
+# AWS counts key and role use rather than sign-ins, and GCP keys rather than
+# accounts: those read with their own nouns.
+_APP_CONDITION_TEXT = {
+    (AWS, "unused"): "an access key or role with no use within {days} days",
+    (GCP, "unused"): "a key with no use within {days} days",
 }
 
 
@@ -125,6 +216,25 @@ def period_days() -> Optional[int]:
     return _period(view)
 
 
+def rotation_days(provider: str) -> Optional[int]:
+    """The rotation period: the value ``identity.<provider>.apps`` cites for the selection."""
+    try:
+        view = read_view()
+    except Exception as exc:  # noqa: BLE001 - the apps check is not checked
+        logger.error("Identity rotation period not read: %s", type(exc).__name__)
+        return None
+    return _rotation(provider, view)
+
+
+def _rotation(provider: str, view) -> Optional[int]:
+    if view is None:
+        return None
+    scored = resolve(
+        f"identity.{provider}.apps", list(view.jurisdictions), list(view.kinds)
+    ).scored
+    return int(scored.bound) if scored is not None else None
+
+
 def _period(view) -> Optional[int]:
     if view is None:
         return None
@@ -132,6 +242,123 @@ def _period(view) -> Optional[int]:
         "settings.dormancy", list(view.jurisdictions), list(view.kinds)
     ).scored
     return int(scored.bound) if scored is not None else None
+
+
+def finding_switches() -> dict[str, bool]:
+    """Each condition's Finding switch. No row is all off; a failed read raises."""
+    value = get_config_service().read_system_config(FINDINGS_KEY)
+    value = value if isinstance(value, dict) else {}
+    return {c: value.get(c) is True for c in CONDITIONS}
+
+
+def set_finding_switches(switches: dict[str, bool], user_id: str) -> bool:
+    """Store the switches, audited as ``user_id``; one turned on asks for a read now."""
+    before = finding_switches()
+    after = {c: bool(switches.get(c, before[c])) for c in CONDITIONS}
+    if after == before:
+        return True
+    changed = ", ".join(
+        f"{c} {'on' if after[c] else 'off'}"
+        for c in CONDITIONS
+        if after[c] != before[c]
+    )
+    saved = get_config_service(user_id=user_id).set_system_config(
+        key=FINDINGS_KEY,
+        value=after,
+        description="Identity: Findings raised per application identity condition",
+        config_type="identity",
+        change_reason=f"Identity Findings switched: {changed}",
+    )
+    if saved and any(after[c] and not before[c] for c in CONDITIONS):
+        try:
+            request()
+        except Exception:  # noqa: BLE001 - the daily pass raises them anyway
+            logger.exception("Identity refresh could not be requested")
+    return saved
+
+
+class _WithholdKeys(logging.Filter):
+    """The finding store logs a failed insert's text, whose SQL parameters carry
+    these Findings' keys: an identity Finding's line says only that it failed."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if FINDING_SOURCE in record.getMessage():
+            record.msg, record.args = (
+                "Identity Findings not stored; the details are withheld",
+                (),
+            )
+        return True
+
+
+logging.getLogger("core.storage.service").addFilter(_WithholdKeys())
+
+
+def _switched_on() -> frozenset[str]:
+    try:
+        return frozenset(c for c, on in finding_switches().items() if on)
+    except Exception as exc:  # noqa: BLE001 - nothing is raised this pass
+        logger.error("Identity Finding switches not read: %s", type(exc).__name__)
+        return frozenset()
+
+
+def _raise(provider: str, found, days: int, rotation: int) -> None:
+    """One Finding per identity meeting a switched-on condition the read measured.
+
+    The switches are read again here: one turned off during the read raises
+    nothing. A pair already stored is the insert's skip, not an error."""
+    if not isinstance(found, Apps) or not found.keys or _off(provider):
+        return
+    on = _switched_on()
+    rows = []
+    for condition, keys in found.keys.items():
+        if condition not in on or condition not in found.counts:
+            continue
+        label = _FINDING_TEXT[condition].format(
+            days=days, rotation=rotation, warn=EXPIRY_WARN_DAYS
+        )
+        for key, raw in keys:
+            external_id = f"{provider}:{condition}:{key}"
+            rows.append(
+                {
+                    "finding_id": "identity-"
+                    + hashlib.sha256(external_id.encode()).hexdigest()[:32],
+                    "data_source": FINDING_SOURCE,
+                    "external_id": external_id,
+                    "timestamp": datetime.now(timezone.utc).replace(tzinfo=None),
+                    "anomaly_score": None,
+                    "severity": "medium",
+                    "title": f"{LABEL[provider]} application identity {label}",
+                    "description": (
+                        f"Day 1 identity check: an {LABEL[provider]} application "
+                        f"identity {label}. {_UNVERIFIED[provider][0].upper()}"
+                        f"{_UNVERIFIED[provider][1:]}."
+                    ),
+                    "entity_context": {
+                        # The provider's own id, case kept: Okta's are case-sensitive.
+                        "user": raw,
+                        "identity_provider": provider,
+                        "condition": condition,
+                    },
+                    "mitre_predictions": {},
+                }
+            )
+    if not rows:
+        return
+    try:
+        result = DatabaseService().bulk_create_findings(rows)
+    except Exception as exc:  # noqa: BLE001 - the next pass raises them
+        logger.error(
+            "Identity Findings of %s not raised: %s", provider, type(exc).__name__
+        )
+        return
+    # Counts only: never a key.
+    logger.info(
+        "Identity Findings of %s: %d raised, %d already raised, %d failed",
+        provider,
+        result.get("imported", 0),
+        result.get("skipped", 0),
+        result.get("errors", 0),
+    )
 
 
 # --- the refresh --------------------------------------------------------------
@@ -207,26 +434,58 @@ def _pass(provider: str, interval: timedelta) -> bool:
             return False
         _patch(session, provider, {"started_at": now})
     stop = lambda: _off(provider)  # noqa: E731
-    _store(
-        provider,
-        "admins",
-        _guard(provider, "admins", lambda: reader.read_admins(stop=stop)),
-        ("read", "unregistered", "no_record", "guests", "eligible_unread"),
-    )
-    if _off(provider):
-        return True
-    days = period_days()
-    if days is None:
-        found: Any = NotRead("the selection could not be read")
+    days = None
+    if provider in _WITH_PEOPLE:
+        _store(
+            provider,
+            "admins",
+            _guard(provider, "admins", lambda: reader.read_admins(stop=stop)),
+            ("read", "unregistered", "no_record", "guests", "eligible_unread"),
+        )
+        if _off(provider):
+            return True
+        days = period_days()
+        if days is None:
+            found: Any = NotRead("the selection could not be read")
+        else:
+            found = _guard(
+                provider, "stale", lambda: reader.read_stale(days, stop=stop)
+            )
+        _store(
+            provider,
+            "stale",
+            found,
+            ("members", "guests", "read", "total"),
+            period_days=days,
+        )
+        if _off(provider):
+            return True
     else:
-        found = _guard(provider, "stale", lambda: reader.read_stale(days, stop=stop))
+        days = period_days()
+    rotation = rotation_days(provider)
+    if days is None or rotation is None:
+        found = NotRead("the selection could not be read")
+    else:
+        # Only the Entra and Okta readers take Entity Keys for Findings
+        # (#6580); the AWS and GCP readers keep counts only (#6578).
+        extra = {"keys_for": _switched_on()} if provider in _WITH_PEOPLE else {}
+        found = _guard(
+            provider,
+            "apps",
+            lambda: reader.read_apps(
+                days, rotation, EXPIRY_WARN_DAYS, stop=stop, **extra
+            ),
+        )
     _store(
         provider,
-        "stale",
+        "apps",
         found,
-        ("members", "guests", "read", "total"),
+        ("read", "total", "counted", "apart", "counts", "unread"),
         period_days=days,
+        rotation_days=rotation,
     )
+    if days is not None and rotation is not None:
+        _raise(provider, found, days, rotation)
     return True
 
 
@@ -461,8 +720,90 @@ def stale_check(
     )
 
 
+def apps_check(
+    provider: str,
+    state: dict,
+    now: datetime,
+    days: Optional[int],
+    rotation: Optional[int],
+    cite,
+) -> dict[str, Any]:
+    """Each condition on its own: a count, or "not checked" with its reason."""
+    check_id = f"identity.{provider}.apps"
+    unverified = _UNVERIFIED[provider]
+    counts, why = _part(state, "apps", now)
+    notes = _notes(provider, _APP_LIMITS[provider])
+    if days is None or rotation is None:
+        why, counts = "not checked: the selection could not be read", None
+    elif counts is not None and (
+        counts.get("period_days") != days or counts.get("rotation_days") != rotation
+    ):
+        # Counted for other periods: the selection changed since the pass.
+        why = (
+            f"not checked: counted for {counts.get('period_days')} days unused and "
+            f"{counts.get('rotation_days')} days rotation, and the selection now says "
+            f"{days} and {rotation}; the next read recounts"
+        )
+        counts = None
+    if counts is None:
+        return _cited(
+            _check(
+                check_id, NOT_CHECKED, f"{why}. {notes}", {"unverified": unverified}
+            ),
+            cite,
+        )
+    found, unread = counts.get("counts") or {}, counts.get("unread") or {}
+    parts = []
+    for condition in CONDITIONS:
+        label = _APP_CONDITION_TEXT.get(
+            (provider, condition), _CONDITION_TEXT[condition]
+        ).format(days=days, rotation=rotation, warn=EXPIRY_WARN_DAYS)
+        if condition in found:
+            parts.append(f"{label}: {found[condition]}")
+        else:
+            parts.append(f"{label}: not checked ({unread.get(condition, 'not read')})")
+    apart = counts.get("apart") or {}
+    kinds = {
+        "first_party": "Microsoft first-party",
+        "other_tenant": "registered in another tenant",
+        "managed": "managed identities",
+    }
+    aside = ", ".join(f"{kinds[k]} {apart[k]}" for k in kinds if apart.get(k))
+    head = (
+        f"Of {_n(counts['read'], 'application identity', 'application identities')} read, "
+        f"{counts['counted']} counted"
+        + (f" and {sum(apart.values())} counted apart ({aside})" if aside else "")
+        + ": "
+        + "; ".join(parts)
+        + "."
+    )
+    if any(found.values()):
+        outcome = NEEDS_A_PERSON
+    elif found:
+        outcome = PASS
+    else:
+        outcome = NOT_CHECKED
+        head = f"not checked: no condition could be answered. {head}"
+    evidence = {
+        "period_days": days,
+        "rotation_days": rotation,
+        "expiry_days": EXPIRY_WARN_DAYS,
+        "read": counts["read"],
+        "total": counts["total"],
+        "counted": counts["counted"],
+        **{f"apart_{k}": n for k, n in apart.items()},
+        **found,
+        "not_checked": unread or None,
+        "refreshed_at": _z(counts["at"]),
+        "unverified": unverified,
+    }
+    reason = f"{head} Read {_time(counts['at'])}. {notes}"
+    return _cited(_check(check_id, outcome, reason, evidence), cite)
+
+
 def produce(sources: Optional[list], health_failed: bool, view) -> list[dict[str, Any]]:
-    """One check pair per provider switched on; with none, one not-checked line.
+    """One check pair per provider switched on (apps only for AWS and GCP);
+    with none, one not-checked line.
 
     Reads the stored state only: no provider is called."""
     if health_failed or sources is None:
@@ -489,11 +830,30 @@ def produce(sources: Optional[list], health_failed: bool, view) -> list[dict[str
             with unit_of_work() as session:
                 state = states(session).get(provider, {})
                 now = datetime.fromisoformat(_now(session))
-            out.extend(
-                [
-                    admins_check(provider, state, now),
-                    stale_check(provider, state, now, days, scored),
-                ]
+            if provider in _WITH_PEOPLE:
+                out.extend(
+                    [
+                        admins_check(provider, state, now),
+                        stale_check(provider, state, now, days, scored),
+                    ]
+                )
+            out.append(
+                apps_check(
+                    provider,
+                    state,
+                    now,
+                    days,
+                    _rotation(provider, view),
+                    (
+                        resolve(
+                            f"identity.{provider}.apps",
+                            list(view.jurisdictions),
+                            list(view.kinds),
+                        ).scored
+                        if view is not None
+                        else spec_for(f"identity.{provider}.apps").values[0]
+                    ),
+                ),
             )
         except Exception as exc:  # noqa: BLE001 - the report still completes
             logger.error("day1 identity check %s: %s", provider, type(exc).__name__)
@@ -504,6 +864,10 @@ def produce(sources: Optional[list], health_failed: bool, view) -> list[dict[str
                     "not checked: identity results could not be read",
                     {"unverified": _UNVERIFIED[provider]},
                 )
-                for part in ("admins_mfa", "stale")
+                for part in (
+                    ("admins_mfa", "stale", "apps")
+                    if provider in _WITH_PEOPLE
+                    else ("apps",)
+                )
             )
     return out

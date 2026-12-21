@@ -671,7 +671,12 @@ class CaseSpec:
 # the shadow run and the related-case links, which key on "finding", skip them.
 LEAD_TRIGGER = "insider_lead"
 DECOY_TRIGGER = "decoy_lead"
-LEAD_TRIGGERS = {"insider": LEAD_TRIGGER, "decoy": DECOY_TRIGGER}
+CREDENTIAL_TRIGGER = "credential_lead"
+LEAD_TRIGGERS = {
+    "insider": LEAD_TRIGGER,
+    "decoy": DECOY_TRIGGER,
+    "credential": CREDENTIAL_TRIGGER,
+}
 
 # Why a finding on the lead list started no hunt (#5873), kept on its intake row.
 NOT_ON = "threat hunting is off"
@@ -680,6 +685,8 @@ NO_READER = "no reader left"
 CHECK_FAILED = "check failed"
 NO_KEY = "no usable key"
 NO_DECOY_KEY = "no usable agent, account or source address"
+NO_IDENTITY_KEY = "names no identity (account, ARN or email)"
+NO_KEYS = {"decoy": NO_DECOY_KEY, "credential": NO_IDENTITY_KEY}
 # The intake state a decoy test read is decided with (#6354): it starts nothing.
 TEST_READ_STATE = "test_read"
 
@@ -687,7 +694,8 @@ TEST_READ_STATE = "test_read"
 @dataclass(frozen=True)
 class Lead:
     """A finding the lead list says to hunt on: its kind and matched entry
-    (``{kind, by, value}``), the keys it hunts (accounts, or a decoy's subjects),
+    (``{kind, by, value}``), the keys it hunts (accounts, a decoy's subjects, or
+    a credential's identities),
     what the hunt asks, who reads the case."""
 
     kind: str
@@ -1762,7 +1770,7 @@ class Orchestrator:
         ``held`` is True when the row is not launching this tick (attached to a
         hunt already running on its keys, or to a decoy Case that still covers
         them, or a read failed and the row stays queued). ``(False, None)`` is an
-        ordinary finding. A lead matches an entry of either kind and names a key
+        ordinary finding. A lead matches an entry of any kind and names a key
         that kind hunts, with ``threat-hunt`` on, the finding on no open case, and
         a reader of that kind left to open the case to. A match that starts
         nothing says why on its intake row.
@@ -1793,11 +1801,12 @@ class Orchestrator:
                 _note_lead(trigger_id, entry, why)
                 return False, None
 
-            keys = (
-                insider_lead.decoy_subjects(finding, None, entry.get("decoy"))
-                if kind == "decoy"
-                else insider_lead.account_keys(finding)
-            )
+            if kind == "decoy":
+                keys = insider_lead.decoy_subjects(finding, None, entry.get("decoy"))
+            elif kind == "credential":
+                keys = insider_lead.credential_subjects(finding)
+            else:
+                keys = insider_lead.account_keys(finding)
             if kind == "decoy" and keys and entry.get("decoy"):
                 from core.decoys import TEST_READ, test_read
 
@@ -1815,7 +1824,7 @@ class Orchestrator:
             if not is_enabled(THREAT_HUNT_WORKFLOW_ID):
                 return not_started(NOT_ON)
             if not keys:
-                return not_started(NO_DECOY_KEY if kind == "decoy" else NO_KEY)
+                return not_started(NO_KEYS.get(kind, NO_KEY))
             if open_case_holding(finding_id):
                 return not_started(ON_OPEN_CASE)  # the merge path decides it
             lead = insider_lead.lead_for(finding_id, finding, kind, entry)
@@ -1922,7 +1931,7 @@ class Orchestrator:
                             and h["case_id"] not in removed
                             and (case := session.get(Case, h["case_id"])) is not None
                             and case_restricted(case)
-                            # An insider lead never joins a decoy hunt, nor the reverse.
+                            # A lead joins only a hunt of its own kind.
                             and _case_lead_kind(case) == entry["kind"]
                         ),
                         None,

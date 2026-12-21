@@ -18,6 +18,44 @@ export interface IntegrationField {
   json?: boolean
   // Why a non-blank value would be refused at save, shown before saving; null when it would not.
   refusal?: (value: string) => string | null
+  // Shown only while `field` holds one of `values`. Hidden, it is neither required nor sent.
+  showWhen?: { field: string; values: string[] }
+  // The default instead, when nothing is saved for this field but every one of `fields` is
+  // (a card saved before this field existed).
+  defaultIfSaved?: { fields: string[]; value: string }
+}
+
+/** A field's current value: the form's, else its default (`defaultIfSaved` first). */
+export const fieldValue = (f: IntegrationField, config: Record<string, unknown>, secretsSet: Record<string, boolean> = {}): unknown => {
+  if (config[f.name] != null) return config[f.name]
+  const d = f.defaultIfSaved
+  const saved = (n: string) => secretsSet[n] === true || (config[n] !== undefined && config[n] !== '')
+  return d && d.fields.every(saved) ? d.value : f.default
+}
+
+/** The fields the form shows now, by each `showWhen`. */
+export const shownFields = (
+  fields: IntegrationField[],
+  config: Record<string, unknown>,
+  secretsSet: Record<string, boolean> = {},
+): IntegrationField[] =>
+  fields.filter((f) => {
+    if (!f.showWhen) return true
+    const by = fields.find((c) => c.name === f.showWhen!.field)
+    return f.showWhen.values.includes(String((by ? fieldValue(by, config, secretsSet) : config[f.showWhen.field]) ?? ''))
+  })
+
+/** What a save sends: no hidden field (a blank secret keeps its saved value, so a
+ *  hidden one is kept too), and each field a `showWhen` reads, so its value is stored. */
+export const configToSave = (
+  fields: IntegrationField[],
+  config: Record<string, unknown>,
+  secretsSet: Record<string, boolean> = {},
+): Record<string, unknown> => {
+  const shown = new Set(shownFields(fields, config, secretsSet).map((f) => f.name))
+  const out = Object.fromEntries(Object.entries(config).filter(([k]) => shown.has(k) || !fields.some((f) => f.name === k)))
+  for (const f of fields) if (fields.some((o) => o.showWhen?.field === f.name)) out[f.name] = fieldValue(f, config, secretsSet)
+  return out
 }
 
 /** Why a field's value cannot be saved, or null. Blank is fine: it keeps the saved one. */
