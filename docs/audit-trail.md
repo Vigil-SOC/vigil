@@ -69,3 +69,14 @@ With OAuth on (see [OAuth on the MCP surface](mcp-oauth.md)), the authorization 
 | `oauth.refresh_reuse` | Ended an app's connection: an old refresh token was presented again | The refresh token replaced by the latest rotation comes back. The grant ends and its holder is told. An older one only gets `invalid_grant`. | system |
 
 A grant ended any other way is the ordinary token entry: `credential.revoked` (from the tokens list, or with reason "by the app" when the client calls `/revoke`), or the unused-token rule's revocation. A grant that reaches its expiry writes no entry; its tokens stop working.
+
+## Signing in to a remote MCP server
+
+When Vigil signs in to a remote MCP server with OAuth (see [Connecting Vigil to a server that signs in with OAuth](mcp-oauth.md#connecting-vigil-to-a-server-that-signs-in-with-oauth)), these entries are filtered as the `mcp` area. Each names the server and the admin who granted access (`admin`), and none carries a token or a client secret.
+
+| Action | Shown as | Written when | Actor |
+|---|---|---|---|
+| `mcp.oauth_connected` | Connected (server) by signing in with OAuth (scopes) | The admin's sign-in comes back and the code is exchanged. Carries the scopes and whether Vigil's client ID came from the admin or from dynamic registration. | the admin |
+| `mcp.oauth_renewal_failed` | Could not renew the OAuth grant of (server) (HTTP status); the next read tries again | A renewal fails for a reason other than refusal (a 5xx, a 429). Written once per status until a renewal succeeds. | system |
+| `mcp.oauth_refused` | (server) refused its OAuth grant; reads are held until an admin signs in again (reason) | A renewal is answered 400 or 401, or a read is answered 401 after a renewal. Reads stop until an admin connects again. | system |
+| `mcp.oauth_disconnected` | Disconnected the OAuth grant of (server) and revoked it at the server | An admin disconnects. Carries whether the server's revocation endpoint accepted the revoke. | the admin |

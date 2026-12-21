@@ -38,7 +38,7 @@ def spawn_changed(svc, old, new, session=None) -> bool:
     credentials it names: the rest is resolved from saved integration settings
     at each connect (``runner_env``), stdio child or runner alike. A runner
     launches from its own catalog with only that env, so there command, args
-    and cwd do not count. A remote entry changes when its URL or headers,
+    and cwd do not count. A remote entry changes when its URL, headers or oauth,
     resolved now, differ from what its live ``session`` was opened with.
     """
     from core.integrations.mcp.client import RemoteParams
@@ -48,7 +48,10 @@ def spawn_changed(svc, old, new, session=None) -> bool:
         params = getattr(session, "server_params", None)
         if not isinstance(params, RemoteParams):
             return True
-        return (params.url, params.headers) != svc.remote_target(new)
+        return (params.url, params.headers, params.oauth) != (
+            *svc.remote_target(new),
+            new.oauth,
+        )
 
     def spawn(server):
         env = server.env or {}

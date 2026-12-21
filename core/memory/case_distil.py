@@ -317,11 +317,12 @@ def _subjects(
     list has no sentence to bound it, where the extractor works on one, so the
     cap ADR 0016 assumes is stated here and logged when it bites.
 
-    **Known limitation.** Nothing populates ``case_iocs`` on any close path:
-    they arrive only from an analyst using the console's IOC form or an agent
-    calling ``add_case_ioc``, and across the live estate the table is empty. So
-    an ordinary Case names no subjects today and its Verdict is reachable only
-    by narrative recall, exactly as #731's hunt Verdicts are. Extracting a Case
+    **Known limitation.** ``case_iocs`` holds only what an analyst adds with the
+    console's IOC form or an agent attaches with ``add_case_ioc``; the
+    investigate run holds that tool (#6686) and attaches the indicators its
+    answer cites, but a Case closed without such a run names no subjects and
+    its Verdict is reachable only by narrative recall, exactly as #731's hunt
+    Verdicts are. Extracting a Case
     title yields nothing either, and scooping ``Finding.entity_context`` across
     a Case's Findings yields the shared infrastructure ADR 0016 exists to keep
     off a Verdict -- for every type but one.

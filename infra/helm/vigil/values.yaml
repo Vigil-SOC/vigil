@@ -312,8 +312,8 @@ mcpRunner:
   affinity: {}
   # HTTPS_PROXY/NO_PROXY etc. set here are forwarded to every server it starts.
   # The AWS credential pointers (AWS_ROLE_ARN, AWS_WEB_IDENTITY_TOKEN_FILE,
-  # AWS_CONFIG_FILE, AWS_PROFILE, AWS_REGION, ...) reach the Security Lake server
-  # only, and never raw keys. On EKS, annotate serviceAccount for IRSA or add a
+  # AWS_CONFIG_FILE, AWS_PROFILE, AWS_REGION, ...) reach the Security Lake and
+  # aws-security servers only, and never raw keys (docs/aws-credentials.md). On EKS, annotate serviceAccount for IRSA or add a
   # Pod Identity association: the webhook injects the token volume and env even
   # with automountServiceAccountToken: false, and serviceAccount is shared with
   # the backend, whose Settings test runs on the same role. The LLM gateway runs

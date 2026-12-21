@@ -27,7 +27,7 @@ export function IntegrationsStateProvider({ children }: { children: ReactNode })
   const int = useIntegrationsConfig()
   const health = useIntegrationHealth()
   const loglm = useLoglmStatus()
-  const { servers, statuses, enabled, errors, missingCredentials, setups } = mcp
+  const { servers, statuses, enabled, errors, missingCredentials, setups, signsIn } = mcp
   const { config } = int
   const kept = useRef(new Set<string>())
   const phase: Phase =
@@ -51,12 +51,13 @@ export function IntegrationsStateProvider({ children }: { children: ReactNode })
         errors,
         missingCredentials,
         setups,
+        signsIn,
         enabledIntegrations: config.enabled_integrations,
         integrations: config.integrations,
         instances: config.instances,
         health: health.failed ? null : health.sources,
       }), loglm.status), kept.current),
-    [phase, servers, statuses, enabled, errors, missingCredentials, setups, config, health.failed, health.sources, loglm.status],
+    [phase, servers, statuses, enabled, errors, missingCredentials, setups, signsIn, config, health.failed, health.sources, loglm.status],
   )
   // only Connected rows, so the Need attention tile is one of the tiles Connected adds up from
   const attention = useMemo(() => rows.filter((r) => r.connected && needsAttention(r)), [rows])

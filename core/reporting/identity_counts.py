@@ -15,22 +15,30 @@ in its own thread under its own lock, so one never waits on another or makes
 a request wait. A second pass of a provider finds its lock taken and returns; a
 request that arrived during a pass is run when that pass ends. AWS and GCP have
 no person accounts, so their pass reads the apps part alone.
+
+Findings (#6580): a second row (``FINDINGS_KEY``) switches Findings on per
+application identity condition, all off by default. While one is on, a complete
+``apps`` read also returns the matching identities' Entity Keys, held in memory
+for the pass only, and each raises one Finding. Its ``(data_source,
+external_id)`` pair, ``<provider>:<condition>:<entity key>``, is unique in the
+findings table, so a Finding raised once, open or closed, is a skip after that.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Optional
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from core.integrations import health
-from core.integrations._base.identity_result import CONDITIONS, NotRead
+from core.integrations._base.identity_result import CONDITIONS, Apps, NotRead
 from core.integrations.aws_security_hub import identity as aws
 from core.integrations.azure_ad import identity as entra
 from core.integrations.gcp_scc import identity as gcp
@@ -39,7 +47,9 @@ from core.reporting.checks import IDENTITY, resolve, scope_label, spec_for
 from core.reporting.enablement import disabled_module_ids
 from core.reporting.kev_hosts import _at, _now, _time, _z
 from core.reporting.selection import read_view
+from core.storage.config_service import get_config_service
 from core.storage.connection import get_db_manager
+from core.storage.service import DatabaseService
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
@@ -143,6 +153,15 @@ _APP_LIMITS = {
         "With no service account key saved, every condition reads not checked."
     ),
 }
+# The Finding switches: one row of per-condition booleans, all off by default.
+FINDINGS_KEY = "identity.findings"
+FINDING_SOURCE = "vigil-identity"
+_FINDING_TEXT = {
+    "no_owner": "has no owner",
+    "unused": "has not signed in within {days} days",
+    "old_credential": "has a credential older than {rotation} days",
+    "expiring": "has no credential lasting past {warn} days",
+}
 _CONDITION_TEXT = {
     "no_owner": "no owner",
     "unused": "no sign-in within {days} days",
@@ -223,6 +242,123 @@ def _period(view) -> Optional[int]:
         "settings.dormancy", list(view.jurisdictions), list(view.kinds)
     ).scored
     return int(scored.bound) if scored is not None else None
+
+
+def finding_switches() -> dict[str, bool]:
+    """Each condition's Finding switch. No row is all off; a failed read raises."""
+    value = get_config_service().read_system_config(FINDINGS_KEY)
+    value = value if isinstance(value, dict) else {}
+    return {c: value.get(c) is True for c in CONDITIONS}
+
+
+def set_finding_switches(switches: dict[str, bool], user_id: str) -> bool:
+    """Store the switches, audited as ``user_id``; one turned on asks for a read now."""
+    before = finding_switches()
+    after = {c: bool(switches.get(c, before[c])) for c in CONDITIONS}
+    if after == before:
+        return True
+    changed = ", ".join(
+        f"{c} {'on' if after[c] else 'off'}"
+        for c in CONDITIONS
+        if after[c] != before[c]
+    )
+    saved = get_config_service(user_id=user_id).set_system_config(
+        key=FINDINGS_KEY,
+        value=after,
+        description="Identity: Findings raised per application identity condition",
+        config_type="identity",
+        change_reason=f"Identity Findings switched: {changed}",
+    )
+    if saved and any(after[c] and not before[c] for c in CONDITIONS):
+        try:
+            request()
+        except Exception:  # noqa: BLE001 - the daily pass raises them anyway
+            logger.exception("Identity refresh could not be requested")
+    return saved
+
+
+class _WithholdKeys(logging.Filter):
+    """The finding store logs a failed insert's text, whose SQL parameters carry
+    these Findings' keys: an identity Finding's line says only that it failed."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if FINDING_SOURCE in record.getMessage():
+            record.msg, record.args = (
+                "Identity Findings not stored; the details are withheld",
+                (),
+            )
+        return True
+
+
+logging.getLogger("core.storage.service").addFilter(_WithholdKeys())
+
+
+def _switched_on() -> frozenset[str]:
+    try:
+        return frozenset(c for c, on in finding_switches().items() if on)
+    except Exception as exc:  # noqa: BLE001 - nothing is raised this pass
+        logger.error("Identity Finding switches not read: %s", type(exc).__name__)
+        return frozenset()
+
+
+def _raise(provider: str, found, days: int, rotation: int) -> None:
+    """One Finding per identity meeting a switched-on condition the read measured.
+
+    The switches are read again here: one turned off during the read raises
+    nothing. A pair already stored is the insert's skip, not an error."""
+    if not isinstance(found, Apps) or not found.keys or _off(provider):
+        return
+    on = _switched_on()
+    rows = []
+    for condition, keys in found.keys.items():
+        if condition not in on or condition not in found.counts:
+            continue
+        label = _FINDING_TEXT[condition].format(
+            days=days, rotation=rotation, warn=EXPIRY_WARN_DAYS
+        )
+        for key, raw in keys:
+            external_id = f"{provider}:{condition}:{key}"
+            rows.append(
+                {
+                    "finding_id": "identity-"
+                    + hashlib.sha256(external_id.encode()).hexdigest()[:32],
+                    "data_source": FINDING_SOURCE,
+                    "external_id": external_id,
+                    "timestamp": datetime.now(timezone.utc).replace(tzinfo=None),
+                    "anomaly_score": None,
+                    "severity": "medium",
+                    "title": f"{LABEL[provider]} application identity {label}",
+                    "description": (
+                        f"Day 1 identity check: an {LABEL[provider]} application "
+                        f"identity {label}. {_UNVERIFIED[provider][0].upper()}"
+                        f"{_UNVERIFIED[provider][1:]}."
+                    ),
+                    "entity_context": {
+                        # The provider's own id, case kept: Okta's are case-sensitive.
+                        "user": raw,
+                        "identity_provider": provider,
+                        "condition": condition,
+                    },
+                    "mitre_predictions": {},
+                }
+            )
+    if not rows:
+        return
+    try:
+        result = DatabaseService().bulk_create_findings(rows)
+    except Exception as exc:  # noqa: BLE001 - the next pass raises them
+        logger.error(
+            "Identity Findings of %s not raised: %s", provider, type(exc).__name__
+        )
+        return
+    # Counts only: never a key.
+    logger.info(
+        "Identity Findings of %s: %d raised, %d already raised, %d failed",
+        provider,
+        result.get("imported", 0),
+        result.get("skipped", 0),
+        result.get("errors", 0),
+    )
 
 
 # --- the refresh --------------------------------------------------------------
@@ -330,10 +466,15 @@ def _pass(provider: str, interval: timedelta) -> bool:
     if days is None or rotation is None:
         found = NotRead("the selection could not be read")
     else:
+        # Only the Entra and Okta readers take Entity Keys for Findings
+        # (#6580); the AWS and GCP readers keep counts only (#6578).
+        extra = {"keys_for": _switched_on()} if provider in _WITH_PEOPLE else {}
         found = _guard(
             provider,
             "apps",
-            lambda: reader.read_apps(days, rotation, EXPIRY_WARN_DAYS, stop=stop),
+            lambda: reader.read_apps(
+                days, rotation, EXPIRY_WARN_DAYS, stop=stop, **extra
+            ),
         )
     _store(
         provider,
@@ -343,6 +484,8 @@ def _pass(provider: str, interval: timedelta) -> bool:
         period_days=days,
         rotation_days=rotation,
     )
+    if days is not None and rotation is not None:
+        _raise(provider, found, days, rotation)
     return True
 
 

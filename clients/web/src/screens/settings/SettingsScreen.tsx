@@ -15,7 +15,8 @@ import AiConfigSection from './AiConfigSection'
 import { AI_CONFIG_DESC } from '../../config/aiComponents'
 import ServicesSection from './ServicesSection'
 import IntegrationsSection from './IntegrationsSection'
-import { INTEGRATIONS_DESC } from './integrationsData'
+import { INTEGRATIONS_DESC, MCP_CLIENTS_DESC } from './integrationsData'
+import McpSurfacePanel from './McpSurfacePanel'
 import { IntegrationsStateProvider, useIntegrationsState } from './IntegrationsState'
 import SlaPoliciesSection, { SLA_DESC } from './SlaPoliciesSection'
 import DataUploadsSection from './DataUploadsSection'
@@ -33,6 +34,7 @@ type NavKey =
   | 'ai-config'
   | 'operator-instructions'
   | 'integrations'
+  | 'mcp-clients'
   | 'alert-collection'
   | 'sla'
   | 'autoinvestigate'
@@ -113,6 +115,8 @@ const NAV: NavDef[] = [
   { key: 'ai-config', label: 'AI models', desc: AI_CONFIG_DESC, icon: 'sparkle', Component: AiConfigSection, ownsHead: true, perm: 'platform.read' },
   { key: 'operator-instructions', label: 'Operator instructions', desc: OPERATOR_INSTRUCTIONS_DESC, icon: 'note', Component: OperatorInstructionsSection, perm: 'platform.read' },
   { key: 'integrations', label: 'Integrations', desc: INTEGRATIONS_DESC, icon: 'link', Component: IntegrationsSection, ownsHead: true, perm: 'integrations.read' },
+  // clients connecting to Vigil, the opposite direction from Integrations; /api/mcp/surface* is gated on integrations.read
+  { key: 'mcp-clients', label: 'Connect clients to Vigil', desc: MCP_CLIENTS_DESC, icon: 'bot', Component: McpSurfacePanel, perm: 'integrations.read' },
   { key: 'alert-collection', label: 'Alert collection', desc: 'Pull alerts from your SIEM and EDR tools on a schedule, so agents can start on them without anyone forwarding them.', icon: 'graph', Component: FederationSection, perm: 'platform.read' },
   { key: 'sla', label: 'SLA policies', desc: SLA_DESC, icon: 'clock', Component: SlaPoliciesSection, ownsHead: true, perm: 'platform.read' },
   { key: 'autoinvestigate', label: 'Limits & autonomy', desc: 'How much Vigil may do without you: whether agents start on their own, how many run at once, what they may spend, and which tools may act alone.', icon: 'bolt', Component: AutoInvestigateSection, perm: 'ai_autonomy.read' },
@@ -123,9 +127,11 @@ const NAV: NavDef[] = [
   { key: 'system', label: 'System', desc: 'Service health, system information, general options, users, and how the console looks for you.', icon: 'wrench', Component: SystemTabs },
 ]
 
-function resolveNav(sectionParam: string | null, nav: NavDef[]): NavKey {
+function resolveNav(sectionParam: string | null, tabParam: string | null, nav: NavDef[]): NavKey {
   // Old bookmarks for the panels that now live under System stay on that item.
   if (sectionParam && SYSTEM_KEYS.has(sectionParam)) return 'system'
+  // Integrations' former "Vigil MCP server" tab is its own item now
+  if (sectionParam === 'integrations' && tabParam === 'surface') sectionParam = 'mcp-clients'
   // 'federation' is Alert collection's former address
   if (sectionParam === 'federation') sectionParam = 'alert-collection'
   if (sectionParam && nav.some((item) => item.key === sectionParam)) return sectionParam as NavKey
@@ -145,7 +151,7 @@ function SettingsLayout({ setViewFull, openChat }: ConsoleScreenProps) {
   const sectionParam = searchParams.get('section')
   const { hasPermission } = useAuth()
   const nav = NAV.filter((item) => !item.perm || hasPermission(item.perm))
-  const active = resolveNav(sectionParam, nav)
+  const active = resolveNav(sectionParam, searchParams.get('tab'), nav)
   const { notify } = useToast()
   const { attention } = useIntegrationsState()
 

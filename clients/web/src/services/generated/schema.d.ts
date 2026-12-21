@@ -5045,6 +5045,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/day1-report/selection/identity-findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Identity Findings */
+        get: operations["get_api_day1-report_selection_identity-findings"];
+        /**
+         * Put Identity Findings
+         * @description Turn Findings on or off per condition. Turning one on asks for a read now.
+         */
+        put: operations["put_api_day1-report_selection_identity-findings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/day1-report/status": {
         parameters: {
             query?: never;
@@ -7092,6 +7113,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mcp/oauth/{server_name}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Oauth Callback
+         * @description Exchange the code and go back to Settings with the outcome in the query.
+         */
+        get: operations["get_api_mcp_oauth_server_name_callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mcp/servers": {
         parameters: {
             query?: never;
@@ -7216,6 +7257,54 @@ export interface paths {
          */
         put: operations["put_api_mcp_servers_server_name_enabled"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/servers/{server_name}/oauth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Server Oauth
+         * @description Who granted access, when, the scopes, the last renewal and any refusal.
+         *     Never a token or the client secret.
+         */
+        get: operations["get_api_mcp_servers_server_name_oauth"];
+        put?: never;
+        post?: never;
+        /**
+         * Disconnect Server Oauth
+         * @description Ask the server to revoke the grant where it offers that, then delete it.
+         */
+        delete: operations["delete_api_mcp_servers_server_name_oauth"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/servers/{server_name}/oauth/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect Server Oauth
+         * @description Start the sign-in: returns the authorization URL to send the browser to.
+         *
+         *     The page it returns to is ``VIGIL_FRONTEND_URL`` + the callback path, never
+         *     a request header. A Lax cookie ties the callback to this browser.
+         */
+        post: operations["post_api_mcp_servers_server_name_oauth_connect"];
         delete?: never;
         options?: never;
         head?: never;
@@ -17288,6 +17377,34 @@ export interface components {
             value: string;
         };
         /**
+         * IdentityFindings
+         * @description Findings raised per application identity condition; all off by default.
+         */
+        IdentityFindings: {
+            /** Expiring */
+            expiring: boolean;
+            /** No Owner */
+            no_owner: boolean;
+            /** Old Credential */
+            old_credential: boolean;
+            /** Unused */
+            unused: boolean;
+        };
+        /**
+         * IdentityFindingsWrite
+         * @description The switches to change; one left out stays as it is.
+         */
+        IdentityFindingsWrite: {
+            /** Expiring */
+            expiring?: boolean | null;
+            /** No Owner */
+            no_owner?: boolean | null;
+            /** Old Credential */
+            old_credential?: boolean | null;
+            /** Unused */
+            unused?: boolean | null;
+        };
+        /**
          * ImportDeleteOut
          * @description The import is gone. Its marked ledgers were kept.
          */
@@ -19209,6 +19326,18 @@ export interface components {
             all: boolean;
             /** Ids */
             ids?: number[] | null;
+        };
+        /**
+         * OAuthConnectRequest
+         * @description An admin's client ID (and secret) for a server that offers no dynamic
+         *     registration, or whose vendor issued one. Omitted: the one saved, else
+         *     dynamic registration.
+         */
+        OAuthConnectRequest: {
+            /** Client Id */
+            client_id?: string | null;
+            /** Client Secret */
+            client_secret?: string | null;
         };
         /** OpenedOut */
         OpenedOut: {
@@ -33046,6 +33175,72 @@ export interface operations {
             };
         };
     };
+    "get_api_day1-report_selection_identity-findings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityFindings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_day1-report_selection_identity-findings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IdentityFindingsWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityFindings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "get_api_day1-report_status": {
         parameters: {
             query?: never;
@@ -36809,6 +37004,42 @@ export interface operations {
             };
         };
     };
+    get_api_mcp_oauth_server_name_callback: {
+        parameters: {
+            query?: {
+                state?: string | null;
+                code?: string | null;
+                iss?: string | null;
+                error?: string | null;
+            };
+            header?: never;
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_mcp_servers: {
         parameters: {
             query?: never;
@@ -36916,6 +37147,109 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ServerEnabledRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_mcp_servers_server_name_oauth: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_api_mcp_servers_server_name_oauth: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_mcp_servers_server_name_oauth_connect: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthConnectRequest"];
             };
         };
         responses: {

@@ -228,6 +228,7 @@ class ActionType(Enum):
     BLOCK_AGENT = "block_agent"  # deny an agent at agentgateway (#5815)
     SLOW_AGENT = "slow_agent"  # slow an agent at agentgateway (#6359)
     BLOCK_TOOL = "block_tool"  # deny one MCP tool or server (#6229)
+    REVOKE_GRANT = "revoke_grant"  # remove one grant an app identity holds (#6585)
     EXECUTE_SPL_QUERY = "execute_spl_query"
     WORKFLOW_PHASE = "workflow_phase"  # #128 — phase with approval_required=True
     PROMOTE_RULE = "promote_rule"  # shadow -> live under Assist (#4068)
@@ -723,8 +724,10 @@ class ApprovalService:
         workflow_run_id: Optional[str] = None,
         held: Optional[bool] = None,
         limit: int = 500,
+        control_id: Optional[str] = None,
     ) -> List[PendingAction]:
-        """List actions with optional filters, newest first."""
+        """List actions with optional filters, newest first. ``control_id``
+        keeps the cloud fixes (``parameters.fix.control_id``) for that control."""
         try:
             db = get_db_manager()
             with db.session_scope() as session:
@@ -745,6 +748,11 @@ class ApprovalService:
                     )
                 if held is not None:
                     stmt = stmt.where(ApprovalActionRow.held.is_(held))
+                if control_id:
+                    stmt = stmt.where(
+                        ApprovalActionRow.parameters["fix"]["control_id"].astext
+                        == control_id
+                    )
                 stmt = stmt.order_by(ApprovalActionRow.created_at.desc()).limit(limit)
                 rows = session.execute(stmt).scalars().all()
                 return [_row_to_pending(r) for r in rows]

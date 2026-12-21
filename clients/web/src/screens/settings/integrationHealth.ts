@@ -41,6 +41,8 @@ export interface ServerRow {
   judgement: IntegrationHealthSource | null
   /** the one action that sets the server up, while it waits on one */
   setupAction?: string
+  /** a remote server that signs in with OAuth: its details carry Connect / Disconnect */
+  signsIn?: boolean
   /** LogLM's row: its switch is finding intake, and its sub-lines read this status (#6089) */
   loglm?: LoglmStatus
 }
@@ -53,6 +55,7 @@ interface HealthInput {
   missingCredentials: Record<string, string[]>
   /** servers that cannot start until the install provides something */
   setups?: Record<string, { reason: string; action?: string }>
+  signsIn?: Record<string, boolean>
   enabledIntegrations: string[]
   integrations: Record<string, Record<string, unknown>>
   /** instance id -> base: an instance's row has its base's form under its own id */
@@ -71,6 +74,8 @@ const FEDERATION_INTEGRATION: Record<string, string> = {
 
 /** Integrations the daemon and Alert collection pull from. Same set as LEGACY_POLLED in core/storage/source_health.py. */
 const PULLED_SOURCES = new Set(['splunk', 'crowdstrike', 'opensearch', 'http-feed', ...Object.values(FEDERATION_INTEGRATION)])
+/** setup_action of a remote server that signs in with OAuth (core/integrations/mcp/service.py) */
+export const OAUTH_CONNECT = 'oauth_connect'
 
 export function healthId(federationSourceId: string): string {
   return FEDERATION_INTEGRATION[federationSourceId] ?? federationSourceId
@@ -217,6 +222,7 @@ export function buildRows(i: HealthInput): ServerRow[] {
       healthFailed: failed,
       judgement,
       setupAction: setup?.action,
+      signsIn: !!i.signsIn?.[name] || setup?.action === OAUTH_CONNECT,
     }
   })
 }

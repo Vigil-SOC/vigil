@@ -814,6 +814,7 @@ PROPOSAL_TITLES = {
     "block_agent": "Block agent",
     "slow_agent": "Slow agent",
     "block_tool": "Block tool",
+    "revoke_grant": "Revoke grant",
     "open_fix": "Open a fix for",
     "custom": "Act on",
 }

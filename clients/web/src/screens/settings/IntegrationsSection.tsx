@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
@@ -21,16 +21,20 @@ import {
   tabFromQuery,
   type IntegrationsTab,
 } from './integrationsData'
-import { attentionNote, factsPhrase, needsAttention, loglmReceiving, rowPhrase, tileState, type ServerRow, type TileState } from './integrationHealth'
+import { attentionNote, needsAttention, loglmReceiving, rowPhrase, tileState, type ServerRow, type TileState } from './integrationHealth'
 import { useIntegrationsState } from './IntegrationsState'
 import AddIntegrationTab from './AddIntegrationTab'
-import { buildCatalog, savedCustomWithoutServer } from './integrationCatalog'
+import { buildCatalog, categoryLabels, savedCustomWithoutServer, type CatalogEntry } from './integrationCatalog'
 import CustomIntegrationBuilder from './CustomIntegrationBuilder'
 import DeclaredIntegrationsCard from './DeclaredIntegrationsCard'
 import DeclaredSourcesCard from './DeclaredSourcesCard'
 import IntegrationMark from './IntegrationMark'
 import IntegrationWizard from './IntegrationWizard'
-import McpSurfacePanel from './McpSurfacePanel'
+import IntegrationDetails from './IntegrationDetails'
+import OAuthSignIn, { type OAuthOutcome } from './OAuthSignIn'
+import { IntegrationFilterBar } from './IntegrationFilters'
+import { NO_FILTERS, STATUS_LABELS, STATUS_ORDER, matchesIntegration } from './integrationFilter'
+import RowMenu, { type RowItem } from './RowMenu'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
 import type { InstanceCreated } from './useSettings'
 import type { SectionProps } from './types'
@@ -53,24 +57,43 @@ const copiedPhrase = (c?: InstanceCreated) =>
       : ` Copied ${c.classes} tool class${c.classes === 1 ? '' : 'es'} and ${c.bindings} binding${c.bindings === 1 ? '' : 's'} from its integration.`
 
 export default function IntegrationsSection({ notify }: SectionProps) {
-  const [searchParams] = useSearchParams()
-  // ?server=<id> (#6212): a blind spot's link lands on that source's row on Connected
+  const [searchParams, setSearchParams] = useSearchParams()
+  // the OAuth callback's return (#6679): ?mcp_oauth=connected|failed&server=&reason=, shown once on that server's block
+  const [oauthOutcome, setOauthOutcome] = useState<OAuthOutcome | null>(() => {
+    const result = searchParams.get('mcp_oauth')
+    const server = searchParams.get('server')
+    return result && server ? { server, ok: result === 'connected', reason: searchParams.get('reason') } : null
+  })
+  // ?server=<id> (#6212): a blind spot's link lands on that source's row on Your integrations
   const wanted = searchParams.get('server')
-  const requested = wanted ? 'connected' : tabFromQuery(searchParams.get('tab'))
-  const [tab, setTab] = useState<IntegrationsTab>(requested)
-  // a head or empty-state button brings its tab's content into view; a tab click does not
+  const asked = wanted ? { tab: 'mine' as const } : tabFromQuery(searchParams.get('tab'))
+  // null until a tab is asked for or picked: then the section lands on one from what is configured
+  const [chosen, setChosen] = useState<IntegrationsTab | null>(asked?.tab ?? null)
+  // the custom builder, shown in place of the catalog grid; mounted throughout so a draft survives
+  const [building, setBuilding] = useState(!!asked?.build)
+  const [advanced, setAdvanced] = useState(false)
+  // management's filters; the status counts set its Status filter
+  const [mineFilters, setMineFilters] = useState(NO_FILTERS)
+  const advancedRef = useRef<HTMLElement>(null)
+  // a head or banner button brings its content into view; a tab click does not
   const panelRef = useRef<HTMLDivElement>(null)
-  const [reveal, setReveal] = useState(0)
-  const openTab = (t: IntegrationsTab) => {
-    setTab(t)
-    setReveal((n) => n + 1)
+  const [reveal, setReveal] = useState<{ n: number; to: 'panel' | 'advanced' }>({ n: 0, to: 'panel' })
+  const openTab = (t: IntegrationsTab, build = false) => {
+    setChosen(t)
+    setBuilding(build)
+    setReveal((r) => ({ n: r.n + 1, to: 'panel' }))
+  }
+  const openAdvanced = () => {
+    setAdvanced(true)
+    setReveal((r) => ({ n: r.n + 1, to: 'advanced' }))
   }
   useEffect(() => {
-    if (!reveal) return
-    panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    panelRef.current?.focus({ preventScroll: true })
+    if (!reveal.n) return
+    const el = reveal.to === 'advanced' ? advancedRef.current : panelRef.current
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    el?.focus({ preventScroll: true })
   }, [reveal])
-  const { mcp, int, health, phase, rows, attention, setLoglm } = useIntegrationsState()
+  const { mcp, int, health, phase, rows, setLoglm } = useIntegrationsState()
   const { reload: reloadExtensions } = useExtensions()
   const [busy, setBusy] = useState<string | null>(null)
   const [reloadingServers, setReloadingServers] = useState(false)
@@ -80,7 +103,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   // the row being removed (its server name) and the saved integration or instance it removes
   const [removing, setRemoving] = useState<{ name: string; id: string } | null>(null)
   const { error, reload: reloadMcp, setServerEnabled } = mcp
-  const { config: intCfg, custom, reloadCustom, reload: reloadInt, saveIntegration, setIntegrationEnabled } = int
+  const { config: intCfg, reloadCustom, reload: reloadInt, saveIntegration, setIntegrationEnabled } = int
   const { instances, instances_allowed: instancesAllowed } = intCfg
   // an instance's row borrows its base's mark, category and description, under its own name
   const displayName = (name: string) => serverTitle(name, instances)
@@ -93,11 +116,17 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   // integrations/<id>.md (#5812): which rows a file manages, and the card's view
   const [declared, setDeclared] = useState<DeclaredIntegrations | null>(null)
   const [declaredKey, setDeclaredKey] = useState(0)
+  // remote MCP sources waiting on a person (#5304): their card is under Advanced, so the count shows on both tabs
+  const [pendingSources, setPendingSources] = useState(0)
   useEffect(() => {
     let live = true
     configApi.getDeclaredIntegrations().then(
       (r) => live && setDeclared(r.data),
       () => live && setDeclared(null),
+    )
+    configApi.getSources().then(
+      (r) => live && setPendingSources(r.data.sources.filter((x) => x.status === 'pending').length),
+      () => live && setPendingSources(0),
     )
     return () => {
       live = false
@@ -148,9 +177,15 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     }
   }
 
+  // a link followed while the section is open (the old ?tab= names included)
+  const askedTab = asked?.tab ?? null
+  const askedBuild = !!asked?.build
   useEffect(() => {
-    setTab(requested)
-  }, [requested])
+    if (askedTab) setChosen(askedTab)
+    if (askedBuild) setBuilding(true)
+    // a row asked for is never hidden by a filter
+    if (wanted) setMineFilters(NO_FILTERS)
+  }, [askedTab, askedBuild, wanted])
 
   // by category, keeping the server list's order; an instance sorts right after its base
   const connected = useMemo(() => {
@@ -172,9 +207,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     [intCfg.enabled_integrations, connected],
   )
   const entries = useMemo(() => buildCatalog(catalog, rows, connectedIds), [catalog, rows, connectedIds])
-  // a saved custom integration with no server is not available to add
-  const available = entries.filter((e) => !e.connected && !e.notRunning).length
-  // each connected row counts in exactly one tile
+  // each configured row counts in exactly one status
   const byState = useMemo(() => {
     const n: Record<TileState, number> = { attention: 0, healthy: 0, off: 0, unconfirmed: 0 }
     for (const r of connected) n[tileState(r)]++
@@ -277,30 +310,129 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     ? (rows.find((r) => r.integration?.id === wizardFor.id && r.connected) ?? rows.find((r) => r.integration?.id === wizardFor.id))
     : undefined
   const ready = phase === 'ready'
+  // the callback's outcome: said once, then dropped from the URL so a reload does not repeat it
+  const oauthSaid = useRef(false)
+  useEffect(() => {
+    if (!oauthOutcome || oauthSaid.current) return
+    oauthSaid.current = true
+    const { server, ok, reason } = oauthOutcome
+    notify(ok ? 'ok' : 'err', ok ? `${server}: signed in.` : `${server}: the sign-in did not complete${reason ? `: ${reason}` : ''}.`)
+    setSearchParams((p) => {
+      for (const k of ['mcp_oauth', 'server', 'reason']) p.delete(k)
+      return p
+    }, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  // ...and opens that server's details, or Advanced for a source with no row
+  const oauthLanded = useRef(false)
+  useEffect(() => {
+    if (!oauthOutcome || !ready || oauthLanded.current) return
+    oauthLanded.current = true
+    if (rows.some((r) => r.connected && r.name === oauthOutcome.server)) setDetailsFor(oauthOutcome.server)
+    else openAdvanced()
+  }, [oauthOutcome, ready, rows])
+  // with no tab asked for, a ready workspace with nothing configured lands on Catalog, once
+  useEffect(() => {
+    if (ready && chosen === null) setChosen(connected.length ? 'mine' : 'catalog')
+  }, [ready, chosen, connected.length])
+  const tab: IntegrationsTab = chosen ?? 'mine'
+  // a reload from Advanced unmounts the table while it loads; bring Advanced back into view after
+  const backToAdvanced = useRef<'off' | 'armed' | 'loading'>('off')
+  useEffect(() => {
+    if (!ready && backToAdvanced.current === 'armed') backToAdvanced.current = 'loading'
+    else if (ready && backToAdvanced.current === 'loading') {
+      backToAdvanced.current = 'off'
+      advancedRef.current?.scrollIntoView({ block: 'start' })
+    }
+  }, [ready])
+
+  // the details drawer's row, by server name, so it reads live state after a toggle
+  const [detailsFor, setDetailsFor] = useState<string | null>(null)
+  // while a reload has the rows empty (Fetch rules, a toggle), the drawer keeps the row it last read
+  const lastDetails = useRef<ServerRow | undefined>(undefined)
+  const detailsRow = detailsFor ? (connected.find((r) => r.name === detailsFor) ?? (ready ? undefined : lastDetails.current)) : undefined
+  lastDetails.current = detailsRow
+
+  // management: one filter bar over the configured rows
+  const describe = (r: ServerRow) =>
+    SERVER_DESCRIPTIONS.get(base(r.name)) ||
+    r.integration?.description ||
+    (r.judgement?.kind === 'mcp_source' ? 'Remote MCP source: its settings are under Advanced, in Declared sources.' : 'Custom MCP integration.')
+  const mineCategories = categoryLabels(connected.map((r) => ({ category: categoryOf(base(r.name)) })))
+  const mineApplied = mineCategories.includes(mineFilters.category) ? mineFilters : { ...mineFilters, category: '' }
+  const shownRows = connected.filter((r) =>
+    matchesIntegration(mineApplied, { name: displayName(r.name), description: describe(r), category: categoryOf(base(r.name)), status: tileState(r) }),
+  )
+
   // once per server asked for: its row in view and focused, its note what the person reads first
   const landed = useRef<string | null>(null)
   useEffect(() => {
-    if (!wanted || !ready || tab !== 'connected' || landed.current === wanted) return
+    if (!wanted || !ready || tab !== 'mine' || landed.current === wanted) return
     const row = panelRef.current?.querySelector<HTMLElement>(`tr[data-server="${CSS.escape(wanted)}"]`)
     if (!row) return
     landed.current = wanted
     row.scrollIntoView({ block: 'center' })
     row.focus({ preventScroll: true })
   }, [wanted, ready, tab, rows])
-  const tabs: [IntegrationsTab, string, number | null][] = [
-    ['connected', 'Connected', ready ? connected.length : null],
-    ['add', 'Add integration', ready ? available : null],
-    ['custom', 'Custom', custom?.length ?? null],
-    ['surface', 'Vigil MCP server', null],
+
+  // a pending change from the declared directory waits for a person in a card under Advanced
+  const pendingCount = (declared?.declared ? declared.integrations.filter((d) => d.status === 'pending').length : 0) + pendingSources
+
+  const tabs: [IntegrationsTab, string][] = [
+    ['mine', 'Your integrations'],
+    ['catalog', 'Catalog'],
   ]
-  const first = attention[0]
-  const tiles: [string, number, string][] = [
-    ['Connected', connected.length, 'var(--tx0)'],
-    ['Healthy', byState.healthy, 'var(--good)'],
-    ['Need attention', attention.length, attention.length ? 'var(--fair)' : 'var(--tx0)'],
-    ['Switched off', byState.off, 'var(--tx0)'],
-    ['Not yet confirmed', byState.unconfirmed, 'var(--tx0)'],
-    ['Available to add', available, 'var(--tx0)'],
+
+  const removable = (r: ServerRow) => !!(instances[r.name] || (r.saved && r.integration))
+  const askRemove = (r: ServerRow) => {
+    setDetailsFor(null)
+    setRemoving({ name: r.name, id: instances[r.name] ? r.name : r.integration!.id })
+  }
+  const configure = (r: ServerRow) => {
+    setDetailsFor(null)
+    openWizard(r.integration!)
+  }
+  const toggleFor = (r: ServerRow) => (
+    <RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} onIntegration={onToggleIntegration} onLoglm={onToggleLoglm} />
+  )
+  // the row's one inline action: a setup it waits on, or the fix it needs
+  const inlineAction = (r: ServerRow) =>
+    r.setupAction === FETCH_RULES ? (
+      <button className="btn primary int-act" disabled={busy === r.name} onClick={() => void onFetchRules(r.name)}>
+        {busy === r.name ? 'Fetching…' : 'Fetch rules'}
+      </button>
+    ) : needsAttention(r) && canConfigure(r) ? (
+      <button className="btn primary int-act" onClick={() => configure(r)}>Fix</button>
+    ) : null
+  const menuItems = (r: ServerRow): RowItem[] => [
+    { label: 'Details', icon: 'info', onSelect: () => setDetailsFor(r.name) },
+    ...(canConfigure(r) && !needsAttention(r) ? [{ label: 'Configure', icon: 'gear' as const, onSelect: () => configure(r) }] : []),
+    ...(removable(r) ? [{ label: 'Remove', icon: 'trash' as const, onSelect: () => askRemove(r) }] : []),
+  ]
+  // a click anywhere on a row opens its details, except on its own controls (portaled menus bubble here too)
+  const onRowClick = (e: ReactMouseEvent, name: string) => {
+    if ((e.target as Element).closest('button, a, input, [role="menu"]')) return
+    setDetailsFor(name)
+  }
+  const onRowKey = (e: ReactKeyboardEvent, name: string) => {
+    if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+    e.preventDefault()
+    setDetailsFor(name)
+  }
+  // a connected catalog entry: its row's details, else its setup drawer, else the management view
+  const onManage = (e: CatalogEntry) => {
+    const row = connected.find((r) => r.name === e.server) ?? connected.find((r) => r.integration && r.integration.id === e.integration?.id)
+    if (row) setDetailsFor(row.name)
+    else if (e.integration) openWizard(e.integration)
+    else openTab('mine')
+  }
+
+  const counts: [TileState | '', string][] = [
+    ['', `${connected.length} configured`],
+    ...STATUS_ORDER.map((s): [TileState, string] => [
+      s,
+      `${byState[s]} ${s === 'attention' ? (byState[s] === 1 ? 'needs attention' : 'need attention') : STATUS_LABELS[s].toLowerCase()}`,
+    ]),
   ]
 
   return (
@@ -310,183 +442,141 @@ export default function IntegrationsSection({ notify }: SectionProps) {
       description={INTEGRATIONS_DESC}
       actions={
         <>
-          <button className="btn ghost" onClick={() => openTab('custom')}><Icon name="sparkle" /> Build custom</button>
-          <button className="btn primary" onClick={() => openTab('add')}><Icon name="plus" /> Add integration</button>
+          <button className="btn ghost" aria-expanded={advanced} aria-controls="int-advanced" onClick={() => (advanced ? setAdvanced(false) : openAdvanced())}>
+            <Icon name="gear" /> Advanced
+          </button>
+          <button className="btn ghost" onClick={() => openTab('catalog', true)}><Icon name="sparkle" /> Build custom</button>
+          <button className="btn primary" onClick={() => openTab('catalog')}><Icon name="plus" /> Add integration</button>
         </>
       }
     />
     <div className="settings-content-inner flex flex-col gap-4">
-      {ready && (
-        <>
-          {first && (
-            <div className="int-banner" role="status">
-              <Icon name="alert" size={17} />
-              <span className="int-banner-text">
-                <b>{displayName(first.name)} needs a fix.</b> {attentionNote(first)}
-                {attention.length > 1 && <span className="int-banner-more">{attention.length - 1} more need attention.</span>}
-              </span>
-              {canConfigure(first) && (
-                <button className="btn primary int-act" onClick={() => openWizard(first.integration!)}>Fix</button>
-              )}
-            </div>
-          )}
-          <div className="int-tiles">
-            {tiles.map(([label, value, color]) => (
-              <div key={label} className="int-tile">
-                <span className="int-tile-k">{label}</span>
-                <span className="int-tile-v" style={{ color }}>{value}</span>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-
-      <p className="int-pointer">
-        The audit feed to a SIEM is in <Link to="/settings?section=audit">Settings › Audit</Link>.
-      </p>
-
       <div className="wf-tabs int-tabs" role="tablist" aria-label="Integrations views">
-        {tabs.map(([k, label, n]) => (
-          <button
-            key={k}
-            role="tab"
-            aria-selected={tab === k}
-            aria-label={n === null ? label : `${label} ${n}`}
-            className="wf-tab"
-            onClick={() => setTab(k)}
-          >
+        {tabs.map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={tab === k} className="wf-tab" onClick={() => { setChosen(k); setBuilding(false) }}>
             {label}
-            {n !== null && <span className="wf-count">{n}</span>}
           </button>
         ))}
       </div>
 
+      {pendingCount > 0 && (
+        <div className="int-banner wait" role="status">
+          <Icon name="clock" size={17} />
+          <span className="int-banner-text">
+            <b>{pendingCount} pending configuration change{pendingCount === 1 ? '' : 's'}.</b> Declared in Git, it waits for a person to review it.
+          </span>
+          <button className="btn int-act" onClick={openAdvanced}>Review changes</button>
+        </div>
+      )}
+
       <div ref={panelRef} tabIndex={-1} role="tabpanel" aria-label={tabs.find(([k]) => k === tab)?.[1]} className="int-panel flex flex-col gap-4">
-      {(tab === 'connected' || tab === 'add') && phase === 'loading' && <EmptyState loading icon="link" title="Loading integrations…" />}
-      {(tab === 'connected' || tab === 'add') && phase === 'error' && (
+      {phase === 'loading' && <EmptyState loading icon="link" title="Loading integrations…" />}
+      {phase === 'error' && (
         <EmptyState error icon="alert" title="Couldn’t load MCP servers" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
       )}
 
-      {tab === 'connected' && ready && connected.length === 0 && (
+      {tab === 'mine' && ready && connected.length === 0 && (
         <EmptyState
           compact
           icon="link"
           title="Nothing is connected yet"
           body="Connect a tool so agents can read from it and act through it."
-          primary={{ label: 'Add integration', onClick: () => openTab('add'), icon: 'plus' }}
+          primary={{ label: 'Add integration', onClick: () => openTab('catalog'), icon: 'plus' }}
         />
       )}
-      {tab === 'connected' && ready && connected.length > 0 && (
-        <div className="flex justify-end gap-2">
-          <button className="btn ghost" onClick={reload} title="Re-reads the status shown here. Changes nothing on the server.">
-            <Icon name="refresh" /> Refresh
-          </button>
-          <button
-            className="btn ghost"
-            onClick={onReloadServers}
-            disabled={reloadingServers}
-            aria-busy={reloadingServers}
-            title="Re-reads tool server settings and applies them without restarting Vigil: new servers appear, changed ones reconnect, and removed or disabled ones stop. Unchanged servers keep their session."
-          >
-            <Icon name="gear" /> {reloadingServers ? 'Reloading…' : 'Reload servers'}
-          </button>
-        </div>
+      {tab === 'mine' && ready && connected.length > 0 && (
+        <>
+          <div className="int-counts" role="group" aria-label="Filter by status">
+            {counts.map(([s, label]) => (
+              <button
+                key={s || 'all'}
+                type="button"
+                className="int-count"
+                aria-pressed={mineApplied.status === s}
+                onClick={() => setMineFilters({ ...mineFilters, status: s && mineApplied.status === s ? '' : s })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <IntegrationFilterBar value={mineApplied} onChange={setMineFilters} categories={mineCategories} statusCounts={byState} />
+        </>
       )}
-      {tab === 'connected' && ready && connected.length > 0 && (
+      {tab === 'mine' && ready && connected.length > 0 && shownRows.length === 0 && (
+        <EmptyState
+          compact
+          icon="filter"
+          title="No integrations match"
+          primary={{ label: 'Clear filters', onClick: () => setMineFilters(NO_FILTERS), icon: 'close' }}
+        />
+      )}
+      {tab === 'mine' && ready && shownRows.length > 0 && (
         <div className="int-table-wrap">
         <table className="int-table">
           <thead>
             <tr>
               <th>
                 Integration
-                <span className="col-low-note">Last verified and what agents may do are hidden while Ask Vigil is open</span>
+                <span className="col-low-note">Last verified is hidden while Ask Vigil is open</span>
               </th>
               <th>Health</th>
-                <th className="col-low">
+              <th className="col-low">
                 Last verified
                 <InfoTip
                   label="About Last verified"
                   align="start"
                   source="Integration Health for this integration, from GET /api/integration-health."
-                  calculation="Healthy shows when it was last confirmed working. Any other state is the server's own wording."
-                  limit="No record shows —. A failed read shows Could not read, never Good."
+                  calculation="When it was last confirmed working. Any other state is the server's own wording, in Health and in the row's details."
+                  limit="No record, or not healthy, shows —. A failed read shows Could not read in Health, never Good."
                 />
               </th>
-              <th className="col-low">What agents may do with it</th>
-              <th>Note</th>
               <th>On</th>
               <th className="col-act"><span className="sr-only">Action</span></th>
             </tr>
           </thead>
           <tbody>
-            {connected.map((r) => {
+            {shownRows.map((r) => {
               const phrase = rowPhrase(r)
-              const facts = r.judgement?.state === 'switched_off' ? '' : factsPhrase(r.judgement?.record?.facts)
-              const decl = managedBy.get(r.name)
-              // a refused fact Vigil needs is a fault on a Good row too
+              // a refused fact Vigil needs is a fault on a Good row too: its text stays in the row
               const fix = needsAttention(r)
+              const healthy = r.judgement?.state === 'healthy' && !!r.judgement.since
               return (
-              <tr key={r.name} data-server={r.name} tabIndex={r.name === wanted ? -1 : undefined} data-wanted={r.name === wanted || undefined}>
+              <tr
+                key={r.name}
+                data-server={r.name}
+                tabIndex={0}
+                aria-label={`${displayName(r.name)}: open details`}
+                data-wanted={r.name === wanted || undefined}
+                className="int-row"
+                onClick={(e) => onRowClick(e, r.name)}
+                onKeyDown={(e) => onRowKey(e, r.name)}
+              >
                 <td>
                   <div className="int-ident">
                     <IntegrationMark logo={logoForServer(base(r.name))} category={categoryOf(base(r.name))} />
-                    <div>
-                      <span className="int-name">
-                        {displayName(r.name)}
-                      </span>
+                    <div className="min-w-0">
+                      <span className="int-name">{displayName(r.name)}</span>
                       <span className="int-sub">{categoryOf(base(r.name))}</span>
-                      {facts && <span className="int-sub int-facts"><Clamp text={facts} /></span>}
-                      {r.loglm && <LoglmLines row={r} />}
-                      {decl && (
-                        <span className="int-sub">
-                          Managed by <span className="mono">{decl.file}</span>
-                          {decl.status === 'pending' && ' · a change waits'}
-                        </span>
-                      )}
                     </div>
                   </div>
                 </td>
                 <td>
                   {r.level ? <LevelBadge level={r.level} variant="pill" /> : <span className="int-neutral"><Clamp text={phrase || r.word || '—'} /></span>}
+                  {fix && <span className="int-sub int-note poor"><Clamp text={attentionNote(r)} /></span>}
                 </td>
                 <td className="col-low">
-                  {phrase ? (
-                    r.judgement?.since && r.judgement.state === 'healthy' ? (
-                      <time dateTime={r.judgement.since} title={r.judgement.since}><Clamp text={phrase} /></time>
-                    ) : (
-                      <Clamp text={phrase} />
-                    )
+                  {healthy ? (
+                    <time dateTime={r.judgement!.since!} title={r.judgement!.since!}><Clamp text={phrase} /></time>
                   ) : (
                     <span>—</span>
                   )}
                 </td>
-                <td className="col-low"><Clamp text={SERVER_DESCRIPTIONS.get(base(r.name)) || r.integration?.description || (r.judgement?.kind === 'mcp_source' ? 'Remote MCP source: see its card below.' : 'Custom MCP integration.')} /></td>
-                <td className={fix ? 'int-note poor' : 'int-note'}><Clamp text={attentionNote(r)} /></td>
-                <td><RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} onIntegration={onToggleIntegration} onLoglm={onToggleLoglm} /></td>
+                <td>{toggleFor(r)}</td>
                 <td className="col-act">
-                  {r.setupAction === FETCH_RULES ? (
-                    <button className="btn primary int-act" disabled={busy === r.name} onClick={() => void onFetchRules(r.name)}>
-                      {busy === r.name ? 'Fetching…' : 'Fetch rules'}
-                    </button>
-                  ) : (
-                    <div className="int-acts">
-                      {canConfigure(r) && (
-                        <button className={`btn int-act${fix ? ' primary' : ''}`} onClick={() => openWizard(r.integration!)}>
-                          {fix ? 'Fix' : 'Configure'}
-                        </button>
-                      )}
-                      {/* an instance, or a built-in with saved settings */}
-                      {(instances[r.name] || (r.saved && r.integration)) && (
-                        <button
-                          className="btn ghost int-act"
-                          disabled={busy === r.name}
-                          onClick={() => setRemoving({ name: r.name, id: instances[r.name] ? r.name : r.integration!.id })}
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
-                  )}
+                  <div className="int-acts">
+                    {inlineAction(r)}
+                    <RowMenu label={`More actions for ${displayName(r.name)}`} items={menuItems(r)} />
+                  </div>
                 </td>
               </tr>
               )
@@ -496,41 +586,115 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         </div>
       )}
 
-      {tab === 'connected' && ready && (
-        <DeclaredSourcesCard
-          notify={notify}
-          health={health.sources ?? []}
-          healthFailed={health.failed}
-          saveCredentials={saveIntegration}
-          onChanged={reload}
-        />
-      )}
-
-      {tab === 'connected' && ready && declared?.declared && (
-        <DeclaredIntegrationsCard notify={notify} view={declared} onChanged={reload} />
-      )}
-
-      {tab === 'add' && ready && (
+      {tab === 'catalog' && ready && !building && (
         <AddIntegrationTab
           entries={entries}
           busy={busy}
           onConnect={(i) => openWizard(i)}
           onTurnOn={(name) => onToggleMcp(name, true)}
-          onRefresh={reload}
+          onManage={onManage}
+          onBuild={() => setBuilding(true)}
         />
       )}
 
-      {/* mounted on every tab so a draft survives a visit elsewhere */}
-      <div hidden={tab !== 'custom'}>
+      {/* mounted on every view so a draft survives a visit elsewhere */}
+      {/* no display class on this div: one would override hidden */}
+      <div hidden={!(tab === 'catalog' && building)}>
+        <button className="btn ghost mb-3" onClick={() => setBuilding(false)}><Icon name="chevL" /> Back to catalog</button>
         <CustomIntegrationBuilder
           notify={notify}
           onWrote={reloadCustom}
           onSaved={reload}
         />
       </div>
-
-      {tab === 'surface' && <McpSurfacePanel notify={notify} />}
       </div>
+
+      {/* Refresh, Reload servers and the declared directory: out of the routine view, one entry point */}
+      {advanced && (
+        <section id="int-advanced" ref={advancedRef} tabIndex={-1} className="int-advanced flex flex-col gap-4" aria-label="Advanced">
+          <div className="int-advanced-head">
+            <span className="min-w-0">
+              <h3 className="int-advanced-title">Advanced</h3>
+              <span className="int-sub">
+                Server reloads and settings declared in Git. The audit feed to a SIEM is in <Link to="/settings?section=audit">Settings › Audit</Link>.
+              </span>
+            </span>
+            <span className="flex flex-wrap gap-2 justify-end">
+              <button className="btn ghost" onClick={() => { backToAdvanced.current = 'armed'; reload() }} title="Re-reads the status shown here. Changes nothing on the server.">
+                <Icon name="refresh" /> Refresh
+              </button>
+              <button
+                className="btn ghost"
+                onClick={() => { backToAdvanced.current = 'armed'; void onReloadServers() }}
+                disabled={reloadingServers}
+                aria-busy={reloadingServers}
+                title="Re-reads tool server settings and applies them without restarting Vigil: new servers appear, changed ones reconnect, and removed or disabled ones stop. Unchanged servers keep their session."
+              >
+                <Icon name="gear" /> {reloadingServers ? 'Reloading…' : 'Reload servers'}
+              </button>
+              <button className="btn ghost icon" aria-label="Close Advanced" title="Close" onClick={() => setAdvanced(false)}>
+                <Icon name="close" />
+              </button>
+            </span>
+          </div>
+          {ready && (
+            <DeclaredSourcesCard
+              notify={notify}
+              health={health.sources ?? []}
+              healthFailed={health.failed}
+              saveCredentials={saveIntegration}
+              onChanged={reload}
+              oauthOutcome={oauthOutcome}
+            />
+          )}
+          {ready && declared?.declared && <DeclaredIntegrationsCard notify={notify} view={declared} onChanged={reload} />}
+        </section>
+      )}
+
+      {detailsRow && (
+        <IntegrationDetails
+          row={detailsRow}
+          title={displayName(detailsRow.name)}
+          category={categoryOf(base(detailsRow.name))}
+          description={describe(detailsRow)}
+          managedBy={(() => {
+            const d = managedBy.get(detailsRow.name)
+            return d && { file: d.file, pending: d.status === 'pending' }
+          })()}
+          loglm={detailsRow.loglm && <LoglmLines row={detailsRow} />}
+          toggle={toggleFor(detailsRow)}
+          signIn={detailsRow.signsIn && (
+            <OAuthSignIn
+              server={detailsRow.name}
+              notify={notify}
+              onChanged={reload}
+              outcome={oauthOutcome?.server === detailsRow.name ? oauthOutcome : null}
+            />
+          )}
+          onClose={() => {
+            setDetailsFor(null)
+            setOauthOutcome(null)
+          }}
+          actions={
+            <>
+              {removable(detailsRow) && (
+                <button type="button" className="vg-side-btn" disabled={busy === detailsRow.name} onClick={() => askRemove(detailsRow)}>
+                  Remove
+                </button>
+              )}
+              {detailsRow.setupAction === FETCH_RULES ? (
+                <button type="button" className="vg-side-btn primary" disabled={busy === detailsRow.name} onClick={() => void onFetchRules(detailsRow.name)}>
+                  {busy === detailsRow.name ? 'Fetching…' : 'Fetch rules'}
+                </button>
+              ) : canConfigure(detailsRow) ? (
+                <button type="button" className="vg-side-btn primary" onClick={() => configure(detailsRow)}>
+                  {needsAttention(detailsRow) ? 'Fix' : 'Configure'}
+                </button>
+              ) : null}
+            </>
+          }
+        />
+      )}
 
       <ConfirmDialog
         open={!!removing}

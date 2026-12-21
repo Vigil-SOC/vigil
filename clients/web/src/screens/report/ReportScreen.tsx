@@ -11,6 +11,7 @@ import { stepUpDetailOf } from '../../services/stepUp'
 import { HistorySections } from './HistorySections'
 import { KevFollowTotals, KevListSection } from './KevList'
 import { KevHuntPanel } from './KevHuntPanel'
+import { IdentityFindingsPanel } from './IdentityFindingsPanel'
 import { CoverageLayers, comparisonLine, layerNamer, layersBody, measureLines, nameMasker } from './CoverageLayers'
 import { ProductionFigures } from './ProductionFigures'
 import { DeliverySection } from './DeliverySection'
@@ -2301,6 +2302,7 @@ function ReportBody() {
             ) : (
               <p className="d1-quiet">Nothing to report in this section.</p>
             )}
+            {day1 && <IdentityFindingsPanel />}
           </section>
         )}
         {siteRan && withheld.includes('site') && <Withheld id="site" />}

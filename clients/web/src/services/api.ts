@@ -633,6 +633,36 @@ export const mcpApi = {
   getTrustedClientIds: () => api.get<TrustedClientIds>('/mcp/surface/oauth/clients'),
   setTrustedClientIds: (clientIds: string[]) =>
     api.put<TrustedClientIds>('/mcp/surface/oauth/clients', { client_ids: clientIds }),
+
+  // A remote server that signs in with OAuth (#6678): its grant's metadata, never a token.
+  getServerOAuth: (name: string) => api.get<ServerOAuth>(`/mcp/servers/${encodeURIComponent(name)}/oauth`),
+  // Answers the URL to send this tab to; the cookie it sets binds the callback to this browser.
+  connectServerOAuth: (name: string, body: { client_id?: string; client_secret?: string }) =>
+    api.post<{ server: string; authorization_url: string }>(`/mcp/servers/${encodeURIComponent(name)}/oauth/connect`, body),
+  disconnectServerOAuth: (name: string) =>
+    api.delete<{ server: string; disconnected: boolean; revoked: boolean }>(`/mcp/servers/${encodeURIComponent(name)}/oauth`),
+}
+
+/** GET /api/mcp/servers/{name}/oauth (core/integrations/mcp/oauth_client.py status). */
+export interface ServerOAuth {
+  server: string
+  state: 'connected' | 'refused' | 'not_connected'
+  /** why reads are held, in the server's words; null when connected */
+  reason: string | null
+  granted_by: string | null
+  granted_at: string | null
+  /** space-separated, as the authorization server granted them */
+  scopes: string | null
+  renewed_at: string | null
+  /** when and why the authorization server refused the grant */
+  refused: { at: string; reason: string } | null
+  revocable: boolean
+  /** `from`: where the client ID came from (an admin's, or dynamic registration) */
+  client: { client_id: string | null; from: string | null; has_secret: boolean } | null
+  /** a sign-in started and not yet back */
+  pending: boolean
+  /** why Connect cannot work here (VIGIL_FRONTEND_URL not https or loopback) */
+  redirect_refused: string | null
 }
 
 export interface RedirectAllowlist {
@@ -1064,6 +1094,10 @@ export const day1Api = {
   selection: () => api.get<SelectionView>('/day1-report/selection'),
   setSelection: (data: SelectionDraft) =>
     api.put<SelectionView>('/day1-report/selection', data),
+  // Findings per application identity condition, all off by default (#6580).
+  identityFindings: () => api.get<Schema<'IdentityFindings'>>('/day1-report/selection/identity-findings'),
+  setIdentityFindings: (data: Schema<'IdentityFindingsWrite'>) =>
+    api.put<Schema<'IdentityFindings'>>('/day1-report/selection/identity-findings', data),
 }
 
 export const cappedRecheckApi = {
@@ -3157,6 +3191,8 @@ export interface DeclaredSource {
     credentials_removed?: string[]
   } | null
   accepted: { hash: string; revision: string; by_name: string; at: string } | null
+  /** set when the source signs in with OAuth: true, or its scope */
+  oauth?: true | { scope?: string } | null
 }
 
 /** GET /api/config/integrations/declared (core/integrations/declared.py integrations_view). Never a credential value. */
