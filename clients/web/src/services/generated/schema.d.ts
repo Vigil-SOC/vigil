@@ -19598,6 +19598,11 @@ export interface components {
         PostgreSQLConfig: {
             /** Connection String */
             connection_string: string;
+            /**
+             * Database Password
+             * @default
+             */
+            database_password: string;
         };
         /** PriorityBreakdownRow */
         PriorityBreakdownRow: {
