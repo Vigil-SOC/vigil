@@ -1384,7 +1384,7 @@ services:
   # OpenTelemetry Collector — receives OTLP spans/metrics, fans out to Jaeger + Prometheus
   otel-collector:
     logging: *logging
-    image: otel/opentelemetry-collector-contrib:0.166.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     container_name: deeptempo-otel-collector
     command: ["--config=/etc/otel/otel-collector.yaml"]
     volumes:
