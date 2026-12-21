@@ -439,16 +439,17 @@ class ElasticIngestion(SIEMIngestionService):
             }
 
             # No Kibana: read the index pattern directly (a Wazuh indexer).
-            # Always oldest first, with _doc as a stable tiebreaker (sorting on
-            # _id needs id fielddata on Elasticsearch 8).
+            # _doc is a stable tiebreaker (sorting on _id needs id fielddata on
+            # Elasticsearch 8). Newest first is federation's late re-read (#6731).
             if not svc.kibana_url:
                 time_filter["bool"]["filter"].append(
                     wazuh_level_filter(self.min_rule_level)
                 )
+                order = "asc" if oldest_first else "desc"
                 result = await svc.search(
                     query=time_filter,
                     size=limit,
-                    sort=[{"@timestamp": {"order": "asc"}}, {"_doc": {"order": "asc"}}],
+                    sort=[{"@timestamp": {"order": order}}, {"_doc": {"order": order}}],
                 )
                 if result is None:
                     raise RuntimeError(

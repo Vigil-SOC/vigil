@@ -47,6 +47,7 @@ class SIEMIngestionAdapter:
         external_id_prefix: str,
         alert_time: Optional[Callable[[Dict[str, Any]], Optional[datetime]]] = None,
         settle_delay: Optional[timedelta] = None,
+        late_window: Optional[timedelta] = None,
     ) -> None:
         self.name = name
         self.integration_id = integration_id
@@ -65,6 +66,10 @@ class SIEMIngestionAdapter:
         # flight at poll time is read on a later tick instead of skipped. The
         # service must honour ``end_time``.
         self._settle_delay = settle_delay
+        # An alert indexed later than settle_delay lands behind the cursor:
+        # each tick also re-reads [start - late_window, start] in a query of
+        # its own, and the runner's dedup drops what was already ingested.
+        self._late_window = late_window
 
     def is_configured(self) -> bool:
         return is_integration_enabled(self.integration_id)
@@ -105,7 +110,8 @@ class SIEMIngestionAdapter:
         horizon = window_end or now
 
         start_time = parse_cursor_since(cursor)
-        if start_time is None:
+        first_run = start_time is None
+        if first_run:
             # First run: small window so we don't backfill on enable.
             start_time = horizon - timedelta(minutes=1)
 
@@ -127,6 +133,56 @@ class SIEMIngestionAdapter:
         truncated = len(alerts) >= max_items
         alerts = alerts[:max_items]
 
+        findings, dropped = self._transform(svc, alerts)
+        # Not on the first run, which would backfill on enable. The re-read's
+        # hits never reach _next_cursor, so they cannot hold the cursor back.
+        if self._late_window and not first_run:
+            findings.extend(await self._late_findings(svc, start_time, max_items))
+
+        return FetchResult(
+            findings=findings,
+            cursor=self._next_cursor(
+                alerts, truncated=truncated, start=start_time, now=horizon
+            ),
+            dropped=dropped,
+        )
+
+    async def _late_findings(self, svc, start: datetime, max_items: int) -> list:
+        """Findings stamped in the late window behind ``start``.
+
+        Newest first: a late alert sits just behind the cursor, by at most its
+        indexing lag minus the settle delay. A full batch is logged, not paged.
+        Transform drops are not counted again: the forward read that first saw
+        them did. Best effort: a failed re-read is logged, and the forward
+        read's findings and cursor still stand.
+        """
+        try:
+            alerts = list(
+                await svc.fetch_alerts(
+                    start_time=start - self._late_window,
+                    end_time=start,
+                    limit=max_items,
+                    oldest_first=False,
+                )
+                or []
+            )
+        except Exception as e:
+            logger.warning("%s: late re-read failed: %s", self.name, e)
+            return []
+        if len(alerts) >= max_items:
+            logger.info(
+                "%s: re-read of the %s before %s filled its %d-alert batch; "
+                "a late alert beyond it may be missed",
+                self.name,
+                self._late_window,
+                start.isoformat(),
+                max_items,
+            )
+        findings, _ = self._transform(svc, alerts[:max_items], log=False)
+        return findings
+
+    def _transform(self, svc, alerts: list, log: bool = True):
+        """Findings for ``alerts``, and how many failed to transform."""
         findings = []
         dropped = 0
         first_error: Optional[Exception] = None
@@ -153,7 +209,7 @@ class SIEMIngestionAdapter:
                     finding["external_id"] = fid
             findings.append(finding)
 
-        if dropped:
+        if dropped and log:
             logger.warning(
                 "%s dropped %d of %d alert(s) that failed to transform%s",
                 self.name,
@@ -161,14 +217,7 @@ class SIEMIngestionAdapter:
                 len(alerts),
                 f" (first error: {first_error})" if first_error else "",
             )
-
-        return FetchResult(
-            findings=findings,
-            cursor=self._next_cursor(
-                alerts, truncated=truncated, start=start_time, now=horizon
-            ),
-            dropped=dropped,
-        )
+        return findings, dropped
 
     def _drained_cursor(self, start: datetime, now: datetime) -> Dict[str, Any]:
         if not self._settle_delay:
