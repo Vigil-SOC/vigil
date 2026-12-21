@@ -15,7 +15,7 @@ openai>=1.40.0
 httpx>=0.29.0
 # No longer used by any application code — only the scripts/ utilities.
 requests>=2.34.2
-urllib3>=2.8.0
+urllib3>=2.8.1
 boto3>=1.44.23
 aiohttp>=3.14.5
 
