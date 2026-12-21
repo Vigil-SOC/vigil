@@ -31,6 +31,7 @@ import DeclaredSourcesCard from './DeclaredSourcesCard'
 import IntegrationMark from './IntegrationMark'
 import IntegrationWizard from './IntegrationWizard'
 import IntegrationDetails from './IntegrationDetails'
+import OAuthSignIn, { type OAuthOutcome } from './OAuthSignIn'
 import { IntegrationFilterBar } from './IntegrationFilters'
 import { NO_FILTERS, STATUS_LABELS, STATUS_ORDER, matchesIntegration } from './integrationFilter'
 import RowMenu, { type RowItem } from './RowMenu'
@@ -56,7 +57,13 @@ const copiedPhrase = (c?: InstanceCreated) =>
       : ` Copied ${c.classes} tool class${c.classes === 1 ? '' : 'es'} and ${c.bindings} binding${c.bindings === 1 ? '' : 's'} from its integration.`
 
 export default function IntegrationsSection({ notify }: SectionProps) {
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
+  // the OAuth callback's return (#6679): ?mcp_oauth=connected|failed&server=&reason=, shown once on that server's block
+  const [oauthOutcome, setOauthOutcome] = useState<OAuthOutcome | null>(() => {
+    const result = searchParams.get('mcp_oauth')
+    const server = searchParams.get('server')
+    return result && server ? { server, ok: result === 'connected', reason: searchParams.get('reason') } : null
+  })
   // ?server=<id> (#6212): a blind spot's link lands on that source's row on Your integrations
   const wanted = searchParams.get('server')
   const asked = wanted ? { tab: 'mine' as const } : tabFromQuery(searchParams.get('tab'))
@@ -303,6 +310,27 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     ? (rows.find((r) => r.integration?.id === wizardFor.id && r.connected) ?? rows.find((r) => r.integration?.id === wizardFor.id))
     : undefined
   const ready = phase === 'ready'
+  // the callback's outcome: said once, then dropped from the URL so a reload does not repeat it
+  const oauthSaid = useRef(false)
+  useEffect(() => {
+    if (!oauthOutcome || oauthSaid.current) return
+    oauthSaid.current = true
+    const { server, ok, reason } = oauthOutcome
+    notify(ok ? 'ok' : 'err', ok ? `${server}: signed in.` : `${server}: the sign-in did not complete${reason ? `: ${reason}` : ''}.`)
+    setSearchParams((p) => {
+      for (const k of ['mcp_oauth', 'server', 'reason']) p.delete(k)
+      return p
+    }, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  // ...and opens that server's details, or Advanced for a source with no row
+  const oauthLanded = useRef(false)
+  useEffect(() => {
+    if (!oauthOutcome || !ready || oauthLanded.current) return
+    oauthLanded.current = true
+    if (rows.some((r) => r.connected && r.name === oauthOutcome.server)) setDetailsFor(oauthOutcome.server)
+    else openAdvanced()
+  }, [oauthOutcome, ready, rows])
   // with no tab asked for, a ready workspace with nothing configured lands on Catalog, once
   useEffect(() => {
     if (ready && chosen === null) setChosen(connected.length ? 'mine' : 'catalog')
@@ -616,6 +644,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
               healthFailed={health.failed}
               saveCredentials={saveIntegration}
               onChanged={reload}
+              oauthOutcome={oauthOutcome}
             />
           )}
           {ready && declared?.declared && <DeclaredIntegrationsCard notify={notify} view={declared} onChanged={reload} />}
@@ -634,7 +663,18 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           })()}
           loglm={detailsRow.loglm && <LoglmLines row={detailsRow} />}
           toggle={toggleFor(detailsRow)}
-          onClose={() => setDetailsFor(null)}
+          signIn={detailsRow.signsIn && (
+            <OAuthSignIn
+              server={detailsRow.name}
+              notify={notify}
+              onChanged={reload}
+              outcome={oauthOutcome?.server === detailsRow.name ? oauthOutcome : null}
+            />
+          )}
+          onClose={() => {
+            setDetailsFor(null)
+            setOauthOutcome(null)
+          }}
           actions={
             <>
               {removable(detailsRow) && (

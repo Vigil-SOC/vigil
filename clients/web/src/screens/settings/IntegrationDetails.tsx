@@ -15,6 +15,7 @@ export default function IntegrationDetails({
   managedBy,
   loglm,
   toggle,
+  signIn,
   actions,
   onClose,
 }: {
@@ -27,6 +28,8 @@ export default function IntegrationDetails({
   loglm?: ReactNode
   /** the row's own switch */
   toggle: ReactNode
+  /** OAuth sign-in: status, Connect and Disconnect */
+  signIn?: ReactNode
   /** Fix / Configure, Fetch rules, Remove */
   actions: ReactNode
   onClose: () => void
@@ -109,6 +112,13 @@ export default function IntegrationDetails({
             </dl>
             {loglm && <div className="int-detail-lines">{loglm}</div>}
           </div>
+
+          {signIn && (
+            <div className="int-sec">
+              <span className="int-sec-h">Sign-in</span>
+              {signIn}
+            </div>
+          )}
 
           {managedBy && (
             <div className="int-sec">
