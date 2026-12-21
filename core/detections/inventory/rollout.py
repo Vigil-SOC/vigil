@@ -1298,7 +1298,8 @@ def _wazuh_refused(session: Any, copy: Copy, v5: bool = False) -> Optional[str]:
     loaded since it was saved, and it must not set ``overwrite``: a Vigil rule
     only adds a rule, never replaces one of the customer's. Against a Wazuh 5
     manager (``v5``) no XML copy is deployed, and no Wazuh 5 (YAML) copy is
-    deployed anywhere yet: writing through the content-manager is still to come.
+    deployed anywhere: on 5.0.0 a rule promoted through the content-manager to
+    ``custom`` gets no detector, so it would never fire (``V5_UNWRITTEN``).
     """
     import posixpath
 
@@ -2544,14 +2545,15 @@ def _run_wazuh_copies(copies: List[Copy], now: datetime, report: RolloutReport) 
 def _run_wazuh5_copies(
     copies: List[Copy], now: datetime, report: RolloutReport
 ) -> None:
-    """Shadow runs of Wazuh 5 copies over ``wazuh-events-v5*``, each filtered to
-    its integration's events, on elastic-siem's indexer and budget, as 4.x
-    copies run over the archive. Fields are read with field caps (metadata, no
-    search). A copy's Sees is whether its integration had events in
-    ``sees.DAYS`` (one search per integration); a copy ``translate_v5`` refuses,
-    or whose integration had none, has runs unknown with the reason and never
-    promotes."""
-    events = wazuh_shadow.EVENTS
+    """Shadow runs of Wazuh 5 copies over the streams Wazuh would run each on:
+    its integration's detector source streams (``wazuh.integration_titles``),
+    or every ``wazuh-events-v5*`` stream when the integration names none, on
+    elastic-siem's indexer and budget, as 4.x copies run over the archive.
+    Fields are read with field caps (metadata, no search). A copy's Sees is
+    whether those streams had events in ``sees.DAYS`` (one search per
+    integration); a copy ``translate_v5`` refuses, or whose streams had none,
+    has runs unknown with the reason and never promotes."""
+    events = wazuh.EVENTS
 
     def unvalidated(pairs: List[Tuple[Copy, str]]) -> None:
         report.written += _write_unrunnable(pairs, now)
@@ -2564,6 +2566,15 @@ def _run_wazuh5_copies(
         unvalidated([(c, f"{wazuh_shadow.CANT}{why}") for c in copies])
         report.skipped.append(why)
         return
+    try:
+        integrations = wazuh.integration_titles()
+    except wazuh.NotRead as exc:
+        unvalidated([(c, f"{wazuh_shadow.CANT}{exc}") for c in copies])
+        report.skipped.append(str(exc))
+        return
+    except ValueError as exc:  # the copies stay as they were
+        report.error = report.error or f"wazuh: {exc}"
+        return
     per_hour = config.get("max_searches_per_hour")
     per_hour = sees.DEFAULT_PER_HOUR if per_hour is None else max(int(per_hour), 0)
     product: Dict[int, str] = {}
@@ -2575,6 +2586,12 @@ def _run_wazuh5_copies(
             continue  # translate_v5 says why
         product[c.rule_id] = wazuh_shadow.product(doc)
         fields.update(wazuh_shadow.detection_fields(doc))
+    # The streams each integration's detector reads, else every events stream.
+    streams = {
+        name: ",".join(integrations[name].sources) or events
+        for name in set(product.values())
+        if name in integrations
+    }
     service = kibana.service_of(config)
 
     async def _go() -> Tuple[str, Dict[int, Any], Dict[str, bool], Dict[int, tuple]]:
@@ -2584,6 +2601,12 @@ def _run_wazuh5_copies(
                 raise RuntimeError(why)
             if not exists_[events]:
                 return "off", {}, {}, {}
+            named = sorted(
+                {s for i in streams.values() for s in i.split(",")} - {events}
+            )
+            if named:  # exact names: a stream's backing index is .ds-<stream>-<n>
+                held = await service.indices_matching(",".join(named))
+                exists_.update({n: _has_stream(n, held) for n in named})
             types = (
                 await service.field_types(events, sorted(fields), unindexed=True)
                 if fields
@@ -2594,16 +2617,23 @@ def _run_wazuh5_copies(
             }
             seen: Dict[str, bool] = {}
             for name in sorted(
-                {product[c.rule_id] for c in copies if not plans[c.rule_id].why}
+                {
+                    product[c.rule_id]
+                    for c in copies
+                    if not plans[c.rule_id].why and product[c.rule_id] in streams
+                }
             ):
+                if not any(exists_[s] for s in streams[name].split(",")):
+                    seen[name] = False  # none of its streams has an index
+                    continue
                 if not search_budget.spend(
                     INTEGRATION, per_hour, f"overlay:wazuh-events:{name}"
                 ):
                     continue  # its copies wait for the next run
                 report.searched += 1
                 total, _ = await service.dsl_search(
-                    events,
-                    {"term": {wazuh.INTEGRATION_FIELD: name}},
+                    _present(streams[name], exists_),
+                    {"match_all": {}},
                     {"@timestamp": {"gte": f"now-{sees.DAYS}d"}},
                     0,
                 )
@@ -2617,12 +2647,15 @@ def _run_wazuh5_copies(
             async def query(
                 svc: Any, copy: Copy, start: datetime, end: datetime
             ) -> Tuple[int, List[Dict[str, Any]]]:
-                mine = {wazuh.INTEGRATION_FIELD: product[copy.rule_id]}
-                body = {"bool": {"filter": [{"term": mine}, plans[copy.rule_id].query]}}
                 window = {
                     "@timestamp": {"gte": start.isoformat(), "lt": end.isoformat()}
                 }
-                return await svc.dsl_search(events, body, window, MAX_DOCS)
+                return await svc.dsl_search(
+                    _present(streams[product[copy.rule_id]], exists_),
+                    plans[copy.rule_id].query,
+                    window,
+                    MAX_DOCS,
+                )
 
             ran = (
                 await _run_all(
@@ -2644,28 +2677,64 @@ def _run_wazuh5_copies(
         unvalidated([(c, wazuh_shadow.EVENTS_OFF) for c in copies])
         return
     unvalidated([(c, plans[c.rule_id].why) for c in copies if plans[c.rule_id].why])
+    # An integration gone since the copy was saved: Wazuh wouldn't run it.
+    unvalidated(
+        [
+            (
+                c,
+                f"{wazuh_shadow.CANT}{product[c.rule_id]!r} is no longer an "
+                "integration of this Wazuh 5 install",
+            )
+            for c in copies
+            if not plans[c.rule_id].why and product[c.rule_id] not in streams
+        ]
+    )
+
+    def where(name: str) -> str:
+        if integrations[name].sources:
+            return f"{name}'s detector streams ({streams[name]})"
+        return f"{events} ({name}'s detector names no stream)"
+
+    def _write_sees_by_stream(rows: List[Tuple[Copy, str, str]]) -> None:
+        by: Dict[str, List[Tuple[Copy, str, str]]] = {}
+        for row in rows:
+            by.setdefault(streams[product[row[0].rule_id]], []).append(row)
+        for data_source, group in by.items():
+            report.written += _write_sees(group, now, data_source=data_source)
+
     quiet = [
-        (c, f"no {product[c.rule_id]} events in {events} in {sees.DAYS}d")
+        (c, f"no events in {where(product[c.rule_id])} in {sees.DAYS}d")
         for c in copies
         if not plans[c.rule_id].why and seen.get(product[c.rule_id]) is False
     ]
-    # Runs can't validate it; its Sees fails: its integration sends nothing.
+    # Runs can't validate it; its Sees fails: its streams send nothing.
     report.written += _write_unrunnable(
         [(c, f"{wazuh_shadow.CANT}{why}") for c, why in quiet], now
     )
-    report.written += _write_sees(
-        [(c, "fail", why) for c, why in quiet], now, data_source=events
-    )
+    _write_sees_by_stream([(c, "fail", why) for c, why in quiet])
     report.deferred += sum(
-        1 for c in copies if not plans[c.rule_id].why and product[c.rule_id] not in seen
+        1
+        for c in copies
+        if not plans[c.rule_id].why
+        and product[c.rule_id] in streams
+        and product[c.rule_id] not in seen
     )
     ran = [c for c in copies if c.rule_id in results]
-    report.written += _write_sees(
+    _write_sees_by_stream(
         [
-            (c, "pass", f"{product[c.rule_id]} has events in {events} in {sees.DAYS}d")
+            (c, "pass", f"events in {where(product[c.rule_id])} in {sees.DAYS}d")
             for c in ran
-        ],
-        now,
-        data_source=events,
+        ]
     )
     _finish(ran, results, now, report)
+
+
+def _has_stream(name: str, indices: List[str]) -> bool:
+    return name in indices or any(
+        re.fullmatch(rf"\.ds-{re.escape(name)}-\d+", i) for i in indices
+    )
+
+
+def _present(streams: str, exists: Mapping[str, bool]) -> str:
+    """The streams of ``streams`` that have an index: a missing one fails a search."""
+    return ",".join(s for s in streams.split(",") if exists.get(s)) or streams
