@@ -1064,7 +1064,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'url',
         required: false,
         placeholder: 'https://wazuh-indexer.example.com:9200',
-        helpText: 'Optional. The Wazuh indexer, port 9200 by default, read only for the Day 1 Report\'s Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x. Leave blank and that module reads not checked.',
+        helpText: 'Optional. The Wazuh indexer, port 9200 by default, read only for the Day 1 Report\'s Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x, or Wazuh 5.x. Leave blank and that module reads not checked.',
       },
       {
         name: 'indexer_username',
