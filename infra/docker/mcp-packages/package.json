@@ -3,12 +3,12 @@
   "private": true,
   "description": "npx connectors from mcp-config.json, installed into the MCP runner image and, by start.sh, on host-native installs at the exact versions it pins. Keep the two in step.",
   "dependencies": {
-    "@burtthecoder/mcp-shodan": "1.0.42",
-    "@burtthecoder/mcp-virustotal": "1.0.41",
+    "@burtthecoder/mcp-shodan": "1.0.43",
+    "@burtthecoder/mcp-virustotal": "1.0.42",
     "@modelcontextprotocol/server-github": "2025.4.8",
     "@pebbletek/cribl-mcp": "0.1.12",
-    "firecrawl-mcp": "3.43.1",
-    "mcp-remote": "0.18.1",
+    "firecrawl-mcp": "3.45.0",
+    "mcp-remote": "0.19.0",
     "security-detections-mcp": "3.3.4"
   },
   "scripts": {
