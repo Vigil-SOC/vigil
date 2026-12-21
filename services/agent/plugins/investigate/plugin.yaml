@@ -23,7 +23,8 @@ finish_with: tool
 # identity lookup (Entra, Okta). Mirrors INVESTIGATE_CAPABILITIES in core/workflows/playbook_resolver.py.
 # entity_facts is the entity lookup (#6475), held for an address at a time only: its engine
 # eval (eval/REPORT.md) blocked the rest, so the binding says so and the backend refuses it.
-needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup,
+# add_case_ioc is Vigil's own case write (#6686), held to the run's own case by the backend.
+needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup, add_case_ioc,
         intel_observable, intel_indicator, intel_entities, intel_relationships, identity_lookup]
 # Held when OpenCTI or an identity provider is connected; when not, the run goes without and records no gap.
 # Mirrors OPTIONAL_CAPABILITIES.
@@ -71,6 +72,11 @@ system: |
   of them yourself; each waits for an analyst. Send an empty list when the
   activity is benign or you are not sure it is malicious. The one exception is
   a blocked attempt that exposed a credential, below.
+
+  Attach each indicator your answer cites as tied to the activity to the case
+  with add_case_ioc. An address's ioc_type is its role, src_ip or dst_ip, never
+  ip. Set source and context to what you learned of it, such as the reputation
+  answer. Do not attach shared infrastructure the evidence does not implicate.
 
   A malicious answer is held to the same standard from the other side. Before
   you give one, put the most likely benign explanation that fits this activity
@@ -222,8 +228,9 @@ guard:
   # OpenCTI is uncounted too: its four capabilities could otherwise supply both
   # sources alone, and anyone who can publish to a feed can shape what it says.
   # entity_facts is uncounted as entity_recall is: a fact read is context, not a source.
+  # add_case_ioc is a write, so citing one can't stand in for a source.
   uncounted: [shell, get_finding, entity_recall, entity_facts, intel_observable, intel_indicator,
-              intel_entities, intel_relationships]
+              intel_entities, intel_relationships, add_case_ioc]
   reviewer_prompt: |
     The agent wants to close this case as benign, a false positive, or a
     blocked attempt; the answer under review says which.
@@ -340,5 +347,5 @@ escalation_guard:
 # The lead's grants, as the spec builder and the Python preflight read them.
 roles:
   lead:
-    needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup,
+    needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup, add_case_ioc,
             intel_observable, intel_indicator, intel_entities, intel_relationships, identity_lookup]
