@@ -1742,7 +1742,7 @@ services:
       - misp
 
   misp-modules:
-    image: ghcr.io/misp/misp-docker/misp-modules:v3.1.6
+    image: ghcr.io/misp/misp-docker/misp-modules:v3.1.9
     container_name: deeptempo-misp-modules
     environment:
       - REDIS_BACKEND=misp-redis
