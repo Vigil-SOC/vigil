@@ -1755,7 +1755,7 @@ services:
       - misp
 
   misp-core:
-    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-core:v3.0.1
     container_name: deeptempo-misp-core
     environment:
       - BASE_URL=https://localhost:8443
@@ -1792,7 +1792,7 @@ services:
   # misp-nginx serves HTTPS only with a certificate; mint a self-signed one
   # once, readable by its nginx user (101).
   misp-certs:
-    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-core:v3.0.1
     entrypoint:
       - /bin/sh
       - -c
