@@ -603,7 +603,8 @@ class TaskScheduler:
         """Confirm delivered cloud fixes: cleared, reopened or rejected (#6589)."""
         from core.response.open_fix import confirm
 
-        changed = await asyncio.to_thread(confirm)
+        # The loop in: an outside server's tool is read where its MCP client lives.
+        changed = await asyncio.to_thread(confirm, asyncio.get_running_loop())
         if changed:
             logger.info("Recorded %d cloud fix outcome(s)", changed)
 

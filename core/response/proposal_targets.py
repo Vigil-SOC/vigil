@@ -34,7 +34,7 @@ REASON_SENTENCES = {
     "target_not_a_path_or_hash": "the target is not an absolute path or a file hash",
     "target_not_a_user": "the target is not an account",
     "target_not_an_agent": "the target is not an agent's Entity Key (agent:<name>)",
-    "target_is_a_pattern": "the target holds *, so it names no one agent",
+    "target_is_a_pattern": "the target holds *, so it names no one agent or resource",
     "until_refused": "its end time is not a time ahead, or the act has no undo",
     "target_not_a_tool": (
         "the target is not a tool's key (tool:<server>/<tool> or tool:<server>/*,"
@@ -47,6 +47,12 @@ REASON_SENTENCES = {
     "target_not_an_arn": (
         "the target is not a cloud resource's Entity Key"
         " (arn:arn:<partition>:<service>:<region>:<account>:<resource>)"
+    ),
+    "target_kind_not_read": (
+        "no tool bound to failing_controls reads this kind of Entity Key: a fix's"
+        " target is a cloud resource's key of a kind a bound controls part"
+        " declares (arn:arn:<partition>:..., or gcp_resource:<resource name>"
+        " where a Google Cloud tool is bound)"
     ),
     "fix_refused": (
         "a fix is proposed with create_approval_action, which carries its files"
@@ -217,13 +223,25 @@ def grant_identity(value: Any) -> Optional[str]:
     return found[0] if found else None
 
 
-def _arn(t: str) -> Optional[str]:
-    # The resource's Entity Key, as Security Hub alerts carry it (#6587).
-    kind, _, arn = t.partition(":")
-    parts = arn.split(":", 5)
-    if kind != "arn" or len(parts) < 6 or parts[0] != "arn" or not parts[5]:
+def control_kinds() -> set:
+    """Every Entity Key kind a tool bound to failing_controls reads (#6714).
+    Blocking (the stored bindings, cached): call off the loop."""
+    from core.integrations.entity_facts import control_sources
+
+    return {k for s in control_sources() for k in s.part["kinds"]}
+
+
+def _cloud_resource(t: str) -> Optional[str]:
+    # The resource's Entity Key, of a kind a bound controls part reads (#6587).
+    kind, _, value = t.partition(":")
+    if kind not in control_kinds():
+        return "target_kind_not_read"
+    parts = value.split(":", 5)
+    if kind == "arn" and (len(parts) < 6 or parts[0] != "arn" or not parts[5]):
         return "target_not_an_arn"
-    return "target_is_a_pattern" if "*" in arn else None
+    if not value.strip():
+        return "target_missing"
+    return "target_is_a_pattern" if "*" in value else None
 
 
 def _custom(t: str) -> Optional[str]:
@@ -243,7 +261,7 @@ TARGET_RULES: Dict[str, Tuple[int, Callable[[str], Optional[str]]]] = {
     "block_tool": (520, _tool),
     # An identity (256) and a grant: a resource and scope or a role and its scope.
     "revoke_grant": (1024, _grant),
-    "open_fix": (2048, _arn),
+    "open_fix": (2048, _cloud_resource),
     "custom": (1000, _custom),
 }
 

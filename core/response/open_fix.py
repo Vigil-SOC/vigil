@@ -1,10 +1,14 @@
 """A drafted fix for a cloud misconfiguration (#6587, epic #6576).
 
-An ``open_fix`` approval row on a resource's ``arn:`` key carries the draft in
-``parameters.fix``: the control, the resource type, files (path and new
-contents) or a text step, what depends on the resource, and what was not read.
-:func:`draft` checks it before the row is filed: no secret shape, and at most
-one declared repository for the resource (``core.site.repositories_for``).
+An ``open_fix`` approval row on a cloud resource's Entity Key (a kind some tool
+bound to ``failing_controls`` reads: ``arn:``, ``gcp_resource:``) carries the
+draft in ``parameters.fix``: the control, the tool that reported it (``tool``,
+its catalogue name; none on a row drafted before #6714 means Security Hub's),
+the resource type, files (path and new contents) or a text step, what depends
+on the resource, and what was not read. :func:`draft` checks it before the row
+is filed: the tool is bound, reads the key's kind and is set up; no secret
+shape; and at most one declared repository for the resource
+(``core.site.repositories_for``).
 
 Once a person approves it, or the ceiling releases it
 (``containment.release_under_ceiling``), :func:`carry_out` opens a pull request
@@ -14,17 +18,20 @@ the project of the case's ``jira`` link. With no link the text stays on the row
 and the case says so. The PR URL or issue key goes in ``execution_result``.
 Vigil never merges, and never writes cloud configuration directly.
 
-:func:`confirm` later reads the PR or ticket and the control again, and records
-cleared, reopened or rejected in ``parameters.fix_outcome`` and on the case.
+:func:`confirm` later reads the PR or ticket and the control again, through
+the same tool, and records cleared, reopened or rejected in
+``parameters.fix_outcome`` and on the case.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from core.response.approval_service import (
+    FIX_TOOL_BEFORE,
     OPEN_FIX,
     ApprovalService,
     PendingAction,
@@ -112,9 +119,86 @@ def _files(value: Any, subdirectory: Optional[str]) -> List[Dict[str, str]]:
     return out
 
 
-def draft(target: str, fix: Any, **also: str) -> Dict[str, Any]:
+def _reporter(
+    target: str, named: Any, control_id: str, loop: Optional[asyncio.AbstractEventLoop]
+) -> str:
+    """The catalogue name of the bound tool that reports ``control_id`` on
+    ``target``: ``named`` (its catalogue name or label, as a fact row shows it),
+    or the one tool reading the key's kind. Refused when none is bound and set
+    up for that kind (D7)."""
+    from core.integrations import entity_facts
+
+    kind, _, value = target.partition(":")
+    sources = entity_facts.control_sources()
+    reading = [s for s in sources if kind in s.part["kinds"]]
+    if not reading:
+        raise FixRefused(
+            f"no tool bound to failing_controls declares {kind}: keys, so no "
+            "control on this resource can be read again once the fix lands"
+        )
+    if named not in (None, ""):
+        said = str(named).strip()
+        names = ", ".join(f"{s.tool} ({s.label})" for s in reading)
+
+        def match(among: list) -> list:
+            # The catalogue name or the label; a label is free text, not unique.
+            return [s for s in among if s.tool == said] or [
+                s for s in among if s.label.casefold() == said.casefold()
+            ]
+
+        found = match(reading)
+        if not found:
+            elsewhere = match(sources)
+            raise FixRefused(
+                f"{elsewhere[0].label} ({elsewhere[0].tool}) does not read {kind}: "
+                f"keys; they are read by {names}"
+                if elsewhere
+                else f"fix.tool {said!r} is not a tool bound to failing_controls; "
+                f"{kind}: keys are read by {names}"
+            )
+        if len(found) > 1:
+            raise FixRefused(
+                f"more than one tool is labelled {said!r} ({names}): name its "
+                "catalogue name in fix.tool"
+            )
+        src = found[0]
+    elif len(reading) > 1:
+        names = ", ".join(f"{s.tool} ({s.label})" for s in reading)
+        raise FixRefused(
+            f"more than one tool reads {kind}: keys ({names}): name the one that "
+            "reported the control in fix.tool"
+        )
+    else:
+        src = reading[0]
+    # Set up is what the tool says when asked; a failed read still is set up.
+    try:
+        read = entity_facts.read_controls_blocking(
+            src, [value], 10, loop, control=control_id
+        )
+    except Exception as exc:  # noqa: BLE001 - not answering is not "not set up"
+        logger.warning("%s not asked for the draft: %s", src.tool, type(exc).__name__)
+        read = {}
+    if read is None:
+        labels = " and ".join(dict.fromkeys(s.label for s in reading))
+        raise FixRefused(
+            f"{src.label} is not set up or not switched on, so the control cannot "
+            f"be read again once the fix lands. Integrations whose binding "
+            f"declares {kind}: keys: {labels}"
+        )
+    return src.tool
+
+
+def draft(
+    target: str,
+    fix: Any,
+    loop: Optional[asyncio.AbstractEventLoop] = None,
+    **also: str,
+) -> Dict[str, Any]:
     """``parameters.fix`` for an ``open_fix`` on ``target``, or :class:`FixRefused`.
 
+    ``fix.tool`` names the bound tool that reported the control; with one tool
+    reading the key's kind it may be left out. The catalogue name is recorded.
+    ``loop`` is where an outside server's MCP client lives.
     The repository is fixed code's choice, never the agent's: the one declared
     repository whose selectors match ``target``. Two or more refuse the draft.
     ``also`` is the row's other text (title, description), checked for secrets
@@ -124,7 +208,7 @@ def draft(target: str, fix: Any, **also: str) -> Dict[str, Any]:
 
     if not isinstance(fix, dict):
         raise FixRefused(
-            "open_fix needs fix: {control_id, resource_type, files: [{path, "
+            "open_fix needs fix: {control_id, tool, resource_type, files: [{path, "
             "contents}] or text, depends_on, not_read}"
         )
     found = site.repositories_for(target)
@@ -176,6 +260,8 @@ def draft(target: str, fix: Any, **also: str) -> Dict[str, Any]:
         shape = secret_in(text)
         if shape:
             raise FixRefused(f"{where} holds {shape}; {SECRET_ADVICE}")
+    # Last: it asks the tool, so only once nothing above refuses the draft.
+    out["tool"] = _reporter(target, fix.get("tool"), out["control_id"], loop)
     return out
 
 
@@ -435,7 +521,8 @@ def on_decided(action: PendingAction, who: str) -> PendingAction:
 #
 # The daemon calls :func:`confirm` hourly. Each executed fix with a PR or ticket
 # and no final outcome is read: the PR's merge or close, or the ticket's
-# resolution, then the one control on the resource in Security Hub. The result
+# resolution, then the one control on the resource through the tool that
+# reported it (``fix.tool``; Security Hub's on an older row). The result
 # goes in ``parameters.fix_outcome`` and, when it changes, on each case:
 #   rejected  closed unmerged, or resolved other than Fixed/Done; final.
 #   cleared   the control no longer fails; read until REOPEN_DAYS after merge.
@@ -567,31 +654,51 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _control_fails(action: PendingAction) -> Any:
-    """True or False for the fix's one control on the resource, or a NotRead."""
-    from core.integrations.aws_security_hub.failing_controls import (
-        UNREACHABLE,
-        Controls,
-        NotRead,
-        failing_controls,
-    )
+def _source(fix: Dict[str, Any]) -> Any:
+    """The bound controls source of the fix's tool, or None when unbound."""
+    from core.integrations.entity_facts import control_sources
+
+    tool = fix.get("tool") or FIX_TOOL_BEFORE
+    return next((s for s in control_sources() if s.tool == tool), None)
+
+
+def _control_fails(
+    action: PendingAction, loop: Optional[asyncio.AbstractEventLoop] = None
+) -> Any:
+    """True or False for the fix's one control on the resource, read through the
+    tool that reported it, or a NotRead: silence is never a fix (D5)."""
+    from core.integrations import entity_facts
+    from core.integrations.kev_rows import NotRead
 
     fix = (action.parameters or {}).get("fix") or {}
-    arn = action.target.partition(":")[2]
+    tool = fix.get("tool") or FIX_TOOL_BEFORE
+    kind, _, value = action.target.partition(":")
     try:
-        read = failing_controls([arn], timeout=10, control_id=fix["control_id"])[arn]
-    except (
-        Exception
-    ) as exc:  # noqa: BLE001 - the client could not be built (no credentials)
-        logger.warning("AWS failing controls not read: %s", type(exc).__name__)
-        return NotRead(UNREACHABLE)
-    if not isinstance(read, Controls):
+        src = _source(fix)
+        if src is None:
+            return NotRead(f"{tool} is no longer bound to failing_controls")
+        if kind not in src.part["kinds"]:
+            return NotRead(f"{src.label} no longer reads {kind}: keys")
+        reads = entity_facts.read_controls_blocking(
+            src, [value], 10, loop, control=fix["control_id"]
+        )
+    except Exception as exc:  # noqa: BLE001 - read again next tick
+        logger.warning("%s failing controls not read: %s", tool, type(exc).__name__)
+        return NotRead(f"{tool} could not be read: {type(exc).__name__}")
+    if reads is None:
+        return NotRead(entity_facts.controls_words(src.label)["off"])
+    read = reads.get(value) or NotRead("not read")
+    if not isinstance(read, entity_facts.ControlsRead):
         return read
-    # Filtered to the one control: any finding back means it still fails.
-    return bool(read.controls or read.more or read.paged)
+    # Read for the one control: any row back means it still fails.
+    return bool(read.rows or read.more or read.paged)
 
 
-def _read(action: PendingAction, was: Dict[str, Any]) -> Dict[str, Any]:
+def _read(
+    action: PendingAction,
+    was: Dict[str, Any],
+    loop: Optional[asyncio.AbstractEventLoop] = None,
+) -> Dict[str, Any]:
     """The row's next ``fix_outcome`` from one read of the PR or ticket and control."""
     from core.integrations.kev_rows import NotRead
 
@@ -616,7 +723,7 @@ def _read(action: PendingAction, was: Dict[str, Any]) -> Dict[str, Any]:
         if delivered.get("outcome") == "rejected":
             return {**out, **delivered, "at": now, "final": True}
         out["merged_at"] = delivered["merged_at"]
-    fails = _control_fails(action)
+    fails = _control_fails(action, loop)
     if isinstance(fails, NotRead):
         return {**out, "pending": fails.reason}
     out["last_read"] = "failing" if fails else "passing"
@@ -659,13 +766,15 @@ def _record(action_id: str, was: Dict[str, Any], new: Dict[str, Any]) -> bool:
 
 
 _OUTCOME_SAID = {
-    "cleared": "cleared: Security Hub no longer reports {control} failing",
+    "cleared": "cleared: {tool} no longer reports {control} failing",
     "reopened": "reopened: {control} fails again after it cleared",
     "rejected": "rejected: {reason}",
 }
 
 
-def _confirm_one(action_id: str) -> Optional[str]:
+def _confirm_one(
+    action_id: str, loop: Optional[asyncio.AbstractEventLoop] = None
+) -> Optional[str]:
     """Read one fix and record it; its new outcome when that changed."""
     from core.workflows.run_bridge_router import _add_activity
 
@@ -673,14 +782,17 @@ def _confirm_one(action_id: str) -> Optional[str]:
     if action is None:
         return None
     was = dict((action.parameters or {}).get("fix_outcome") or {})
-    new = _read(action, was)
+    new = _read(action, was, loop)
     if not _record(action_id, was, new) or new.get("outcome") == was.get("outcome"):
         return None
     outcome = new["outcome"]
     fix = (action.parameters or {}).get("fix") or {}
     result = action.execution_result or {}
+    src = _source(fix) if outcome == "cleared" else None
     said = _OUTCOME_SAID[outcome].format(
-        control=fix.get("control_id"), reason=new.get("reason")
+        control=fix.get("control_id"),
+        reason=new.get("reason"),
+        tool=src.label if src else fix.get("tool") or FIX_TOOL_BEFORE,
     )
     where = result.get("pr_url") or result.get("issue_key") or result.get("branch")
     for case_id in case_ids_for(action):
@@ -696,9 +808,10 @@ def _confirm_one(action_id: str) -> Optional[str]:
     return outcome
 
 
-def confirm() -> int:
+def confirm(loop: Optional[asyncio.AbstractEventLoop] = None) -> int:
     """Read every delivered fix with no final outcome once; how many changed
-    outcome. A failed read waits for the next tick. Blocking."""
+    outcome. A failed read waits for the next tick. Blocking: ``loop`` is the
+    caller's, where an outside server's MCP client lives."""
     from core.auth.permissions import builtin_reader
 
     changed = 0
@@ -706,7 +819,7 @@ def confirm() -> int:
     with builtin_reader():
         for action_id in _to_confirm():
             try:
-                changed += bool(_confirm_one(action_id))
+                changed += bool(_confirm_one(action_id, loop))
             except (
                 Exception
             ) as exc:  # noqa: BLE001 — one fix's failure is not the tick's

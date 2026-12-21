@@ -67,6 +67,9 @@ ROLLOUT_ACTION_TYPES = frozenset({"promote_rule", "deploy_rule"})
 # A drafted cloud fix (#6587): Vigil opens its PR or ticket once approved, with no
 # carrier (core/response/open_fix.py). Not containment: it has no done state.
 OPEN_FIX = "open_fix"
+# The tool a fix drafted before ``parameters.fix.tool`` was recorded read (#6714):
+# Security Hub's, through Vigil's own tool.
+FIX_TOOL_BEFORE = "read_failing_controls"
 # Kinds the backend carries out on approval through a vendor's tool (#5059): each
 # with state words, whether or not a carrier is bound for it (#5313). One with
 # none bound is still resolved, and stays a proposal.
@@ -725,9 +728,12 @@ class ApprovalService:
         held: Optional[bool] = None,
         limit: int = 500,
         control_id: Optional[str] = None,
+        tool: Optional[str] = None,
     ) -> List[PendingAction]:
         """List actions with optional filters, newest first. ``control_id``
-        keeps the cloud fixes (``parameters.fix.control_id``) for that control."""
+        keeps the cloud fixes (``parameters.fix.control_id``) for that control;
+        ``tool`` those whose control a tool reads (``parameters.fix.tool``; a fix
+        with none was Security Hub's, ``FIX_TOOL_BEFORE``)."""
         try:
             db = get_db_manager()
             with db.session_scope() as session:
@@ -752,6 +758,12 @@ class ApprovalService:
                     stmt = stmt.where(
                         ApprovalActionRow.parameters["fix"]["control_id"].astext
                         == control_id
+                    )
+                if tool:
+                    fix = ApprovalActionRow.parameters["fix"]
+                    stmt = stmt.where(
+                        fix.isnot(None),
+                        func.coalesce(fix["tool"].astext, FIX_TOOL_BEFORE) == tool,
                     )
                 stmt = stmt.order_by(ApprovalActionRow.created_at.desc()).limit(limit)
                 rows = session.execute(stmt).scalars().all()
