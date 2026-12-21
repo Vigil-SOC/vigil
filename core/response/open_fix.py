@@ -1,7 +1,8 @@
 """A drafted fix for a cloud misconfiguration (#6587, epic #6576).
 
 An ``open_fix`` approval row on a cloud resource's Entity Key (a kind some tool
-bound to ``failing_controls`` reads: ``arn:``, ``gcp_resource:``) carries the
+bound to ``failing_controls`` reads: ``arn:``, ``gcp_resource:``,
+``azure_resource:``) carries the
 draft in ``parameters.fix``: the control, the tool that reported it (``tool``,
 its catalogue name; none on a row drafted before #6714 means Security Hub's),
 the resource type, files (path and new contents) or a text step, what depends

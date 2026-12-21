@@ -286,7 +286,7 @@ the kept site traffic; see [Site traffic](docs/site-traffic.md#in-the-day-1-repo
 
 A selector is `cidr:<range>` (matches `ip:` keys) or an Entity Key of kind
 `ip`, `domain`, `host`, `url`, `email`, `hash`, `arn`, `aws_key`, `gcp_resource`,
-`user` or `process`, normalised as Vigil mints keys, where `*` in the value
+`azure_resource`, `user` or `process`, normalised as Vigil mints keys, where `*` in the value
 matches any run of characters. No other wildcard or regex. No key takes a secret.
 
 The same 30-second poll applies `site/` on its own verdict, in its own

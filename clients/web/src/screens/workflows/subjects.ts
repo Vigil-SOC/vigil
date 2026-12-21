@@ -18,6 +18,12 @@ function trim(text: string): string {
   return text.slice(start, end)
 }
 
+function trimSlash(text: string): string {
+  let end = text.length
+  while (end > 0 && text[end - 1] === '/') end -= 1
+  return text.slice(0, end)
+}
+
 const defang = (text: string) =>
   text
     .replace(/\[\.\]|\(\.\)|\{\.\}/g, '.')
@@ -36,7 +42,8 @@ export function subjectRefusal(raw: string): string | undefined {
   // An ARN, an AWS key id and a Google Cloud resource name keep their case in the key,
   // so `NULL` is a value there (KEY_CASE_SENSITIVE_TYPES in services/agent/contracts/memory.ts).
   const kept = trim(defang(raw.slice(at + 1)))
-  const value = CASE_KEPT.has(kind) ? kept : kept.toLowerCase()
+  // An Azure resource ID drops a trailing `/` in the key (_fold in core/memory/entity_keys.py).
+  const value = CASE_KEPT.has(kind) ? kept : (kind === 'azure_resource' ? trimSlash(kept) : kept).toLowerCase()
   if (value === '') return `${kind} has no value`
   if (value === '-' || value === 'null') return `${kind} value ${value} is a placeholder`
   if (kind === 'ip' && !isIp(value)) return 'not an IP address (no wildcards)'

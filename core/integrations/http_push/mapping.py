@@ -22,7 +22,15 @@ from core.integrations.http_push.fields import (
     resolve_path,
 )
 
-LIST_KEYS = ("agents", "users", "src_ips", "hostnames", "arns", "gcp_resources")
+LIST_KEYS = (
+    "agents",
+    "users",
+    "src_ips",
+    "hostnames",
+    "arns",
+    "gcp_resources",
+    "azure_resources",
+)
 LIST_MAX = 100
 VALUE_MAX = 512
 

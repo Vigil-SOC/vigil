@@ -491,7 +491,7 @@ def _flaws(
 # --- failing cloud controls: every bound tool, read live (#6586, #6709) ------
 
 # How a pattern names what it reads, by key kind.
-_NOUN = {"arn": "ARN", "gcp_resource": "resource name"}
+_NOUN = {"arn": "ARN", "gcp_resource": "resource name", "azure_resource": "resource ID"}
 
 
 def _read_of(selector: str) -> Tuple[Optional[str], bool]:

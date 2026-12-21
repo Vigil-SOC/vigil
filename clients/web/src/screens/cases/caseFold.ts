@@ -46,7 +46,7 @@ export function toolShown(call: Pick<CallRow, 'tool' | 'tool_words'>): string {
 }
 
 /** The kinds a recall key is written with ("domain:cdn-invoicesync.net"); a reader is shown the value alone. */
-const ENTITY_KIND = /^(?:host|user|ip|domain|hash|email|url|file|process|account|arn|aws_key|gcp_resource):(?=\S)/
+const ENTITY_KIND = /^(?:host|user|ip|domain|hash|email|url|file|process|account|arn|aws_key|gcp_resource|azure_resource):(?=\S)/
 
 /** An entity as the case shows it: the value without its kind (#2459). */
 export function entityShown(key: string): string {
