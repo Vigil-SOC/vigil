@@ -374,18 +374,40 @@ def _re_cost(key: str, pattern: str) -> tuple:
     return unbounded, choices
 
 
+def _any_of(parts: List[Matcher]) -> Matcher:
+    return lambda e: any(p(e) for p in parts)
+
+
+def _all_of(parts: List[Matcher]) -> Matcher:
+    return lambda e: all(p(e) for p in parts)
+
+
+def _negate(inner: Matcher) -> Matcher:
+    return lambda e: not inner(e)
+
+
 class _ConditionParser:
     """Recursive descent over: or < and < not < ( ) | N of pattern | name."""
 
     _TOKEN = re.compile(r"\s*(\(|\)|[^\s()]+)")
 
-    def __init__(self, condition: str, selections: Dict[str, Matcher]):
+    def __init__(
+        self,
+        condition: str,
+        selections: Dict[str, Any],
+        any_of: Callable[[List[Any]], Any] = _any_of,
+        all_of: Callable[[List[Any]], Any] = _all_of,
+        negate: Callable[[Any], Any] = _negate,
+    ):
+        # The combinators build what a selection is: matchers here, query clauses
+        # for a Wazuh 5 shadow copy (wazuh_shadow.translate_v5).
         self.condition = condition
         self.selections = selections
+        self.any_of, self.all_of, self.negate = any_of, all_of, negate
         self.tokens = [m.group(1) for m in self._TOKEN.finditer(condition)]
         self.pos = 0
 
-    def parse(self) -> Matcher:
+    def parse(self) -> Any:
         matcher = self._or()
         if self.pos != len(self.tokens):
             self._fail(f"unexpected {self.tokens[self.pos]!r}")
@@ -404,28 +426,27 @@ class _ConditionParser:
         self.pos += 1
         return token
 
-    def _or(self) -> Matcher:
+    def _or(self) -> Any:
         parts = [self._and()]
         while (self._peek() or "").lower() == "or":
             self.pos += 1
             parts.append(self._and())
-        return parts[0] if len(parts) == 1 else (lambda e: any(p(e) for p in parts))
+        return parts[0] if len(parts) == 1 else self.any_of(parts)
 
-    def _and(self) -> Matcher:
+    def _and(self) -> Any:
         parts = [self._not()]
         while (self._peek() or "").lower() == "and":
             self.pos += 1
             parts.append(self._not())
-        return parts[0] if len(parts) == 1 else (lambda e: all(p(e) for p in parts))
+        return parts[0] if len(parts) == 1 else self.all_of(parts)
 
-    def _not(self) -> Matcher:
+    def _not(self) -> Any:
         if (self._peek() or "").lower() == "not":
             self.pos += 1
-            inner = self._not()
-            return lambda e: not inner(e)
+            return self.negate(self._not())
         return self._atom()
 
-    def _atom(self) -> Matcher:
+    def _atom(self) -> Any:
         token = self._next()
         if token == "(":
             inner = self._or()
@@ -439,7 +460,7 @@ class _ConditionParser:
             return self.selections[token]
         self._fail(f"names unknown selection {token!r}")
 
-    def _of(self, quantity: str, target: str) -> Matcher:
+    def _of(self, quantity: str, target: str) -> Any:
         if quantity not in ("1", "any", "all"):
             self._fail(f"'{quantity} of' is not replayed")
         if target == "them":
@@ -449,5 +470,4 @@ class _ConditionParser:
         if not names:
             self._fail(f"{target!r} names no selection")
         parts = [self.selections[n] for n in names]
-        combine = all if quantity == "all" else any
-        return lambda e: combine(p(e) for p in parts)
+        return self.all_of(parts) if quantity == "all" else self.any_of(parts)

@@ -561,6 +561,11 @@ class SecurityDetectionsTools:
         """Save one rule's copies into Vigil's overlay; each Splunk and Elastic
         copy enters shadow (a Wazuh copy too: Vigil searches wazuh-archives-* for it in shadow).
 
+        ``wazuh_xml`` is the one Wazuh copy, in the form the manager runs: XML
+        for 4.x; for 5.x a Wazuh 5 Sigma rule in YAML (``metadata.title``,
+        ``status``, ``level`` as a word, ``logsource.product`` an integration
+        title, WCS fields only), searched over wazuh-events-v5* in shadow.
+
         With events, the Sigma form is replayed on them first and the save is
         refused unless a proven event matches and no ruled-out one does (a
         ruled-out event a Sigma exception matches is excluded). With
