@@ -6,7 +6,8 @@ uses anything else ``wazuh_shadow`` can't turn into an archive query exactly
 replaying archived events through ``wazuh-logtest`` on a Wazuh manager Vigil
 runs for itself: the ``wazuh-sandbox`` compose profile, pinned to the Wazuh
 release Vigil reads (4.9.2). Nothing is written to the customer's manager, and
-it is never asked to replay anything.
+it is never asked to replay anything. Against a Wazuh 5 manager nothing is
+replayed: 5.x doesn't run XML rules (``wazuh.V5_XML``, written by rollout).
 
 Why a sandbox and not the customer's manager: logtest matches only the rules on
 the manager's disk, and a shadow copy is not there (checked on 4.9.2; the

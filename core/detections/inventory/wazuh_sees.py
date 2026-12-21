@@ -26,6 +26,8 @@ spends nothing.
   ``decoder.name`` is ``text``), the rest's buckets still pass a rule; a fail
   becomes unknown, and every unknown names the failed indices and why.
 
+On Wazuh 5 every rule reads unknown with ``V5_UNKNOWN``: nothing is searched.
+
 While a part the verdict depends on has no answer here (budget spent, or
 another process holds it), the rule is left as it is. Nothing is written to the
 indexer or the manager.
@@ -69,6 +71,7 @@ DECODER, RULE = "decoder.name", "rule.id"
 TERMS_SIZE = 20000
 
 RuleKey = sees.RuleKey
+V5_UNKNOWN = "not checked: Vigil doesn't check yet whether a Wazuh 5 rule gets events"
 
 # (indexer url, index pattern) -> (monotonic time searched, answer): the fast path
 # before asking siem_searches when the part was last searched.
@@ -282,6 +285,8 @@ async def indices(
         # First line only: httpx appends "For more information check: <url>".
         first = (str(exc).splitlines() or [""])[0]
         return f"the indexer could not be read: {type(exc).__name__}: {first}", {}
+    # A data stream's backing index (Wazuh 5's) is named ".ds-<stream>-<n>".
+    names = [n[4:] if n.startswith(".ds-") else n for n in names]
     return None, {p: any(n.startswith(p.rstrip("*")) for n in names) for p in patterns}
 
 
@@ -511,6 +516,11 @@ def sweep() -> WazuhSeesReport:
     try:
         active, details = _rules()
         report.rules = len(active)
+        if wazuh.is_v5():
+            # Not built for 5.x: its rules read wazuh-events-v5-*, not decoders.
+            results = {key: _unknown(V5_UNKNOWN) for key, _ in active}
+            report.written = sees.write_check("sees", results, source=wazuh.SOURCE)
+            return report
         lineage = _lineage(details)
         reads = {
             rid: lineage_fields(rid, lineage(rid)[1], details) for _, rid in active
