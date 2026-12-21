@@ -36,6 +36,20 @@ attrs==26.1.0
     #   aiohttp
     #   jsonschema
     #   referencing
+azure-common==1.1.28
+    # via azure-mgmt-securityinsight
+azure-core==1.41.0
+    # via
+    #   -r requirements.txt
+    #   azure-identity
+    #   azure-mgmt-core
+    #   msrest
+azure-identity==1.27.1
+    # via -r requirements.txt
+azure-mgmt-core==1.6.0
+    # via azure-mgmt-securityinsight
+azure-mgmt-securityinsight==1.0.0
+    # via -r requirements.txt
 bcrypt==5.1.0
     # via
     #   -r requirements.txt
@@ -54,6 +68,7 @@ certifi==2026.10.19
     # via
     #   httpcore
     #   httpx
+    #   msrest
     #   requests
     #   sentry-sdk
 cffi==2.1.1 ; platform_python_implementation != 'PyPy'
@@ -75,6 +90,8 @@ coverage==7.15.4
 cryptography==50.0.2
     # via
     #   -r requirements.txt
+    #   azure-identity
+    #   msal
     #   paramiko
     #   pyjwt
     #   pyopenssl
@@ -139,6 +156,8 @@ iniconfig==2.3.0
     # via pytest
 invoke==3.0.3
     # via paramiko
+isodate==0.7.2
+    # via msrest
 itsdangerous==2.2.0
     # via -r requirements.txt
 jiter==0.16.0
@@ -165,14 +184,27 @@ mcp==2.3.0
     # via -r requirements.txt
 mcp-types==2.3.0
     # via mcp
+msal==1.40.0
+    # via
+    #   -r requirements.txt
+    #   azure-identity
+    #   msal-extensions
+msal-extensions==1.3.1
+    # via azure-identity
 msgpack==1.2.1
     # via bullmq
+msrest==0.7.1
+    # via azure-mgmt-securityinsight
 multidict==6.7.1
     # via
     #   aiohttp
     #   yarl
 numpy==2.5.5
     # via -r requirements.txt
+oauthlib==4.0.1
+    # via
+    #   -r requirements.txt
+    #   requests-oauthlib
 openai==3.3.1
     # via -r requirements.txt
 opentelemetry-api==1.45.2
@@ -309,6 +341,7 @@ pyjwt==2.15.1
     # via
     #   -r requirements.txt
     #   mcp
+    #   msal
     #   redis
 pynacl==1.6.2
     # via paramiko
@@ -357,9 +390,15 @@ referencing==0.37.0
 requests==2.34.2
     # via
     #   -r requirements.txt
+    #   azure-core
+    #   msal
+    #   msrest
     #   opentelemetry-exporter-http-transport
     #   opentelemetry-exporter-otlp-proto-http
+    #   requests-oauthlib
     #   taxii2-client
+requests-oauthlib==2.0.0
+    # via msrest
 rpds-py==2026.6.3
     # via
     #   jsonschema
@@ -408,6 +447,8 @@ typing-extensions==4.16.0
     #   alembic
     #   anthropic
     #   anyio
+    #   azure-core
+    #   azure-identity
     #   fastapi
     #   grpcio
     #   httpx2
