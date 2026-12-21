@@ -161,7 +161,7 @@ text(
     "/subscriptions/my-sub/resourceGroups/rg", "/subscriptions/0000aaaa-1111-2222-3333-44445555666/rg", "/subscriptions/0000aaaa-1111-2222-3333-4444555566667/rg",
     "/subscriptions/0000aaaa-1111-2222-3333-444455556666x/rg", "/subscriptions/", "a/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg",
     "https://management.azure.com/subscriptions/0000aaaa-1111-2222-3333-444455556666/resourceGroups/rg?api-version=1",
-    "hxxps://management[.]azure[.]com/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg", "/tmp/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg",
+    "hxxps://management[.]azure[.]com/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg", "/srv/data/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg",
     "<a href=\"/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg\">", "</subscriptions/0000aaaa-1111-2222-3333-444455556666/RG>",
     "https://portal.azure.com/?resourceId=/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg&x=1", "https://portal.azure.com/#/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg",
     "see `/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg` now", "**/subscriptions/0000aaaa-1111-2222-3333-444455556666/RG**", "[/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg](https://portal.azure.com/x)",
