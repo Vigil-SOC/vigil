@@ -23,6 +23,7 @@ from core.federation.contract import (
     register_adapter,
 )
 from core.integrations._base.config import resolve
+from core.integrations._base.ids import EXTERNAL_ID_MAX, FINDING_ID_MAX, fit_id
 from core.integrations.splunk.descriptor import SPLUNK
 from core.time import utcnow
 
@@ -163,9 +164,17 @@ class SplunkAdapter:
 
 
 def _splunk_event_to_finding(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    raw_id = event.get("_cd") or event.get("event_id") or uuid.uuid4().hex
-    external_id = str(raw_id)[:64]
-    finding_id = f"splunk-{external_id[:32]}"
+    # The notable's own id first: `_cd` addresses one copy of the event in the
+    # index, so a notable stored in two buckets would become two findings (#6684).
+    raw_id = str(
+        _one(event.get("source_event_id"))
+        or _one(event.get("source_guid"))
+        or _one(event.get("event_id"))
+        or _one(event.get("_cd"))
+        or uuid.uuid4().hex
+    )
+    external_id = fit_id("", raw_id, EXTERNAL_ID_MAX)
+    finding_id = fit_id("splunk-", raw_id, FINDING_ID_MAX)
 
     severity_raw = (event.get("urgency") or event.get("severity") or "medium").lower()
     severity = _SEVERITY_MAP.get(severity_raw, "medium")
@@ -203,6 +212,14 @@ def _splunk_event_to_finding(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         # Splunk names the techniques but gives no confidence: store null.
         "mitre_predictions": _mitre_from_annotations(event),
     }
+
+
+def _one(value: Any) -> Any:
+    """A scalar from a field Splunk may return multivalue (a list): str() of a
+    list would put brackets in the id. Empty values read as absent."""
+    while isinstance(value, (list, tuple)):
+        value = next((v for v in value if v not in (None, "", [], ())), None)
+    return value or None
 
 
 # ES detection annotations: Vigil has no captured notable, so every documented
