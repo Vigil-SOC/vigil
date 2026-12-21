@@ -129,7 +129,7 @@ class Catalog:
         # sets drops both forwarded spellings, so NO_PROXY and no_proxy agree.
         overridden = {k.upper() for k in own if k in PROXY_ENV_NAMES}
         env = {k: v for k, v in proxy_env().items() if k.upper() not in overridden}
-        # The Security Lake and aws-security servers sign in with the runner's own
+        # The Security Lake, aws-security and OpenSearch servers sign in with the runner's own
         # AWS chain (instance role, IRSA, Pod Identity, a mounted config):
         # pointers only, never keys.
         env.update(aws_pointer_env(name))

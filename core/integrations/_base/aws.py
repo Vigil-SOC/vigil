@@ -10,6 +10,7 @@ and the ARN, External ID and PEM rules every AWS card saves under live here too.
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Dict, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
@@ -201,6 +202,23 @@ def setup_refusal(config: Mapping[str, Any]) -> Optional[str]:
             if why := field_refusal(f, config.get(f)):
                 return f"{f} {why}"
     return role_refusal(config)
+
+
+def chain_files() -> Tuple[Any, ...]:
+    """A fingerprint of the shared config and credentials files. botocore loads
+    their keys once per session, so a replaced file (the runner swaps its copy in
+    with a rename) must rebuild a long-lived session to drop the previous identity."""
+    marks = []
+    for var, default in (
+        ("AWS_CONFIG_FILE", "~/.aws/config"),
+        ("AWS_SHARED_CREDENTIALS_FILE", "~/.aws/credentials"),
+    ):
+        try:
+            st = os.stat(os.path.expanduser(os.environ.get(var) or default))
+            marks.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except OSError:
+            marks.append(None)
+    return tuple(marks)
 
 
 def auth_mode(config: Mapping[str, Any]) -> str:
