@@ -1804,7 +1804,7 @@ services:
       - misp
 
   misp-nginx:
-    image: ghcr.io/misp/misp-docker/misp-nginx:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-nginx:v3.0.1
     container_name: deeptempo-misp-nginx
     user: nginx
     read_only: true
