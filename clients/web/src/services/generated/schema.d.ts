@@ -7113,6 +7113,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mcp/oauth/{server_name}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Oauth Callback
+         * @description Exchange the code and go back to Settings with the outcome in the query.
+         */
+        get: operations["get_api_mcp_oauth_server_name_callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mcp/servers": {
         parameters: {
             query?: never;
@@ -7237,6 +7257,54 @@ export interface paths {
          */
         put: operations["put_api_mcp_servers_server_name_enabled"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/servers/{server_name}/oauth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Server Oauth
+         * @description Who granted access, when, the scopes, the last renewal and any refusal.
+         *     Never a token or the client secret.
+         */
+        get: operations["get_api_mcp_servers_server_name_oauth"];
+        put?: never;
+        post?: never;
+        /**
+         * Disconnect Server Oauth
+         * @description Ask the server to revoke the grant where it offers that, then delete it.
+         */
+        delete: operations["delete_api_mcp_servers_server_name_oauth"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/servers/{server_name}/oauth/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect Server Oauth
+         * @description Start the sign-in: returns the authorization URL to send the browser to.
+         *
+         *     The page it returns to is ``VIGIL_FRONTEND_URL`` + the callback path, never
+         *     a request header. A Lax cookie ties the callback to this browser.
+         */
+        post: operations["post_api_mcp_servers_server_name_oauth_connect"];
         delete?: never;
         options?: never;
         head?: never;
@@ -19258,6 +19326,18 @@ export interface components {
             all: boolean;
             /** Ids */
             ids?: number[] | null;
+        };
+        /**
+         * OAuthConnectRequest
+         * @description An admin's client ID (and secret) for a server that offers no dynamic
+         *     registration, or whose vendor issued one. Omitted: the one saved, else
+         *     dynamic registration.
+         */
+        OAuthConnectRequest: {
+            /** Client Id */
+            client_id?: string | null;
+            /** Client Secret */
+            client_secret?: string | null;
         };
         /** OpenedOut */
         OpenedOut: {
@@ -36924,6 +37004,42 @@ export interface operations {
             };
         };
     };
+    get_api_mcp_oauth_server_name_callback: {
+        parameters: {
+            query?: {
+                state?: string | null;
+                code?: string | null;
+                iss?: string | null;
+                error?: string | null;
+            };
+            header?: never;
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_mcp_servers: {
         parameters: {
             query?: never;
@@ -37031,6 +37147,109 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ServerEnabledRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_mcp_servers_server_name_oauth: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_api_mcp_servers_server_name_oauth: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_mcp_servers_server_name_oauth_connect: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthConnectRequest"];
             };
         };
         responses: {

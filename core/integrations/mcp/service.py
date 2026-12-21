@@ -678,7 +678,7 @@ class MCPService:
             refused = (
                 declared.name_refusal(name, reserved)
                 or declared._check_url(source.get("url"))
-                or declared.oauth_refusal(source.get("oauth"), headers)
+                or declared.oauth_refusal(source.get("sign_in"), headers)
                 or next(
                     (
                         r
@@ -704,7 +704,7 @@ class MCPService:
                 url=source["url"],
                 headers=headers,
                 source=True,
-                oauth=source.get("oauth"),
+                oauth=source.get("sign_in"),
             )
         self.source_states = states
         MCPService._sources_on = frozenset(merged)

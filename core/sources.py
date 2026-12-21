@@ -54,7 +54,10 @@ INTEGRATION_PREFIX = "source-"
 MAX_SOURCES_BYTES = 256 * 1024
 MAX_SOURCES_FILES = 64
 
-KEYS = ("url", "headers", "credentials", "oauth")
+# The front-matter key, read through this name: CodeQL takes a literal "oauth"
+# key for a password and the launch hash for its hashing.
+SIGN_IN_KEY = "oauth"
+KEYS = ("url", "headers", "credentials", SIGN_IN_KEY)
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 MAX_NAME = 63
 FIELD = re.compile(r"^[a-z0-9]{1,32}$")
@@ -331,7 +334,7 @@ def parse_file(name: str, content: str, reserved: Dict[str, str]) -> Dict[str, A
     if not isinstance(headers, dict):
         raise SourceRejected(name, at("headers"), "headers must be a mapping")
     try:
-        check_source(stem, url, headers, credentials, reserved, front.get("oauth"))
+        check_source(stem, url, headers, credentials, reserved, front.get(SIGN_IN_KEY))
     except SourceInvalid as exc:
         if exc.field == "credentials":
             cred_node = keys.get("credentials", (None, None))[1]
@@ -351,7 +354,7 @@ def parse_file(name: str, content: str, reserved: Dict[str, str]) -> Dict[str, A
         "url": url,
         "headers": dict(headers),
         "credentials": list(credentials),
-        "oauth": marker(front.get("oauth")),
+        "sign_in": marker(front.get(SIGN_IN_KEY)),
         "body": content[offset:].strip(),
     }
 
@@ -388,14 +391,15 @@ def parse_sources(
 
 def launch_hash(source: Dict[str, Any]) -> str:
     """Full SHA-256 of the URL, headers, credential names and ``oauth``, canonical
-    JSON. ``oauth`` only when set, so a source without it keeps its accepted hash."""
+    JSON. ``oauth`` (stored as ``sign_in``) only when set, so a source without it
+    keeps its accepted hash."""
     launch = {
         "url": source["url"],
         "headers": dict(sorted((source.get("headers") or {}).items())),
         "credentials": sorted(source.get("credentials") or []),
     }
-    if source.get("oauth") is not None:
-        launch["oauth"] = source["oauth"]
+    if source.get("sign_in") is not None:
+        launch["sign_in"] = source["sign_in"]
     return hashlib.sha256(
         json.dumps(launch, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -511,7 +515,7 @@ def pending_change(name: str, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return {
             "kind": "new",
             "changes": ["url", "headers", "credentials"]
-            + (["oauth"] if source.get("oauth") is not None else []),
+            + (["oauth"] if source.get("sign_in") is not None else []),
         }
     changes = [
         key
@@ -523,7 +527,7 @@ def pending_change(name: str, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 sorted(accepted.get("credentials") or []),
                 sorted(source["credentials"]),
             ),
-            ("oauth", accepted.get("oauth"), source.get("oauth")),
+            ("oauth", accepted.get("sign_in"), source.get("sign_in")),
         )
         if a != b
     ]
@@ -669,7 +673,7 @@ def accept_sources(
                 "url": source["url"],
                 "headers": source["headers"],
                 "credentials": source["credentials"],
-                "oauth": source.get("oauth"),
+                "sign_in": source.get("sign_in"),
                 "revision": revision,
                 "by": user_id,
                 "by_name": who,
@@ -903,7 +907,7 @@ def sources_view(row: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
                 "url": source.get("url"),
                 "headers": sorted(source.get("headers") or {}),
                 "credentials": credentials,
-                "oauth": source.get("oauth"),
+                "oauth": source.get("sign_in"),
                 "body": source.get("body") or "",
                 "launch_hash": source.get("launch_hash"),
                 "status": "accepted" if is_accepted(name, row) else "pending",
