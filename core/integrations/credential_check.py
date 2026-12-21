@@ -178,26 +178,26 @@ async def _elastic(iid: Optional[str] = None) -> Outcome:
 
 
 async def _opensearch(iid: Optional[str] = None) -> Outcome:
-    from core.integrations.opensearch.client import OpenSearchService
+    from core.integrations._base import aws
+    from core.integrations.opensearch.client import service_for
+    from core.integrations.opensearch.descriptor import auth_mode, field_refusal, signs
 
     config = resolve(OPENSEARCH, iid)
     if missing(config, "opensearch_url"):
         return _absent(("opensearch_url",))
+    if why := field_refusal("auth_mode", auth_mode(config)):
+        return False, f"auth_mode {why}", "config"
+    if signs(config):
+        # The signing region cannot be guessed from the domain's URL.
+        if missing(config, "region"):
+            return _absent(("region",))
+        if why := aws.setup_refusal(config):
+            return False, why, "config"
     # A cluster without the security plugin takes no login; half of one is a
     # mistake that would otherwise read as an anonymous 401.
-    absent = _half_set(config, "username", "password")
-    if absent:
+    elif absent := _half_set(config, "username", "password"):
         return _absent(absent)
-    verify = True if config.get("verify_ssl") is None else config["verify_ssl"]
-    service = OpenSearchService(
-        opensearch_url=config["opensearch_url"],
-        dashboards_url=config.get("dashboards_url"),
-        username=config.get("username"),
-        password=config.get("password"),
-        verify_ssl=verify,
-        ca_cert_path=config.get("ca_cert_path"),
-        timeout=_REQUEST_TIMEOUT,
-    )
+    service = service_for(config, timeout=_REQUEST_TIMEOUT)
     try:
         # GET / on OpenSearch (and /api/status on Dashboards when one is set)
         return await service.test_connection()

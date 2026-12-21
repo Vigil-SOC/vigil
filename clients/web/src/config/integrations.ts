@@ -58,9 +58,10 @@ const pemBlocks = (value: string, label: string) =>
   value.match(new RegExp(`-----BEGIN ${label}-----[A-Za-z0-9+/=\\s]+-----END ${label}-----`, 'g')) ?? []
 
 /** The Authentication select and each mode's fields, for an AWS card: `select` its own modes
- *  (Roles Anywhere is added) and help; `role` the Role ARN's placeholder and help. */
+ *  (Roles Anywhere is added), help and default (`iam_role` unless given); `role` the Role ARN's
+ *  placeholder and help. */
 function awsAuthFields(
-  select: Pick<IntegrationField, 'helpText' | 'defaultIfSaved'> & { options: Array<{ value: string; label: string }> },
+  select: Pick<IntegrationField, 'helpText' | 'defaultIfSaved' | 'default'> & { options: Array<{ value: string; label: string }> },
   role: { placeholder: string; helpText: string },
 ): IntegrationField[] {
   const ra = { field: 'auth_mode', values: ['roles_anywhere'] }
@@ -901,12 +902,38 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         placeholder: 'https://opensearch.example.com:9200',
         helpText: 'The OpenSearch REST endpoint. Security Analytics findings are read from the findings indices on this cluster.',
       },
+      ...awsAuthFields(
+        {
+          // every card saved before this choice is Basic (or no auth)
+          default: 'basic',
+          options: [
+            { value: 'basic', label: 'Basic / no auth (self-hosted)' },
+            { value: 'iam_role', label: 'IAM Role' },
+          ],
+          helpText: 'Basic / no auth: a user of the security plugin, or none. IAM Role and IAM Roles Anywhere sign each request with SigV4 for an Amazon OpenSearch Service domain: the default AWS credentials of the hosts Vigil runs on, optionally assuming a role, or a certificate and key saved here. See docs/aws-credentials.md.',
+        },
+        {
+          placeholder: 'arn:aws:iam::123456789012:role/vigil-opensearch-read',
+          helpText: 'IAM Role: optional, a role to assume from the host\'s credentials. The domain\'s access policy and its fine-grained access control role mapping must allow it.',
+        },
+      ),
+      {
+        name: 'region',
+        label: 'Region',
+        type: 'text',
+        required: true,
+        placeholder: 'us-east-1',
+        helpText: 'The domain\'s AWS Region, which requests are signed for.',
+        refusal: (v) => (/^[a-z]{2}(?:-[a-z]+)+-\d$/.test(v.trim()) ? null : 'Must be an AWS Region code, such as us-east-1.'),
+        showWhen: { field: 'auth_mode', values: ['iam_role', 'roles_anywhere'] },
+      },
       {
         name: 'username',
         label: 'Username',
         type: 'text',
         required: false,
         helpText: 'Basic auth user holding a read role on the findings indices',
+        showWhen: { field: 'auth_mode', values: ['basic'] },
       },
       {
         name: 'password',
@@ -914,6 +941,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'password',
         required: false,
         helpText: 'Required if using username auth',
+        showWhen: { field: 'auth_mode', values: ['basic'] },
       },
       {
         name: 'dashboards_url',
@@ -921,7 +949,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'url',
         required: false,
         placeholder: 'https://dashboards.example.com:5601',
-        helpText: 'Optional. Used only to include the Dashboards version in the connection test.',
+        helpText: 'Optional. Used only to include the Dashboards version in the connection test, with Basic / no auth only: a domain\'s AWS credentials are never sent to Dashboards.',
       },
       {
         name: 'index_pattern',
@@ -936,6 +964,8 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         label: 'Verify SSL Certificate',
         type: 'boolean',
         default: true,
+        // always verified when signing with AWS credentials
+        showWhen: { field: 'auth_mode', values: ['basic'] },
       },
       {
         name: 'ca_cert_path',

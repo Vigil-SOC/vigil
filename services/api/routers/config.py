@@ -85,6 +85,8 @@ from core.integrations.jira.resolution_map import (
 )
 from core.integrations.metrics_endpoint import client as metrics_client
 from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
+from core.integrations.opensearch.descriptor import OPENSEARCH
+from core.integrations.opensearch.descriptor import field_refusal as opensearch_refusal
 from core.integrations.readiness import evaluate, sources_settled
 from core.integrations.rss import client as rss_client
 from core.integrations.rss.descriptor import RSS
@@ -1659,6 +1661,19 @@ def set_integrations_config(
                 raise HTTPException(
                     status_code=400, detail=f"Amazon Security Lake: {why}."
                 )
+        if OPENSEARCH.id in (integration_id, base_of(integration_id)):
+            # Only a change is checked, as for Security Lake above. basic is
+            # OpenSearch's own mode, beside the shared AWS ones.
+            saved = stored.get("config") or {}
+            asked = raw_config or {}
+            changed = {f: v for f, v in asked.items() if v != saved.get(f)}
+            for field, value in changed.items():
+                if why := opensearch_refusal(field, value):
+                    raise HTTPException(
+                        status_code=400, detail=f"OpenSearch: {field} {why}."
+                    )
+            if changed and (why := aws.role_refusal(asked)):
+                raise HTTPException(status_code=400, detail=f"OpenSearch: {why}.")
         if JIRA.id in (integration_id, base_of(integration_id)):
             if why := resolution_map_refusal(
                 RESOLUTION_MAP, (raw_config or {}).get(RESOLUTION_MAP)

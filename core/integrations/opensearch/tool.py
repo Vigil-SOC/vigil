@@ -25,7 +25,7 @@ from core.integrations._base.config import missing, resolve
 from core.integrations._base.search_params import timestamp_filter, validate_time_range
 from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.elastic.client import search_failure
-from core.integrations.opensearch.client import LOG_INDICES, OpenSearchService
+from core.integrations.opensearch.client import LOG_INDICES, service_for
 from core.integrations.opensearch.descriptor import OPENSEARCH, OPENSEARCH_REQUIRED
 
 logger = logging.getLogger(__name__)
@@ -51,18 +51,7 @@ def get_opensearch_service():
         config = resolve(OPENSEARCH)
         if missing(config, *OPENSEARCH_REQUIRED):
             return None
-        # resolve() always returns every declared field, so a .get(k, True)
-        # default would never fire — verify_ssl is present-but-None when unset.
-        verify = True if config.get("verify_ssl") is None else config.get("verify_ssl")
-        _opensearch_service = OpenSearchService(
-            opensearch_url=config["opensearch_url"],
-            dashboards_url=config.get("dashboards_url"),
-            username=config.get("username"),
-            password=config.get("password"),
-            verify_ssl=verify,
-            index_pattern=config.get("index_pattern") or ".opensearch-sap-*-findings-*",
-            ca_cert_path=config.get("ca_cert_path"),
-        )
+        _opensearch_service = service_for(config)
         return _opensearch_service
     except Exception:
         return None

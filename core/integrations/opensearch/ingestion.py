@@ -31,7 +31,7 @@ from core.integrations._base.ids import (
     instance_prefix,
 )
 from core.integrations.elastic.ingestion import gen_ai_agent
-from core.integrations.opensearch.client import OpenSearchService
+from core.integrations.opensearch.client import OpenSearchService, service_for
 from core.integrations.opensearch.descriptor import OPENSEARCH
 from core.time import utcnow
 
@@ -151,23 +151,7 @@ class OpenSearchIngestion(SIEMIngestionService):
             return None
         report_config_complete(logger, "OpenSearch")
 
-        # resolve() always returns every declared field, so a .get(k, True)
-        # default would never fire — verify_ssl is present-but-None when unset.
-        verify = (
-            True
-            if self.config.get("verify_ssl") is None
-            else self.config.get("verify_ssl")
-        )
-        self._opensearch_service = OpenSearchService(
-            opensearch_url=host,
-            dashboards_url=self.config.get("dashboards_url"),
-            username=self.config.get("username"),
-            password=self.config.get("password"),
-            verify_ssl=verify,
-            index_pattern=self.config.get("index_pattern")
-            or ".opensearch-sap-*-findings-*",
-            ca_cert_path=self.config.get("ca_cert_path"),
-        )
+        self._opensearch_service = service_for(self.config)
         return self._opensearch_service
 
     async def fetch_alerts(

@@ -16,6 +16,7 @@ credentials ([below](#iam-roles-anywhere)).
 | AWS Security Hub | `auth_mode`: **IAM Role** (`iam_role`, the default), **IAM Access Keys** (`access_keys`) or **IAM Roles Anywhere** (`roles_anywhere`) |
 | SQS Webhook Relay | `auth_mode` per queue: **IAM Role** (the base chain, or a `role_arn`; the default) or **IAM Roles Anywhere** ([sqs-relay.md](sqs-relay.md)) |
 | Amazon Security Lake | `auth_mode`: **IAM Role** (the runner's base chain, or a `role_arn`; the default) or **IAM Roles Anywhere** ([security-lake-aws.md](security-lake-aws.md)) |
+| OpenSearch | `auth_mode`: **Basic / no auth** (`basic`, the default, for a self-hosted cluster), **IAM Role** or **IAM Roles Anywhere** for an Amazon OpenSearch Service domain ([below](#amazon-opensearch-service)) |
 
 Only the selected mode's fields are read. Switch a card to another mode and
 the previous mode's saved secrets (keys, a certificate and key) stay stored but
@@ -29,8 +30,8 @@ Give them all the same source.
 | Process | What it reads with AWS |
 |---|---|
 | Backend (`backend`) | Settings → Test, the Day 1 Report, failing controls on an alert's resource |
-| Daemon (`soc-daemon`) | The Security Hub findings poll, the SQS relay consumer |
-| MCP runner (`mcp-runner`) | The `amazon-security-lake` and `aws-security` tool servers |
+| Daemon (`soc-daemon`) | The Security Hub findings poll, the SQS relay consumer, the OpenSearch findings poll |
+| MCP runner (`mcp-runner`) | The `amazon-security-lake`, `aws-security` and `opensearch` tool servers |
 
 The MCP runner passes its servers credential *pointers* only (files, profile,
 web identity token, container endpoint: `AWS_POINTER_VARS` in
@@ -70,7 +71,8 @@ is refused on save. A wrong one fails Test with STS's error code
 
 **Session names** say which card assumed the role, in CloudTrail's
 `AssumeRole` events: `vigil-security-hub` (an instance:
-`vigil-security-hub-<label>`) and `vigil-sqs-relay-<label>`.
+`vigil-security-hub-<label>`), `vigil-sqs-relay-<label>` and
+`vigil-opensearch`.
 
 ## IAM Roles Anywhere
 
@@ -176,3 +178,54 @@ again before they lapse.
 - The bridge runs under the interpreter that has boto3 and Vigil's code
   (`VIGIL_AWS_PYTHON`: the runner image's Python under the runner, the
   backend's for a stdio child), not the server's own.
+
+## Amazon OpenSearch Service
+
+An OpenSearch card in **IAM Role** or **IAM Roles Anywhere** mode signs every
+request to the domain with SigV4 (service `es`) in the card's **Region**, which
+is required in those modes. The credentials are the mode's session above, taken
+afresh for each request, so temporary ones are renewed before they lapse. TLS
+is always verified in these modes (**CA Certificate Path** still applies), and
+a saved username and password are not sent. OpenSearch Serverless (`aoss`) is
+not supported.
+
+**Basic / no auth** is the default: a card saved before this choice existed
+keeps its username and password, or none, unchanged.
+
+The signed identity is the base chain's, the assumed **Role ARN**'s, or the
+Roles Anywhere role. A request is allowed only when the domain lets that
+identity in twice:
+
+1. **The domain access policy** (Security configuration → Access policy):
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Principal": { "AWS": "arn:aws:iam::<account id>:role/vigil-opensearch-read" },
+       "Action": ["es:ESHttpGet", "es:ESHttpPost", "es:ESHttpHead"],
+       "Resource": "arn:aws:es:<region>:<account id>:domain/<domain name>/*"
+     }]
+   }
+   ```
+
+   Searches are `POST /<index>/_search`, so `es:ESHttpPost` is needed even
+   for reads. Vigil writes nothing.
+2. **Fine-grained access control**, when the domain has it on: in OpenSearch
+   Dashboards → Security → Roles, map the same role ARN as a **backend role**
+   of a role with `read`, `search` and `indices:monitor/*` (for
+   `_cat/indices`) on the indices Vigil reads, including the hidden
+   `.opensearch-sap-*-findings-*` indices for findings, and the
+   `cluster_composite_ops_ro` cluster permission. An unmapped role reaches the
+   domain but every search is refused with 403.
+
+**Test** sends `GET /` to the domain. A refusal shows the HTTP status alone
+(`HTTP 403`), never the domain's body, which names the principal; a refused
+`AssumeRole` or `CreateSession` shows its code as above. A **Dashboards URL**
+is not checked in these modes: Dashboards on a managed domain takes Cognito
+or SAML sign-in, and the domain's AWS credentials are never sent to it.
+
+The backend (Test), the daemon (the findings poll) and the runner's
+`opensearch` tool server each sign with their own base chain in IAM Role
+mode; give them the same source.
