@@ -29,6 +29,7 @@ SUMMARY_KEYS = {
     "files": ("files",),
     "arns": ("arns",),
     "gcp_resources": ("gcp_resources",),
+    "azure_resources": ("azure_resources",),
 }
 
 
@@ -82,6 +83,7 @@ _KEY_TYPES = {
     "processes": "process",
     "arns": "arn",
     "gcp_resources": "gcp_resource",
+    "azure_resources": "azure_resource",
 }
 
 

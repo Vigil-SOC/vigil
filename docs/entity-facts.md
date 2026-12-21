@@ -298,12 +298,12 @@ A fact read may also carry a `traffic` part, with or without `kinds`. Entity fac
 
 ### The `controls` part
 
-A tool bound to `failing_controls` answers which controls fail on a cloud resource. Its fact read carries a `controls` part, with or without `kinds`. Entity facts reads it beside the other sources, and so does the crown jewel's weak points list ([kind 5](crown-jewel-weak-points.md)). AWS Security Hub ships one, through the Vigil tool `read_failing_controls`, and Google Security Command Center one on its own `search_findings`. A posture tool a person binds in the console, or a custom integration, gets the same reads with no code change.
+A tool bound to `failing_controls` answers which controls fail on a cloud resource. Its fact read carries a `controls` part, with or without `kinds`. Entity facts reads it beside the other sources, and so does the crown jewel's weak points list ([kind 5](crown-jewel-weak-points.md)). AWS Security Hub ships one, through the Vigil tool `read_failing_controls`, and Google Security Command Center one on its own `search_findings`. A posture tool a person binds in the console, or a custom integration, gets the same reads with no code change; one that reports on Azure, such as Wiz, declares `azure_resource` among its kinds. An `azure_resource:` key is lowercased, so its tool is handed the ID lowercased and must compare IDs without case, as Azure does.
 
 ```yaml
 label: GCP posture                # how a row and a weak point name the tool
 controls:
-  kinds: [gcp_resource]           # the Entity Key kinds it reads
+  kinds: [gcp_resource]           # the Entity Key kinds it reads (arn, gcp_resource, azure_resource, ...)
   list: {args: {resource: "{value}"}}                    # a key's failing controls
   one:                            # one control on that key, for confirming a fix
     tool: get_finding             # optional; default the bound tool

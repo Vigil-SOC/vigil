@@ -12,6 +12,13 @@ const PATTERNS: readonly [EntityType, RegExp][] = [
   ["aws_key", /\b(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}\b/g],
   // A Google Cloud full resource name; the lookbehind refuses the `//host/...` of an http(s) URL.
   ["gcp_resource", /(?<![\w:])\/\/[a-z0-9-]+\.googleapis\.com\/[^\s"'<>,]+/gi],
+  // An Azure Resource Manager ID, anchored on its subscription GUID; the lookbehind
+  // refuses one inside a URL's path, query or fragment, or a longer path. Markdown
+  // (` * [ ] |) is never part of an ID.
+  [
+    "azure_resource",
+    /(?<![\w/.\]=#?&-])\/subscriptions\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![\w-])(?:\/[^\s"'<>,`*[\]|]*)?/gi,
+  ],
   ["url", /\bhttps?:\/\/[^\s"'<>]+/gi],
   ["email", /\b[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,24}\b/gi],
   ["hash", /\b(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})\b/gi],
@@ -69,6 +76,12 @@ function normalize(type: EntityType, value: string): string {
     const tail = value.slice(start).search(/[/?#]/);
     const end = tail < 0 ? value.length : start + tail;
     return value.slice(0, end).toLowerCase() + value.slice(end);
+  }
+  if (type === "azure_resource") {
+    // Azure IDs compare without case; a trailing / adds nothing. A loop, not /\/+$/ (quadratic).
+    let end = value.length;
+    while (end > 0 && value[end - 1] === "/") end -= 1;
+    return value.slice(0, end).toLowerCase();
   }
   return value.toLowerCase();
 }

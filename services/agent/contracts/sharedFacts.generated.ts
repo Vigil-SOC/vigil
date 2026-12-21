@@ -92,9 +92,9 @@ export function isGapProvenance(value: unknown): value is GapProvenance {
 }
 
 // The kinds an Entity Key can carry: what the hunt extracts and so what a Sighting can hold. Closed, so a typo in an extraction pattern or a Case IOC typed `mutex` cannot mint a key no reader will query.
-export const ENTITY_TYPES = ["ip", "domain", "host", "url", "email", "hash", "arn", "aws_key", "gcp_resource", "user", "process", "agent"] as const;
+export const ENTITY_TYPES = ["ip", "domain", "host", "url", "email", "hash", "arn", "aws_key", "gcp_resource", "azure_resource", "user", "process", "agent"] as const;
 export type EntityType = (typeof ENTITY_TYPES)[number];
-export const ENTITY_TYPE = { ip: "ip", domain: "domain", host: "host", url: "url", email: "email", hash: "hash", arn: "arn", aws_key: "aws_key", gcp_resource: "gcp_resource", user: "user", process: "process", agent: "agent" } as const;
+export const ENTITY_TYPE = { ip: "ip", domain: "domain", host: "host", url: "url", email: "email", hash: "hash", arn: "arn", aws_key: "aws_key", gcp_resource: "gcp_resource", azure_resource: "azure_resource", user: "user", process: "process", agent: "agent" } as const;
 export function isEntityType(value: unknown): value is EntityType {
   return typeof value === "string" && (ENTITY_TYPES as readonly string[]).includes(value);
 }
