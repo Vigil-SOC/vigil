@@ -3,14 +3,16 @@
 The base is this process's default credential chain (instance or pod role, a
 mounted shared config, environment). A ``role_arn`` wraps it in credentials
 that assume that role and refresh themselves before they expire. A card with an
-``auth_mode`` (``session_for``) chooses between that and a saved key pair, and
-the role ARN and External ID rules every AWS card saves under live here too.
+``auth_mode`` (``session_for``) chooses between that, a saved key pair, and IAM
+Roles Anywhere (a saved X.509 certificate and key exchanged for credentials),
+and the ARN, External ID and PEM rules every AWS card saves under live here too.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional, Tuple
+from urllib.parse import urlsplit
 
 import boto3
 from botocore.config import Config
@@ -18,7 +20,7 @@ from botocore.credentials import (
     AssumeRoleCredentialFetcher,
     DeferredRefreshableCredentials,
 )
-from botocore.exceptions import NoCredentialsError
+from botocore.exceptions import ClientError, NoCredentialsError
 
 _STS_CONFIG = Config(
     connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 2}
@@ -32,21 +34,128 @@ _ROLE_ARN = re.compile(
 )
 # STS's ExternalId rule.
 _EXTERNAL_ID = re.compile(r"[\w+=,.@:/-]{2,1224}", re.ASCII)
+# A Roles Anywhere trust anchor or profile; its region is where CreateSession goes.
+_RA_ARN = re.compile(
+    r"arn:aws(?:-cn|-us-gov)?:rolesanywhere:(?P<region>[a-z]{2}(?:-[a-z]+)+-\d):\d{12}:"
+    r"(?P<kind>trust-anchor|profile)/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+    re.ASCII,
+)
+# CreateSession answers with a status and a message; the error code a caller
+# shows (never the message) is the one its API reference lists for that status.
+_RA_CODES = {400: "ValidationException", 403: "AccessDeniedException"}
 
 IAM_ROLE = "iam_role"
 ACCESS_KEYS = "access_keys"
-# roles_anywhere joins these in #6642.
-AUTH_MODES = (IAM_ROLE, ACCESS_KEYS)
+ROLES_ANYWHERE = "roles_anywhere"
+AUTH_MODES = (IAM_ROLE, ACCESS_KEYS, ROLES_ANYWHERE)
+# The cards with no key fields (Security Lake, the SQS relay).
+ROLE_MODES = (IAM_ROLE, ROLES_ANYWHERE)
+ROLES_ANYWHERE_FIELDS = (
+    "trust_anchor_arn",
+    "profile_arn",
+    "role_arn",
+    "certificate",
+    "private_key",
+    "certificate_chain",
+)
+# Everything session_for reads: a session cached on these is rebuilt when one changes.
+SESSION_FIELDS = (
+    "auth_mode",
+    "role_arn",
+    "external_id",
+    "access_key_id",
+    "secret_access_key",
+    "region",
+    "trust_anchor_arn",
+    "profile_arn",
+    "certificate",
+    "private_key",
+    "certificate_chain",
+)
 
 
-def field_refusal(field: str, value: Any) -> Optional[str]:
-    """Why ``value`` cannot be saved in ``auth_mode``, ``role_arn`` or
-    ``external_id``; None when it can, is unset, or the field is another."""
+def roles_anywhere_fields(file_env: Mapping[str, str] = {}) -> tuple:
+    """A card's Roles Anywhere fields beside its ``role_arn``: the PEMs are
+    secret, and a file to a server that reads them by ``file_env``."""
+    from core.integrations._base.descriptor import IntegrationField
+
+    return (
+        IntegrationField("trust_anchor_arn"),
+        IntegrationField("profile_arn"),
+        *(
+            IntegrationField(f, secret=True, file_env=file_env.get(f))
+            for f in ("certificate", "private_key", "certificate_chain")
+        ),
+    )
+
+
+def _pem(value: Any) -> bytes:
+    return str(value).strip().encode() + b"\n"
+
+
+def _certificate(value: Any):
+    from cryptography import x509
+
+    return x509.load_pem_x509_certificate(_pem(value))
+
+
+def _private_key(value: Any):
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    key = load_pem_private_key(_pem(value), password=None)
+    if not isinstance(key, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
+        raise TypeError("not an RSA or EC key")
+    return key
+
+
+def _same_key(certificate: Any, private_key: Any) -> bool:
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,
+        PublicFormat,
+    )
+
+    def spki(public) -> bytes:
+        return public.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+
+    return spki(_certificate(certificate).public_key()) == spki(
+        _private_key(private_key).public_key()
+    )
+
+
+def field_refusal(
+    field: str, value: Any, modes: Tuple[str, ...] = AUTH_MODES
+) -> Optional[str]:
+    """Why ``value`` cannot be saved in ``auth_mode`` (one of ``modes``), an ARN,
+    ``external_id`` or a PEM field; None when it can, is unset, or the field is another.
+    """
     if value is None or value == "":
         return None
     if field == "auth_mode":
-        if value not in AUTH_MODES:
-            return f"must be one of {', '.join(AUTH_MODES)}"
+        if value not in modes:
+            return f"must be one of {', '.join(modes)}"
+    elif field in ("trust_anchor_arn", "profile_arn"):
+        kind = field[: -len("_arn")].replace("_", "-")
+        m = isinstance(value, str) and _RA_ARN.fullmatch(value.strip())
+        if not m or m["kind"] != kind:
+            what = kind.replace("-", " ")
+            return f"must be an IAM Roles Anywhere {what} ARN, arn:aws:rolesanywhere:<region>:<account id>:{kind}/<id>"
+    elif field in ("certificate", "certificate_chain", "private_key"):
+        from cryptography import x509
+
+        try:
+            if field == "private_key":
+                _private_key(value)
+            # The certificate alone: intermediates go in certificate_chain.
+            elif len(x509.load_pem_x509_certificates(_pem(value))) != 1:
+                if field == "certificate":
+                    raise ValueError("more than one certificate")
+        except (ValueError, TypeError):
+            return {
+                "certificate": "must be one X.509 certificate in PEM (-----BEGIN CERTIFICATE-----)",
+                "certificate_chain": "must be one or more X.509 certificates in PEM (-----BEGIN CERTIFICATE-----)",
+                "private_key": "must be an unencrypted RSA or EC private key in PEM (-----BEGIN PRIVATE KEY-----)",
+            }[field]
     elif field == "role_arn":
         if not isinstance(value, str) or not _ROLE_ARN.fullmatch(value.strip()):
             return "must be an IAM role ARN, arn:aws:iam::<account id>:role/<name>"
@@ -57,10 +166,41 @@ def field_refusal(field: str, value: Any) -> Optional[str]:
 
 
 def role_refusal(config: Mapping[str, Any]) -> Optional[str]:
-    """An External ID is only sent when a role is assumed."""
+    """What the fields present disagree on: an External ID is only sent when a
+    role is assumed; Roles Anywhere's ARNs share a region and its key matches
+    its certificate. Unset fields are not checked (a save may keep stored ones)."""
+    if auth_mode(config) == ROLES_ANYWHERE:
+        anchor, profile = (
+            _RA_ARN.fullmatch(str(config.get(f) or "").strip())
+            for f in ("trust_anchor_arn", "profile_arn")
+        )
+        if anchor and profile and anchor["region"] != profile["region"]:
+            return "trust_anchor_arn and profile_arn are in different regions"
+        if config.get("certificate") and config.get("private_key"):
+            try:
+                if not _same_key(config["certificate"], config["private_key"]):
+                    return "private_key does not match certificate"
+            except (ValueError, TypeError):
+                pass  # field_refusal names the PEM that does not parse
+        return None
     if config.get("external_id") and not config.get("role_arn"):
         return "external_id is set without role_arn"
     return None
+
+
+def setup_refusal(config: Mapping[str, Any]) -> Optional[str]:
+    """Why a resolved card cannot sign in as it stands; None when it may."""
+    if auth_mode(config) == ROLES_ANYWHERE:
+        optional = ("certificate_chain",)
+        unset = [
+            f for f in ROLES_ANYWHERE_FIELDS if f not in optional and not config.get(f)
+        ]
+        if unset:
+            return f"IAM Roles Anywhere needs {', '.join(unset)}"
+        for f in ROLES_ANYWHERE_FIELDS:
+            if why := field_refusal(f, config.get(f)):
+                return f"{f} {why}"
+    return role_refusal(config)
 
 
 def auth_mode(config: Mapping[str, Any]) -> str:
@@ -129,4 +269,74 @@ def session_for(config: Mapping[str, Any], session_name: str) -> boto3.Session:
             session_name,
             region,
         )
+    if mode == ROLES_ANYWHERE:
+        return _roles_anywhere(config, region)
     raise ValueError(f"auth_mode {mode!r} is not one of {', '.join(AUTH_MODES)}")
+
+
+def _roles_anywhere(config: Mapping[str, Any], region: Optional[str]) -> boto3.Session:
+    """Credentials from IAM Roles Anywhere's CreateSession, signed with the card's
+    certificate and key, refreshed before they lapse. CreateSession goes to the
+    trust anchor's region through the proxy and CA bundle every other AWS call
+    here uses; ``external_id`` and the default chain are never read."""
+    from botocore.httpsession import URLLib3Session
+    from botocore.utils import get_environ_proxies
+    from iam_rolesanywhere_session import (
+        CredentialsRetrievalError,
+        IAMRolesAnywhereSession,
+    )
+
+    if why := setup_refusal(config):
+        raise ValueError(why)
+    anchor = str(config["trust_anchor_arn"]).strip()
+    ra_region = _RA_ARN.fullmatch(anchor)["region"]
+    base = boto3.Session()
+    # botocore's endpoint for the partition (and an AWS_ENDPOINT_URL override).
+    host = urlsplit(
+        base.client("rolesanywhere", region_name=ra_region).meta.endpoint_url
+    ).netloc
+    proxies = get_environ_proxies(f"https://{host}")
+    verify = base._session.get_config_variable("ca_bundle") or True  # noqa: SLF001
+    chain = config.get("certificate_chain")
+    ra = IAMRolesAnywhereSession(
+        trust_anchor_arn=anchor,
+        profile_arn=str(config["profile_arn"]).strip(),
+        role_arn=str(config["role_arn"]).strip(),
+        # Bytes: the library reads a str as a file path.
+        certificate=_pem(config["certificate"]),
+        private_key=_pem(config["private_key"]),
+        certificate_chain=_pem(chain) if chain else None,
+        region=ra_region,
+        endpoint=host,
+        proxies=proxies,
+        verify=verify,
+    )
+    # CreateSession's own connection, with AssumeRole's timeouts, not botocore's 60 s.
+    ra._session = URLLib3Session(  # noqa: SLF001
+        verify=verify, proxies=proxies, timeout=(3, 5)
+    )
+    fetch = ra.get_refreshable_credentials()._refresh_using  # noqa: SLF001
+
+    def refresh() -> Dict[str, Any]:
+        try:
+            return fetch()
+        except CredentialsRetrievalError as exc:
+            status = exc.status_code
+            raise ClientError(
+                {
+                    "Error": {"Code": _RA_CODES.get(status, f"HTTP{status}")},
+                    "ResponseMetadata": {"HTTPStatusCode": status},
+                },
+                "CreateSession",
+            ) from None
+
+    session = ra.get_session()
+    # get_session makes CreateSession's proxy every client's: each client finds
+    # its own from the environment instead (NO_PROXY included), as in other modes.
+    session._session.set_default_client_config(None)  # noqa: SLF001
+    session._session._credentials = DeferredRefreshableCredentials(  # noqa: SLF001
+        refresh_using=refresh, method="roles-anywhere"
+    )
+    if region:
+        session._session.set_config_variable("region", region)  # noqa: SLF001
+    return session

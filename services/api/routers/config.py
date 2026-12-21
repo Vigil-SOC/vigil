@@ -46,6 +46,7 @@ from core.integrations import health as source_health
 from core.integrations import loglm_status
 from core.integrations._base import aws
 from core.integrations._base.descriptor import iter_descriptors
+from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LAKE
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
 from core.integrations.credential_check import NotChecked, check_credentials, has_check
 from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
@@ -1642,6 +1643,22 @@ def set_integrations_config(
                     )
             if why := aws.role_refusal(raw_config or {}):
                 raise HTTPException(status_code=400, detail=f"AWS Security Hub: {why}.")
+        if AMAZON_SECURITY_LAKE.id in (integration_id, base_of(integration_id)):
+            # Only a change is checked: a row saved before these rules existed
+            # must not block a toggle, which re-saves every row.
+            saved = stored.get("config") or {}
+            asked = raw_config or {}
+            changed = {f: v for f, v in asked.items() if v != saved.get(f)}
+            for field, value in changed.items():
+                if why := aws.field_refusal(field, value, aws.ROLE_MODES):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Amazon Security Lake: {field} {why}.",
+                    )
+            if changed and (why := aws.role_refusal(asked)):
+                raise HTTPException(
+                    status_code=400, detail=f"Amazon Security Lake: {why}."
+                )
         if JIRA.id in (integration_id, base_of(integration_id)):
             if why := resolution_map_refusal(
                 RESOLUTION_MAP, (raw_config or {}).get(RESOLUTION_MAP)

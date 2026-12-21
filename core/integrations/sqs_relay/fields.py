@@ -49,7 +49,9 @@ def field_refusal(field: str, value: Any) -> Optional[str]:
             return "must be an http(s) URL with a host"
         if why := destination_refusal(str(value)):
             return f"is refused ({why})"
-    elif field in ("role_arn", "external_id"):
+    elif field == "auth_mode":
+        return aws.field_refusal(field, value, aws.ROLE_MODES)
+    elif field in aws.SESSION_FIELDS:
         return aws.field_refusal(field, value)
     elif field == "id_path":
         return "is not used: the envelope's delivery_id is the finding's id"
@@ -62,7 +64,7 @@ def config_refusal(config: Mapping[str, Any]) -> Optional[str]:
     """Why a resolved config cannot be polled; None when it can."""
     if not config.get("queue_url"):
         return "queue_url is not set"
-    if why := aws.role_refusal(config):
+    if why := aws.setup_refusal(config):
         return why
     for field, value in config.items():
         if why := field_refusal(field, value):

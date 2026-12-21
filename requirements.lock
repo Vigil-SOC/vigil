@@ -328,12 +328,15 @@ bcrypt==5.1.0 \
 boto3==1.45.5 \
     --hash=sha256:2c409a88c1da3402fbd6d0db87dc4bd77d0815b4ae95f9dc8a79cd7164900b82 \
     --hash=sha256:f1f254d8a83fcc177244188361172ebfc33a6de4b033523b9a233f8f73a722b8
-    # via -r requirements.txt
+    # via
+    #   -r requirements.txt
+    #   iam-rolesanywhere-session
 botocore==1.45.5 \
     --hash=sha256:61c8dfd2c779b772305c3abb41f070424215eec602fb6ef2449ae5843982c3e4 \
     --hash=sha256:7f9ce313e76d13cd78b6f32ad4de12e8e4e9d025f31c29df97dfd12ee688bda9
     # via
     #   boto3
+    #   iam-rolesanywhere-session
     #   s3transfer
 bullmq==2.15.0 \
     --hash=sha256:a184d3e7278b4ef6b2cb493efe9322ee4f4939030bf851131255b8a60fa04050 \
@@ -892,6 +895,7 @@ cryptography==50.0.2 \
     # via
     #   -r requirements.txt
     #   azure-identity
+    #   iam-rolesanywhere-session
     #   msal
     #   paramiko
     #   pyjwt
@@ -1375,6 +1379,10 @@ httpx2-jsfetch==1.0 ; sys_platform == 'emscripten' \
     --hash=sha256:70a0e3eabfef7cce5ad9c629f7d01ca05e418f586646f4ddf14782e4c1454c60 \
     --hash=sha256:cb916b707601e69a07721aabc8f3f6659be3a6893bc1ff5c6f9e02241df2da32
     # via httpx2
+iam-rolesanywhere-session==3.0.0 \
+    --hash=sha256:5972cbf5bcbdd9796a749b5401fad3e691f860222690c37a280aadf9c534abff \
+    --hash=sha256:9e3750d8c46816d075c3f31139ec302d918b33990196bb7fdb3d693592e3237c
+    # via -r requirements.txt
 idna==3.19 \
     --hash=sha256:5e0811a4383b21dc5838069f801c4fb62113b7447663d2530d2bd6e77b49bf15 \
     --hash=sha256:815e7be7a7806d54abb586dc943addc79e8b2ee16915059658cbeff4b1b43bf4

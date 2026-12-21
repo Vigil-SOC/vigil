@@ -85,11 +85,13 @@ base AWS credential source, and the backend's identity needs
 A failure names the AWS error code (`AccessDenied`, `AWS.SimpleQueueService.NonExistentQueue`),
 never AWS's message text.
 
-**Off AWS.** A daemon outside AWS can use IAM Roles Anywhere today with no
-Vigil setting: mount an AWS shared config whose profile runs AWS's
-`aws_signing_helper` as its `credential_process`, and set `AWS_CONFIG_FILE` and
-`AWS_PROFILE` for the daemon and the backend. The default chain then picks up
-those credentials, and a `role_arn` here is assumed from them.
+**Off AWS.** Set the queue's **Authentication** to **IAM Roles Anywhere** and
+save a certificate and key on it: the daemon and the backend exchange them for
+the role's credentials themselves, with no AWS credentials on the host. Each
+queue chooses its own mode, so one queue on Roles Anywhere and another on IAM
+Role poll side by side. Setting up the trust anchor, the profile and the role's
+trust policy is in
+[aws-credentials.md](aws-credentials.md#iam-roles-anywhere).
 
 ## The envelope (version 1)
 

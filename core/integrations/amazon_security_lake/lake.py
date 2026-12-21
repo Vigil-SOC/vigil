@@ -112,10 +112,9 @@ def parse_regions(value: Any) -> Tuple[str, ...]:
 
 
 def build_session(config: Mapping[str, Any]) -> boto3.Session:
-    """The default chain of this process, assuming ``role_arn`` when one is set."""
-    return aws.build_session(
-        config.get("role_arn"), config.get("external_id"), "vigil-security-lake"
-    )
+    """The card's ``auth_mode``: this process's default chain, assuming
+    ``role_arn`` when one is set, or IAM Roles Anywhere."""
+    return aws.session_for(config, "vigil-security-lake")
 
 
 def client(session: boto3.Session, service: str, region: str, config: Config):

@@ -33,9 +33,13 @@ BACKOFF_MIN, BACKOFF_MAX = 5, 300
 
 
 def _enabled_sources() -> Dict[str, Dict[str, Any]]:
-    """Id -> settings of each enabled ``sqs-relay`` row. A store error raises:
-    the config service's reads turn one into "no rows", which would stop polling."""
+    """Id -> settings of each enabled ``sqs-relay`` row, with its secrets (a
+    Roles Anywhere certificate and key), so a new one restarts the consumer. A
+    store error raises: the config service's reads turn one into "no rows",
+    which would stop polling."""
+    from core.integrations.integration_secrets import secret_fields_for
     from core.integrations.sqs_relay.descriptor import SQS_RELAY, is_relay_source
+    from core.secrets import get_secret
     from core.storage.connection import get_db_manager
     from core.storage.models import IntegrationConfig
 
@@ -43,7 +47,7 @@ def _enabled_sources() -> Dict[str, Dict[str, Any]]:
         rows = session.query(
             IntegrationConfig.integration_id, IntegrationConfig.config
         ).filter(IntegrationConfig.enabled.is_(True))
-        return {
+        found = {
             iid: {
                 f.name: f.coerce((config or {}).get(f.name) or None)
                 for f in SQS_RELAY.fields
@@ -51,6 +55,10 @@ def _enabled_sources() -> Dict[str, Dict[str, Any]]:
             for iid, config in rows
             if is_relay_source(iid)
         }
+    for iid, config in found.items():
+        for field, key in secret_fields_for(iid).items():
+            config[field] = get_secret(key) or None
+    return found
 
 
 def _db_ready() -> bool:

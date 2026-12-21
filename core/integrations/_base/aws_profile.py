@@ -3,8 +3,10 @@ profile (awslabs' ``aws-security``), so it reads neither environment keys nor
 the host's chain unless a profile hands them over.
 
 ``child_env`` is what the backend puts in that server's env: ``PROFILE`` as its
-config and credentials files, the card's mode and role, and the keys in
-``access_keys`` mode only. The host's own credential pointers travel as
+config and credentials files, the card's mode and role, the keys in
+``access_keys`` mode only, and in ``roles_anywhere`` mode its ARNs. The
+certificate, key and chain reach the server as 0600 files ``PEM_FILES`` names
+(their descriptor's ``file_env``), never as env values. The host's own credential pointers travel as
 ``HOST_PREFIX`` + name (``child_env.aws_pointer_env``), so the server itself
 cannot sign in with them. Run as ``python -m core.integrations._base.aws_profile``,
 the bridge puts them back, builds the card's session with the shared builder
@@ -29,6 +31,16 @@ _MODE = "VIGIL_AWS_AUTH_MODE"
 _ROLE_ARN = "VIGIL_AWS_ROLE_ARN"
 _EXTERNAL_ID = "VIGIL_AWS_EXTERNAL_ID"
 _SESSION_NAME = "VIGIL_AWS_SESSION_NAME"
+_RA_ARNS = {
+    "trust_anchor_arn": "VIGIL_AWS_TRUST_ANCHOR_ARN",
+    "profile_arn": "VIGIL_AWS_PROFILE_ARN",
+}
+# The Security Hub fields' file_env: each names the 0600 file holding that PEM.
+PEM_FILES = {
+    "certificate": "VIGIL_AWS_CERTIFICATE_FILE",
+    "private_key": "VIGIL_AWS_PRIVATE_KEY_FILE",
+    "certificate_chain": "VIGIL_AWS_CERTIFICATE_CHAIN_FILE",
+}
 _KEYS = {
     "access_key_id": "AWS_ACCESS_KEY_ID",
     "secret_access_key": "AWS_SECRET_ACCESS_KEY",
@@ -45,11 +57,22 @@ def child_env(config: Mapping[str, Any], session_name: str) -> Dict[str, str]:
     env.update({"AWS_PROFILE": "default", _MODE: mode, _SESSION_NAME: session_name})
     if mode == aws.ACCESS_KEYS:
         env.update({var: str(config[f]) for f, var in _KEYS.items() if config.get(f)})
+        return env
+    fields = {_ROLE_ARN: "role_arn"}
+    if mode == aws.ROLES_ANYWHERE:
+        fields.update({var: f for f, var in _RA_ARNS.items()})
     else:
-        for name, field in ((_ROLE_ARN, "role_arn"), (_EXTERNAL_ID, "external_id")):
-            if config.get(field):
-                env[name] = str(config[field])
+        fields[_EXTERNAL_ID] = "external_id"
+    env.update({var: str(config[f]) for var, f in fields.items() if config.get(f)})
     return env
+
+
+def _read(var: str) -> str:
+    path = os.environ.get(var)
+    if not path:
+        return ""
+    with open(path, encoding="utf-8") as f:
+        return f.read()
 
 
 def _credentials() -> Dict[str, Any]:
@@ -69,7 +92,10 @@ def _credentials() -> Dict[str, Any]:
         "external_id": os.environ.get(_EXTERNAL_ID),
         "region": os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION"),
         **{f: os.environ.get(var) for f, var in _KEYS.items()},
+        **{f: os.environ.get(var) for f, var in _RA_ARNS.items()},
     }
+    if config["auth_mode"] == aws.ROLES_ANYWHERE:
+        config.update({f: _read(var) for f, var in PEM_FILES.items()})
     if config["auth_mode"] != aws.ACCESS_KEYS:
         # The chain must not find the card's keys in env either.
         for var in _KEYS.values():
@@ -87,8 +113,8 @@ def _credentials() -> Dict[str, Any]:
     }
     if frozen.token:
         out["SessionToken"] = frozen.token
-    # Refreshable credentials (an assumed role, web identity, a container or
-    # instance role) know when they lapse; static keys do not.
+    # Refreshable credentials (an assumed role, Roles Anywhere, web identity, a
+    # container or instance role) know when they lapse; static keys do not.
     expiry = getattr(credentials, "_expiry_time", None)
     if expiry is not None:
         out["Expiration"] = expiry.isoformat()
@@ -96,6 +122,11 @@ def _credentials() -> Dict[str, Any]:
 
 
 def main() -> int:
+    import logging
+
+    # The library logs AWS's message text; the SDK shows this process's stderr,
+    # which carries the error code only.
+    logging.getLogger("iam_rolesanywhere_session").addHandler(logging.NullHandler())
     try:
         # The credential_process contract: the JSON is the SDK's input on our
         # stdout pipe, never a log. Written to the fd, not through print/logging.

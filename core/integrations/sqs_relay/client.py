@@ -1,8 +1,9 @@
 """The one way a relay queue is reached: by the daemon's consumer and by Test.
 
-The session is the process's default AWS chain, assuming the queue's
-``role_arn`` when one is set. The only call made here is ``GetQueueAttributes``
-(the visibility timeout): it neither receives, deletes nor hides a message.
+The session is the queue's ``auth_mode``: the process's default AWS chain,
+assuming the queue's ``role_arn`` when one is set, or IAM Roles Anywhere. The
+only call made here is ``GetQueueAttributes`` (the visibility timeout): it
+neither receives, deletes nor hides a message.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from botocore.exceptions import (
     ReadTimeoutError,
 )
 
-from core.integrations._base.aws import build_session
+from core.integrations._base.aws import session_for
 from core.integrations.sqs_relay.fields import queue_region
 
 
@@ -35,12 +36,8 @@ def connect(
     if endpoint:
         refuse_destination(endpoint)  # checked again at connect, as on save
     region = (config.get("region") or "").strip() or queue_region(config["queue_url"])
-    session = build_session(
-        (config.get("role_arn") or "").strip() or None,
-        config.get("external_id") or None,
-        f"vigil-{source}",
-        region,  # STS in the queue's region
-    )
+    # STS in the queue's region.
+    session = session_for({**config, "region": region}, f"vigil-{source}")
     client = session.client(
         "sqs", region_name=region, endpoint_url=endpoint, config=botocore_config
     )
