@@ -123,6 +123,38 @@ elastic:
 # One region per call; a region not allowed answers a pointer, never rows.
 amazon-security-lake:
   security_lake_query: telemetry_search
+# Failing controls on a Google Cloud resource (#6710): active misconfiguration
+# findings on it, as scc-mcp at the mcp-config.json pin answers them. A
+# gcp_resource name names no project, so reads are scoped by the card's
+# organization_id; unset, the server answers an error, read as "not checked".
+# set_finding_mute is never bound (0182 classes it reversible).
+gcp-scc:
+  search_findings:
+    capability: failing_controls
+    facts:
+      label: Google Security Command Center
+      controls:
+        kinds: [gcp_resource]
+        list:
+          args: {resource_name: "{value}", finding_class: MISCONFIGURATION, state: ACTIVE}
+        one:
+          args: {resource_name: "{value}", finding_class: MISCONFIGURATION, state: ACTIVE, category: "{control}"}
+        rows: findings
+        id: category
+        severity: severity
+        title: [description, category]
+        remediation_url: externalUri
+        severity_map:
+          CRITICAL: CRITICAL
+          HIGH: HIGH
+          MEDIUM: MEDIUM
+          LOW: LOW
+          SEVERITY_UNSPECIFIED: INFORMATIONAL
+        scope: {arg: organization_id, config: organization_id}
+        said:
+          paged: more_findings_may_exist
+        # Until a run against a real organization: one line to remove then.
+        unverified: "unverified: not yet run against a real Google Cloud organization"
 # The official Splunk MCP server; the name is one it reports (its tools are all
 # splunk_ or es_ prefixed, #6500).
 splunk:
