@@ -25,6 +25,7 @@ AGENT_FIELDS = "id,name,status,group,os.name,os.version,os.platform,ip,version"
 
 # Agent ids are digits ("000" is the manager); anything else could steer the path.
 _AGENT_ID = re.compile(r"^\d{3,}$")
+_VERSION = re.compile(r"v?(\d+)\.(\d+)")
 
 _AGENT_SELECT = (
     "id,name,status,group,os.name,os.version,os.platform,ip,version,"
@@ -50,6 +51,13 @@ class WazuhError(Exception):
 
 class WazuhAuthError(WazuhError):
     """The manager refused the username and password."""
+
+
+def major_version(version: str) -> Optional[Tuple[int, int]]:
+    """``(major, minor)`` from a stated version (``v5.0.0`` -> ``(5, 0)``), None if
+    unparseable. The one place a Wazuh version is parsed."""
+    found = _VERSION.search(version or "")
+    return (int(found.group(1)), int(found.group(2))) if found else None
 
 
 def _as_int(value: Any) -> Optional[int]:
@@ -384,7 +392,7 @@ class WazuhService:
     async def my_policies(self) -> Dict[str, Any]:
         """Effective policies for the signed-in user.
 
-        ``GET /security/users/me/policies``. On the 4.9 manager this is
+        ``GET /security/users/me/policies``. On the 4.9 and 5.0 managers this is
         ``{action: {resource: effect}, "rbac_mode": ...}``.
         """
         data = await self._request("GET", "/security/users/me/policies")

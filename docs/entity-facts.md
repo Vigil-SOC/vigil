@@ -304,7 +304,7 @@ The store is refreshed daily, on a copy change, when a source's integration is s
 
 | Source | What is read | Needs |
 |---|---|---|
-| Wazuh 4.8 or a later 4.x | The indexer's `wazuh-states-vulnerabilities-*`. A record under evaluation is kept, labelled "under evaluation in Wazuh". | An indexer user that can read that index. |
+| Wazuh 4.8 or a later 4.x, and 5.x | The indexer's `wazuh-states-vulnerabilities-*` (agent under `agent.*` on 4.x, `wazuh.agent.*` on 5.x). A record under evaluation is kept, labelled "under evaluation in Wazuh". | An indexer user that can read that index. |
 | CrowdStrike | Spotlight `combined/vulnerabilities`, `cve.id` in batches plus `status:['open','reopen']`, paged with `after`. A suppressed record is kept, labelled "suppressed in CrowdStrike". An asset Spotlight lists with no sensor is never a host, only counted as not covered by CrowdStrike's sensor. Hosts covered are the sensor hosts CrowdStrike lists. | **Vulnerabilities: Read** and a Spotlight subscription. |
 | Microsoft Defender | One advanced-hunting query through Microsoft Graph `runHuntingQuery` over `DeviceTvmSoftwareVulnerabilities`, `CveId in (<copy>)`, one row per onboarded device; above 100,000 onboarded devices, partitioned on a hash of `DeviceId`. Devices not onboarded are only counted. Public cloud only. | The Microsoft Graph application permission **ThreatHunting.Read.All**, admin-consented, and MDE P2 or Defender Vulnerability Management. An install that granted the old `AdvancedQuery.Read.All` must add it. |
 
