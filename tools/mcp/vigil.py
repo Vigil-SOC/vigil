@@ -432,6 +432,26 @@ def _not_found(case_id: str) -> Any:
         return _failed(e)
 
 
+def _not_own_case(case_id: str) -> Any:
+    """A run started on a case writes to that case only (#6686). /mcp callers and
+    people carry no run, so this never refuses them."""
+    from core.auth.tool_principal import current_claims
+    from core.memory.recall import _run_case
+
+    try:
+        own = _run_case(current_claims())
+    except Exception as e:
+        return _failed(e)
+    if own and case_id != own:
+        return _failed(
+            MCPFailure(
+                "denied",
+                f"case_id {case_id} is not this run's own case; this run's case is {own}",
+            )
+        )
+    return None
+
+
 @tool("Add finding to case")
 @requires("cases.write")
 def add_finding_to_case(case_id: str, finding_id: str) -> str:
@@ -938,6 +958,8 @@ def add_case_ioc(
                       tags=["malware", "ransomware"])
     """
     if (refused := _not_found(case_id)) is not None:
+        return refused
+    if (refused := _not_own_case(case_id)) is not None:
         return refused
     try:
         from core.cases.case_ioc_service import CaseIOCService
