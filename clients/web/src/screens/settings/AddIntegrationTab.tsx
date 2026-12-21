@@ -59,7 +59,7 @@ export default function AddIntegrationTab({ entries, busy, onConnect, onTurnOn, 
         <div className="int-grid">
           {shown.map((e) => {
             // not running stays off Connect; connected is untouched
-            const state = e.notRunning ? 'Not running' : e.connected ? 'Connected' : ''
+            const state = e.notRunning ? 'Not running' : !e.connected ? '' : e.awaitsSignIn ? 'Not connected' : 'Connected'
             // credentials still have a drawer; the label is not Connect
             const offerSetup = e.notRunning && !e.connected && !!e.integration
             const offerConnect = !e.notRunning && !e.connected
@@ -75,7 +75,7 @@ export default function AddIntegrationTab({ entries, busy, onConnect, onTurnOn, 
                 <div className="int-card-foot">
                   <span className="int-card-cat">
                     <span title={e.category}>{e.category}</span>
-                    {state && <span className={`int-card-state${e.notRunning ? ' stopped' : ' on'}`}>{state}</span>}
+                    {state && <span className={`int-card-state${e.notRunning || e.awaitsSignIn ? ' stopped' : ' on'}`}>{state}</span>}
                   </span>
                   <button
                     className="btn int-act"
