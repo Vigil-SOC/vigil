@@ -199,6 +199,8 @@ azure-ad:
   # The carrier's lookup: a user, else a service principal, with one name field.
   aad_get_account:
     capability: identity_lookup
+  aad_get_sign_ins:
+    capability: identity_lookup
   aad_disable_user:
     act: disable_user
     id_arg: user_id

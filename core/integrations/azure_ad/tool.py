@@ -23,6 +23,7 @@ from core.integrations._base.aad_token import TokenError, fetch_client_credentia
 from core.integrations._base.config import resolve
 from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.azure_ad.descriptor import AZURE_AD
+from core.integrations.bindings import never_stored
 from core.response.proposal_targets import grant_target
 
 logger = logging.getLogger(__name__)
@@ -179,6 +180,32 @@ def _nearest_end(*objects: dict) -> str | None:
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     live = [e for e in ends if e > now]
     return min(live) if live else max(ends, default=None)
+
+
+def _sign_in(row: dict) -> dict:
+    """Named fields of one sign-in row; credential fields never leave.
+
+    An allowlist, never a denylist: a field Graph adds later stays out.
+    Every kept key also clears ``never_stored`` as a second check.
+    """
+    loc = row.get("location") or {}
+    status = row.get("status") or {}
+    out = {
+        "time": row.get("createdDateTime"),
+        "ipAddress": row.get("ipAddress"),
+        "city": loc.get("city"),
+        "country": loc.get("countryOrRegion"),
+        "appDisplayName": row.get("appDisplayName"),
+        "appId": row.get("appId"),
+        "servicePrincipalId": row.get("servicePrincipalId"),
+        "servicePrincipalName": row.get("servicePrincipalName"),
+        "resourceDisplayName": row.get("resourceDisplayName"),
+        "statusCode": status.get("errorCode"),
+        "failureReason": status.get("failureReason"),
+        "clientApp": row.get("clientAppUsed"),
+        "userAgent": row.get("userAgent"),
+    }
+    return {k: v for k, v in out.items() if never_stored(k) is None}
 
 
 def _last_sign_in(resp: httpx.Response) -> str | None:
@@ -688,11 +715,21 @@ async def handle_list_tools():
         ),
         types.Tool(
             name="aad_get_sign_ins",
-            description="Get user sign-in logs",
+            description="Read Entra sign-ins (needs AuditLog.Read.All and an "
+            "Entra ID P1 or P2 licence): a user's from v1.0 auditLogs/signIns, "
+            "or an app identity's service-principal and managed-identity "
+            "sign-ins from the beta endpoint (v1.0 cannot filter those). "
+            "Pass user or app (an app id or service principal object id), "
+            "never both. since is ISO 8601 on createdDateTime. limit defaults "
+            "to 20 and caps at 100. Answers named fields only, never "
+            "credential fields. Unverified: not yet run against a real Entra "
+            "tenant.",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "user": {"type": "string"},
+                    "app": {"type": "string"},
+                    "since": {"type": "string"},
                     "limit": {"type": "integer", "default": 20},
                 },
                 "required": [],
@@ -858,20 +895,58 @@ async def handle_call_tool(name: str, arguments: dict | None):
             return result({"success": True, "user_id": uid, "action": "disabled"})
 
         elif name == "aad_get_sign_ins":
+            user = args.get("user")
+            app = args.get("app")
+            if user and app:
+                return result({"error": "pass user or app, not both"})
+            if app and not _GUID.match(app):
+                return result(
+                    {"error": "invalid app: an app id or service principal object id"}
+                )
+            stamp = None
+            if args.get("since"):
+                try:
+                    stamp = datetime.fromisoformat(args["since"].replace("Z", "+00:00"))
+                except (ValueError, AttributeError):
+                    return result({"error": "invalid since: ISO 8601 required"})
             # `or 20`, not a .get default: a tool call may carry "limit": null,
             # and httpx renders a None param as "$top=" where requests dropped it.
-            params = {"$top": args.get("limit") or 20}
-            if user := args.get("user"):
-                params["$filter"] = f"userPrincipalName eq {odata_string(user)}"
+            limit = min(args.get("limit") or 20, 100)
+            filters = []
+            base = GRAPH
+            if user:
+                filters.append(f"userPrincipalName eq {odata_string(user)}")
+            elif app:
+                # One GUID covers both ids; service-principal and
+                # managed-identity event types need the beta endpoint.
+                quoted = odata_string(app)
+                filters.append(
+                    "(signInEventTypes/any(t: t eq 'servicePrincipal') or "
+                    "signInEventTypes/any(t: t eq 'managedIdentity'))"
+                )
+                filters.append(f"(appId eq {quoted} or servicePrincipalId eq {quoted})")
+                base = GRAPH_BETA
+            if stamp is not None:
+                filters.append(f"createdDateTime ge {stamp.isoformat()}")
+            params = {"$top": limit}
+            if filters:
+                params["$filter"] = " and ".join(filters)
             resp = httpx.get(
-                "https://graph.microsoft.com/v1.0/auditLogs/signIns",
+                f"{base}/auditLogs/signIns",
                 headers=headers,
                 params=params,
                 timeout=30,
             )
-            resp.raise_for_status()
-            logs = resp.json().get("value", [])
-            return result({"count": len(logs), "sign_ins": logs})
+            if resp.status_code in (401, 403):
+                err = refusal(resp)
+                err["reason"] = (
+                    "needs AuditLog.Read.All and an Entra ID P1 or P2 licence"
+                )
+                return result(err)
+            if resp.is_error:
+                return result(refusal(resp))
+            rows = [_sign_in(row) for row in resp.json().get("value", [])]
+            return result({"count": len(rows), "sign_ins": rows})
 
         return result({"error": f"Unknown tool: {name}"})
     except Exception as e:
