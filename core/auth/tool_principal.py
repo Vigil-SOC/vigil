@@ -83,6 +83,12 @@ SYSTEM_UNDO = Claims(
     username="system", person_id=None, agent_id=None, run_id=None, origin=None
 )
 
+# Vigil's own read of a bound failing-controls tool (#6709): no person, so a
+# tool's @requires passes as for an unattended run. In-process only.
+CONTROLS_READ = Claims(
+    username=None, person_id=None, agent_id=None, run_id=None, origin="controls"
+)
+
 _current: ContextVar[Optional[Claims]] = ContextVar("vigil_tool_claims", default=None)
 
 

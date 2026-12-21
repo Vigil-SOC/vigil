@@ -2641,7 +2641,7 @@ async def by_layer(
 
         try:
             jewel["weak_points"] = await asyncio.to_thread(
-                weak_points.read, jewel, flaws
+                weak_points.read, jewel, flaws, asyncio.get_running_loop()
             )
         except Exception as exc:  # noqa: BLE001 -- said, the paths still read
             logger.warning("Crown jewel weak points not read: %s", exc)

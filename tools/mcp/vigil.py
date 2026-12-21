@@ -2385,6 +2385,73 @@ async def read_entity_facts(entities: list[str], at: Optional[str] = None) -> st
     return jdump(out)
 
 
+@tool("AWS Security Hub failing controls", reads=True)
+@requires("findings.read")
+async def read_failing_controls(value: str, control: Optional[str] = None) -> str:
+    """The failing AWS Security Hub controls on one resource ARN, read live with
+    the integration's own credential (#6709): one row per (resource, control),
+    worst severity first, each with the stored alert's ``alert_id``. A value
+    whose only * is last reads every resource whose ARN starts with it. With
+    ``control``, that one control, suppressed findings included. ``set_up``
+    false: the integration is not set up or not switched on. Read only."""
+    from core.agents.mcp_tools import MCPFailure as Failure
+    from core.integrations import entity_facts, health
+    from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
+    from core.integrations.aws_security_hub import failing_controls as fc
+
+    if not await asyncio.to_thread(health.pulled_switched_on, "aws-security-hub"):
+        return jdump({"set_up": False})
+    star = value.count("*")
+    if star > 1 or (star and (not value.endswith("*") or len(value) < 2)):
+        return jdump({"error": "only a literal ARN or one whose only * is last"})
+    arn = value[:-1] if star else value
+    try:
+        read = (
+            await asyncio.to_thread(
+                fc.failing_controls,
+                [arn],
+                entity_facts.DEFAULTS.budget_seconds,
+                prefixes=(arn,) if star else (),
+                control_id=control or None,
+            )
+        )[arn]
+    except Exception as exc:  # noqa: BLE001 - the client could not be built
+        logger.warning("AWS failing controls not read: %s", type(exc).__name__)
+        read = fc.NotRead(fc.UNREACHABLE)
+    if not isinstance(read, fc.Controls):
+        if read.reason in fc.HARD:
+            # A refused or unreachable read: the reader skips the source a while.
+            kind = "denied" if read.reason == fc.DENIED else "unavailable"
+            return _failed(Failure(kind, read.reason))
+        return jdump({"error": read.reason})
+    return jdump(
+        {
+            "set_up": True,
+            "controls": [
+                {
+                    **{k: r[k] for k in ("id", "title", "severity", "resource")},
+                    "remediation_url": r["remediation_url"],
+                    "alert_id": fit_id(
+                        "", f"aws-sh-{r['finding_id']}", EXTERNAL_ID_MAX
+                    ),
+                }
+                for r in read.resources
+            ],
+            "more": read.resources_more,
+            "paged": read.paged,
+            # Said so a reader knows what "none" excludes.
+            "covers": (
+                "active, any workflow status; suppressed findings included"
+                if control
+                else "active, workflow NEW or NOTIFIED; suppressed findings left out"
+            ),
+            "remediation": "AWS's remediation",
+            # Every Security Hub alert's external_id starts so (ingestion.py).
+            "alerts": "aws-sh-",
+        }
+    )
+
+
 @tool("Audit trail", reads=True)
 @requires("audit.read")
 def list_audit_entries(

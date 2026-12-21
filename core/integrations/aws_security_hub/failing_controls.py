@@ -3,7 +3,9 @@
 One ``GetFindings`` call per resource ARN with the integration's own credential,
 one page of up to 100. Nothing is stored. A read that fails answers ``NotRead``
 with Vigil's own words, never AWS's error text (it carries the caller's ARN); only
-the exception's type is logged. Blocking: call off the loop.
+the exception's type is logged. Blocking: call off the loop. Readers reach it
+through the ``read_failing_controls`` Vigil tool bound to ``failing_controls``
+(#6709), whose ``unverified`` line is in ``core/integrations/bindings.yaml``.
 """
 
 from __future__ import annotations
@@ -17,8 +19,6 @@ from core.integrations.kev_rows import NotRead
 
 logger = logging.getLogger(__name__)
 
-# Until a run against a real AWS account: one line to remove then.
-UNVERIFIED = "unverified: not yet run against a real AWS account"
 SHOWN = 10  # controls per resource
 PAGE = 100  # findings per read
 # botocore's SeverityLabel enum, worst first.
@@ -31,7 +31,6 @@ RATE_LIMITED = (
     "AWS Security Hub is limiting reads, or Vigil's call limit for it is spent"
 )
 ERRORED = "AWS Security Hub answered with an error"
-NOT_SET_UP = "AWS Security Hub is not set up or not switched on"
 # Failures that put the source on the failed-source skip.
 HARD = (DENIED, UNREACHABLE)
 _THROTTLES = {
@@ -152,6 +151,39 @@ def _not_read(exc: Exception) -> NotRead:
     )  # EndpointConnectionError and any other transport failure
 
 
+# The client for a while (#6709): a reader asks one ARN per call, and an
+# assumed role or Roles Anywhere session would otherwise be minted per ARN.
+_CLIENT_TTL = 300.0
+_held: Dict[tuple, tuple] = {}  # (config, timeout) -> (built at, client)
+
+
+def _client(timeout: float) -> Any:
+    import hashlib
+    import time
+
+    from botocore.config import Config
+
+    from core.integrations.aws_security_hub import client as hub
+
+    config = resolve(AWS_SECURITY_HUB)
+    key = (hashlib.sha256(repr(sorted(config.items())).encode()).hexdigest(), timeout)
+    at, held = _held.get(key, (0.0, None))
+    if held is not None and time.monotonic() - at < _CLIENT_TTL:
+        return held
+    built = hub.session(config).client(
+        "securityhub",
+        region_name=hub.region(config),
+        config=Config(
+            connect_timeout=timeout,
+            read_timeout=timeout,
+            retries={"total_max_attempts": 1},
+        ),
+    )
+    _held.clear()  # one configuration at a time: a changed one drops the old
+    _held[key] = (time.monotonic(), built)
+    return built
+
+
 def failing_controls(
     arns: List[str],
     timeout: float,
@@ -166,20 +198,7 @@ def failing_controls(
     suppressed findings included. A refused or unreachable
     call ends the pass: the ARNs after it are not asked. Raises only when the
     client cannot be built."""
-    from botocore.config import Config
-
-    from core.integrations.aws_security_hub import client as hub
-
-    config = resolve(AWS_SECURITY_HUB)
-    client = hub.session(config).client(
-        "securityhub",
-        region_name=hub.region(config),
-        config=Config(
-            connect_timeout=timeout,
-            read_timeout=timeout,
-            retries={"total_max_attempts": 1},
-        ),
-    )
+    client = _client(timeout)
     out: Dict[str, Union[Controls, NotRead]] = {}
     stopped: Optional[NotRead] = None
     for arn in arns:
