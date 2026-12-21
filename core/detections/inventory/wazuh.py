@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 import httpx
 
@@ -186,12 +186,25 @@ def read_rules_v5(config: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return docs
 
 
-def integration_titles() -> set:
-    """The titles of the integrations in a space Wazuh 5 runs, read from the
-    indexer with the ``wazuh`` integration's indexer credential; metadata, no
-    search budget. Raises NotRead when that credential isn't set, ValueError
-    when the read fails."""
+class Integration(NamedTuple):
+    """An integration Wazuh 5 runs: its document id, its space, and the event
+    streams its detector reads (``document.detector.source``; none when it names
+    none)."""
+
+    id: str
+    space: str
+    sources: Tuple[str, ...]
+
+
+def integration_titles() -> Dict[str, Integration]:
+    """Each integration in a space Wazuh 5 runs, by title, read from the indexer
+    with the ``wazuh`` integration's indexer credential; metadata, no search
+    budget. A rule runs over every event in its integration's detector streams,
+    not on events carrying its title. When a title is in both spaces, the one
+    whose detector names streams wins, then ``custom``. Raises NotRead when that
+    credential isn't set, ValueError when the read fails."""
     from core.integrations._base.config import missing, resolve
+    from core.integrations._base.search_params import validate_index
     from core.integrations.wazuh.descriptor import WAZUH, WAZUH_INDEXER
     from core.integrations.wazuh.vulnerabilities import NO_INDEXER, indexer_client
 
@@ -200,7 +213,12 @@ def integration_titles() -> set:
         raise NotRead(f"Wazuh 5 keeps its integrations on the indexer: {NO_INDEXER}")
     body = {
         "size": _PAGE,
-        "_source": ["document.metadata.title"],
+        "_source": [
+            "document.id",
+            "document.metadata.title",
+            "document.detector.source",
+            "space.name",
+        ],
         "query": {"terms": {"space.name": list(RUNNING_SPACES)}},
     }
     try:
@@ -222,12 +240,32 @@ def integration_titles() -> set:
         ) from None
     if len(hits) >= _PAGE:
         raise ValueError(f"{INTEGRATIONS_INDEX} holds more integrations than one read")
-    titles = set()
+    found: Dict[str, Integration] = {}
     for hit in hits:
-        meta = ((hit.get("_source") or {}).get("document") or {}).get("metadata") or {}
-        if isinstance(meta.get("title"), str):
-            titles.add(meta["title"])
-    return titles
+        source = hit.get("_source") or {}
+        doc = source.get("document") or {}
+        title = (doc.get("metadata") or {}).get("title")
+        if not isinstance(title, str):
+            continue
+        streams = (doc.get("detector") or {}).get("source")
+        streams = streams if isinstance(streams, list) else []
+        sources = []
+        for name in streams:
+            try:  # searched as given: a plain index name, never an exclusion
+                if not str(name).startswith("-"):
+                    sources.append(validate_index(name))
+            except ValueError:
+                continue
+        found_now = Integration(
+            id=str(doc.get("id") or hit.get("_id") or ""),
+            space=str((source.get("space") or {}).get("name") or ""),
+            sources=tuple(sorted(set(sources))),
+        )
+        held = found.get(title)
+        rank = (bool(found_now.sources), found_now.space == "custom")
+        if held is None or rank > (bool(held.sources), held.space == "custom"):
+            found[title] = found_now
+    return found
 
 
 def record_of(rule: Mapping[str, Any]) -> RuleRecord:

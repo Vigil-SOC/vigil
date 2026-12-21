@@ -57,7 +57,8 @@ v5.0.0): ``metadata.title``, ``status``, ``level`` as a word, ``logsource``
 whose ``product`` is the title of an integration, and a ``detection`` over
 Wazuh Common Schema fields. Its form is read by shape (``is_sigma``).
 ``translate_v5`` makes its detection a query over ``wazuh-events-v5*``, whose
-fields are the rule's own (both are WCS), with ``replay``'s condition parser.
+fields are the rule's own (both are WCS); rollout runs it over the streams its
+integration's detector reads, with ``replay``'s condition parser.
 Wazuh 5 compares strings case-sensitively, so the query does too. Translated:
 equality, lists, ``contains`` / ``startswith`` / ``endswith`` / ``all`` and
 Sigma's ``*`` / ``?`` on keyword fields, a plain number, boolean or single
@@ -78,16 +79,21 @@ import yaml
 
 from core.detections import replay, wazuh_xml
 from core.detections.engineering import sigma_text
+from core.detections.inventory import wazuh
 
 ARCHIVES = "wazuh-archives-*"
 CANT = "can't validate: "
 ARCHIVES_OFF = f"{CANT}archives off ({ARCHIVES} has no events in the last 7 days)"
-EVENTS = "wazuh-events-v5*"
-EVENTS_OFF = f"{CANT}no {EVENTS} index on the indexer"
+EVENTS_OFF = f"{CANT}no {wazuh.EVENTS} index on the indexer"
 V4_SIGMA = (
     "a Wazuh 5 (YAML) copy can't run here: this Wazuh manager is 4.x and runs XML rules"
 )
-V5_UNWRITTEN = "Vigil doesn't write rules to Wazuh 5 yet"
+# Wazuh 5.0.0 gives a custom integration no detector: a rule promoted to custom
+# would never fire, so Vigil writes none (#6727).
+V5_UNWRITTEN = (
+    "Vigil doesn't write rules to Wazuh 5 yet: Wazuh 5.0 runs no detector over a "
+    "rule promoted to its custom space, so a written copy would never fire"
+)
 STATUSES = ("stable", "experimental", "test", "deprecated", "unsupported")
 LEVELS = ("informational", "low", "medium", "high", "critical")
 # Field types a value is compared on exactly; any other is refused.
@@ -416,9 +422,11 @@ def _field(key: str, value: Any, types: Mapping[str, List[str]]) -> Dict[str, An
         raise ValueError(f"modifier |{unknown[0]} on {path} isn't translated")
     kinds = types.get(path) or []
     if not kinds:
-        raise ValueError(f"{path} is not a field of {EVENTS}")
+        raise ValueError(f"{path} is not a field of {wazuh.EVENTS}")
     if len(kinds) > 1:
-        raise ValueError(f"{path} is mapped as {' and '.join(kinds)} across {EVENTS}")
+        raise ValueError(
+            f"{path} is mapped as {' and '.join(kinds)} across {wazuh.EVENTS}"
+        )
     if kinds[0] in ("text", "match_only_text"):
         raise ValueError(f"{path} is analysed text, which can't be matched exactly")
     if kinds[0].endswith("(not indexed)"):
@@ -445,7 +453,8 @@ def _selection(name: str, body: Any, types: Mapping[str, List[str]]) -> Dict[str
 def translate_v5(text: str, types: Mapping[str, List[str]]) -> Translation:
     """The ``wazuh-events-v5*`` query for the Wazuh 5 rule in ``text``, or why it
     has none. ``types``: each detection field's mapped types (field caps); the
-    caller adds the integration filter and the time window."""
+    caller picks the streams (its integration's detector sources) and the time
+    window."""
     try:
         doc = rule_v5(text)
     except ValueError as exc:

@@ -289,7 +289,7 @@ def wazuh5_refusal(text: str, v5: bool) -> Optional[str]:
     async def _types() -> Dict[str, List[str]]:
         service = kibana.service_of(config)
         try:
-            return await service.field_types(wazuh_shadow.EVENTS, fields)
+            return await service.field_types(wazuh.EVENTS, fields)
         finally:
             await service.close()
 
@@ -297,12 +297,12 @@ def wazuh5_refusal(text: str, v5: bool) -> Optional[str]:
         types = asyncio.run(_types()) if fields else {}
     except Exception as exc:  # noqa: BLE001 -- the save is refused with why
         first = (str(exc).splitlines() or [""])[0]
-        return f"wazuh copy's fields can't be checked on {wazuh_shadow.EVENTS}: {first}"
+        return f"wazuh copy's fields can't be checked on {wazuh.EVENTS}: {first}"
     unknown = [f for f in fields if not set(types.get(f) or []) - {"object", "nested"}]
     if unknown:
         return (
             f"wazuh copy names {', '.join(unknown)}, not a field of "
-            f"{wazuh_shadow.EVENTS}: Wazuh 5 rules use Wazuh Common Schema fields only"
+            f"{wazuh.EVENTS}: Wazuh 5 rules use Wazuh Common Schema fields only"
         )
     return None
 
