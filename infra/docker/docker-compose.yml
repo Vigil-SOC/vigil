@@ -1714,6 +1714,8 @@ services:
   # https://localhost:8443 (admin@admin.test / admin), generate an Auth Key
   # (Administration → Auth Keys), put it in .env as MISP_API_KEY, then enable
   # the `misp` MCP server. First boot takes several minutes to initialise.
+  # An existing 2.5 install (misp_db volume) needs a one-way database upgrade
+  # before it serves on 3.0: docs/upgrading.md, "MISP 3.0 under --profile misp".
   misp-db:
     image: mariadb:11.4.14
     container_name: deeptempo-misp-db
@@ -1757,7 +1759,7 @@ services:
       - misp
 
   misp-core:
-    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-core:v3.0.1
     container_name: deeptempo-misp-core
     environment:
       - BASE_URL=https://localhost:8443
@@ -1794,7 +1796,9 @@ services:
   # misp-nginx serves HTTPS only with a certificate; mint a self-signed one
   # once, readable by its nginx user (101).
   misp-certs:
-    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-core:v3.0.1
+    # The 3.0 image runs as www-data; root is needed to write and chown the certs.
+    user: root
     entrypoint:
       - /bin/sh
       - -c
@@ -1806,7 +1810,7 @@ services:
       - misp
 
   misp-nginx:
-    image: ghcr.io/misp/misp-docker/misp-nginx:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-nginx:v3.0.1
     container_name: deeptempo-misp-nginx
     user: nginx
     read_only: true
