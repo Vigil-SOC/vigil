@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Optional
 
+from core.federation.adapters._base import parse_alert_time
 from core.federation.adapters._siem_base import SIEMIngestionAdapter
 from core.federation.contract import FederationAdapter, register_adapter
 from core.integrations.opensearch.ingestion import OpenSearchIngestion, finding_time
@@ -15,8 +16,10 @@ SETTLE_DELAY = timedelta(seconds=60)
 
 
 def _alert_time(alert):
-    """Creation time of a raw finding hit (epoch-ms ``timestamp`` on the document)."""
-    return finding_time(alert.get("_source") or {})
+    """Creation time of a raw hit: a finding's epoch-ms ``timestamp``, else a
+    Wazuh document's ``@timestamp``."""
+    source = alert.get("_source") or {}
+    return finding_time(source) or parse_alert_time(source.get("@timestamp"))
 
 
 def _factory(instance: Optional[str] = None) -> FederationAdapter:

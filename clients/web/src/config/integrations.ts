@@ -758,7 +758,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'url',
         required: true,
         placeholder: 'https://elasticsearch.example.com:9200',
-        helpText: 'For a Wazuh indexer use https://<indexer>:9200 with basic auth for a user holding a read role on wazuh-alerts-*.',
+        helpText: 'For a Wazuh indexer use https://<indexer>:9200 with basic auth for a user holding a read role on wazuh-alerts-* (Wazuh 4.x) or wazuh-findings-v5-* (Wazuh 5).',
       },
       {
         name: 'api_key',
@@ -795,7 +795,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'text',
         required: false,
         default: '.alerts-security.alerts-default',
-        helpText: 'Dot-prefixed Elastic alert indices must start with .alerts-, .internal.alerts-, or .siem-signals-. For a Wazuh indexer use wazuh-alerts-4.x-* and leave Kibana URL blank.',
+        helpText: 'Dot-prefixed Elastic alert indices must start with .alerts-, .internal.alerts-, or .siem-signals-. For a Wazuh indexer leave Kibana URL blank and use wazuh-alerts-4.x-* (4.x), wazuh-findings-v5-* (5.x), or both comma-separated.',
       },
       {
         name: 'network_index',
@@ -812,7 +812,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         required: false,
         default: 7,
         placeholder: '7',
-        helpText: 'Wazuh indexer only: ingest alerts at or above this rule level (1-16). Applies when Kibana URL is blank.',
+        helpText: 'Wazuh indexer only, when Kibana URL is blank: ingest alerts at or above this rule level (1-16). Wazuh 5 rates findings low to critical instead: 1-6 ingests low and up, 7-11 medium and up, 12-14 high and up, 15-16 critical only.',
       },
       {
         name: 'verify_ssl',
@@ -932,7 +932,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         label: 'Username',
         type: 'text',
         required: false,
-        helpText: 'Basic auth user holding a read role on the findings indices',
+        helpText: 'Basic auth user holding a read role on the findings indices, or on a Wazuh indexer\'s wazuh-alerts-* or wazuh-findings-v5-*',
         showWhen: { field: 'auth_mode', values: ['basic'] },
       },
       {
@@ -957,7 +957,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'text',
         required: false,
         default: '.opensearch-sap-*-findings-*',
-        helpText: 'For hidden Security Analytics findings indices, use .opensearch-sap-<log-type>-findings-<suffix>. Use * for all log types or all suffixes.',
+        helpText: 'For hidden Security Analytics findings indices, use .opensearch-sap-<log-type>-findings-<suffix>. Use * for all log types or all suffixes. For a Wazuh indexer use wazuh-alerts-4.x-* (4.x), wazuh-findings-v5-* (5.x), or both comma-separated; Wazuh alerts at rule level 7 or above, or Wazuh 5 findings rated medium or above, are ingested.',
       },
       {
         name: 'verify_ssl',
@@ -1018,7 +1018,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     id: 'wazuh',
     name: 'Wazuh',
     category: 'SIEM',
-    description: 'Read-only access to the Wazuh manager API: loaded rules, each agent\'s log collection, and testing a rule against a sample event. With the optional indexer credential, the vulnerability state the Day 1 Report matches against Vigil\'s KEV copy. Alerts are ingested by pointing the Elastic Security or OpenSearch integration at the Wazuh indexer (wazuh-alerts-4.x-*).',
+    description: 'Read-only access to the Wazuh manager API: loaded rules, each agent\'s log collection, and testing a rule against a sample event. With the optional indexer credential, the vulnerability state the Day 1 Report matches against Vigil\'s KEV copy. Alerts are ingested by pointing the Elastic Security or OpenSearch integration at the Wazuh indexer (wazuh-alerts-4.x-* on 4.x, wazuh-findings-v5-* on 5.x).',
     functionality_type: 'Log Analysis & SIEM',
     proxy_supported: true,
     fields: [
