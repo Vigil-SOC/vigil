@@ -81,6 +81,8 @@ _MCP_ONLY = frozenset(
         "end_engagement",
         "import_engagement_steps",
         "get_engagement",
+        # Read through the failing_controls binding, inside its limits (#6709).
+        "read_failing_controls",
     }
 )
 

@@ -30,10 +30,11 @@ store's rules. Like Declared rows they are joined, never stored or counted, abse
 from every listing, and never read by a gate or verdict. Hunts' Declared-only
 read carries none.
 
-Beside them, each ``arn:`` key's failing AWS Security Hub controls (#6150), read
-live per resource while the Security Hub integration is set up, inside the same
-budget, call rate and failed-source skip. Joined like KEV rows: never stored or
-counted, never read by a gate or verdict, and absent from Hunts' Declared-only read.
+Beside them, each resource key's failing controls (#6150, #6709), read live per
+resource from every tool bound to ``failing_controls`` with a ``controls`` part
+whose integration is set up, each under its own label, inside the same budget,
+call rate and failed-source skip. Joined like KEV rows: never stored or counted,
+never read by a gate or verdict, and absent from Hunts' Declared-only read.
 
 An address at a time (#6473): ``read_addresses`` asks every source whose fact
 read has an ``at`` part which hosts held an internal address near a time. Live
@@ -162,7 +163,8 @@ def sources() -> List[Source]:
 
     out: Dict[str, Source] = {}
     for b in bindings.merged().values():
-        if not b.facts or not b.server or b.server in out:
+        # A failing-controls tool is read by its own reader (control_sources).
+        if not b.facts or not b.server or b.server in out or b.capability == CONTROLS:
             continue
         ship = bindings.shipped().get(b.tool)
         out[b.server] = Source(
@@ -272,14 +274,14 @@ class Fact:
         return self.source == KEV_SOURCE
 
     @property
-    def aws(self) -> bool:
-        """A live failing-controls read from AWS Security Hub: ``fetched_at`` is its read time."""
-        return self.source == AWS_SOURCE
+    def controls(self) -> bool:
+        """A live failing-controls read from a bound tool: ``fetched_at`` is its read time."""
+        return self.source == CONTROLS
 
     @property
     def kind(self) -> Optional[str]:
         """What a joined (never stored) row is, as a journal or stored result names it."""
-        return "kev" if self.kev else AWS_SOURCE if self.aws else None
+        return "kev" if self.kev else CONTROLS if self.controls else None
 
     def age(self, now: datetime) -> str:
         minutes = max(0, int((now - self.fetched_at).total_seconds() // 60))
@@ -809,10 +811,12 @@ async def _guarded(
         if declared_only
         else asyncio.ensure_future(asyncio.to_thread(lambda: kev_rows(every())))
     )
-    aws = (
+    controls = (
         None
         if declared_only
-        else asyncio.ensure_future(asyncio.to_thread(lambda: aws_rows(every())))
+        else asyncio.ensure_future(
+            controls_rows(every(), started + DEFAULTS.budget_seconds)
+        )
     )
     if not declared_only:
         try:
@@ -843,20 +847,17 @@ async def _guarded(
         except Exception as exc:  # noqa: BLE001 - the source rows stand without them
             # The type only: a message could carry a host name or CVE ID.
             logger.warning("KEV results not read: %s", type(exc).__name__)
-    if aws is not None:
+    if controls is not None:
         try:
+            # Each tool keeps to the budget itself: the slack lets it say so.
             found, over = await asyncio.wait_for(
-                aws, _left(started + DEFAULTS.budget_seconds) or 0.1
+                controls, _left(started + DEFAULTS.budget_seconds) + 1
             )
             result.dropped += over
             rows = rows + found
-        except asyncio.TimeoutError:
-            found, over = await asyncio.to_thread(aws_timed_out, every())
-            result.dropped += over
-            rows = rows + found
         except Exception as exc:  # noqa: BLE001 - the source rows stand without them
-            # The type only: a message could carry an ARN.
-            logger.warning("AWS failing controls not read: %s", type(exc).__name__)
+            # The type only: a message could carry a resource name.
+            logger.warning("failing controls not read: %s", type(exc).__name__)
     result.facts.extend(rows)
     # A host no source answers still gets a section for these rows.
     result.keys.extend(dict.fromkeys(f.key for f in rows if f.key not in result.keys))
@@ -882,35 +883,317 @@ def kev_rows(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:
     ], max(0, len(hosts) - cap)
 
 
-# ---- Failing controls: AWS Security Hub, read live per resource (#6150) ----
+# ---- Failing controls: every tool bound to failing_controls (#6150, #6709) ----
 
-AWS_SOURCE = "aws-security-hub"
-AWS_LABEL = "AWS Security Hub"
+CONTROLS = "failing_controls"  # a row's kind and source; its label is the tool's
+SHOWN = 10  # controls per resource
 
 
-def _aws_fact(key: str, value: str, read: Any, now: datetime) -> Fact:
+@dataclass(frozen=True)
+class ControlsSource:
+    tool: str  # the bound tool's catalogue name
+    server: str  # as mcp-config.json names it, or "vigil" for Vigil's own
+    label: str  # the fact read's label: how a row and a weak point name it
+    part: Dict[str, Any]  # the validated controls part (``bindings.fact_read``)
+    shipped: bool  # the shipped fact read: reads through a tool nobody classed
+
+    @property
+    def key(self) -> str:
+        """What the call rate and failed-source skip count under."""
+        from core.integrations.bindings import VIGIL
+
+        return self.tool if self.server == VIGIL else self.server
+
+    def tool_of(self, which: str) -> str:
+        """The catalogue name of the list or one call's tool."""
+        from core.integrations.bindings import catalogue_name
+
+        bare = self.part[which]["tool"]
+        return self.tool if bare is None else catalogue_name(self.server, bare)
+
+
+@dataclass
+class ControlsRead:
+    rows: List[Dict[str, str]]  # at most SHOWN, worst first
+    more: int  # rows past SHOWN
+    paged: bool  # the tool held a further page this read did not take
+    said: Dict[str, Any]  # what the answer said of itself (part's said paths)
+
+
+def control_sources() -> List[ControlsSource]:
+    """Every tool bound to failing_controls with a controls part, in binding
+    order. Blocking (the stored bindings): call off the loop."""
+    from core.integrations import bindings
+
+    out = []
+    for b in bindings.tools_for(CONTROLS):
+        part = (b.facts or {}).get("controls")
+        if b.facts and part and b.server:
+            ship = bindings.shipped().get(b.tool)
+            same = ship is not None and ship.facts == b.facts
+            out.append(ControlsSource(b.tool, b.server, b.facts["label"], part, same))
+    return out
+
+
+def _config_field(server: str, name: str) -> Optional[str]:
+    """One field of the integration behind ``server``, so no secret is read for
+    it; None when unset or unread. Blocking."""
+    from core.integrations._base.config import resolve_fields
+    from core.integrations._base.descriptor import iter_descriptors
+
+    try:
+        for d in iter_descriptors():
+            if server in d.mcp_server_names:
+                value = resolve_fields(d.id, [name]).get(name)
+                return str(value) if value else None
+    except Exception as exc:  # noqa: BLE001 - the stated default stands
+        logger.warning("%s config not read: %s", server, type(exc).__name__)
+    return None
+
+
+async def _controls_call(
+    src: ControlsSource, tool: str, args: Dict[str, Any], timeout: float, registry
+) -> List[Any]:
+    """One call's rows. Vigil's own tool runs in this process as an unattended
+    read; any other through its server. Raises MCPFailure."""
+    from core.agents.mcp_tools import (
+        TIMEOUT,
+        UNAVAILABLE,
+        UNDETERMINED,
+        MCPFailure,
+        execute_mcp_tool,
+        rows_from,
+    )
+    from core.integrations.bindings import VIGIL
+
+    if src.server == VIGIL:
+        from core.auth.tool_principal import CONTROLS_READ, bound_claims
+        from core.integrations.mcp import in_process
+
+        with bound_claims(CONTROLS_READ):
+            result = await in_process.call_tool(tool, args, timeout=max(0.1, timeout))
+        if result.get("error"):
+            if result.get("observed") == "timeout":
+                raise MCPFailure(TIMEOUT, "")
+            typed = result.get("structuredContent") or {}
+            raise MCPFailure(
+                typed.get("kind") or UNDETERMINED, str(typed.get("detail") or "")
+            )
+        return rows_from(result)
+    rows, handled = await execute_mcp_tool(tool, args, max(0.1, timeout), registry)
+    if not handled:
+        raise MCPFailure(UNAVAILABLE, "")
+    return rows if isinstance(rows, list) else []
+
+
+def controls_words(label: str) -> Dict[str, str]:
+    """Vigil's reasons for a controls read not made, in the tool's own label."""
+    return {
+        "timeout": f"{label} did not answer in time",
+        "rate": f"{label} is limiting reads, or Vigil's call limit for it is spent",
+        "off": f"{label} is not set up or not switched on",
+    }
+
+
+def _controls_prep(src: ControlsSource, which: str) -> Tuple[Any, Any, Any]:
+    """The limits, the call's tool class and the scope value a read needs from
+    the store. Blocking."""
+    from core.response.ceiling import tool_classes
+
+    tool = src.tool_of(which)
+    scope = src.part["scope"]
+    held = scope and scope["config"] and _config_field(src.server, scope["config"])
+    return (
+        read_limits(),
+        tool_classes([tool]).get(tool, "read"),
+        held or (scope and scope["default"]) or None,
+    )
+
+
+async def read_controls(
+    src: ControlsSource,
+    values: List[str],
+    deadline: float,
+    control: Optional[str] = None,
+    prep: Optional[Tuple[Any, Any, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Each value's ControlsRead, or NotRead with Vigil's reason, read through
+    ``src`` inside its call rate and failed-source skip; None when its
+    integration is not set up or switched on, so it is no source (D7). A value
+    whose only * is last is read by prefix, by a part with prefix true only.
+    ``control`` reads that one control (the part's one call). A failed call
+    puts the source on the skip and ends the pass. Never raises."""
+    from core.agents.mcp_tools import TIMEOUT, MCPFailure, row_error
+    from core.integrations import bindings
+    from core.integrations.kev_rows import NotRead
+
+    words = controls_words(src.label)
+    which = "one" if control else "list"
+    tool = src.tool_of(which)
+    part = src.part
+
+    def every(why: str) -> Dict[str, Any]:
+        return {v: NotRead(why) for v in values}
+
+    try:
+        limits, effect, scoped = prep or await asyncio.to_thread(
+            _controls_prep, src, which
+        )
+        if effect in ("reversible", "irreversible"):
+            return every(f"{tool} is classed {effect}")
+        if effect is None and not src.shipped:
+            return every(f"{tool} is not classed")
+        if held := _skipped(src.key):
+            return every(held)
+        registry = None
+        if src.server != bindings.VIGIL:
+            registry, reason = await _connect(src.server, deadline)
+            if registry is None:
+                if reason[0] in ("not_configured", "not_enabled", "no_client"):
+                    return None
+                _fail(src.key, reason[1], limits)
+                return every(
+                    reason[1] if reason[0] in _LIST_SAFE else "could not connect"
+                )
+            if tool not in set(registry.get_tool_names()):
+                return every(f"{src.label} does not offer {tool}")
+        out: Dict[str, Any] = {}
+        stopped: Optional[NotRead] = None
+        for value in values:
+            prefix = value.endswith("*")
+            if stopped is not None:
+                out[value] = stopped
+                continue
+            if prefix and not part["prefix"]:
+                out[value] = NotRead(f"{src.label} takes no pattern")
+                continue
+            if not _left(deadline):
+                out[value] = NotRead(words["timeout"])
+                continue
+            if not _take_call(src.key, limits):
+                out[value] = NotRead(words["rate"])
+                continue
+            args = bindings.controls_args(part[which], value, control)
+            if scoped and part["scope"]["arg"] not in args:
+                args[part["scope"]["arg"]] = scoped
+            try:
+                rows = await _controls_call(src, tool, args, _left(deadline), registry)
+            except MCPFailure as exc:
+                why = (
+                    words["timeout"]
+                    if exc.kind == TIMEOUT
+                    else (
+                        exc.detail[:200]
+                        if src.server == bindings.VIGIL and exc.detail
+                        else f"{tool} failed ({exc.kind})"
+                    )
+                )
+                stopped = out[value] = NotRead(why)
+                _fail(src.key, why, limits)
+                continue
+            # What the answer says of itself: text where text is meant.
+            said = {
+                k: v
+                for k, v in bindings.controls_said(part, rows).items()
+                if k in ("set_up", "paged", "more") or isinstance(v, str)
+            }
+            if said.get("set_up") is False:
+                return None
+            if error := row_error(rows):
+                out[value] = NotRead(
+                    error[:200]
+                    if src.server == bindings.VIGIL
+                    else f"{tool} answered with an error"
+                )
+                continue
+            records = bindings.controls_records(part, rows)
+            stem = value[:-1] if prefix else value
+            for r in records:
+                r["resource"] = r["resource"] or value
+            # A literal read keeps its own resource; a prefix read every one under it.
+            records = [
+                r
+                for r in records
+                if (
+                    r["resource"].startswith(stem) if prefix else r["resource"] == value
+                )
+            ]
+            records.sort(
+                key=lambda r: (
+                    bindings.severity_rank(r["severity"]),
+                    r["resource"],
+                    r["id"],
+                )
+            )
+            stated = said.get("more")
+            more = (
+                max(0, stated)
+                if isinstance(stated, int) and not isinstance(stated, bool)
+                else 0
+            )
+            out[value] = ControlsRead(
+                records[:SHOWN],
+                more + max(0, len(records) - SHOWN),
+                said.get("paged") is True,
+                said,
+            )
+        return out
+    except Exception as exc:  # noqa: BLE001 - said as not checked, never as none
+        logger.warning("%s controls not read: %s", src.label, type(exc).__name__)
+        return every(f"could not be read: {type(exc).__name__}")
+
+
+def read_controls_blocking(
+    src: ControlsSource,
+    values: List[str],
+    timeout: float,
+    loop: Optional[asyncio.AbstractEventLoop] = None,
+    control: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """``read_controls`` from a thread. Vigil's own tool runs on a loop of this
+    thread's own; any other on ``loop``, where the MCP client lives, with what
+    it needs from the store read here first, so it waits on no pool thread."""
+    from core.integrations.bindings import VIGIL
+
+    deadline = time.monotonic() + timeout
+    if loop is None or src.server == VIGIL:
+        return asyncio.run(read_controls(src, values, deadline, control))
+    prep = _controls_prep(src, "one" if control else "list")
+    future = asyncio.run_coroutine_threadsafe(
+        read_controls(src, values, deadline, control, prep), loop
+    )
+    try:
+        return future.result(timeout + 5)
+    except TimeoutError:
+        future.cancel()
+        raise
+
+
+def _controls_fact(
+    src: ControlsSource, key: str, value: str, read: Any, now: datetime
+) -> Fact:
     """One resource's row: its ranked controls, or "not checked" with Vigil's reason."""
-    from core.integrations.aws_security_hub import failing_controls as fc
-
-    if isinstance(read, fc.Controls):
-        n = len(read.controls)
-        # Said so a reader knows what "none" excludes.
-        scope = "active, workflow NEW or NOTIFIED; suppressed findings left out"
+    unverified = src.part["unverified"]
+    if isinstance(read, ControlsRead):
+        n = len(read.rows)
+        covers = read.said.get("covers")
+        scope = f" ({covers})" if covers else ""
+        remedy = read.said.get("remediation") or "remediation"
         fields = {
             "failing_controls": (
-                f"{n} failing control{'' if n == 1 else 's'} ({scope})"
+                f"{n} failing control{'' if n == 1 else 's'}{scope}"
                 if n
-                else f"no failing controls ({scope})"
+                else f"no failing controls{scope}"
             ),
             "controls": [
                 f"{c['id'] or 'no control ID'} ({c['severity'] or 'no severity'}): "
                 f"{c['title']}"
                 + (
-                    f"; AWS's remediation: {c['remediation_url']}"
+                    f"; {remedy}: {c['remediation_url']}"
                     if c["remediation_url"]
                     else ""
                 )
-                for c in read.controls
+                for c in read.rows
             ],
             "not_shown": (
                 f"{'and at least' if read.paged else 'and'} {read.more} more not shown"
@@ -921,78 +1204,54 @@ def _aws_fact(key: str, value: str, read: Any, now: datetime) -> Fact:
                     else None
                 )
             ),
-            "unverified": fc.UNVERIFIED,
+            "unverified": unverified,
         }
     else:
         fields = {
             "failing_controls": f"not checked: {read.reason}",
-            "unverified": fc.UNVERIFIED,
+            "unverified": unverified,
         }
-    return Fact(key, value, AWS_SOURCE, AWS_LABEL, _clean(fields), now)
+    return Fact(key, value, CONTROLS, src.label, _clean(fields), now)
 
 
-def aws_rows(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:
-    """One row per ``arn:`` key (the first ``max_keys``) while the Security Hub
-    integration is set up, and how many ARN keys were past the cap. None set up:
-    no rows at all. Blocking: call off the loop."""
-    from core.integrations import health
-    from core.time import utcnow
+async def controls_rows(
+    pairs: List[Tuple[str, str]], deadline: float
+) -> Tuple[List[Fact], int]:
+    """One row per (bound controls tool, key of a kind it reads), the first
+    ``max_keys`` such keys, and how many were past the cap. A tool whose
+    integration is not set up gives no rows; one that outruns ``deadline``
+    reads "did not answer in time" and is skipped a while."""
+    from core.integrations.kev_rows import NotRead
 
-    arns = [p for p in pairs if _kind(p[0]) == "arn"]
-    if not arns or not health.pulled_switched_on(AWS_SOURCE):
-        return [], 0
-    cap = arns[: read_limits().max_keys]
-    now = utcnow()
-    reads = aws_controls([v for _, v in cap])
-    return [_aws_fact(k, v, reads[v], now) for k, v in cap], max(
-        0, len(arns) - len(cap)
-    )
+    found = await asyncio.to_thread(control_sources)
+    limits = await asyncio.to_thread(read_limits)
+    past: set = set()
 
+    async def one(src: ControlsSource) -> List[Fact]:
+        # A key spelling a pattern is never read as one here.
+        keys = [
+            p for p in pairs if _kind(p[0]) in src.part["kinds"] and "*" not in p[1]
+        ]
+        asked = keys[: limits.max_keys]
+        past.update(k for k, _ in keys[limits.max_keys :])
+        if not asked:
+            return []
+        try:
+            reads = await asyncio.wait_for(
+                read_controls(src, [v for _, v in asked], deadline),
+                _left(deadline) or 0.1,
+            )
+        except asyncio.TimeoutError:
+            why = controls_words(src.label)["timeout"]
+            _fail(src.key, why, limits)
+            reads = {v: NotRead(why) for _, v in asked}
+        if reads is None:
+            return []
+        now = utcnow()
+        return [_controls_fact(src, k, v, reads[v], now) for k, v in asked]
 
-def aws_controls(arns: List[str], prefixes: Tuple[str, ...] = ()) -> Dict[str, Any]:
-    """Each ARN's ``failing_controls`` read inside the source's call rate and
-    failed-source skip; the caller checks it is set up. Blocking: call off the loop."""
-    from core.integrations.aws_security_hub import failing_controls as fc
-
-    limits = read_limits()
-    held = _skipped(AWS_SOURCE)
-    if held:
-        return {v: fc.NotRead(held) for v in arns}
-    try:
-        reads = fc.failing_controls(
-            arns,
-            DEFAULTS.budget_seconds,
-            lambda: _take_call(AWS_SOURCE, limits),
-            prefixes,
-        )
-    except Exception as exc:  # noqa: BLE001 - the client could not be built
-        logger.warning("AWS failing controls not read: %s", type(exc).__name__)
-        reads = {v: fc.NotRead(fc.UNREACHABLE) for v in arns}
-    hard = next(
-        (r for r in reads.values() if getattr(r, "reason", None) in fc.HARD), None
-    )
-    if hard:
-        _fail(AWS_SOURCE, hard.reason, limits)
-    return reads
-
-
-def aws_timed_out(pairs: List[Tuple[str, str]]) -> Tuple[List[Fact], int]:
-    """The read outran the budget: each ARN's row says so, and the source is skipped
-    for a while. Blocking: call off the loop."""
-    from core.integrations import health
-    from core.integrations.aws_security_hub import failing_controls as fc
-    from core.time import utcnow
-
-    arns = [p for p in pairs if _kind(p[0]) == "arn"]
-    if not arns or not health.pulled_switched_on(AWS_SOURCE):
-        return [], 0
-    limits = read_limits()
-    _fail(AWS_SOURCE, fc.TIMED_OUT, limits)
-    now = utcnow()
-    cap = arns[: limits.max_keys]
-    return [_aws_fact(k, v, fc.NotRead(fc.TIMED_OUT), now) for k, v in cap], len(
-        arns
-    ) - len(cap)
+    rows = await asyncio.gather(*(one(s) for s in found))
+    return [f for r in rows for f in r], len(past)
 
 
 # ---- Declared rows: the applied site revision (#5211) ----
@@ -1354,20 +1613,8 @@ def _target(source: Source, args: Dict[str, Any]) -> Optional[str]:
         return None
     if args.get(target["arg"]):
         return str(args[target["arg"]])
-    if target["config"]:
-        from core.integrations._base.config import resolve_fields
-        from core.integrations._base.descriptor import iter_descriptors
-
-        try:
-            for d in iter_descriptors():
-                if source.server in d.mcp_server_names:
-                    # The one field, so no secret is read for it.
-                    held = resolve_fields(d.id, [target["config"]])
-                    if value := held.get(target["config"]):
-                        return str(value)
-                    break
-        except Exception as exc:  # noqa: BLE001 - the stated default stands
-            logger.warning("%s config not read: %s", source.server, type(exc).__name__)
+    if target["config"] and (held := _config_field(source.server, target["config"])):
+        return held
     return target["default"]
 
 

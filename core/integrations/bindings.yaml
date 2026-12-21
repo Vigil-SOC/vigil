@@ -15,6 +15,34 @@ vigil:
   get_finding: get_finding
   # Rules declaring a technique and what tested it: where to look, never evidence.
   analyze_coverage: detection_coverage
+  # Failing AWS Security Hub controls on a resource (#6709), read live by the
+  # integration's own credential. The answer carries the alert IDs and its own
+  # words; set_up false while the integration is not set up or switched on.
+  read_failing_controls:
+    capability: failing_controls
+    facts:
+      label: AWS Security Hub
+      controls:
+        kinds: [arn]
+        list: {args: {value: "{value}"}}
+        one: {args: {value: "{value}", control: "{control}"}}
+        prefix: true
+        rows: controls
+        id: id
+        severity: severity
+        title: title
+        remediation_url: remediation_url
+        resource: resource
+        alert_id: alert_id
+        said:
+          set_up: set_up
+          covers: covers
+          more: more
+          paged: paged
+          remediation: remediation
+          alerts: alerts
+        # Until a run against a real AWS account: one line to remove then.
+        unverified: "unverified: not yet run against a real AWS account"
 
 # Telemetry. splunk_execute takes earliest, which splunk_nl_search cannot express.
 splunk-selfhosted:

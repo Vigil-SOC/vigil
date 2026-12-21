@@ -296,6 +296,45 @@ Read its argument names and the shape of its answer against your server before y
 
 A fact read may also carry a `traffic` part, with or without `kinds`. Entity facts does not use it: the daily site traffic read does, and keeps totals between declared zones and crown jewels, never an address. Elastic ships one, reading the integration's Network Index. See [Site traffic](site-traffic.md).
 
+### The `controls` part
+
+A tool bound to `failing_controls` answers which controls fail on a cloud resource. Its fact read carries a `controls` part, with or without `kinds`. Entity facts reads it beside the other sources, and so does the crown jewel's weak points list ([kind 5](crown-jewel-weak-points.md)). AWS Security Hub ships one, through the Vigil tool `read_failing_controls`. A posture tool a person binds in the console, or a custom integration, gets the same reads with no code change.
+
+```yaml
+label: GCP posture                # how a row and a weak point name the tool
+controls:
+  kinds: [gcp_resource]           # the Entity Key kinds it reads
+  list: {args: {resource: "{value}"}}                    # a key's failing controls
+  one:                            # one control on that key, for confirming a fix
+    tool: get_finding             # optional; default the bound tool
+    args: {resource: "{value}", category: "{control}"}
+  rows: findings                  # dotted path to the records in the answer
+  id: category                    # paths into each record; id is required
+  severity: severity
+  title: description
+  remediation_url: url
+  resource: resource_name         # which resource a row is on; required with prefix
+  alert_id: external_id           # optional: the stored alert's external_id
+  severity_map: {S1: CRITICAL, S2: HIGH}   # optional, onto Vigil's five words
+  scope: {arg: organization_id, config: organization_id}  # optional, as at.target
+  prefix: false                   # true: the tool takes a value whose only * is last
+  said:                           # optional paths into the answer itself
+    set_up: set_up                # false: the integration is not set up; no row
+    covers: covers                # what the read covers, shown beside the count
+    more: more                    # controls past those shown
+    paged: paged                  # a further page the read did not take
+    remediation: remediation      # how a remediation link is named
+    alerts: alerts                # the text every alert ID of the tool starts with
+unverified: "unverified: …"       # optional, under controls: carried by every row
+```
+
+- **One row per tool and resource.** Each bound tool's controls show under its own label. Two tools on one resource are never merged or matched against each other. A row lists up to 10 controls, worst severity first (CRITICAL, HIGH, MEDIUM, LOW, INFORMATIONAL, then any other word), with the tool's remediation link where it gives one, and says how many more were left out.
+- **Not set up is no source.** A tool whose integration is not set up or switched on gives no row: its server is not in `mcp-config.json` or not enabled, or its answer says `set_up: false`. A tool that is set up but whose read fails reads "not checked: <Vigil's reason>". The reason never quotes the tool's error text.
+- **Limits.** Each tool is read inside the read's budget, its call rate and the failed-source skip, as any other source. A failed call puts it on the skip and the keys after it read the same reason. One that outruns the budget reads "<label> did not answer in time".
+- **Patterns.** Entity facts reads only literal keys. The weak points list asks a tool with `prefix: true` for a selector whose only `*` is last. With any other tool, that selector reads not checked and names the tool.
+- **Classes.** A tool's class is checked as for `kinds` calls. `PUT` refuses a `controls` call naming a tool its server does not list while the server is connected.
+- **AWS Security Hub** reads `arn:` keys. Its tool reads one page of up to 100 findings that are failed and active, in workflow NEW or NOTIFIED, with the integration's own credential, and says so beside the count. Its single-control call includes suppressed findings. Each row carries the Security Hub alert's ID, so the weak points list can link the alert's case, and no Security Hub alert counts as another source naming the resource. Its rows say "unverified: not yet run against a real AWS account".
+
 ## KEV results beside host facts
 
 Each `host:` key also carries its KEV result from Vigil's own store (`core/reporting/kev_hosts.py`): which entries of Vigil's copy of CISA's Known Exploited Vulnerabilities catalog each set-up source last reported on that host. These rows come from no tool binding. They are never written to `entity_facts`, never counted against a limit, and they rank and inform and settle nothing. Only Vigil's copy decides what is KEV; a vendor's own KEV flag is not read.

@@ -56,7 +56,6 @@ NEEDS = "needs findings.read"
 BY_ADDRESS = "flaws not checked: declared by address or account"
 NOT_ALERTED = "this failure never arrived in Vigil as an alert"
 NO_OPEN_CASE = "its alert arrived, but is marked noise or on no open case"
-CLOUD_WHAT = "failing AWS Security Hub controls"
 _BLIND = "not checked: a declared blind spot covers it"
 _NOT_CAUGHT = (
     "missed",
@@ -97,11 +96,12 @@ SOURCE = (
     "module, its date beside it; silent is not heard from within 7 days, or "
     "never heard from in that record); (4) a known-exploited flaw (the KEV "
     "store's rows per source matched through host: selectors only, ransomware "
-    "first, then newest added); (5) a failing cloud control (AWS Security Hub's "
-    "failed, active, unsuppressed controls on each arn: selector, read live: a "
-    "literal one exactly, one whose only * is last by prefix; worst severity "
-    "first, then a resource an open Finding from another source names; its next "
-    "step the case of that failure's alert, when one arrived); (6) tested and not "
+    "first, then newest added); (5) a failing cloud control (each tool bound "
+    "to failing_controls, under its own label, on each selector of a kind it "
+    "reads, read live: a literal one exactly, one whose only * is last by "
+    "prefix where the tool takes one; worst severity first, then a resource an "
+    "open Finding from another source names; its next step the case of that "
+    "failure's alert, when one arrived); (6) tested and not "
     "caught (this view's own path rows); (7) standing undeclared admin access; "
     "(8) a count of declared blind spots on the zone end of an admin line to the "
     "crown jewel; (9) a count of "
@@ -488,75 +488,97 @@ def _flaws(
     return items, lines
 
 
-# --- failing cloud controls: AWS Security Hub, read live (#6586) -------------
+# --- failing cloud controls: every bound tool, read live (#6586, #6709) ------
+
+# How a pattern names what it reads, by key kind.
+_NOUN = {"arn": "ARN", "gcp_resource": "resource name"}
 
 
-def _arn_read(selector: str) -> Tuple[Optional[str], bool]:
-    """The ARN to read and whether by prefix; None for a pattern that cannot be read."""
+def _read_of(selector: str) -> Tuple[Optional[str], bool]:
+    """The value to read and whether by prefix; None for a pattern that cannot be read."""
     value = selector.partition(":")[2]
     if "*" not in value:
         return value, False
     if value.count("*") == 1 and value.endswith("*") and len(value) > 1:
-        return value[:-1], True
+        return value, True
     return None, False
 
 
-def _alerts(session, finding_ids: List[str]) -> Tuple[Dict[str, Dict[str, Any]], set]:
-    """Each Security Hub finding Id's open case, from its stored alert (a case the
-    reader cannot read is withheld, as a run on one is), and the Ids with any
-    stored alert."""
+def _alerts(
+    session, alert_ids: List[str]
+) -> Tuple[Dict[str, Dict[str, Any]], set, set]:
+    """Each alert ID's open case, from its stored alert (a case the reader
+    cannot read is withheld, as a run on one is), the IDs with any stored
+    alert, and those alerts' data sources."""
     from core.auth.permissions import may_read_case
     from core.cases.case_status import CLOSED
-    from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
     from core.storage.models import Case, Finding, case_findings
 
-    by_ext = {fit_id("", f"aws-sh-{i}", EXTERNAL_ID_MAX): i for i in finding_ids}
+    if not alert_ids:
+        return {}, set(), set()
     rows = (
         session.query(Finding.external_id, Case)
         .join(case_findings, case_findings.c.finding_id == Finding.finding_id)
         .join(Case, Case.case_id == case_findings.c.case_id)
         .filter(
-            Finding.external_id.in_(list(by_ext)),
+            Finding.external_id.in_(alert_ids),
             Finding.noise_marked_at.is_(None),
             Case.status != CLOSED,
         )
         .order_by(Case.created_at.desc())
     )
-    stored = {
-        by_ext[e]
-        for (e,) in session.query(Finding.external_id).filter(
-            Finding.external_id.in_(list(by_ext))
-        )
-    }
+    found = session.query(Finding.external_id, Finding.data_source).filter(
+        Finding.external_id.in_(alert_ids)
+    )
+    stored, sources = set(), set()
+    for ext, source in found:
+        stored.add(ext)
+        if source:
+            sources.add(source)
     out: Dict[str, Dict[str, Any]] = {}
     for ext, case in rows:
-        fid = by_ext[ext]
         if may_read_case(case):
-            if not out.get(fid, {}).get("case_id"):
-                out[fid] = {"case_id": case.case_id, "title": case.title}
+            if not out.get(ext, {}).get("case_id"):
+                out[ext] = {"case_id": case.case_id, "title": case.title}
         else:
-            out.setdefault(fid, {"case_id": None, "restricted": True})
-    return out, stored
+            out.setdefault(ext, {"case_id": None, "restricted": True})
+    return out, stored, sources
 
 
-def _named(session, arn: str) -> bool:
-    """Whether an open Finding from a source other than Security Hub names the ARN:
-    not noise-marked, and not linked only to closed cases."""
+def _named(
+    session, resource: str, own: set, sources: set, prefixes: set = frozenset()
+) -> bool:
+    """Whether an open Finding from a source other than the tool's names the
+    resource: not one of the tool's own alerts (``own``, or an ID starting with
+    one of its ``prefixes``), not from the data source its stored alerts came
+    from (``sources``), not noise-marked, and not linked only to closed cases."""
     from sqlalchemy import Text, and_, cast, exists, func, or_
 
     from core.cases.case_status import CLOSED
     from core.storage.models import Case, Finding, case_findings
 
     linked = case_findings.c.finding_id == Finding.finding_id
+    other = [
+        ~func.coalesce(column, "").in_(list(values))
+        for column, values in (
+            (Finding.external_id, own),
+            (Finding.data_source, sources),
+        )
+        if values
+    ]
+    other += [
+        ~func.coalesce(column, "").startswith(p, autoescape=True)
+        for p in prefixes
+        for column in (Finding.finding_id, Finding.external_id)
+    ]
     return bool(
         session.query(
             exists().where(
                 Finding.noise_marked_at.is_(None),
-                ~Finding.finding_id.startswith("aws-sh-"),
-                ~func.coalesce(Finding.external_id, "").startswith("aws-sh-"),
-                # A whole JSON string, so a longer ARN never reads as this one.
+                *other,
+                # A whole JSON string, so a longer name never reads as this one.
                 cast(Finding.entity_context, Text).contains(
-                    f'"{arn}"', autoescape=True
+                    f'"{resource}"', autoescape=True
                 ),
                 or_(
                     ~exists().where(linked),
@@ -574,154 +596,221 @@ def _named(session, arn: str) -> bool:
 
 
 def _cloud(
-    routes: List[Tuple[str, str, List[str]]], allowed: bool, not_checked: list
+    routes: List[Tuple[str, str, List[str]]],
+    allowed: bool,
+    not_checked: list,
+    loop: Any = None,
 ) -> Tuple[List[dict], List[Dict[str, Any]]]:
-    """One item per (resource ARN, control) failing on an ``arn:`` selector of a
-    route, read live; nothing stored."""
-    from core.integrations import entity_facts, health
-    from core.integrations.aws_security_hub import failing_controls as fc
+    """One item per (bound tool, resource, control) failing on a selector of a
+    route whose kind a tool's controls part reads, read live; nothing stored.
+    One sources line per bound tool. A tool whose integration is not set up is
+    no source; with none set up, the not-checked line names them all."""
+    from core.integrations import bindings, entity_facts
+    from core.integrations.kev_rows import NotRead
     from core.storage.unit_of_work import unit_of_work
     from core.time import utcnow
 
-    line = {"source": "aws_security_hub", "label": "AWS Security Hub"}
+    unread: Optional[str] = None
+    try:
+        found = entity_facts.control_sources()
+    except Exception as exc:  # noqa: BLE001 - said, never read as none failing
+        logger.error("Weak points: controls tools not read: %s", type(exc).__name__)
+        found, unread = [], f"could not be read: {type(exc).__name__}"
+    what = (
+        "failing " + " and ".join(dict.fromkeys(s.label for s in found)) + " controls"
+        if found
+        else "failing cloud controls"
+    )
+
+    def line(src) -> Dict[str, Any]:
+        return {"source": src.tool, "label": src.label}
+
     if not allowed:
         not_checked.append(
-            {"kind": CLOUD, "what": CLOUD_WHAT, "since": None, "reason": NEEDS}
+            {"kind": CLOUD, "what": what, "since": None, "reason": NEEDS}
         )
-        return [], [{**line, "read_at": None, "state": NEEDS}]
-    wanted: List[Tuple[str, str, str, str, bool]] = []
-    for route, entry, sel in routes:
-        for s in sel:
-            if not s.startswith("arn:"):
-                continue
-            arn, prefix = _arn_read(s)
-            if arn is None:
-                not_checked.append(
-                    {
-                        "kind": CLOUD,
-                        "route": route,
-                        "entry": entry,
-                        "since": None,
-                        "reason": f"the pattern {s} is not read: only a literal "
-                        "ARN or one whose only * is last can be asked of AWS "
-                        "Security Hub",
-                    }
-                )
-            else:
-                wanted.append((route, entry, s, arn, prefix))
-    if not wanted:
-        return [], [{**line, "read_at": None, "state": "no arn: selector to read"}]
-    try:
-        if not health.pulled_switched_on(entity_facts.AWS_SOURCE):
-            not_checked.append(
-                {
-                    "kind": CLOUD,
-                    "what": CLOUD_WHAT,
-                    "since": None,
-                    "reason": fc.NOT_SET_UP,
-                }
-            )
-            return [], [{**line, "read_at": None, "state": "not set up"}]
-        # Literal and prefix reads apart: the same text can be both.
-        prefixes = list(dict.fromkeys(a for *_, a, p in wanted if p))
-        literals = list(dict.fromkeys(a for *_, a, p in wanted if not p))
-        reads = {
-            True: (
-                entity_facts.aws_controls(prefixes, tuple(prefixes)) if prefixes else {}
-            ),
-            False: entity_facts.aws_controls(literals) if literals else {},
-        }
-        now = f"{utcnow().isoformat(timespec='seconds')}Z"
-        items: List[dict] = []
-        failed = 0
-        for route, entry, s, arn, prefix in wanted:
-            read = reads[prefix][arn]
-            gap = {"kind": CLOUD, "route": route, "entry": entry, "since": None}
-            if not isinstance(read, fc.Controls):
-                failed += 1
-                not_checked.append({**gap, "reason": f"{s}: {read.reason}"})
-                continue
-            if read.resources_more:
-                not_checked.append(
-                    {
-                        **gap,
-                        "since": now,
-                        "reason": f"{s}: {read.resources_more} more failing "
-                        "controls not shown",
-                    }
-                )
-            if read.paged:
-                not_checked.append(
-                    {
-                        **gap,
-                        "since": now,
-                        "reason": f"{s}: AWS Security Hub held a further page "
-                        "this read did not take",
-                    }
-                )
-            for r in read.resources:
-                # A prefix read can hold a literal selector's ARN and others.
-                if not (prefix or r["resource"] == arn):
-                    continue
-                items.append(
-                    {
-                        "kind": CLOUD,
-                        "route": route,
-                        "entry": entry,
-                        "selector": s,
-                        "resource": r["resource"],
-                        "control": r["id"],
-                        "title": r["title"],
-                        "severity": r["severity"],
-                        "remediation_url": r["remediation_url"],
-                        "finding": r["finding_id"],
-                        "source": "AWS Security Hub",
-                        "at": now,
-                        "at_means": "read now",
-                        "evidence": f"{r['id'] or 'no control ID'} "
-                        f"({r['severity'] or 'no severity'}) failing on "
-                        f"{r['resource']}: {r['title']}",
-                        "unverified_source": fc.UNVERIFIED,
-                    }
-                )
-        with unit_of_work() as session:
-            cases, stored = _alerts(session, list({i["finding"] for i in items}))
-            named = {a: _named(session, a) for a in {i["resource"] for i in items}}
-        for i in items:
-            fid = i.pop("finding")
-            i["named_by_open_finding"] = named[i["resource"]]
-            if fid in cases:
-                i["next"] = {"case": cases[fid]}
-            else:
-                i["not_alerted"] = NO_OPEN_CASE if fid in stored else NOT_ALERTED
-    except Exception as exc:  # noqa: BLE001 - said, never read as none failing
-        logger.error("Weak points: cloud controls not read: %s", type(exc).__name__)
+        return [], [{**line(s), "read_at": None, "state": NEEDS} for s in found]
+    if unread or not found:
         not_checked.append(
             {
                 "kind": CLOUD,
-                "what": CLOUD_WHAT,
+                "what": what,
                 "since": None,
-                "reason": f"could not be read: {type(exc).__name__}",
+                "reason": unread or "no tool is bound to read failing controls",
             }
         )
-        return [], [{**line, "read_at": None, "state": "could not be read"}]
+        return [], []
+    items: List[dict] = []
+    lines: List[Dict[str, Any]] = []
+    off: List[str] = []
+    for src in found:
+        kinds = src.part["kinds"]
+        wanted: List[Tuple[str, str, str, str, bool]] = []
+        for route, entry, sel in routes:
+            for s in sel:
+                kind = s.partition(":")[0]
+                if kind not in kinds:
+                    continue
+                value, prefix = _read_of(s)
+                noun = _NOUN.get(kind, f"{kind}: value")
+                gap = {"kind": CLOUD, "route": route, "entry": entry, "since": None}
+                if value is None:
+                    not_checked.append(
+                        {
+                            **gap,
+                            "reason": f"the pattern {s} is not read: only a literal "
+                            f"{noun} or one whose only * is last can be asked of "
+                            f"{src.label}",
+                        }
+                    )
+                elif prefix and not src.part["prefix"]:
+                    not_checked.append(
+                        {
+                            **gap,
+                            "reason": f"the pattern {s} is not read: {src.label} "
+                            f"is asked for a literal {noun} only",
+                        }
+                    )
+                else:
+                    wanted.append((route, entry, s, value, prefix))
+        if not wanted:
+            shown = ", ".join(f"{k}:" for k in kinds)
+            lines.append(
+                {**line(src), "read_at": None, "state": f"no {shown} selector to read"}
+            )
+            continue
+        try:
+            values = list(dict.fromkeys(v for *_, v, _p in wanted))
+            reads = entity_facts.read_controls_blocking(
+                src, values, entity_facts.DEFAULTS.budget_seconds * 6, loop
+            )
+            if reads is None:
+                off.append(src.label)
+                lines.append({**line(src), "read_at": None, "state": "not set up"})
+                continue
+            now = f"{utcnow().isoformat(timespec='seconds')}Z"
+            mine: List[dict] = []
+            failed = 0
+            for route, entry, s, value, prefix in wanted:
+                read = reads.get(value) or NotRead("not read")
+                gap = {"kind": CLOUD, "route": route, "entry": entry, "since": None}
+                if not isinstance(read, entity_facts.ControlsRead):
+                    failed += 1
+                    not_checked.append({**gap, "reason": f"{s}: {read.reason}"})
+                    continue
+                if read.more:
+                    not_checked.append(
+                        {
+                            **gap,
+                            "since": now,
+                            "reason": f"{s}: {read.more} more failing "
+                            "controls not shown",
+                        }
+                    )
+                if read.paged:
+                    not_checked.append(
+                        {
+                            **gap,
+                            "since": now,
+                            "reason": f"{s}: {src.label} held a further page "
+                            "this read did not take",
+                        }
+                    )
+                for r in read.rows:
+                    mine.append(
+                        {
+                            "kind": CLOUD,
+                            "route": route,
+                            "entry": entry,
+                            "selector": s,
+                            "resource": r["resource"],
+                            "control": r["id"],
+                            "title": r["title"],
+                            "severity": r["severity"],
+                            "remediation_url": r["remediation_url"],
+                            "alert": r["alert_id"],
+                            "source": src.label,
+                            "at": now,
+                            "at_means": "read now",
+                            "evidence": f"{r['id'] or 'no control ID'} "
+                            f"({r['severity'] or 'no severity'}) failing on "
+                            f"{r['resource']}: {r['title']}",
+                            **(
+                                {"unverified_source": src.part["unverified"]}
+                                if src.part["unverified"]
+                                else {}
+                            ),
+                        }
+                    )
+            own = {i["alert"] for i in mine if i["alert"]}
+            # The text every alert ID of the tool starts with, where it says.
+            prefixes = {
+                r.said["alerts"]
+                for r in reads.values()
+                if isinstance(r, entity_facts.ControlsRead) and r.said.get("alerts")
+            }
+            with unit_of_work() as session:
+                cases, stored, sources = _alerts(session, list(own))
+                named = {
+                    a: _named(session, a, own, sources, prefixes)
+                    for a in {i["resource"] for i in mine}
+                }
+            for i in mine:
+                ext = i.pop("alert")
+                i["named_by_open_finding"] = named[i["resource"]]
+                if not ext:
+                    i["not_alerted"] = (
+                        f"{src.label}'s findings are not matched to alerts"
+                    )
+                elif ext in cases:
+                    i["next"] = {"case": cases[ext]}
+                else:
+                    i["not_alerted"] = NO_OPEN_CASE if ext in stored else NOT_ALERTED
+            items.extend(mine)
+            state = (
+                "read"
+                if not failed
+                else f"{len(wanted) - failed} of {len(wanted)} selectors read"
+            )
+            lines.append(
+                {
+                    **line(src),
+                    "read_at": now if failed < len(wanted) else None,
+                    "state": state,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - said, never read as none failing
+            logger.error(
+                "Weak points: %s controls not read: %s", src.label, type(exc).__name__
+            )
+            not_checked.append(
+                {
+                    "kind": CLOUD,
+                    "what": f"failing {src.label} controls",
+                    "since": None,
+                    "reason": f"could not be read: {type(exc).__name__}",
+                }
+            )
+            lines.append({**line(src), "read_at": None, "state": "could not be read"})
+    if off and len(off) == len(found):
+        # No posture tool set up: name the integrations that would fill this.
+        words = entity_facts.controls_words(" and ".join(dict.fromkeys(off)))["off"]
+        if len(set(off)) > 1:
+            words = words.replace(" is not set up", " are not set up")
+        not_checked.append(
+            {"kind": CLOUD, "what": what, "since": None, "reason": words}
+        )
     items.sort(
         key=lambda i: (
             _route_rank(i["route"]),
-            fc._rank(i["severity"]),
+            bindings.severity_rank(i["severity"]),
             not i["named_by_open_finding"],
             i["resource"],
             i["control"],
+            i["source"],
         )
     )
-    state = (
-        "read"
-        if not failed
-        else f"{len(wanted) - failed} of {len(wanted)} selectors read"
-    )
-    return items, [
-        {**line, "read_at": now if failed < len(wanted) else None, "state": state}
-    ]
+    return items, lines
 
 
 # --- kinds 3 and 4, and strengths: the view's own path rows ----------------
@@ -982,9 +1071,10 @@ def _traffic(
     return undeclared, second_hop, owners, lines_out
 
 
-def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
+def read(body: Dict[str, Any], flaws: bool = True, loop: Any = None) -> Dict[str, Any]:
     """``weak_points`` for a found crown jewel's view ``body``. ``flaws`` False
-    when the reader lacks findings.read: that kind reads its need, no count."""
+    when the reader lacks findings.read: that kind reads its need, no count.
+    ``loop``: the event loop the MCP client lives on, for the cloud controls read."""
     from core import site
     from core.detections.inventory.coverage import COULD_NOT_READ, PATH_RELATION
 
@@ -1031,7 +1121,7 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
         jewel, routes, not_checked, record
     )
     flaw, kev_lines = _flaws(routes, flaws, not_checked)
-    cloud, cloud_lines = _cloud(routes, flaws, not_checked)
+    cloud, cloud_lines = _cloud(routes, flaws, not_checked, loop)
     missed, untested, strong = _paths(body, COULD_NOT_READ)
     undeclared, second_hop, zone_owners, traffic_lines = _traffic(
         jewel, row, record, not_checked
@@ -1058,7 +1148,7 @@ def read(body: Dict[str, Any], flaws: bool = True) -> Dict[str, Any]:
         )
         # A silent entry's other items, and a path whose target (the crown jewel) is silent.
         on_path = item["kind"] in (NOT_CAUGHT, NOT_TESTED, "tested_and_caught")
-        # A control read from AWS does not hang on a sensor.
+        # A control a posture tool reports does not hang on a sensor.
         if item["kind"] not in (SENSOR, COMBINED, CLOUD) and (
             entry in silent or (on_path and jewel["name"] in silent)
         ):
