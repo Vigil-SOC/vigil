@@ -298,7 +298,7 @@ A fact read may also carry a `traffic` part, with or without `kinds`. Entity fac
 
 ### The `controls` part
 
-A tool bound to `failing_controls` answers which controls fail on a cloud resource. Its fact read carries a `controls` part, with or without `kinds`. Entity facts reads it beside the other sources, and so does the crown jewel's weak points list ([kind 5](crown-jewel-weak-points.md)). AWS Security Hub ships one, through the Vigil tool `read_failing_controls`. A posture tool a person binds in the console, or a custom integration, gets the same reads with no code change.
+A tool bound to `failing_controls` answers which controls fail on a cloud resource. Its fact read carries a `controls` part, with or without `kinds`. Entity facts reads it beside the other sources, and so does the crown jewel's weak points list ([kind 5](crown-jewel-weak-points.md)). AWS Security Hub ships one, through the Vigil tool `read_failing_controls`, and Google Security Command Center one on its own `search_findings`. A posture tool a person binds in the console, or a custom integration, gets the same reads with no code change.
 
 ```yaml
 label: GCP posture                # how a row and a weak point name the tool
@@ -334,6 +334,7 @@ unverified: "unverified: …"       # optional, under controls: carried by every
 - **Patterns.** Entity facts reads only literal keys. The weak points list asks a tool with `prefix: true` for a selector whose only `*` is last. With any other tool, that selector reads not checked and names the tool.
 - **Classes.** A tool's class is checked as for `kinds` calls. `PUT` refuses a `controls` call naming a tool its server does not list while the server is connected.
 - **AWS Security Hub** reads `arn:` keys. Its tool reads one page of up to 100 findings that are failed and active, in workflow NEW or NOTIFIED, with the integration's own credential, and says so beside the count. Its single-control call includes suppressed findings. Each row carries the Security Hub alert's ID, so the weak points list can link the alert's case, and no Security Hub alert counts as another source naming the resource. Its rows say "unverified: not yet run against a real AWS account".
+- **Google Security Command Center** reads `gcp_resource:` keys through scc-mcp's `search_findings`: active findings of class MISCONFIGURATION on the resource, one page of up to 50, each finding's `category` as the control ID. Reads are scoped by the card's Organization ID; left blank, SCC refuses the call and the key reads not checked. Its rows carry no alert ID. Its rows say "unverified: not yet run against a real Google Cloud organization". `set_finding_mute` is never bound.
 
 ## KEV results beside host facts
 
