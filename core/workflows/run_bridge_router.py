@@ -24,7 +24,11 @@ from core.cases.closure import ClosureCategory, FalsePositiveCause
 from core.deps import provide_approvals, provide_mcp_registry, provide_workflow_runs
 from core.integrations.mcp.registry import MCPRegistry
 from core.integrations.pagerduty.page import page_proposed_containment
-from core.response.approval_service import ApprovalService, proposal_case_ids
+from core.response.approval_service import (
+    ApprovalService,
+    proposal_case_ids,
+    review_of_run_id,
+)
 from core.response.checkpoints import (
     proposer_principal_id,
     raise_for_checkpoint,
@@ -124,6 +128,7 @@ class TerminalUpdate(BaseModel):
     # wrong type is left out of the row's ending, never grounds to refuse the terminal.
     asked: Optional[Any] = None
     held_because: Optional[Any] = None
+    review: Optional[Any] = None
     stopped_by: Optional[Any] = None
 
     # The keys the terminal said, as text, for the row's ending; None if none. The
@@ -133,6 +138,7 @@ class TerminalUpdate(BaseModel):
             "disposition": self.disposition,
             "asked": self.asked,
             "held_because": self.held_because,
+            "review": self.review,
             "stopped_by": self.stopped_by,
         }
         kept = {
@@ -533,11 +539,12 @@ def _deliver(
                 update.proposed_actions,
                 approvals,
                 registry,
-                # Only a malicious verdict, as the guard left it, may act unattended:
-                # any other verdict's proposals wait for a person.
+                # Only an upheld malicious call may act unattended: a held or
+                # unreviewed run's proposals wait for a person.
                 (
                     _run_claims(run_id, principal)
-                    if (update.disposition or "").strip().lower() == "malicious"
+                    if review_of_run_id(run_id) == "upheld"
+                    and (update.disposition or "").strip().lower() == "malicious"
                     else None
                 ),
                 update.standing(),
@@ -906,7 +913,17 @@ def _propose_actions(
             if (
                 match is not None
                 and match.status == "pending"
-                and _already_asked(service, match, case_id, run_id, title)
+                and _already_asked(
+                    service,
+                    match,
+                    case_id,
+                    run_id,
+                    title,
+                    run_claims=run_claims,
+                    step_score=step_score,
+                    registry=registry,
+                    until=proposal.get("until"),
+                )
             ):
                 continue
             # What the vendor says now, which also sees what was done outside Vigil.
@@ -965,7 +982,8 @@ def _propose_actions(
         _record_proposals(case_id, run_id, filed)
     # Only what this call created: a re-sent terminal, an ask already made, or an
     # act the vendor says already holds pages nobody.
-    if created:
+    # A held run pages nobody, even when its new row stays pending.
+    if created and review_of_run_id(run_id) != "held":
         page_proposed_containment(case_id, run_id, created)
     if unfiled:
         # The rest are filed; a retry finds them by key and files only these.
@@ -996,7 +1014,12 @@ def _run_claims(run_id: str, principal: Optional[str]) -> Optional[Claims]:
 # Run on the app's loop, where the vendor servers' connections live: this route
 # runs in a worker thread. Any failure leaves the row pending.
 def _release_under_ceiling(
-    action: Any, claims: Claims, registry: Optional[MCPRegistry]
+    action: Any,
+    claims: Claims,
+    registry: Optional[MCPRegistry],
+    *,
+    score: Any = ...,
+    join: Optional[Dict[str, Any]] = None,
 ) -> Any:
     from anyio import from_thread
 
@@ -1005,7 +1028,9 @@ def _release_under_ceiling(
 
     async def release() -> Any:
         with bound_claims(claims):
-            return await release_under_ceiling(action, claims, registry)
+            return await release_under_ceiling(
+                action, claims, registry, score=score, join=join
+            )
 
     try:
         return from_thread.run(release)
@@ -1091,7 +1116,16 @@ def _note_in_force(
 # here. A rejected or failed one is not an answer to this run's evidence, so it is
 # asked again; nor is an executed one undone since (a released host, an enabled user).
 def _already_asked(
-    service: ApprovalService, match: Any, case_id: str, run_id: str, title: str
+    service: ApprovalService,
+    match: Any,
+    case_id: str,
+    run_id: str,
+    title: str,
+    *,
+    run_claims: Optional[Claims] = None,
+    step_score: Optional[Dict[str, Any]] = None,
+    registry: Optional[MCPRegistry] = None,
+    until: Optional[str] = None,
 ) -> bool:
     if match.status == "pending":
         joined = service.add_proposal_case(match.action_id, case_id)
@@ -1104,6 +1138,27 @@ def _already_asked(
                 f"{title} already requested on {first}",
                 {"action_id": match.action_id, "run_id": run_id, "case_id": first},
             )
+            upheld = review_of_run_id(run_id) == "upheld"
+            row_score = (joined.parameters or {}).get("step_score")
+            # The joining run is judged as itself: its claims, its score, the
+            # ceiling as it stands. The row keeps the values first filed.
+            if upheld and run_claims is not None:
+                joining = (
+                    step_score.get("value") if isinstance(step_score, dict) else None
+                )
+                join = {
+                    "row_step_score": row_score,
+                    "joining_step_score": step_score,
+                    **({"until": until} if until else {}),
+                }
+                joined = _release_under_ceiling(
+                    joined, run_claims, registry, score=joining, join=join
+                )
+            current = service.get_action(match.action_id) or joined
+            if upheld and current.status == "pending":
+                page_proposed_containment(
+                    case_id, run_id, [(title, current.target or match.target)]
+                )
             return True
     from core.response.proposal_targets import undone
 

@@ -2076,6 +2076,53 @@ def _row_outcome(status: str, outcome: Optional[str]) -> Optional[str]:
     return None
 
 
+def review_of_run(row: Optional[Any]) -> str:
+    """How a stored run's review stands: held, upheld, none, running, or unreadable.
+
+    ``row`` is the run's stored row (status, run_kind or trigger_context, ending)
+    or nothing. A missing row, or an ending that is not a dict, is unreadable
+    and never upheld. Held is an ending that stored ``asked``. Upheld is
+    ``review == "upheld"``, or an investigate run stored before that word with
+    disposition malicious or suspicious and no ``asked``.
+    """
+    if row is None:
+        return "unreadable"
+    if not isinstance(row, dict):
+        row = {
+            "status": getattr(row, "status", None),
+            "outcome": getattr(row, "outcome", None),
+            "run_kind": getattr(row, "run_kind", None),
+            "ending": getattr(row, "ending", None),
+            "trigger_context": getattr(row, "trigger_context", None),
+        }
+    status = row.get("status") or ""
+    if status in LIVE_RUN_STATUSES:
+        return "running"
+    ending = row.get("ending")
+    if not isinstance(ending, dict):
+        return "unreadable"
+    if _ending_text(ending.get("asked")):
+        return "held"
+    if _ending_text(ending.get("review")).lower() == "upheld":
+        return "upheld"
+    kind = row.get("run_kind") or (row.get("trigger_context") or {}).get("run_kind")
+    disposition = _ending_text(ending.get("disposition")).lower()
+    if kind == _INVESTIGATE and disposition in _ALARM_CALLS:
+        return "upheld"
+    return "none"
+
+
+def review_of_run_id(run_id: str) -> str:
+    """``review_of_run`` of the stored row named by ``run_id``."""
+    from core.workflows.workflow_run_service import WorkflowRunService
+
+    try:
+        return review_of_run(WorkflowRunService().get_run(run_id))
+    except Exception:  # noqa: BLE001 — unread is never upheld
+        logger.exception("could not read the review of run %s", run_id)
+        return "unreadable"
+
+
 def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, Any]]:
     """The one group this finished run puts its case in, or none.
 
@@ -2145,7 +2192,7 @@ def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, An
             return pack("not_settled", "not_settled", "Run inconclusive", held_because)
         if asked == "needs_review":
             return pack("not_settled", "not_settled", "Needs review", held_because)
-    if investigate and disposition in _ALARM_CALLS:
+    if investigate and disposition in _ALARM_CALLS and review_of_run(run) == "upheld":
         return pack(
             "alarm_upheld",
             "alarm",

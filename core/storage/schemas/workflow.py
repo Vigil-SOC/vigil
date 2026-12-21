@@ -53,7 +53,7 @@ class WorkflowRunSchema(ORMSchema):
     outcome: Optional[str] = None
     reason: Optional[str] = None
     stop_cause: Optional[str] = None
-    # How the run ended: disposition, asked, held_because, stopped_by; keys only when known.
+    # How the run ended: disposition, asked, held_because, review, stopped_by; keys only when known.
     ending: Optional[dict] = None
     # A dismissal's whole score and its close check; null on runs that never dismissed.
     step_score: Optional[dict] = None

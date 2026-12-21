@@ -538,6 +538,7 @@ async function settle(state: State, leases: Leases, job: RunJob, spec: RunSpec, 
         ...(terminal.guide_answered === undefined ? {} : { guide_answered: terminal.guide_answered }),
         ...(terminal.asked === undefined ? {} : { asked: terminal.asked }),
         ...(terminal.held_because === undefined ? {} : { held_because: terminal.held_because }),
+        ...(terminal.review === undefined ? {} : { review: terminal.review }),
         ...(terminal.stopped_by === undefined ? {} : { stopped_by: terminal.stopped_by }),
       });
     }

@@ -1008,12 +1008,14 @@ def unattended(claims) -> Optional[Any]:
 
 
 async def release_under_ceiling(
-    action: PendingAction, claims, registry=None
+    action: PendingAction, claims, registry=None, *, score: Any = ..., join=None
 ) -> PendingAction:
     """Carry out a containment newly proposed by a run no person started, when
     its row resolves to one candidate, four-eyes is off and the ceiling lets that
     run take the act. Otherwise, or on any failure, the row stays pending. A
-    drafted fix (``open_fix``, #6587) has no carrier: :func:`_release_fix`."""
+    drafted fix (``open_fix``, #6587) has no carrier: :func:`_release_fix`.
+    ``score`` is the joining run's step score when that run is judged instead of
+    the row; omitted, the row's own score is read. ``join`` is noted on release."""
     from core.response.approval_service import OPEN_FIX
 
     if (
@@ -1026,13 +1028,15 @@ async def release_under_ceiling(
     try:
         if action.action_type == OPEN_FIX:
             return await _release_fix(action, claims)
-        return await _release(action, claims, registry)
+        return await _release(action, claims, registry, score=score, join=join)
     except Exception:  # noqa: BLE001 — the proposal stands for a person
         logger.exception("%s not released under the ceiling", action.action_id)
         return action
 
 
-async def _release(action: PendingAction, claims, registry) -> PendingAction:
+async def _release(
+    action: PendingAction, claims, registry, *, score: Any = ..., join=None
+) -> PendingAction:
     from core.auth.principals import SYSTEM_PRINCIPAL_ID
     from core.auth.tool_principal import bound_claims
     from core.response.ceiling import read_ceiling, unattended_refusal
@@ -1069,7 +1073,7 @@ async def _release(action: PendingAction, claims, registry) -> PendingAction:
             if isinstance(why, PersonHold):
                 await asyncio.to_thread(_note_held, action, why, claims.run_id)
             return action
-        if await _held_by_limits(action, ceiling, claims.run_id):
+        if await _held_by_limits(action, ceiling, claims.run_id, score=score):
             return action
         approved = await asyncio.to_thread(
             ApprovalService().approve_action,
@@ -1080,13 +1084,16 @@ async def _release(action: PendingAction, claims, registry) -> PendingAction:
         )
     if approved is None:
         return action
-    await asyncio.to_thread(_note_released, approved, claims.run_id)
+    await asyncio.to_thread(_note_released, approved, claims.run_id, join)
     return await carry_out(approved, claims, registry)
 
 
-async def _held_by_limits(action: PendingAction, ceiling, run_id: str) -> bool:
+async def _held_by_limits(
+    action: PendingAction, ceiling, run_id: str, *, score: Any = ...
+) -> bool:
     """Whether the workflow's cap, its bar or the hourly cap holds the row, said
-    on its case. Asked after the act itself may pass."""
+    on its case. Asked after the act itself may pass. ``score`` omitted reads
+    the row's own; a joining run passes the score to judge instead."""
     from core.response.ceiling import bar_held, cap_held, workflow_of
 
     workflow_id = await asyncio.to_thread(workflow_of, run_id)
@@ -1098,8 +1105,12 @@ async def _held_by_limits(action: PendingAction, ceiling, run_id: str) -> bool:
     # Then its bar, after every other reason (#5276). A row filed with no
     # score (the create_approval_action door) holds as unknown.
     if not why:
-        score = ((action.parameters or {}).get("step_score") or {}).get("value")
-        why = bar_held(ceiling, workflow_id, score)
+        judged = (
+            ((action.parameters or {}).get("step_score") or {}).get("value")
+            if score is ...
+            else score
+        )
+        why = bar_held(ceiling, workflow_id, judged)
     if why:
         logger.info("%s waits for a person: %s", action.action_id, why)
         await asyncio.to_thread(_note_bar_hold, action, why, run_id)
@@ -1231,11 +1242,22 @@ def _note_bar_hold(action: PendingAction, why: str, run_id: str) -> None:
     _note_held(action, why, run_id)
 
 
-def _note_released(action: PendingAction, run_id: str) -> None:
+def _note_released(action: PendingAction, run_id: str, join=None) -> None:
     """Never raises: the row is approved, and carry_out must still run it."""
     from core.response.approval_service import case_ids_for
     from core.workflows.run_bridge_router import _add_activity
 
+    details = {
+        "action_id": action.action_id,
+        "decided_by": CEILING_APPROVER,
+        "run_id": run_id,
+        "status": action.status,
+    }
+    if isinstance(join, dict):
+        details["row_step_score"] = join.get("row_step_score")
+        details["joining_step_score"] = join.get("joining_step_score")
+        if join.get("until"):
+            details["until"] = join["until"]
     try:
         for case_id in case_ids_for(action):
             _add_activity(
@@ -1243,12 +1265,7 @@ def _note_released(action: PendingAction, run_id: str) -> None:
                 "approval_approved",
                 f"{action.title} released by the autonomy ceiling for run {run_id},"
                 " which no person started",
-                {
-                    "action_id": action.action_id,
-                    "decided_by": CEILING_APPROVER,
-                    "run_id": run_id,
-                    "status": action.status,
-                },
+                details,
             )
     except Exception:  # noqa: BLE001 — the act runs either way
         logger.exception("release of %s not noted on its case", action.action_id)

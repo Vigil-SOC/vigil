@@ -233,9 +233,11 @@ export interface TerminalPayload {
   guide_questions?: number;
   guide_answered?: number;
   // For the row's ending (#6503). asked and held_because: only on a held call, the word
-  // asked for and why the guard moved it. stopped_by: the actor of the abort that ended it.
+  // asked for and why the guard moved it. review: "upheld" when a completed run's guard
+  // checked the call and left it standing. stopped_by: the actor of the abort that ended it.
   asked?: string;
   held_because?: string;
+  review?: string;
   stopped_by?: string;
 }
 

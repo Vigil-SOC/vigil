@@ -23121,6 +23121,8 @@ export interface components {
              * @default
              */
             reason: string;
+            /** Review */
+            review?: unknown | null;
             /** Stop Cause */
             stop_cause?: string | null;
             /** Stopped By */
