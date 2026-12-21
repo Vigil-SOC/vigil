@@ -11,6 +11,7 @@ from core.federation.error_kind import kind_of
 from core.integrations._base.proxy import integration_proxy
 from core.integrations._base.search_params import multi_match_query, validate_index
 from core.integrations._base.tls import tls_verify
+from core.platform.url_safety import guard_request_async
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,7 @@ class ElasticService:
             verify=tls_verify(self.verify_ssl, self.ca_cert_path),
             proxy=integration_proxy("elastic-siem"),
             timeout=30.0,
+            event_hooks={"request": [guard_request_async]},
         )
 
     def _build_kibana_client(self) -> httpx.AsyncClient:
@@ -132,6 +134,7 @@ class ElasticService:
             verify=tls_verify(self.verify_ssl, self.ca_cert_path),
             proxy=integration_proxy("elastic-siem"),
             timeout=30.0,
+            event_hooks={"request": [guard_request_async]},
         )
 
     @property

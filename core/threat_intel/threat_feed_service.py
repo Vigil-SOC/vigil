@@ -304,9 +304,20 @@ def pin_taxii_session(
     """Send verify, proxies and timeout with every request on a taxii2client session.
 
     Per request, not on the session: ``requests`` lets ``REQUESTS_CA_BUNDLE``
-    and ``HTTPS_PROXY`` override a session's own verify and proxies. Defaults
-    leave the session as it was.
+    and ``HTTPS_PROXY`` override a session's own verify and proxies. Every
+    request, redirect hops included, is refused when its URL resolves to a
+    disallowed address: API root URLs come from the server, not the operator.
     """
+    from core.platform.url_safety import refuse_destination
+
+    send = session.send
+
+    def guarded_send(request: Any, **kwargs: Any) -> Any:
+        refuse_destination(request.url)
+        return send(request, **kwargs)
+
+    session.send = guarded_send
+
     pinned: Dict[str, Any] = {}
     if verify is not True:
         pinned["verify"] = verify

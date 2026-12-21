@@ -13,6 +13,7 @@ import httpx
 from core.federation.error_kind import kind_of
 from core.integrations._base.proxy import integration_proxy
 from core.integrations._base.tls import tls_verify
+from core.platform.url_safety import UrlSafetyError, guard_request
 
 # urllib3.disable_warnings() used to live here to silence
 # InsecureRequestWarning; httpx doesn't use urllib3 and emits no such
@@ -37,6 +38,14 @@ _POLL_INTERVAL_S = 1.0
 # httpx.InvalidURL sits outside the httpx.HTTPError tree, but requests
 # folded both into RequestException.
 _HTTP_ERRORS = (httpx.HTTPError, httpx.InvalidURL)
+
+
+def _guard(request: httpx.Request) -> None:
+    # A refused hop surfaces as a transport error, like any other failed request.
+    try:
+        guard_request(request)
+    except UrlSafetyError as exc:
+        raise httpx.ConnectError(str(exc), request=request) from exc
 
 
 # The REST API needs a leading command, but adding one to a query that has it makes
@@ -261,6 +270,8 @@ class SplunkService:
                 proxy=integration_proxy("splunk"),
                 timeout=DEFAULT_TIMEOUT,
                 follow_redirects=_FOLLOW_REDIRECTS,
+                # Checked on every hop, so a redirect cannot reach a refused address.
+                event_hooks={"request": [_guard]},
                 headers={
                     "Content-Type": "application/x-www-form-urlencoded",
                     "Accept": "application/json",
