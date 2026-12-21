@@ -987,7 +987,7 @@ CHECKS: tuple[ReportCheck, ...] = (
         "identity.setup",
         IDENTITY.id,
         IDENTITY.permission,
-        "An identity provider is set up: Entra or Okta. With none, not checked.",
+        "An identity provider is set up: Entra, Okta, AWS Security Hub or Google Security Command Center. With none, not checked.",
     ),
     ReportCheck(
         "identity.entra.admins_mfa",
@@ -1051,6 +1051,20 @@ CHECKS: tuple[ReportCheck, ...] = (
         IDENTITY.id,
         IDENTITY.permission,
         "Active Okta apps and API service integrations: how many hold an active client secret created before the cited rotation period. Okta records no owner, last use or secret end date, so those conditions are not checked, never 0. Needs a person when any; pass when none. A read that stopped, is over 7 days old, or was counted for other periods is not checked.",
+        _ROTATION,
+    ),
+    ReportCheck(
+        "identity.aws.apps",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "IAM users with an active access key unused within the period settings.dormancy cites or older than the cited rotation period (from the credential report), and IAM roles unused within the period (from each role's last use). IAM records no owner, and access keys have no end date, so those conditions are not checked, never 0. The list is in the AWS console under IAM → Users and IAM → Roles. Needs a person when any condition counts one; pass when every answered condition is 0. A read that stopped, is over 7 days old, or was counted for other periods is not checked.",
+        _ROTATION,
+    ),
+    ReportCheck(
+        "identity.gcp.apps",
+        IDENTITY.id,
+        IDENTITY.permission,
+        "User-managed service account keys in the project the saved service account key names: how many are older than the cited rotation period, expiring within 30 days, or unused within the period settings.dormancy cites (last use from Policy Intelligence's serviceAccountKeyLastAuthentication activity, or the key's creation with none). Google Cloud records no owner for a key, so that condition is not checked, never 0. The list is in the Google Cloud console under IAM & Admin → Service accounts. With no service account key saved, every condition is not checked. Needs a person when any condition counts one; pass when every answered condition is 0. A read that stopped, is over 7 days old, or was counted for other periods is not checked.",
         _ROTATION,
     ),
     ReportCheck(

@@ -1762,7 +1762,7 @@ def set_integrations_config(
                 kev_changed.append(integration_id)
         for provider, source in identity_counts.SOURCE.items():
             if integration_id == source and enabled:
-                # Same rule as above: a changed save of Entra or Okta starts that provider's identity refresh (#6168, #6169).
+                # Same rule as above: a changed save of an identity provider's integration starts that provider's identity refresh (#6168, #6169, #6578).
                 before = config_service.get_integration_config(integration_id) or {}
                 if (
                     credential_changed

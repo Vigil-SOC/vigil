@@ -1,5 +1,5 @@
 """Each identity provider's admins without MFA, stale enabled accounts and
-application identities, kept current (#6168, #6577).
+application identities, kept current (#6168, #6577, #6578).
 
 One ``system_config`` row (``KEY``) holds a provider's last complete counts,
 how many accounts the read covered, when, and the last failure, under the
@@ -9,11 +9,12 @@ than 7 days reads "not checked". The report build reads this state and never
 calls a provider. While the module is switched off nothing is read or served.
 
 The refresh runs in the KEV task (services/api/kev.py) daily, and on a trigger:
-the module being switched on, a save of an Entra or Okta integration, and a
+the module being switched on, a save of an integration of a provider it counts, and a
 change of the selection (the stale period and the rotation period follow it). Each provider's pass runs
-in its own thread under its own lock, so one never waits on the other or makes
+in its own thread under its own lock, so one never waits on another or makes
 a request wait. A second pass of a provider finds its lock taken and returns; a
-request that arrived during a pass is run when that pass ends.
+request that arrived during a pass is run when that pass ends. AWS and GCP have
+no person accounts, so their pass reads the apps part alone.
 
 Findings (#6580): a second row (``FINDINGS_KEY``) switches Findings on per
 application identity condition, all off by default. While one is on, a complete
@@ -38,7 +39,9 @@ from sqlalchemy.orm import Session
 
 from core.integrations import health
 from core.integrations._base.identity_result import CONDITIONS, Apps, NotRead
+from core.integrations.aws_security_hub import identity as aws
 from core.integrations.azure_ad import identity as entra
+from core.integrations.gcp_scc import identity as gcp
 from core.integrations.okta import identity as okta
 from core.reporting.checks import IDENTITY, resolve, scope_label, spec_for
 from core.reporting.enablement import disabled_module_ids
@@ -58,10 +61,21 @@ KEEP = timedelta(days=7)
 DAILY = timedelta(days=1)
 ENTRA = "entra"
 OKTA = "okta"
-SOURCE = {ENTRA: "azure-ad", OKTA: "okta"}
-LABEL = {ENTRA: "Entra", OKTA: "Okta"}
-_UNVERIFIED = {ENTRA: entra.UNVERIFIED, OKTA: okta.UNVERIFIED}
-_READERS = {ENTRA: entra, OKTA: okta}
+AWS = "aws"
+GCP = "gcp"
+SOURCE = {ENTRA: "azure-ad", OKTA: "okta", AWS: "aws-security-hub", GCP: "gcp-scc"}
+LABEL = {ENTRA: "Entra", OKTA: "Okta", AWS: "AWS", GCP: "Google Cloud"}
+_UNVERIFIED = {
+    ENTRA: entra.UNVERIFIED,
+    OKTA: okta.UNVERIFIED,
+    AWS: aws.UNVERIFIED,
+    GCP: gcp.UNVERIFIED,
+}
+_READERS = {ENTRA: entra, OKTA: okta, AWS: aws, GCP: gcp}
+# Providers with person accounts: only these read the admins and stale parts.
+# AWS and GCP only count application identities (IAM keys/roles, service
+# account keys), so their pass runs and emits the apps part alone.
+_WITH_PEOPLE = frozenset({ENTRA, OKTA})
 
 PASS = "pass"
 FAIL = "fail"
@@ -70,7 +84,10 @@ NEEDS_A_PERSON = "needs_a_person"
 _SETUP_ID = "identity.setup"
 # A credential that ends within this many days is counted as expiring.
 EXPIRY_WARN_DAYS = 30
-NO_PROVIDER = "not checked: no identity provider set up; set up Entra or Okta"
+NO_PROVIDER = (
+    "not checked: no identity provider set up; set up Entra, Okta, "
+    "AWS Security Hub or Google Security Command Center"
+)
 _UNREAD = "not checked: could not read which identity provider is set up"
 # What the counts leave out, stated beside them.
 _ADMIN_LIMITS = {
@@ -115,6 +132,26 @@ _APP_LIMITS = {
         "secret end date, so those read not checked. "
         "The list is in the Okta Admin Console under Applications."
     ),
+    AWS: (
+        "IAM users holding an active access key and IAM roles, from the credential "
+        "report (key age and last use in one read) and each role's last use. "
+        "Counts users with an active key unused within the period or older than the "
+        "rotation period, and roles unused within the period; service-linked roles "
+        "count like any other role. IAM records no owner, and access keys have no "
+        "end date, so those read not checked. "
+        "The list is in the AWS console under IAM → Users and IAM → Roles."
+    ),
+    GCP: (
+        "User-managed service account keys in the project the saved service account "
+        "key names, with each key's creation and expiry, and last use from Policy "
+        "Intelligence's serviceAccountKeyLastAuthentication activity (with none, "
+        "the key's creation). Counts keys older than the rotation period, expiring "
+        "within 30 days, or unused within the period. Google Cloud records no "
+        "owner for a key, so that reads not checked; last use reads not checked "
+        "where Policy Intelligence is refused or disabled. "
+        "The list is in the Google Cloud console under IAM & Admin → Service accounts. "
+        "With no service account key saved, every condition reads not checked."
+    ),
 }
 # The Finding switches: one row of per-condition booleans, all off by default.
 FINDINGS_KEY = "identity.findings"
@@ -130,6 +167,12 @@ _CONDITION_TEXT = {
     "unused": "no sign-in within {days} days",
     "old_credential": "a credential older than {rotation} days",
     "expiring": "a credential expiring within {warn} days",
+}
+# AWS counts key and role use rather than sign-ins, and GCP keys rather than
+# accounts: those read with their own nouns.
+_APP_CONDITION_TEXT = {
+    (AWS, "unused"): "an access key or role with no use within {days} days",
+    (GCP, "unused"): "a key with no use within {days} days",
 }
 
 
@@ -391,37 +434,46 @@ def _pass(provider: str, interval: timedelta) -> bool:
             return False
         _patch(session, provider, {"started_at": now})
     stop = lambda: _off(provider)  # noqa: E731
-    _store(
-        provider,
-        "admins",
-        _guard(provider, "admins", lambda: reader.read_admins(stop=stop)),
-        ("read", "unregistered", "no_record", "guests", "eligible_unread"),
-    )
-    if _off(provider):
-        return True
-    days = period_days()
-    if days is None:
-        found: Any = NotRead("the selection could not be read")
+    days = None
+    if provider in _WITH_PEOPLE:
+        _store(
+            provider,
+            "admins",
+            _guard(provider, "admins", lambda: reader.read_admins(stop=stop)),
+            ("read", "unregistered", "no_record", "guests", "eligible_unread"),
+        )
+        if _off(provider):
+            return True
+        days = period_days()
+        if days is None:
+            found: Any = NotRead("the selection could not be read")
+        else:
+            found = _guard(
+                provider, "stale", lambda: reader.read_stale(days, stop=stop)
+            )
+        _store(
+            provider,
+            "stale",
+            found,
+            ("members", "guests", "read", "total"),
+            period_days=days,
+        )
+        if _off(provider):
+            return True
     else:
-        found = _guard(provider, "stale", lambda: reader.read_stale(days, stop=stop))
-    _store(
-        provider,
-        "stale",
-        found,
-        ("members", "guests", "read", "total"),
-        period_days=days,
-    )
-    if _off(provider):
-        return True
+        days = period_days()
     rotation = rotation_days(provider)
     if days is None or rotation is None:
         found = NotRead("the selection could not be read")
     else:
+        # Only the Entra and Okta readers take Entity Keys for Findings
+        # (#6580); the AWS and GCP readers keep counts only (#6578).
+        extra = {"keys_for": _switched_on()} if provider in _WITH_PEOPLE else {}
         found = _guard(
             provider,
             "apps",
             lambda: reader.read_apps(
-                days, rotation, EXPIRY_WARN_DAYS, stop=stop, keys_for=_switched_on()
+                days, rotation, EXPIRY_WARN_DAYS, stop=stop, **extra
             ),
         )
     _store(
@@ -703,9 +755,9 @@ def apps_check(
     found, unread = counts.get("counts") or {}, counts.get("unread") or {}
     parts = []
     for condition in CONDITIONS:
-        label = _CONDITION_TEXT[condition].format(
-            days=days, rotation=rotation, warn=EXPIRY_WARN_DAYS
-        )
+        label = _APP_CONDITION_TEXT.get(
+            (provider, condition), _CONDITION_TEXT[condition]
+        ).format(days=days, rotation=rotation, warn=EXPIRY_WARN_DAYS)
         if condition in found:
             parts.append(f"{label}: {found[condition]}")
         else:
@@ -750,7 +802,8 @@ def apps_check(
 
 
 def produce(sources: Optional[list], health_failed: bool, view) -> list[dict[str, Any]]:
-    """One check pair per provider switched on; with none, one not-checked line.
+    """One check pair per provider switched on (apps only for AWS and GCP);
+    with none, one not-checked line.
 
     Reads the stored state only: no provider is called."""
     if health_failed or sources is None:
@@ -777,27 +830,30 @@ def produce(sources: Optional[list], health_failed: bool, view) -> list[dict[str
             with unit_of_work() as session:
                 state = states(session).get(provider, {})
                 now = datetime.fromisoformat(_now(session))
-            out.extend(
-                [
-                    admins_check(provider, state, now),
-                    stale_check(provider, state, now, days, scored),
-                    apps_check(
-                        provider,
-                        state,
-                        now,
-                        days,
-                        _rotation(provider, view),
-                        (
-                            resolve(
-                                f"identity.{provider}.apps",
-                                list(view.jurisdictions),
-                                list(view.kinds),
-                            ).scored
-                            if view is not None
-                            else spec_for(f"identity.{provider}.apps").values[0]
-                        ),
+            if provider in _WITH_PEOPLE:
+                out.extend(
+                    [
+                        admins_check(provider, state, now),
+                        stale_check(provider, state, now, days, scored),
+                    ]
+                )
+            out.append(
+                apps_check(
+                    provider,
+                    state,
+                    now,
+                    days,
+                    _rotation(provider, view),
+                    (
+                        resolve(
+                            f"identity.{provider}.apps",
+                            list(view.jurisdictions),
+                            list(view.kinds),
+                        ).scored
+                        if view is not None
+                        else spec_for(f"identity.{provider}.apps").values[0]
                     ),
-                ]
+                ),
             )
         except Exception as exc:  # noqa: BLE001 - the report still completes
             logger.error("day1 identity check %s: %s", provider, type(exc).__name__)
@@ -808,6 +864,10 @@ def produce(sources: Optional[list], health_failed: bool, view) -> list[dict[str
                     "not checked: identity results could not be read",
                     {"unverified": _UNVERIFIED[provider]},
                 )
-                for part in ("admins_mfa", "stale", "apps")
+                for part in (
+                    ("admins_mfa", "stale", "apps")
+                    if provider in _WITH_PEOPLE
+                    else ("apps",)
+                )
             )
     return out
