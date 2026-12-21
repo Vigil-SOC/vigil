@@ -635,3 +635,34 @@ A hosted model you still reach through a proxy can be priced by hand in the gate
 **OCR.** The backend image carries Tesseract's English data (`eng.traineddata`) in `/usr/share/vigil/tessdata`, which `TESSDATA_PREFIX` names, so a scanned English page is read without a download. Other languages are still fetched on first use; with no route out, put their `.traineddata` files in a folder and point `TESSDATA_PREFIX` at it. That folder must hold `eng.traineddata` too.
 
 **Rule libraries.** A library imported from a repo cannot update without a route to its host, and says so. To keep those rules current, copy them onto the server and add them as a local source under a root listed in `VIGIL_DETECTION_LOCAL_ROOTS`.
+
+## MISP 3.0 on the `misp` profile
+
+The `misp` profile now runs MISP 3.0.1 (`misp-core` and `misp-nginx` `v3.0.1`, up from `v2.5.53`). A fresh install, one with no `misp_db` volume yet, needs nothing more. An install that already ran the profile has to upgrade MISP's database by hand. Until then, MISP serves only an upgrade notice, and its API answers 503, so Vigil's `misp` tools return errors.
+
+The upgrade is one-way: the only way back to 2.5 is the backup from step 1. On an empty instance it takes a couple of minutes, and on a large one it can take hours. From the repository root:
+
+1. Back up the MISP database while it still runs 2.5:
+   ```bash
+   docker exec deeptempo-misp-db mariadb-dump --single-transaction --routines --triggers \
+     --databases misp -umisp -pmisp > misp-backup.sql
+   ```
+2. Pull the new images and recreate MISP's containers. Name them, so the rest of the stack is left alone:
+   ```bash
+   docker compose --env-file .env -f infra/docker/docker-compose.yml --profile misp pull \
+     misp-db misp-redis misp-modules misp-core-init misp-core misp-certs misp-nginx
+   docker compose --env-file .env -f infra/docker/docker-compose.yml --profile misp up -d \
+     misp-db misp-redis misp-modules misp-core-init misp-core misp-certs misp-nginx
+   ```
+   `misp-core-init` runs first and hands the MISP volumes to uid 33. The 3.0 core runs as that user and can't write files that 2.5 left owned by root.
+3. Once `deeptempo-misp-core` logs `MISP is now live`, list the pending migrations, then apply them:
+   ```bash
+   docker exec -u www-data deeptempo-misp-core /var/www/MISP/app/Console/cake Admin migrationStatus
+   docker exec -u www-data deeptempo-misp-core /var/www/MISP/app/Console/cake Admin runUpgrade
+   ```
+4. Restart MISP's core and web server, so PHP-FPM drops its cached table list:
+   ```bash
+   docker compose --env-file .env -f infra/docker/docker-compose.yml --profile misp restart misp-core misp-nginx
+   ```
+
+Events and auth keys carry over, so `MISP_API_KEY` stays as it is. Legacy keys, if you had any, are converted to advanced keys.

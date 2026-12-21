@@ -1712,6 +1712,8 @@ services:
   # https://localhost:8443 (admin@admin.test / admin), generate an Auth Key
   # (Administration → Auth Keys), put it in .env as MISP_API_KEY, then enable
   # the `misp` MCP server. First boot takes several minutes to initialise.
+  # An install that already ran 2.5 must upgrade MISP's database once before
+  # 3.0 serves it: docs/upgrading.md, "MISP 3.0 on the `misp` profile".
   misp-db:
     image: mariadb:11.4.14
     container_name: deeptempo-misp-db
@@ -1754,8 +1756,23 @@ services:
     profiles:
       - misp
 
+  # The 3.x core runs as uid 33 and can no longer fix its volumes' ownership;
+  # upstream's init.sh runs as root before each start and hands them to 33:0
+  # (2.x left some files owned by root).
+  misp-core-init:
+    image: ghcr.io/misp/misp-docker/misp-core:v3.0.1
+    entrypoint: ["/init.sh"]
+    user: "0:0"
+    volumes: &misp-core-volumes
+      - misp_config:/var/www/MISP/app/Config
+      - misp_files:/var/www/MISP/app/files
+      - misp_logs:/var/www/MISP/app/tmp/logs
+    network_mode: none
+    profiles:
+      - misp
+
   misp-core:
-    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-core:v3.0.1
     container_name: deeptempo-misp-core
     environment:
       - BASE_URL=https://localhost:8443
@@ -1775,14 +1792,16 @@ services:
       # misp-nginx serves the UI.
       - PHP_LISTEN_FPM=true
       - FASTCGI_LISTEN_STATUS=misp-core:9003
-    volumes:
-      - misp_config:/var/www/MISP/app/Config
-      - misp_files:/var/www/MISP/app/files
-      - misp_logs:/var/www/MISP/app/tmp/logs
+    volumes: *misp-core-volumes
     depends_on:
-      - misp-db
-      - misp-redis
-      - misp-modules
+      misp-core-init:
+        condition: service_completed_successfully
+      misp-db:
+        condition: service_started
+      misp-redis:
+        condition: service_started
+      misp-modules:
+        condition: service_started
     restart: unless-stopped
     networks:
       - deeptempo-network
@@ -1792,7 +1811,9 @@ services:
   # misp-nginx serves HTTPS only with a certificate; mint a self-signed one
   # once, readable by its nginx user (101).
   misp-certs:
-    image: ghcr.io/misp/misp-docker/misp-core:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-core:v3.0.1
+    # The 3.x image runs as uid 33; chown to nginx needs root.
+    user: "0:0"
     entrypoint:
       - /bin/sh
       - -c
@@ -1804,7 +1825,7 @@ services:
       - misp
 
   misp-nginx:
-    image: ghcr.io/misp/misp-docker/misp-nginx:v2.5.53
+    image: ghcr.io/misp/misp-docker/misp-nginx:v3.0.1
     container_name: deeptempo-misp-nginx
     user: nginx
     read_only: true
