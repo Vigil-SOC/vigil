@@ -1127,7 +1127,8 @@ def _sync_elastic() -> tuple[SourceReport, Optional[Dict[str, Any]]]:
 
 
 def _sync_wazuh() -> SourceReport:
-    """The Wazuh manager's loaded rules, with the wazuh integration's credentials.
+    """The Wazuh manager's loaded rules, with the wazuh integration's credentials
+    (on Wazuh 5, the indexer's rule documents, with its indexer credential).
 
     Removed only when the integration config was read and wazuh is not enabled;
     an unreadable config or an unreachable manager skips the source.
@@ -1151,6 +1152,8 @@ def _sync_wazuh() -> SourceReport:
         if absent:
             return SourceReport(source=wazuh.SOURCE, skipped=f"no {absent[0]}")
         report = sync_source(wazuh.SOURCE, wazuh.read_wazuh(config))
+    except wazuh.NotRead as why:  # Wazuh 5 without the indexer credential
+        return SourceReport(source=wazuh.SOURCE, skipped=str(why))
     except Exception as exc:  # noqa: BLE001 -- unreachable is skipped, never removed
         logger.warning("detection rules: syncing wazuh failed: %s", exc)
         return SourceReport(source=wazuh.SOURCE, error=f"{type(exc).__name__}: {exc}")

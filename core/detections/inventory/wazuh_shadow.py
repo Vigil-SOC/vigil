@@ -47,6 +47,9 @@ host or the agent name, the archive keeps both), ``<match>`` / ``<regex>`` /
 be reproduced exactly), a ``type`` other than the element's own, osregex with
 metacharacters, negation, CIDR and IPv6 addresses (the archive keeps the
 decoded text), escapes in a value, and any element not listed.
+
+Against a Wazuh 5 manager no copy is translated: 5.x doesn't run XML rules, so
+rollout writes each shadow copy's runs and Sees as ``wazuh.V5_XML``.
 """
 
 from __future__ import annotations

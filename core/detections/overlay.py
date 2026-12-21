@@ -52,7 +52,7 @@ from core.detections import save_proof
 from core.detections import wazuh_xml as wxml
 from core.detections.detection_rules_service import DetectionRulesService
 from core.detections.engineering import sigma_text
-from core.detections.inventory import readers, rollout, sync
+from core.detections.inventory import readers, rollout, sync, wazuh
 from core.detections.inventory.record import RuleRecord, fingerprint
 from core.detections.lint import lint_record, lint_sigma
 from core.detections.replay import replay_sigma
@@ -710,6 +710,9 @@ def save_rule(
         answered = _answer_gaps(author, prepared, saved)
         if answered:
             result["gap_proposals"] = answered
+    if "wazuh" in copies and wazuh.is_v5():
+        # Saved for the repo, but shadow, the sandbox and rollout won't check it.
+        result["wazuh"] = wazuh.V5_XML
     if report.error:
         result["error"] = f"written, but the overlay sync failed: {report.error}"
     return result

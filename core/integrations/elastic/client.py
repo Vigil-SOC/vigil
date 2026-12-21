@@ -499,10 +499,10 @@ class ElasticService:
         return self._total(hits, len(docs)), docs
 
     async def alerts_per_rule_id_per_day(
-        self, index: str, days: int, size: int
+        self, index: str, days: int, size: int, field: str = "rule.id"
     ) -> Dict[str, Any]:
-        """Alerts per ``rule.id`` per UTC day in ``index`` (e.g. ``wazuh-alerts-*``)
-        since ``days`` - 1 days ago midnight: one size-0 search on the indexer.
+        """Alerts per ``field`` per UTC day in ``index`` (e.g. ``wazuh-alerts-*`` by
+        ``rule.id``, or Wazuh 5's ``wazuh-findings-v5-*`` by ``wazuh.rule.id``) since ``days`` - 1 days ago midnight: one size-0 search on the indexer.
         Returns the ``rules`` terms aggregation, shaped as
         :meth:`alerts_per_rule_per_day`'s plus ``failed`` (as :meth:`terms_since`'s);
         a missing index reads as no alerts, any other failure raises."""
@@ -515,7 +515,7 @@ class ElasticService:
                 "query": {"range": {"@timestamp": {"gte": f"now-{int(days) - 1}d/d"}}},
                 "aggs": {
                     "rules": {
-                        "terms": {"field": "rule.id", "size": size},
+                        "terms": {"field": field, "size": size},
                         "aggs": {
                             "days": {
                                 "date_histogram": {

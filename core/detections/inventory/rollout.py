@@ -1164,10 +1164,12 @@ def _deploy(
     )
     from core.secrets import get_secret
 
+    # Asked outside the session: it may call the manager.
+    v5 = any(c.language == WAZUH for c in pending) and wazuh.is_v5()
     with get_db_manager().session_scope() as session:
         excepted = {c.rule_id: exceptions.listed(session, c.rule_id) for c in pending}
         refusals = {
-            c.rule_id: _wazuh_refused(session, c)
+            c.rule_id: _wazuh_refused(session, c, v5)
             for c in pending
             if c.language == WAZUH
         }
@@ -1289,17 +1291,20 @@ def _deploy_file(copy: Copy) -> Tuple[str, bytes]:
     return name, copy.toml.encode()
 
 
-def _wazuh_refused(session: Any, copy: Copy) -> Optional[str]:
+def _wazuh_refused(session: Any, copy: Copy, v5: bool = False) -> Optional[str]:
     """Why a Wazuh copy must not be deployed now, or None.
 
     Its id must still be a custom one no other rule file of the manager has
     loaded since it was saved, and it must not set ``overwrite``: a Vigil rule
-    only adds a rule, never replaces one of the customer's.
+    only adds a rule, never replaces one of the customer's. Against a Wazuh 5
+    manager (``v5``) no XML copy is deployed.
     """
     import posixpath
 
     from core.detections import wazuh_xml
 
+    if v5:
+        return "Wazuh 5 doesn't run XML rules"
     try:
         rule = wazuh_xml.parse(copy.toml)
     except wazuh_xml.NotARule as exc:
@@ -2279,13 +2284,17 @@ async def _archive_events(
     return await service.any_event_since(wazuh_shadow.ARCHIVES, "@timestamp", sees.DAYS)
 
 
-def _write_sees(copies: List[Tuple[Copy, str, str]], now: datetime) -> int:
+def _write_sees(
+    copies: List[Tuple[Copy, str, str]],
+    now: datetime,
+    data_source: Optional[str] = wazuh_shadow.ARCHIVES,
+) -> int:
     """checks['sees'] per (copy, result, reason): the archive is the data source."""
     results = {
         (c.rule_id, c.version): {
             "result": result,
             "reason": reason,
-            "data_source": wazuh_shadow.ARCHIVES,
+            "data_source": data_source,
             "checked_at": now.isoformat(),
         }
         for c, result, reason in copies
@@ -2414,8 +2423,16 @@ def _run_wazuh_copies(copies: List[Copy], now: datetime, report: RolloutReport) 
     reproduce is counted by Vigil's Wazuh sandbox on a sample of the archive
     (``wazuh_sandbox``) when one is configured. A copy neither can count, or
     whose archive is off, is not validated: its runs read unknown with the
-    reason and its Sees is unknown, so it never promotes."""
+    reason and its Sees is unknown, so it never promotes. On Wazuh 5 no XML
+    copy is checked: shadow and the sandbox say so."""
     shadow = [c for c in copies if c.stage == "shadow"]
+    if shadow and wazuh.is_v5():
+        report.written += _write_unrunnable([(c, wazuh.V5_XML) for c in shadow], now)
+        report.written += _write_sees(
+            [(c, "unknown", wazuh.V5_XML) for c in shadow], now, data_source=None
+        )
+        report.skipped.append(wazuh.V5_XML)
+        return
     plan = {c.rule_id: wazuh_shadow.translate(c.toml) for c in shadow}
     sandbox = wazuh_sandbox.configured()
     blocked: List[Tuple[Copy, str]] = []
