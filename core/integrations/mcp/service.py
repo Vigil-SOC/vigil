@@ -85,6 +85,7 @@ class MCPServer:
         headers: Optional[Dict[str, str]] = None,
         source: bool = False,
         instance_of: Optional[str] = None,
+        oauth: Optional[Dict[str, str]] = None,
     ):
         self.name = name
         self.command = command
@@ -109,6 +110,8 @@ class MCPServer:
         self.source = source
         # An instance (#5353): launched from this catalogue entry's launch.
         self.instance_of = instance_of
+        # A remote entry that signs in with OAuth (#6678): {} or {"scope": ...}.
+        self.oauth = oauth
 
 
 class MCPService:
@@ -287,6 +290,8 @@ class MCPService:
     # first. ``POST /api/detection-rules/update-all`` is that fetch.
     DETECTIONS_SERVER = "security-detections"
     FETCH_RULES = "fetch_detection_rules"
+    # POST /api/mcp/servers/{name}/oauth/connect
+    OAUTH_CONNECT = "oauth_connect"
     _NO_RULES = "No detection rules have been fetched on this install yet."
 
     def setup_required(self, server_name: str) -> Optional[str]:
@@ -297,7 +302,22 @@ class MCPService:
         fetched (#2291). Started anyway it indexes nothing and answers every
         search with nothing. Read fresh on each call, so a fetch made by another
         worker counts here too; the server's env takes the paths it found.
+        A remote entry with ``oauth`` is held until an admin connects it, and
+        again once its grant is refused (core.integrations.mcp.oauth_client).
         """
+        server = self.servers.get(server_name)
+        if server is not None and server.oauth is not None:
+            from core.integrations.mcp.oauth_client import NOT_CONNECTED, hold_reason
+
+            try:
+                url = self.remote_target(server)[0]
+            except ValueError:
+                return None  # the connect reports the entry's own fault
+            try:
+                return hold_reason(server_name, url)
+            except Exception as exc:  # noqa: BLE001 - a status read must not raise
+                logger.warning("OAuth grant of %s not read: %s", server_name, exc)
+                return NOT_CONNECTED
         if server_name != self.DETECTIONS_SERVER:
             return None
         try:
@@ -314,6 +334,9 @@ class MCPService:
 
     def setup_action(self, server_name: str) -> Optional[str]:
         """The one action that sets ``server_name`` up, for a client to offer."""
+        server = self.servers.get(server_name)
+        if server is not None and server.oauth is not None:
+            return self.OAUTH_CONNECT
         return self.FETCH_RULES if server_name == self.DETECTIONS_SERVER else None
 
     def get_all_enabled_states(self) -> Dict[str, bool]:
@@ -457,6 +480,16 @@ class MCPService:
                         str(k): str(v)
                         for k, v in (server_config.get("headers") or {}).items()
                     }
+                    from core.integrations.mcp import oauth_marker
+
+                    try:
+                        oauth = oauth_marker.marker(server_config.get("oauth"))
+                        refused = oauth_marker.header_refusal(oauth, headers)
+                    except ValueError as exc:
+                        refused = str(exc)
+                    if refused:
+                        logger.error("MCP server %s left out: %s", server_name, refused)
+                        continue
                     server_configs.append(
                         {
                             "name": server_name,
@@ -469,6 +502,7 @@ class MCPService:
                             ),
                             "url": url,
                             "headers": headers,
+                            "oauth": oauth,
                         }
                     )
                     continue
@@ -644,6 +678,7 @@ class MCPService:
             refused = (
                 declared.name_refusal(name, reserved)
                 or declared._check_url(source.get("url"))
+                or declared.oauth_refusal(source.get("oauth"), headers)
                 or next(
                     (
                         r
@@ -669,6 +704,7 @@ class MCPService:
                 url=source["url"],
                 headers=headers,
                 source=True,
+                oauth=source.get("oauth"),
             )
         self.source_states = states
         MCPService._sources_on = frozenset(merged)

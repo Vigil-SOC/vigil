@@ -271,6 +271,8 @@ def render_sources(notes: List[str], secrets: List[str]) -> List[Tuple[str, str]
             front["headers"] = dict(source["headers"])
         if source.get("credentials"):
             front["credentials"] = list(source["credentials"])
+        if source.get("oauth") is not None:
+            front["oauth"] = dict(source["oauth"]) or True
         path = f"{SOURCES_DIR_NAME}/{name}.md"
         text = _front(front, source.get("body") or "")
         parsed = parse_source(path, text, {})

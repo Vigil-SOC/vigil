@@ -4,13 +4,15 @@ The single home of a declared source: the strict parser, the name rule, the
 launch hash, the cached read of the ``sources.applied`` row the daemon writes,
 acceptance, and the view. Nothing here connects to a source.
 
-Each file's YAML front matter holds three keys and nothing else:
+Each file's YAML front matter holds these keys and nothing else:
 
 - ``url``: a literal https URL (no template, no ``$``, no userinfo);
 - ``headers``: header name -> literal text, where ``{{field}}`` names one of
   the file's own credentials; protocol headers are refused;
 - ``credentials``: field names of up to 32 lowercase letters and digits,
-  stored as ``SOURCE_<NAME>_<FIELD>`` under integration id ``source-<name>``.
+  stored as ``SOURCE_<NAME>_<FIELD>`` under integration id ``source-<name>``;
+- ``oauth`` (optional): ``true``, or ``{scope: "..."}``, for a server an admin
+  connects by signing in (#6678); no ``Authorization`` header beside it.
 
 The body is for people. The file stem is the name. A refusal anywhere rejects
 the whole revision with file and line; the last applied entries stay.
@@ -52,7 +54,7 @@ INTEGRATION_PREFIX = "source-"
 MAX_SOURCES_BYTES = 256 * 1024
 MAX_SOURCES_FILES = 64
 
-KEYS = ("url", "headers", "credentials")
+KEYS = ("url", "headers", "credentials", "oauth")
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 MAX_NAME = 63
 FIELD = re.compile(r"^[a-z0-9]{1,32}$")
@@ -209,9 +211,20 @@ def _check_header(name: Any, value: Any, fields: Sequence[str]) -> Optional[str]
     return None
 
 
+def oauth_refusal(oauth: Any, headers: Dict[Any, Any]) -> Optional[str]:
+    """Why a source's ``oauth`` is refused: not ``true`` or ``{scope}``, or set
+    beside an ``Authorization`` header."""
+    from core.integrations.mcp import oauth_marker
+
+    try:
+        return oauth_marker.header_refusal(oauth_marker.marker(oauth), headers)
+    except ValueError as exc:
+        return str(exc)
+
+
 class SourceInvalid(ValueError):
-    """One refused field of a source: ``field`` is name, url, headers or
-    credentials; ``item`` the header name or credential index, if any."""
+    """One refused field of a source: ``field`` is name, url, headers,
+    credentials or oauth; ``item`` the header name or credential index, if any."""
 
     def __init__(self, field: str, reason: str, item: Any = None):
         super().__init__(reason)
@@ -224,6 +237,7 @@ def check_source(
     headers: Dict[Any, Any],
     credentials: Sequence[Any],
     reserved: Dict[str, str],
+    oauth: Any = None,
 ) -> None:
     """The one rule set for a source, a file's or the console's (#5809).
     Raises :class:`SourceInvalid` naming the first refused field."""
@@ -251,6 +265,8 @@ def check_source(
                 "headers", f"header {header!r} repeats {seen[header.lower()]!r}", header
             )
         seen[header.lower()] = header
+    if refused := oauth_refusal(oauth, headers):
+        raise SourceInvalid("oauth", refused)
 
 
 def parse_file(name: str, content: str, reserved: Dict[str, str]) -> Dict[str, Any]:
@@ -315,7 +331,7 @@ def parse_file(name: str, content: str, reserved: Dict[str, str]) -> Dict[str, A
     if not isinstance(headers, dict):
         raise SourceRejected(name, at("headers"), "headers must be a mapping")
     try:
-        check_source(stem, url, headers, credentials, reserved)
+        check_source(stem, url, headers, credentials, reserved, front.get("oauth"))
     except SourceInvalid as exc:
         if exc.field == "credentials":
             cred_node = keys.get("credentials", (None, None))[1]
@@ -324,8 +340,10 @@ def parse_file(name: str, content: str, reserved: Dict[str, str]) -> Dict[str, A
             header_keys = _mapping(keys.get("headers", (None, None))[1])
             where = line(header_keys.get(str(exc.item), (None, None))[0])
         else:
-            where = at("url") if exc.field == "url" else 1
+            where = at(exc.field) if exc.field in ("url", "oauth") else 1
         raise SourceRejected(name, where, exc.reason) from exc
+
+    from core.integrations.mcp.oauth_marker import marker
 
     return {
         "name": stem,
@@ -333,6 +351,7 @@ def parse_file(name: str, content: str, reserved: Dict[str, str]) -> Dict[str, A
         "url": url,
         "headers": dict(headers),
         "credentials": list(credentials),
+        "oauth": marker(front.get("oauth")),
         "body": content[offset:].strip(),
     }
 
@@ -368,12 +387,15 @@ def parse_sources(
 
 
 def launch_hash(source: Dict[str, Any]) -> str:
-    """Full SHA-256 of the URL, headers and credential names, canonical JSON."""
+    """Full SHA-256 of the URL, headers, credential names and ``oauth``, canonical
+    JSON. ``oauth`` only when set, so a source without it keeps its accepted hash."""
     launch = {
         "url": source["url"],
         "headers": dict(sorted((source.get("headers") or {}).items())),
         "credentials": sorted(source.get("credentials") or []),
     }
+    if source.get("oauth") is not None:
+        launch["oauth"] = source["oauth"]
     return hashlib.sha256(
         json.dumps(launch, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -486,7 +508,11 @@ def pending_change(name: str, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     source = (row.get("sources") or {})[name]
     accepted = (row.get("accepted") or {}).get(name)
     if not accepted:
-        return {"kind": "new", "changes": ["url", "headers", "credentials"]}
+        return {
+            "kind": "new",
+            "changes": ["url", "headers", "credentials"]
+            + (["oauth"] if source.get("oauth") is not None else []),
+        }
     changes = [
         key
         for key, a, b in (
@@ -497,6 +523,7 @@ def pending_change(name: str, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 sorted(accepted.get("credentials") or []),
                 sorted(source["credentials"]),
             ),
+            ("oauth", accepted.get("oauth"), source.get("oauth")),
         )
         if a != b
     ]
@@ -642,6 +669,7 @@ def accept_sources(
                 "url": source["url"],
                 "headers": source["headers"],
                 "credentials": source["credentials"],
+                "oauth": source.get("oauth"),
                 "revision": revision,
                 "by": user_id,
                 "by_name": who,
@@ -875,6 +903,7 @@ def sources_view(row: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
                 "url": source.get("url"),
                 "headers": sorted(source.get("headers") or {}),
                 "credentials": credentials,
+                "oauth": source.get("oauth"),
                 "body": source.get("body") or "",
                 "launch_hash": source.get("launch_hash"),
                 "status": "accepted" if is_accepted(name, row) else "pending",
