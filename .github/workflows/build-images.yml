@@ -179,10 +179,6 @@ jobs:
             org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
             org.opencontainers.image.licenses=Apache-2.0
 
-      - name: Read the Python pin
-        id: pin
-        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
-
       - name: Build and push backend
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -199,7 +195,6 @@ jobs:
           # Pass the version into the image
           build-args: |
             VIGIL_VERSION=${{ inputs.version }}
-            PYTHON_VERSION=${{ steps.pin.outputs.version }}
           platforms: linux/amd64,linux/arm64
 
   build-daemon:
@@ -249,10 +244,6 @@ jobs:
             org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
             org.opencontainers.image.licenses=Apache-2.0
 
-      - name: Read the Python pin
-        id: pin
-        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
-
       - name: Build and push daemon
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -267,7 +258,6 @@ jobs:
           cache-to:   type=registry,ref=ghcr.io/vigil-soc/vigil-daemon:buildcache,mode=max
           build-args: |
             VIGIL_VERSION=${{ inputs.version }}
-            PYTHON_VERSION=${{ steps.pin.outputs.version }}
           platforms: linux/amd64,linux/arm64
 
   build-mcp-runner:
@@ -317,10 +307,6 @@ jobs:
             org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
             org.opencontainers.image.licenses=Apache-2.0
 
-      - name: Read the Python pin
-        id: pin
-        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
-
       - name: Build and push MCP runner
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -335,7 +321,6 @@ jobs:
           cache-to:   type=registry,ref=ghcr.io/vigil-soc/vigil-mcp-runner:buildcache,mode=max
           build-args: |
             VIGIL_VERSION=${{ inputs.version }}
-            PYTHON_VERSION=${{ steps.pin.outputs.version }}
           platforms: linux/amd64,linux/arm64
 
   build-medic:
@@ -385,10 +370,6 @@ jobs:
             org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
             org.opencontainers.image.licenses=Apache-2.0
 
-      - name: Read the Python pin
-        id: pin
-        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
-
       - name: Build and push Medic
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -403,7 +384,6 @@ jobs:
           cache-to:   type=registry,ref=ghcr.io/vigil-soc/vigil-medic:buildcache,mode=max
           build-args: |
             VIGIL_VERSION=${{ inputs.version }}
-            PYTHON_VERSION=${{ steps.pin.outputs.version }}
           platforms: linux/amd64,linux/arm64
 
   build-medic-gateway:
@@ -453,10 +433,6 @@ jobs:
             org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
             org.opencontainers.image.licenses=Apache-2.0
 
-      - name: Read the Python pin
-        id: pin
-        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
-
       - name: Build and push Medic gateway
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -471,7 +447,6 @@ jobs:
           cache-to:   type=registry,ref=ghcr.io/vigil-soc/vigil-medic-gateway:buildcache,mode=max
           build-args: |
             VIGIL_VERSION=${{ inputs.version }}
-            PYTHON_VERSION=${{ steps.pin.outputs.version }}
           platforms: linux/amd64,linux/arm64
 
   build-medic-dockerproxy:
@@ -521,10 +496,6 @@ jobs:
             org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
             org.opencontainers.image.licenses=Apache-2.0
 
-      - name: Read the Python pin
-        id: pin
-        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
-
       - name: Build and push Medic Docker proxy
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -539,7 +510,6 @@ jobs:
           cache-to:   type=registry,ref=ghcr.io/vigil-soc/vigil-medic-dockerproxy:buildcache,mode=max
           build-args: |
             VIGIL_VERSION=${{ inputs.version }}
-            PYTHON_VERSION=${{ steps.pin.outputs.version }}
           platforms: linux/amd64,linux/arm64
 
   build-agent:

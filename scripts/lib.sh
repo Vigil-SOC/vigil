@@ -68,11 +68,6 @@ _container_ollama_url() {
               -e 's|//127\.0\.0\.1:|//host.docker.internal:|' \
               -e 's|//0\.0\.0\.0:|//host.docker.internal:|'
 }
-# PYTHON_VERSION feeds the images' base-image build arg. Exported here for the
-# same reason as OLLAMA_URL: compose substitutes from the environment and cannot
-# read .python-version itself, so the pin is injected at the one boundary where
-# compose is invoked, rather than copied into the compose file.
-#
 # Medic on Compose (V1-4): once scripts/medic/enable-compose.sh has written
 # <secrets dir>/compose.env, every call also gets Medic's overlay and Medic's
 # settings, so a start or restart through these scripts can't drop the agents
@@ -104,7 +99,6 @@ dc() {
     POSTGRES_APP_PASSWORD="$(cat "$sd/postgres_app_password" 2>/dev/null || true)" \
     POSTGRES_AGENT_PASSWORD="$(cat "$sd/postgres_agent_password" 2>/dev/null || true)" \
     OLLAMA_URL="$(_container_ollama_url)" \
-    PYTHON_VERSION="$(python_pin 2>/dev/null || true)" \
         env ${medic_env[@]+"${medic_env[@]}"} \
         "${_DC_CMD[@]}" -f "$REPO_ROOT/infra/docker/docker-compose.yml" \
         ${medic_files[@]+"${medic_files[@]}"} "$@"
