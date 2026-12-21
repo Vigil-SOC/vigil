@@ -26,7 +26,23 @@ spends nothing.
   ``decoder.name`` is ``text``), the rest's buckets still pass a rule; a fail
   becomes unknown, and every unknown names the failed indices and why.
 
-On Wazuh 5 every rule reads unknown with ``V5_UNKNOWN``: nothing is searched.
+On Wazuh 5 a rule runs over every event in its integration's detector streams,
+not only the events its integration decoded: ``linux`` rules match ``system-auth``
+events, and ``windows-sysmon`` decodes none. Two searches, budgeted, held and
+keyed as above: the findings (``wazuh-findings-v5-*``: which rule ids fired) and
+the events (``wazuh-events-v5*``: which integrations' decoders read events, by
+``wazuh.INTEGRATION_FIELD``). A rule that did not fire is then asked for the
+fields every event it matches holds: those its ``detection`` reads
+(``siem_replay.rule_fields``) in the selections its condition ``and``s, but not
+one under ``not`` or ``or``, nor one matched against null. One more size-0
+search of the events, spent under ``wazuh:fields:<pattern>`` and held 24 h,
+counts the events holding each field.
+
+- ``pass``: the rule fired, or events hold every field it reads, or (with no
+  field to ask) events name its ``logsource.product``;
+- ``fail``: a field it reads is in no event (``missing_fields``);
+- ``unknown`` otherwise, and while the events stream is absent or empty: no
+  event naming its integration is not a fail.
 
 While a part the verdict depends on has no answer here (budget spent, or
 another process holds it), the rule is left as it is. Nothing is written to the
@@ -47,12 +63,15 @@ its pass.
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
+import yaml
 from sqlalchemy import and_, select
 
 from core.detections.inventory import kibana, sees, wazuh
@@ -70,8 +89,11 @@ DECODER, RULE = "decoder.name", "rule.id"
 # Headroom over every decoder and rule id a manager loads.
 TERMS_SIZE = 20000
 
+# Wazuh 5: the findings' rule id and the events' integration.
+RULE5, INTEGRATION5 = "wazuh.rule.id", wazuh.INTEGRATION_FIELD
+FIELDS = {wazuh.EVENTS: [INTEGRATION5], wazuh.FINDINGS: [RULE5]}
+
 RuleKey = sees.RuleKey
-V5_UNKNOWN = "not checked: Vigil doesn't check yet whether a Wazuh 5 rule gets events"
 
 # (indexer url, index pattern) -> (monotonic time searched, answer): the fast path
 # before asking siem_searches when the part was last searched.
@@ -79,10 +101,11 @@ held: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
 # (indexer url, index pattern) whose search failed in this process: searched again
 # next sync, though its keyed row (spent before the search) is recent.
 failed: Set[Tuple[str, str]] = set()
-# (indexer url, decoder, rule field) -> (monotonic time searched, whether an event
-# decoded as it held the field).
-held_fields: Dict[Tuple[str, str, str], Tuple[float, bool]] = {}
+# (indexer url, fields key, decoder or integration, rule field) -> (monotonic time
+# searched, whether an event of it held the field).
+held_fields: Dict[Tuple[str, str, str, str], Tuple[float, bool]] = {}
 FIELDS_KEY = f"wazuh:fields:{ARCHIVES}"
+FIELDS_KEY5 = f"wazuh:fields:{wazuh.EVENTS}"
 # Field pairs one search counts; the rest wait for the next sync.
 MAX_PAIRS = 2000
 
@@ -217,7 +240,7 @@ def _lineage(rows: Dict[str, Mapping[str, Any]]):
 
 
 def _rules() -> Tuple[List[Tuple[RuleKey, str]], Dict[str, Mapping[str, Any]]]:
-    """The active rules' (key, native id), and every non-removed rule's details."""
+    """The active rules' (key, native id), and every non-removed rule's content."""
     with get_db_manager().session_scope() as session:
         rows = session.execute(
             select(
@@ -242,10 +265,10 @@ def _rules() -> Tuple[List[Tuple[RuleKey, str]], Dict[str, Mapping[str, Any]]]:
     active = [
         ((rid, ver), key) for rid, ver, key, status, _ in rows if status == "active"
     ]
-    details = {
-        key: (content or {}).get("details") or {} for _, _, key, _, content in rows
+    return active, {
+        key: content if isinstance(content, dict) else {}
+        for _, _, key, _, content in rows
     }
-    return active, details
 
 
 def _unknown(reason: str, data_source: Optional[str] = None) -> Dict[str, Any]:
@@ -291,17 +314,21 @@ async def indices(
 
 
 async def _answers(
-    service: Any, url: str, per_hour: int, report: WazuhSeesReport
+    service: Any,
+    url: str,
+    per_hour: int,
+    report: WazuhSeesReport,
+    fields: Mapping[str, List[str]],
 ) -> Tuple[Optional[str], Dict[str, Any]]:
-    """(why no rule can be judged, or None; pattern -> answer, an error string, or absent)."""
-    why, exists = await indices(service, (ARCHIVES, ALERTS))
+    """(why no rule can be judged, or None; pattern -> answer, an error string, or
+    absent), from a terms search of each pattern by its ``fields``."""
+    why, exists = await indices(service, tuple(fields))
     if why:
         return why, {}
     if not any(exists.values()):
-        return f"neither {ALERTS} nor {ARCHIVES} exists on the indexer", {}
+        return f"neither {' nor '.join(sorted(fields))} exists on the indexer", {}
     out: Dict[str, Any] = {}
     now = time.monotonic()
-    fields = {ARCHIVES: [DECODER], ALERTS: [DECODER, RULE]}
     due: List[str] = []
     for pattern in fields:
         if not exists[pattern]:
@@ -351,50 +378,59 @@ def _archived(decs: Set[str], archive: Any) -> Set[str]:
 
 
 async def _field_answers(
-    service: Any, url: str, per_hour: int, pairs: Set[Pair], report: WazuhSeesReport
+    service: Any,
+    url: str,
+    per_hour: int,
+    pairs: Set[Pair],
+    report: WazuhSeesReport,
+    pattern: str,
+    fields_key: str,
+    query: Callable[[str, str], Dict[str, Any]],
 ) -> Dict[Pair, bool]:
-    """Whether events decoded as each decoder hold each field: the answers held
-    here, then one search for the rest. A pair with no answer is absent."""
+    """Whether events of each (decoder or integration, field) pair hold the field:
+    the answers held here, then one search of ``pattern`` for the rest. A pair
+    with no answer is absent."""
     now = time.monotonic()
     out: Dict[Pair, bool] = {}
     due: List[Pair] = []
     for pair in sorted(pairs):
-        hold = held_fields.get((url, *pair))
+        hold = held_fields.get((url, fields_key, *pair))
         if hold and now - hold[0] < HOLD_SECONDS:
             out[pair] = hold[1]
         else:
             due.append(pair)
     if not due:
         return out
-    last = search_budget.last_spent(sees.INTEGRATION, [FIELDS_KEY]).get(FIELDS_KEY)
+    last = search_budget.last_spent(sees.INTEGRATION, [fields_key]).get(fields_key)
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=HOLD_SECONDS)
-    ours = any(k[0] == url for k in held_fields) or (url, FIELDS_KEY) in failed
+    ours = any(k[:2] == (url, fields_key) for k in held_fields)
+    ours = ours or (url, fields_key) in failed
     # Searched within 24 h by a process whose answers this one doesn't hold: its
     # rules are left as that process wrote them.
     if last is not None and last > cutoff and not ours:
         return out
-    if not search_budget.spend(sees.INTEGRATION, per_hour, FIELDS_KEY):
+    if not search_budget.spend(sees.INTEGRATION, per_hour, fields_key):
         report.deferred += 1
         return out
     report.searched += 1
     asked = due[:MAX_PAIRS]
     try:
         answer = await service.counts_since(
-            ARCHIVES,
-            {str(i): _pair_query(dec, name) for i, (dec, name) in enumerate(asked)},
+            pattern,
+            {str(i): query(dec, name) for i, (dec, name) in enumerate(asked)},
             DAYS,
         )
     except Exception as exc:  # noqa: BLE001 -- those rules are left as they are
         logger.warning("detection rules: Wazuh field search failed: %s", exc)
-        failed.add((url, FIELDS_KEY))
+        failed.add((url, fields_key))
         return out
-    failed.discard((url, FIELDS_KEY))
+    failed.discard((url, fields_key))
     searched = time.monotonic()
     for i, pair in enumerate(asked):
         held = answer["counts"].get(str(i), 0) > 0
         # With shards failed, an absence there proves nothing.
         if held or not answer["failed"]:
-            held_fields[(url, *pair)] = (searched, held)
+            held_fields[(url, fields_key, *pair)] = (searched, held)
             out[pair] = held
     return out
 
@@ -510,17 +546,246 @@ def _verdict(
     }
 
 
+# --- Wazuh 5 ---------------------------------------------------------------------
+
+
+def _product(content: Any) -> Optional[str]:
+    logsource = content.get("logsource") if isinstance(content, Mapping) else None
+    product = logsource.get("product") if isinstance(logsource, Mapping) else None
+    return product if isinstance(product, str) and product else None
+
+
+def _required(detection: Mapping[str, Any], cond: Any = None) -> Set[str]:
+    """The selections every match needs: the condition's top-level ``and`` terms
+    that name one selection (``all of`` a pattern, a parenthesised group). One
+    under ``not`` or ``or`` is not needed, and neither is a field it reads."""
+    names = [n for n in detection if n not in ("condition", "timeframe")]
+    cond = detection.get("condition") if cond is None else cond
+    if not isinstance(cond, str):
+        return set()
+    terms: List[List[str]] = [[]]
+    depth = 0
+    for tok in re.findall(r"\(|\)|[^\s()]+", cond):
+        depth += (tok == "(") - (tok == ")")
+        if depth == 0 and tok.lower() == "or":
+            return set()  # a top-level or: no selection is needed by every match
+        if depth == 0 and tok.lower() == "and":
+            terms.append([])
+        else:
+            terms[-1].append(tok)
+    out: Set[str] = set()
+    for term in terms:
+        low = [t.lower() for t in term]
+        if len(term) == 1 and term[0] in names:
+            out.add(term[0])
+        elif len(term) == 3 and low[:2] == ["all", "of"]:
+            if low[2] == "them":  # Sigma leaves _-prefixed names out of them
+                out.update(n for n in names if not n.startswith("_"))
+            else:
+                out.update(n for n in names if fnmatch.fnmatchcase(n, term[2]))
+        elif len(term) > 2 and term[0] == "(" and term[-1] == ")":
+            out |= _required(detection, " ".join(term[1:-1]))
+    return out
+
+
+def _absent(key: Any, value: Any) -> bool:
+    """Whether the selection item matches an absent field: null, or ``|exists: false``."""
+    if value is None or (isinstance(value, list) and None in value):
+        return True
+    return "exists" in str(key).split("|")[1:] and str(value).lower() in (
+        "false",
+        "no",
+        "0",
+    )
+
+
+def _not_null(selection: Mapping[str, Any]) -> Dict[str, Any]:
+    """The selection without a field its absence matches."""
+    return {k: v for k, v in selection.items() if not _absent(k, v)}
+
+
+def detection_fields(detection: Any) -> List[str]:
+    """The fields every event a 5.x rule matches holds, modifiers dropped."""
+    from core.detections.engineering.siem_replay import rule_fields as sigma_fields
+
+    if not isinstance(detection, Mapping):
+        return []
+    out: List[str] = []
+    for name in sorted(_required(detection)):
+        selection = detection[name]
+        # A list of maps matches any one of them: only a field all of them read.
+        maps = selection if isinstance(selection, list) else [selection]
+        if not maps or not all(isinstance(m, Mapping) for m in maps):
+            continue  # keywords read no field
+        each = [
+            sigma_fields(yaml.safe_dump({"detection": {name: _not_null(m)}}))
+            for m in maps
+        ]
+        for field in each[0]:
+            if all(field in f for f in each[1:]) and field not in out:
+                out.append(field)
+    return out
+
+
+def _exists(_: str, field: str) -> Dict[str, Any]:
+    return {"exists": {"field": field}}
+
+
+def _source5(product: Optional[str]) -> Optional[str]:
+    return f"wazuh integration {product}" if product else None
+
+
+def _fired(rid: str, findings: Any) -> bool:
+    return isinstance(findings, dict) and rid in findings[RULE5]["values"]
+
+
+def _verdict5(
+    rid: str,
+    product: Optional[str],
+    fields: List[str],
+    findings: Any,
+    events: Any,
+    answers: Mapping[Pair, bool],
+) -> Optional[Dict[str, Any]]:
+    """A 5.x rule's Sees, or None when a part it depends on has no answer yet.
+
+    A rule runs over every event in its integration's detector streams, not only
+    the events its integration decoded (``linux`` rules match ``system-auth``
+    events; ``windows-sysmon`` decodes none), so no event naming the integration
+    is not a fail. A field no event holds is.
+    """
+    source = _source5(product)
+    if _fired(rid, findings):
+        return {
+            "result": "pass",
+            "reason": f"rule {rid} fired in {DAYS}d",
+            "data_source": source,
+        }
+    if findings is None or events is None:
+        return None
+    errors = [p for p in (findings, events) if isinstance(p, str)]
+    if errors:
+        return _unknown("; ".join(errors), source)
+    partial = [f for p in (findings, events) for f in p.get("failed") or []]
+    tail = f"; partial answer, shards failed on {'; '.join(partial)}" if partial else ""
+    if not events["total"]:
+        where = (
+            f"no {wazuh.EVENTS} index"
+            if events.get("missing")
+            else f"{wazuh.EVENTS} has no events in {DAYS}d"
+        )
+        return _unknown(
+            f"findings only: {where}, so no finding from the rule "
+            f"does not prove no events arrived{tail}",
+            source,
+        )
+    if any((wazuh.EVENTS, f) not in answers for f in fields):
+        return None
+    missing = [f for f in fields if not answers[(wazuh.EVENTS, f)]]
+    if missing:
+        return {
+            "result": "fail",
+            "reason": f"fail: {', '.join(missing)} in no event in {DAYS}d",
+            "data_source": source,
+            "missing_fields": missing,
+        }
+    if product and product in events[INTEGRATION5]["values"]:
+        return {
+            "result": "pass",
+            "reason": f"events from integration {product} in {DAYS}d",
+            "data_source": source,
+        }
+    if fields:
+        return {
+            "result": "pass",
+            "reason": f"events hold {', '.join(fields)} in {DAYS}d",
+            "data_source": source,
+        }
+    named = f"integration {product}" if product else "no integration"
+    return _unknown(
+        f"no event from {named} and no finding from the rule in {DAYS}d, and its "
+        f"detection reads no field to look for{tail}",
+        source,
+    )
+
+
+def _judge5(
+    active: List[Tuple[RuleKey, str]],
+    contents: Dict[str, Mapping[str, Any]],
+    report: WazuhSeesReport,
+) -> Dict[RuleKey, Dict[str, Any]]:
+    """Sees for the rules a Wazuh 5 engine runs."""
+    products = {rid: _product(contents.get(rid)) for _, rid in active}
+    reads = {
+        rid: detection_fields((contents.get(rid) or {}).get("detection"))
+        for _, rid in active
+    }
+    parts: Dict[str, Any] = {}
+    answers: Dict[Pair, bool] = {}
+    why, config = indexer()
+    if why is None:
+        per_hour = config.get("max_searches_per_hour")
+        per_hour = sees.DEFAULT_PER_HOUR if per_hour is None else max(int(per_hour), 0)
+        service = kibana.service_of(config)
+        url = config["elasticsearch_url"]
+
+        async def _run() -> Tuple[Optional[str], Dict[str, Any], Dict[Pair, bool]]:
+            try:
+                why, parts = await _answers(service, url, per_hour, report, FIELDS)
+                findings, events = parts.get(wazuh.FINDINGS), parts.get(wazuh.EVENTS)
+                if why or not (isinstance(events, dict) and events["total"]):
+                    return why, parts, {}
+                # The fields of every rule that didn't fire, asked of every event.
+                pairs = {
+                    (wazuh.EVENTS, name)
+                    for _, rid in active
+                    if not _fired(rid, findings)
+                    for name in reads[rid]
+                }
+                if not pairs:
+                    return why, parts, {}
+                found = await _field_answers(
+                    service,
+                    url,
+                    per_hour,
+                    pairs,
+                    report,
+                    wazuh.EVENTS,
+                    FIELDS_KEY5,
+                    _exists,
+                )
+                return why, parts, found
+            finally:
+                await service.close()
+
+        why, parts, answers = asyncio.run(_run())
+    results: Dict[RuleKey, Dict[str, Any]] = {}
+    findings, events = parts.get(wazuh.FINDINGS), parts.get(wazuh.EVENTS)
+    for key, rid in active:
+        product = products[rid]
+        if why:
+            results[key] = _unknown(why, _source5(product))
+            continue
+        verdict = _verdict5(rid, product, reads[rid], findings, events, answers)
+        if verdict is None:
+            report.left += 1
+        else:
+            results[key] = verdict
+    return results
+
+
 def sweep() -> WazuhSeesReport:
     """Check Sees for the active Wazuh rules against the elastic-siem indexer."""
     report = WazuhSeesReport()
     try:
-        active, details = _rules()
+        active, contents = _rules()
         report.rules = len(active)
         if wazuh.is_v5():
-            # Not built for 5.x: its rules read wazuh-events-v5-*, not decoders.
-            results = {key: _unknown(V5_UNKNOWN) for key, _ in active}
-            report.written = sees.write_check("sees", results, source=wazuh.SOURCE)
+            results5 = _judge5(active, contents, report)
+            report.written = sees.write_check("sees", results5, source=wazuh.SOURCE)
+            logger.info("detection rules: Wazuh Sees %s", report)
             return report
+        details = {k: c.get("details") or {} for k, c in contents.items()}
         lineage = _lineage(details)
         reads = {
             rid: lineage_fields(rid, lineage(rid)[1], details) for _, rid in active
@@ -538,7 +803,13 @@ def sweep() -> WazuhSeesReport:
 
             async def _run() -> Tuple[Optional[str], Dict[str, Any], Dict[Pair, bool]]:
                 try:
-                    why, parts = await _answers(service, url, per_hour, report)
+                    why, parts = await _answers(
+                        service,
+                        url,
+                        per_hour,
+                        report,
+                        {ARCHIVES: [DECODER], ALERTS: [DECODER, RULE]},
+                    )
                     archive = parts.get(ARCHIVES)
                     pairs = {
                         (dec, name)
@@ -548,7 +819,16 @@ def sweep() -> WazuhSeesReport:
                     }
                     if why or not pairs:
                         return why, parts, {}
-                    found = await _field_answers(service, url, per_hour, pairs, report)
+                    found = await _field_answers(
+                        service,
+                        url,
+                        per_hour,
+                        pairs,
+                        report,
+                        ARCHIVES,
+                        FIELDS_KEY,
+                        _pair_query,
+                    )
                     return why, parts, found
                 finally:
                     await service.close()
