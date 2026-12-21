@@ -1345,7 +1345,7 @@ services:
 
   # PgAdmin for database management (optional, can be commented out in production)
   pgadmin:
-    image: dpage/pgadmin4:9.19.0
+    image: dpage/pgadmin4:9.20.0
     container_name: deeptempo-pgadmin
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@deeptempo.ai}
