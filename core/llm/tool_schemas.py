@@ -429,7 +429,7 @@ SECURITY_DETECTION_TOOLS = [
                 },
                 "wazuh_xml": {
                     "type": "string",
-                    "description": "Wazuh copy: one <rule> element (optionally inside a <group>) with level, description, the match conditions, optionally id (100000-120000) and <mitre><id>.",
+                    "description": "Wazuh copy, in the form the connected manager runs. Wazuh 4.x: one <rule> element (optionally inside a <group>) with level, description, the match conditions, optionally id (100000-120000) and <mitre><id>. Wazuh 5: a Wazuh 5 Sigma rule in YAML with metadata.title, status, level as a word (informational to critical), logsource.product the title of one of the install's integrations (e.g. system-auth), a detection over Wazuh Common Schema fields only (as in wazuh-events-v5*), optionally mitre.technique.id; no id, Vigil sets a uuid. A copy in the wrong form is refused naming the version the manager runs.",
                 },
                 "proven_events": {
                     "type": "array",

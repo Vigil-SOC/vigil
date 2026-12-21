@@ -1297,12 +1297,15 @@ def _wazuh_refused(session: Any, copy: Copy, v5: bool = False) -> Optional[str]:
     Its id must still be a custom one no other rule file of the manager has
     loaded since it was saved, and it must not set ``overwrite``: a Vigil rule
     only adds a rule, never replaces one of the customer's. Against a Wazuh 5
-    manager (``v5``) no XML copy is deployed.
+    manager (``v5``) no XML copy is deployed, and no Wazuh 5 (YAML) copy is
+    deployed anywhere yet: writing through the content-manager is still to come.
     """
     import posixpath
 
     from core.detections import wazuh_xml
 
+    if wazuh_shadow.is_sigma(copy.toml):
+        return wazuh_shadow.V5_UNWRITTEN if v5 else wazuh_shadow.V4_SIGMA
     if v5:
         return "Wazuh 5 doesn't run XML rules"
     try:
@@ -2424,15 +2427,30 @@ def _run_wazuh_copies(copies: List[Copy], now: datetime, report: RolloutReport) 
     (``wazuh_sandbox``) when one is configured. A copy neither can count, or
     whose archive is off, is not validated: its runs read unknown with the
     reason and its Sees is unknown, so it never promotes. On Wazuh 5 no XML
-    copy is checked: shadow and the sandbox say so."""
+    copy is checked: shadow and the sandbox say so; a Wazuh 5 (YAML) copy runs
+    over ``wazuh-events-v5*`` (``_run_wazuh5_copies``), and on 4.x says it can't."""
     shadow = [c for c in copies if c.stage == "shadow"]
+    sigma = [c for c in shadow if wazuh_shadow.is_sigma(c.toml)]
+    xml = [c for c in shadow if c not in sigma]
     if shadow and wazuh.is_v5():
-        report.written += _write_unrunnable([(c, wazuh.V5_XML) for c in shadow], now)
-        report.written += _write_sees(
-            [(c, "unknown", wazuh.V5_XML) for c in shadow], now, data_source=None
-        )
-        report.skipped.append(wazuh.V5_XML)
+        if xml:
+            report.written += _write_unrunnable([(c, wazuh.V5_XML) for c in xml], now)
+            report.written += _write_sees(
+                [(c, "unknown", wazuh.V5_XML) for c in xml], now, data_source=None
+            )
+            report.skipped.append(wazuh.V5_XML)
+        if sigma:
+            _run_wazuh5_copies(sigma, now, report)
         return
+    if sigma:
+        why = f"{wazuh_shadow.CANT}{wazuh_shadow.V4_SIGMA}"
+        report.written += _write_unrunnable([(c, why) for c in sigma], now)
+        report.written += _write_sees(
+            [(c, "unknown", why) for c in sigma], now, data_source=None
+        )
+    # The 4.x path reads XML copies only, the sandbox's loaded set too.
+    copies = [c for c in copies if not wazuh_shadow.is_sigma(c.toml)]
+    shadow = xml
     plan = {c.rule_id: wazuh_shadow.translate(c.toml) for c in shadow}
     sandbox = wazuh_sandbox.configured()
     blocked: List[Tuple[Copy, str]] = []
@@ -2521,3 +2539,133 @@ def _run_wazuh_copies(copies: List[Copy], now: datetime, report: RolloutReport) 
             report,
             sampled,
         )
+
+
+def _run_wazuh5_copies(
+    copies: List[Copy], now: datetime, report: RolloutReport
+) -> None:
+    """Shadow runs of Wazuh 5 copies over ``wazuh-events-v5*``, each filtered to
+    its integration's events, on elastic-siem's indexer and budget, as 4.x
+    copies run over the archive. Fields are read with field caps (metadata, no
+    search). A copy's Sees is whether its integration had events in
+    ``sees.DAYS`` (one search per integration); a copy ``translate_v5`` refuses,
+    or whose integration had none, has runs unknown with the reason and never
+    promotes."""
+    events = wazuh_shadow.EVENTS
+
+    def unvalidated(pairs: List[Tuple[Copy, str]]) -> None:
+        report.written += _write_unrunnable(pairs, now)
+        report.written += _write_sees(
+            [(c, "unknown", w) for c, w in pairs], now, data_source=events
+        )
+
+    why, config = wazuh_sees.indexer()
+    if why:
+        unvalidated([(c, f"{wazuh_shadow.CANT}{why}") for c in copies])
+        report.skipped.append(why)
+        return
+    per_hour = config.get("max_searches_per_hour")
+    per_hour = sees.DEFAULT_PER_HOUR if per_hour is None else max(int(per_hour), 0)
+    product: Dict[int, str] = {}
+    fields: Set[str] = set()
+    for c in copies:
+        try:
+            doc = wazuh_shadow.rule_v5(c.toml)
+        except ValueError:
+            continue  # translate_v5 says why
+        product[c.rule_id] = wazuh_shadow.product(doc)
+        fields.update(wazuh_shadow.detection_fields(doc))
+    service = kibana.service_of(config)
+
+    async def _go() -> Tuple[str, Dict[int, Any], Dict[str, bool], Dict[int, tuple]]:
+        try:
+            why, exists_ = await wazuh_sees.indices(service, (events,))
+            if why:
+                raise RuntimeError(why)
+            if not exists_[events]:
+                return "off", {}, {}, {}
+            types = (
+                await service.field_types(events, sorted(fields), unindexed=True)
+                if fields
+                else {}
+            )
+            plans = {
+                c.rule_id: wazuh_shadow.translate_v5(c.toml, types) for c in copies
+            }
+            seen: Dict[str, bool] = {}
+            for name in sorted(
+                {product[c.rule_id] for c in copies if not plans[c.rule_id].why}
+            ):
+                if not search_budget.spend(
+                    INTEGRATION, per_hour, f"overlay:wazuh-events:{name}"
+                ):
+                    continue  # its copies wait for the next run
+                report.searched += 1
+                total, _ = await service.dsl_search(
+                    events,
+                    {"term": {wazuh.INTEGRATION_FIELD: name}},
+                    {"@timestamp": {"gte": f"now-{sees.DAYS}d"}},
+                    0,
+                )
+                seen[name] = total > 0
+            ready = [
+                c
+                for c in copies
+                if not plans[c.rule_id].why and seen.get(product[c.rule_id])
+            ]
+
+            async def query(
+                svc: Any, copy: Copy, start: datetime, end: datetime
+            ) -> Tuple[int, List[Dict[str, Any]]]:
+                mine = {wazuh.INTEGRATION_FIELD: product[copy.rule_id]}
+                body = {"bool": {"filter": [{"term": mine}, plans[copy.rule_id].query]}}
+                window = {
+                    "@timestamp": {"gte": start.isoformat(), "lt": end.isoformat()}
+                }
+                return await svc.dsl_search(events, body, window, MAX_DOCS)
+
+            ran = (
+                await _run_all(
+                    INTEGRATION, service, query, ready, per_hour, now, report
+                )
+                if ready
+                else {}
+            )
+            return "ran", plans, seen, ran
+        finally:
+            await service.close()
+
+    try:
+        state, plans, seen, results = asyncio.run(_go())
+    except Exception as exc:  # noqa: BLE001 -- the copies stay as they were
+        report.error = report.error or f"wazuh: {type(exc).__name__}: {exc}"
+        return
+    if state == "off":
+        unvalidated([(c, wazuh_shadow.EVENTS_OFF) for c in copies])
+        return
+    unvalidated([(c, plans[c.rule_id].why) for c in copies if plans[c.rule_id].why])
+    quiet = [
+        (c, f"no {product[c.rule_id]} events in {events} in {sees.DAYS}d")
+        for c in copies
+        if not plans[c.rule_id].why and seen.get(product[c.rule_id]) is False
+    ]
+    # Runs can't validate it; its Sees fails: its integration sends nothing.
+    report.written += _write_unrunnable(
+        [(c, f"{wazuh_shadow.CANT}{why}") for c, why in quiet], now
+    )
+    report.written += _write_sees(
+        [(c, "fail", why) for c, why in quiet], now, data_source=events
+    )
+    report.deferred += sum(
+        1 for c in copies if not plans[c.rule_id].why and product[c.rule_id] not in seen
+    )
+    ran = [c for c in copies if c.rule_id in results]
+    report.written += _write_sees(
+        [
+            (c, "pass", f"{product[c.rule_id]} has events in {events} in {sees.DAYS}d")
+            for c in ran
+        ],
+        now,
+        data_source=events,
+    )
+    _finish(ran, results, now, report)

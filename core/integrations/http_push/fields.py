@@ -24,6 +24,7 @@ PATH_FIELDS = {
     "hostnames_path": "hostnames",
     "arns_path": "arns",
     "gcp_resources_path": "gcp_resources",
+    "azure_resources_path": "azure_resources",
 }
 SEVERITIES = ("low", "medium", "high", "critical")
 PATH_MAX = 256

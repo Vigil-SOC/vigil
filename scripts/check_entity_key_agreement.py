@@ -100,6 +100,9 @@ subject(
     "aws_key:AKIAIOSFODNN7EXAMPLE", "AWS_KEY:AKIAIOSFODNN7EXAMPLE",
     "gcp_resource://storage.googleapis.com/projects/_/buckets/Payroll-Exports",
     "GCP_RESOURCE://Compute.googleapis.com/projects/P/zones/us-central1-a/instances/Web-1",
+    "azure_resource:/subscriptions/0000AAAA-1111-2222-3333-444455556666/resourceGroups/RG/providers/Microsoft.Storage/storageAccounts/Acct",
+    "AZURE_RESOURCE:/subscriptions/0000aaaa-1111-2222-3333-444455556666/resourceGroups/rg/", "azure_resource:/Subscriptions/X//",
+    "azure_resource:/", "azure_resource:///",
     "user:Alice@CORP", "host:WEB-01.Corp.Local", "email:Bob@Example.COM",
     "hash:D41D8CD98F00B204E9800998ECF8427E", "ip:2001:DB8::1", "domain:Evil.EXAMPLE.com",
     "IP:10.0.0.1", "Domain : x.com",
@@ -151,6 +154,21 @@ text(
     "<//storage.googleapis.com/projects/_/buckets/B>", '<a href="//storage.googleapis.com/b/O">',
 )
 text(
+    "extraction pattern: azure_resource (case-folded, trailing / trimmed; only on a subscription GUID; never inside a URL)",
+    "acct /subscriptions/0000AAAA-1111-2222-3333-444455556666/resourceGroups/RG/providers/Microsoft.Storage/storageAccounts/Acct failed.",
+    'x "/subscriptions/0000aaaa-1111-2222-3333-444455556666/resourceGroups/rg/" y', "(/subscriptions/0000aaaa-1111-2222-3333-444455556666);",
+    "/subscriptions/0000aaaa-1111-2222-3333-444455556666/resourceGroups/rg//", "/SUBSCRIPTIONS/0000AAAA-1111-2222-3333-444455556666/RG",
+    "/subscriptions/my-sub/resourceGroups/rg", "/subscriptions/0000aaaa-1111-2222-3333-44445555666/rg", "/subscriptions/0000aaaa-1111-2222-3333-4444555566667/rg",
+    "/subscriptions/0000aaaa-1111-2222-3333-444455556666x/rg", "/subscriptions/", "a/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg",
+    "https://management.azure.com/subscriptions/0000aaaa-1111-2222-3333-444455556666/resourceGroups/rg?api-version=1",
+    "hxxps://management[.]azure[.]com/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg", "/srv/data/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg",
+    "<a href=\"/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg\">", "</subscriptions/0000aaaa-1111-2222-3333-444455556666/RG>",
+    "https://portal.azure.com/?resourceId=/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg&x=1", "https://portal.azure.com/#/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg",
+    "see `/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg` now", "**/subscriptions/0000aaaa-1111-2222-3333-444455556666/RG**", "[/subscriptions/0000aaaa-1111-2222-3333-444455556666/rg](https://portal.azure.com/x)",
+    "| /subscriptions/0000aaaa-1111-2222-3333-444455556666/rg|x |", "ResourceId:/subscriptions/0000aaaa-1111-2222-3333-444455556666/RG", "azure_resource:/subscriptions/0000aaaa-1111-2222-3333-444455556666/RG/",
+    "/subscriptions/0000aaaa-1111-2222-3333-444455556666/resourceGroups/rg(prod)/providers/Microsoft.Web/sites/App).",
+)
+text(
     "extraction pattern: url",
     'see "https://x.com/a" ok', "<http://Example.COM/Path?Q=1#F>", "HTTPS://X.COM/Path",
     "https://x.com/a'b", "éhttps://x.com/a", "ftp://x.com/a", "https://",
@@ -189,9 +207,10 @@ text(
 text("defang: hxxp word boundary (V1)", "éhxxp://www.rfc-editor.org/rfc/rfc3986", "ahxxp://x.com 1hxxp://y.com")
 for c in BOUNDARY:
     text(
-        "extraction pattern: whitespace class around a url, ARN or Google Cloud resource",
+        "extraction pattern: whitespace class around a url, ARN or cloud resource",
         f"https://x.com/a{c}tail", f"arn:aws:s3:::b/k{c}tail", f"https://x.com/a{c}", f"a{c}https://x.com/b",
         f"//storage.googleapis.com/b/O{c}tail", f"a{c}//storage.googleapis.com/b/O",
+        f"/subscriptions/0000aaaa-1111-2222-3333-444455556666/RG{c}tail", f"a{c}/subscriptions/0000aaaa-1111-2222-3333-444455556666/RG",
     )
 text(
     "second defang and trim of an extracted value (V3), and its order after the trailing-punctuation trim",

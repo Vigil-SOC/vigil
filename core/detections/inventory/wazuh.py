@@ -32,11 +32,13 @@ SOURCE = "wazuh"
 _LOCAL_DIR = "etc/"
 
 RULES_INDEX = "wazuh-threatintel-rules*"
+INTEGRATIONS_INDEX = "wazuh-threatintel-integrations*"
 FINDINGS = "wazuh-findings-v5-*"
 EVENTS = "wazuh-events-v5*"
-# The event's integration on 5.x: the title of the integration whose decoders read
-# it (``system-auth``), a rule's ``logsource.product`` when that is the same one.
-EVENTS_INTEGRATION = "wazuh.integration.name"
+# The field of a wazuh-events-v5* event naming its integration: the title of the
+# integration whose decoders read it (``system-auth``), its metadata.title, and a
+# rule's ``logsource.product`` when that is the same one.
+INTEGRATION_FIELD = "wazuh.integration.name"
 RUNNING_SPACES = ("standard", "custom")
 V5_XML = "not checked: Wazuh 5 doesn't run XML rules"
 V5_NO_API = "Wazuh 5's manager API no longer has {}"
@@ -182,6 +184,50 @@ def read_rules_v5(config: Mapping[str, Any]) -> List[Dict[str, Any]]:
     if len(docs) < total:
         raise ValueError(f"Wazuh 5 listed {len(docs)} of {total} rules")
     return docs
+
+
+def integration_titles() -> set:
+    """The titles of the integrations in a space Wazuh 5 runs, read from the
+    indexer with the ``wazuh`` integration's indexer credential; metadata, no
+    search budget. Raises NotRead when that credential isn't set, ValueError
+    when the read fails."""
+    from core.integrations._base.config import missing, resolve
+    from core.integrations.wazuh.descriptor import WAZUH, WAZUH_INDEXER
+    from core.integrations.wazuh.vulnerabilities import NO_INDEXER, indexer_client
+
+    config = resolve(WAZUH)
+    if missing(config, *WAZUH_INDEXER):
+        raise NotRead(f"Wazuh 5 keeps its integrations on the indexer: {NO_INDEXER}")
+    body = {
+        "size": _PAGE,
+        "_source": ["document.metadata.title"],
+        "query": {"terms": {"space.name": list(RUNNING_SPACES)}},
+    }
+    try:
+        with indexer_client(dict(config)) as client:
+            res = client.post(f"/{INTEGRATIONS_INDEX}/_search", json=body)
+    except httpx.HTTPError as exc:
+        raise ValueError(
+            f"the Wazuh indexer could not be reached ({type(exc).__name__})"
+        ) from None
+    if res.status_code != 200:
+        raise ValueError(
+            f"reading {INTEGRATIONS_INDEX} answered HTTP {res.status_code}"
+        )
+    try:
+        hits = res.json()["hits"]["hits"]
+    except (ValueError, KeyError, TypeError):
+        raise ValueError(
+            f"{INTEGRATIONS_INDEX} answered in a shape Vigil can't read"
+        ) from None
+    if len(hits) >= _PAGE:
+        raise ValueError(f"{INTEGRATIONS_INDEX} holds more integrations than one read")
+    titles = set()
+    for hit in hits:
+        meta = ((hit.get("_source") or {}).get("document") or {}).get("metadata") or {}
+        if isinstance(meta.get("title"), str):
+            titles.add(meta["title"])
+    return titles
 
 
 def record_of(rule: Mapping[str, Any]) -> RuleRecord:

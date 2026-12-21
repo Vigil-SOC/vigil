@@ -51,8 +51,9 @@ REASON_SENTENCES = {
     "target_kind_not_read": (
         "no tool bound to failing_controls reads this kind of Entity Key: a fix's"
         " target is a cloud resource's key of a kind a bound controls part"
-        " declares (arn:arn:<partition>:..., or gcp_resource:<resource name>"
-        " where a Google Cloud tool is bound)"
+        " declares (arn:arn:<partition>:..., gcp_resource:<resource name>"
+        " where a Google Cloud tool is bound, or azure_resource:/subscriptions/..."
+        " where an Azure tool is bound)"
     ),
     "fix_refused": (
         "a fix is proposed with create_approval_action, which carries its files"
@@ -101,6 +102,11 @@ _UNC = re.compile(r"^\\\\[^\\\x00-\x1f]+\\[^\x00-\x1f]+")
 _URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]{0,63}://")
 # A Google Cloud full resource name, bare or as its `gcp_resource:` key.
 _GCP_RESOURCE = re.compile(r"(?:gcp_resource:)?//[a-z0-9-]+\.googleapis\.com/", re.I)
+# An Azure Resource Manager ID, bare or as its `azure_resource:` key.
+_AZURE_RESOURCE = re.compile(
+    r"(?:azure_resource:)?/subscriptions/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:/|$)",
+    re.I,
+)
 
 
 def _is_ip(value: str) -> bool:
@@ -312,6 +318,8 @@ def target_kind(target: Any) -> str:
         return "arn"
     if _GCP_RESOURCE.match(t):
         return "gcp_resource"
+    if _AZURE_RESOURCE.match(t):
+        return "azure_resource"
     if _URL.match(t):
         return "url"
     if _is_ip(t):
@@ -361,6 +369,7 @@ TARGET_KIND_NOUNS = {
     "grant": "a grant",
     "arn": "a cloud resource's key",
     "gcp_resource": "a Google Cloud resource's key",
+    "azure_resource": "an Azure resource's key",
 }
 
 

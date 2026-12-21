@@ -1588,7 +1588,8 @@ async def create_approval_action(
 
     open_fix proposes the fix for a failing control on a cloud resource. The
     target is the resource's Entity Key, of a kind a tool bound to
-    failing_controls reads (``arn:arn:aws:...``, ``gcp_resource://...``), and
+    failing_controls reads (``arn:arn:aws:...``, ``gcp_resource://...``,
+    ``azure_resource:/subscriptions/...``), and
     ``fix`` is required: ``{control_id, tool, resource_type, files: [{path,
     contents}], text, depends_on, not_read}``. ``tool`` is the tool that
     reported the control, as the entity facts' failing_controls row names it

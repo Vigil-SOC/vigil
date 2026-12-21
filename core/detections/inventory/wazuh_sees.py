@@ -31,7 +31,7 @@ not only the events its integration decoded: ``linux`` rules match ``system-auth
 events, and ``windows-sysmon`` decodes none. Two searches, budgeted, held and
 keyed as above: the findings (``wazuh-findings-v5-*``: which rule ids fired) and
 the events (``wazuh-events-v5*``: which integrations' decoders read events, by
-``wazuh.EVENTS_INTEGRATION``). A rule that did not fire is then asked for the
+``wazuh.INTEGRATION_FIELD``). A rule that did not fire is then asked for the
 fields every event it matches holds: those its ``detection`` reads
 (``siem_replay.rule_fields``) in the selections its condition ``and``s, but not
 one under ``not`` or ``or``, nor one matched against null. One more size-0
@@ -90,7 +90,7 @@ DECODER, RULE = "decoder.name", "rule.id"
 TERMS_SIZE = 20000
 
 # Wazuh 5: the findings' rule id and the events' integration.
-RULE5, INTEGRATION5 = "wazuh.rule.id", wazuh.EVENTS_INTEGRATION
+RULE5, INTEGRATION5 = "wazuh.rule.id", wazuh.INTEGRATION_FIELD
 FIELDS = {wazuh.EVENTS: [INTEGRATION5], wazuh.FINDINGS: [RULE5]}
 
 RuleKey = sees.RuleKey
