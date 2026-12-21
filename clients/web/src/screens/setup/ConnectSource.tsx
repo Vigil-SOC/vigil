@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { IntegrationMetadata } from '../../config/integrationSchema'
+import { configToSave, type IntegrationMetadata } from '../../config/integrationSchema'
 import { Icon } from '../../shared/icons'
 import { extractApiError } from '../../shared/formKit'
 import { SettingsCard } from '../../shared/ui'
@@ -83,7 +83,7 @@ export default function ConnectSource({
       setBlocked(`Please fill in: ${missing.map((f) => f.label).join(', ')}`)
       return
     }
-    const invalid = invalidFields(integration, config)
+    const invalid = invalidFields(integration, config, stored)
     if (invalid.length) {
       setBlocked(`Fix before saving: ${invalid.map((f) => f.label).join(', ')}`)
       return
@@ -92,7 +92,7 @@ export default function ConnectSource({
     setWasPassed(passed)
     setOutcome({ kind: 'testing' })
     try {
-      const result = await onTest(config)
+      const result = await onTest(configToSave(fieldsOf(integration), config, stored))
       setStored((s) => {
         const next = { ...s }
         for (const f of fieldsOf(integration)) if (f.type === 'password' && config[f.name]) next[f.name] = true

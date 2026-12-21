@@ -360,30 +360,30 @@ async def _sentinel(iid: Optional[str] = None) -> Outcome:
 
 
 async def _security_hub(iid: Optional[str] = None) -> Outcome:
+    from core.integrations._base import aws
+
     config = resolve(AWS_SECURITY_HUB, iid)
-    absent = _half_set(config, "access_key_id", "secret_access_key")
-    if absent:
-        return _absent(absent)
+    mode = aws.auth_mode(config)
+    if mode == aws.ACCESS_KEYS:
+        # Half a pair or none: this mode never falls back to the chain.
+        absent = missing(config, "access_key_id", "secret_access_key")
+        if absent:
+            return _absent(absent)
+    elif why := aws.role_refusal(config):
+        return False, why, "config"
     try:
-        import boto3
         from botocore.config import Config
         from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
+
+        from core.integrations.aws_security_hub import client as hub
     except ImportError:
         return False, "boto3 not installed. Install: pip install boto3"
 
-    region = config.get("region") or "us-east-1"
-    # No keys saved: the default AWS credentials, as the adapter falls back to.
-    keys = (
-        {
-            "aws_access_key_id": config["access_key_id"],
-            "aws_secret_access_key": config["secret_access_key"],
-        }
-        if config.get("access_key_id")
-        else {}
-    )
+    region = hub.region(config)
+    role_arn = mode == aws.IAM_ROLE and config.get("role_arn")
 
     def read() -> None:
-        client = boto3.client(
+        client = hub.session(config, iid).client(
             "securityhub",
             region_name=region,
             config=Config(
@@ -391,7 +391,6 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
                 read_timeout=_REQUEST_TIMEOUT,
                 retries={"total_max_attempts": 1},
             ),
-            **keys,
         )
         # the adapter's own call, for one finding
         client.get_findings(MaxResults=1)
@@ -399,15 +398,20 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
     try:
         await asyncio.to_thread(read)
     except NoCredentialsError as exc:
-        return failed("No AWS credentials saved, and none found on this host", exc=exc)
+        return failed("No AWS credentials found on this host", exc=exc)
     except ClientError as exc:
         # The code says what is wrong (UnrecognizedClientException,
-        # AccessDeniedException, InvalidAccessException when the Hub is off).
+        # AccessDeniedException, InvalidAccessException when the Hub is off);
+        # a refused AssumeRole (a wrong External ID) is STS's, not the Hub's.
         error = exc.response.get("Error") or {}
         status = (exc.response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+        who = (
+            "AWS STS refused to assume role_arn"
+            if exc.operation_name == "AssumeRole"
+            else "AWS Security Hub refused the read"
+        )
         return failed(
-            f"AWS Security Hub refused the read "
-            f"(HTTP {status}, {error.get('Code') or 'no error code'})",
+            f"{who} (HTTP {status}, {error.get('Code') or 'no error code'})",
             exc=exc,
         )
     except BotoCoreError as exc:
@@ -415,7 +419,13 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
             f"AWS Security Hub in {region} could not be reached ({type(exc).__name__})",
             exc=exc,
         )
-    source = "" if keys else " (default AWS credentials)"
+    except ValueError as exc:  # an auth_mode this build does not know
+        return False, str(exc), "config"
+    source = (
+        ""
+        if mode == aws.ACCESS_KEYS
+        else f" as {role_arn}" if role_arn else " (default AWS credentials)"
+    )
     return True, f"Read AWS Security Hub findings in {region}{source}"
 
 

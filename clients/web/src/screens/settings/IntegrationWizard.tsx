@@ -9,8 +9,11 @@ import { healthId, relativeTime, type LastTest } from './integrationHealth'
 import { LABEL_RULE, isServerless, validLabel } from './integrationsData'
 import {
   SECTION_LABELS,
+  configToSave,
+  fieldValue,
   fieldValueError,
   fieldsWithProxy,
+  shownFields,
   type IntegrationField,
   type IntegrationMetadata,
 } from '../../config/integrationSchema'
@@ -106,18 +109,12 @@ export default function IntegrationWizard({
     if (lastTest) setTested(lastTest)
   }, [lastTest])
 
-  const fields = useMemo(() => fieldsWithProxy(integration), [integration])
+  const allFields = useMemo(() => fieldsWithProxy(integration), [integration])
+  // only those each showWhen shows: a hidden field is neither required nor sent
+  const fields = shownFields(allFields, config, secretsSet)
   const mainFields = fields.filter((f) => !f.section)
-  const sections = useMemo(() => {
-    const groups: Record<string, IntegrationField[]> = {}
-    for (const f of fields) {
-      if (!f.section) continue
-      const key = f.section
-      if (!groups[key]) groups[key] = []
-      groups[key].push(f)
-    }
-    return groups
-  }, [fields])
+  const sections: Record<string, IntegrationField[]> = {}
+  for (const f of fields) if (f.section) (sections[f.section] ??= []).push(f)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -128,7 +125,7 @@ export default function IntegrationWizard({
   const set = (name: string, val: unknown) => setConfig((c) => ({ ...c, [name]: val }))
 
   const renderField = (f: IntegrationField) => {
-    const value = config[f.name] ?? f.default ?? ''
+    const value = fieldValue(f, config, secretsSet) ?? ''
     if (f.type === 'boolean') {
       return (
         <ToggleRow key={f.name} label={f.label} hint={f.helpText} checked={Boolean(value)} onChange={(v) => set(f.name, v)} />
@@ -173,7 +170,7 @@ export default function IntegrationWizard({
   // kept when left blank) — key off the per-field "is set" signal, not the value.
   const missingRequired = fields.filter((f) => {
     if (!f.required) return false
-    const v = config[f.name] ?? f.default
+    const v = fieldValue(f, config, secretsSet)
     const hasValue = v !== undefined && v !== ''
     return !hasValue && secretsSet[f.name] !== true
   })
@@ -213,8 +210,10 @@ export default function IntegrationWizard({
     setSaving(true)
     setError(null)
     try {
-      await onSave(id, newInstance ? { ...config, instance_of: integration.id } : config)
-      setSaved(config)
+      const sent = configToSave(allFields, config, secretsSet)
+      await onSave(id, newInstance ? { ...sent, instance_of: integration.id } : sent)
+      setConfig(sent)
+      setSaved(sent)
       setInstanceSaved(newInstance)
       setStep(1)
       void runTest()
@@ -230,7 +229,7 @@ export default function IntegrationWizard({
 
   const level: Level =
     health !== undefined ? health : tested?.success === true ? 'good' : tested?.success === false ? 'poor' : null
-  const hasSecret = fields.some((f) => f.type === 'password')
+  const hasSecret = allFields.some((f) => f.type === 'password')
   const lastRead = tested ? `last read ${relativeTime(tested.at)}` : 'never tested'
 
   return (

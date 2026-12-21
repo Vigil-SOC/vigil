@@ -44,7 +44,9 @@ from core.deps import (
 from core.detections.detection_rules_service import DetectionRulesService
 from core.integrations import health as source_health
 from core.integrations import loglm_status
+from core.integrations._base import aws
 from core.integrations._base.descriptor import iter_descriptors
+from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
 from core.integrations.credential_check import NotChecked, check_credentials, has_check
 from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
 from core.integrations.declared import (
@@ -87,7 +89,6 @@ from core.integrations.rss import client as rss_client
 from core.integrations.rss.descriptor import RSS
 from core.integrations.sqs_relay.descriptor import SQS_RELAY
 from core.integrations.sqs_relay.fields import field_refusal as relay_refusal
-from core.integrations.sqs_relay.fields import role_refusal as relay_role_refusal
 from core.intent import declared_dir
 from core.intent_report import intent_body
 from core.llm.security import MAX_SYSTEM_PROMPT_BYTES
@@ -1629,10 +1630,18 @@ def set_integrations_config(
                     raise HTTPException(
                         status_code=400, detail=f"SQS Webhook Relay: {field} {why}."
                     )
-            if why := relay_role_refusal(raw_config or {}):
+            if why := aws.role_refusal(raw_config or {}):
                 raise HTTPException(
                     status_code=400, detail=f"SQS Webhook Relay: {why}."
                 )
+        if AWS_SECURITY_HUB.id in (integration_id, base_of(integration_id)):
+            for field, value in (raw_config or {}).items():
+                if why := aws.field_refusal(field, value):
+                    raise HTTPException(
+                        status_code=400, detail=f"AWS Security Hub: {field} {why}."
+                    )
+            if why := aws.role_refusal(raw_config or {}):
+                raise HTTPException(status_code=400, detail=f"AWS Security Hub: {why}.")
         if JIRA.id in (integration_id, base_of(integration_id)):
             if why := resolution_map_refusal(
                 RESOLUTION_MAP, (raw_config or {}).get(RESOLUTION_MAP)
