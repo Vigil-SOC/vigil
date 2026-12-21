@@ -3,7 +3,9 @@
 Plain functions, not the gcp-scc tool server: ``read_apps`` returns counts or
 a ``NotRead``. Same rules as the other identity readers: counts only, no
 service account email, key ID or key material in a result, a reason or a log
-line, and nothing per key outlives the count.
+line, and nothing per key outlives the count. The exception is ``Apps.keys``:
+with a condition in ``keys_for``, the matching service accounts' emails, held
+for the pass only to raise Findings (#6707).
 
 The scope is the ``project_id`` in the saved ``service_account_key`` (#6572
 D9): its OAuth token is minted with ``pyjwt``/``cryptography`` (no
@@ -31,6 +33,7 @@ from core.integrations._base.identity_result import (
     parse,
 )
 from core.integrations.gcp_scc.descriptor import GCP_SCC
+from core.memory.entity_keys import entity_key
 
 logger = logging.getLogger(__name__)
 
@@ -226,7 +229,9 @@ def _pages(
 def _last_use(
     client: _Client, project: str, deadline: float, stop=None
 ) -> dict[str, Any]:
-    """Each key's last authenticated time from Policy Intelligence, by key name."""
+    """Each key's last authenticated time from Policy Intelligence, by key ID:
+    an activity names its key by full resource name (``//iam.googleapis.com/...``),
+    so only the trailing key ID is matched."""
     found: dict[str, Any] = {}
     url = (
         f"{PI}/projects/{project}/locations/global/"
@@ -240,8 +245,12 @@ def _last_use(
             raise _Stop("the read ran past its 60-minute budget")
         body = client.post("key last-use read", url, query)
         for activity in body.get("activities") or []:
-            for name, stamp in _walk(activity):
-                if stamp is not None and (name not in found or stamp > found[name]):
+            names, stamps = set(), []
+            _walk(activity, names, stamps)
+            # One key per activity; its time may sit beside or under the name.
+            if len(names) == 1 and stamps:
+                name, stamp = _key_id(names.pop()), max(stamps)
+                if name not in found or stamp > found[name]:
                     found[name] = stamp
         token = body.get("nextPageToken")
         if not token:
@@ -249,26 +258,24 @@ def _last_use(
         query = {"pageSize": 1000, "pageToken": token}
 
 
-def _walk(node: Any) -> Any:
-    """(key name, last-authenticated time) pairs under ``node``: a dict holding
-    both a ``/keys/`` resource name and a ``lastAuthenticatedTime``."""
+def _key_id(name: str) -> str:
+    return name.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _walk(node: Any, names: set, stamps: list) -> None:
+    """Every ``/keys/`` resource name and ``lastAuthenticatedTime`` under ``node``."""
     if isinstance(node, dict):
-        name: Optional[str] = None
-        stamp = None
-        for value in node.values():
+        for field, value in node.items():
             if isinstance(value, str):
                 if "/keys/" in value:
-                    name = value
-                continue
-            yield from _walk(value)
-        raw = node.get("lastAuthenticatedTime")
-        if isinstance(raw, str):
-            stamp = parse(raw)
-        if name is not None and stamp is not None:
-            yield name, stamp
+                    names.add(value)
+                elif field == "lastAuthenticatedTime" and (at := parse(value)):
+                    stamps.append(at)
+            else:
+                _walk(value, names, stamps)
     elif isinstance(node, list):
         for value in node:
-            yield from _walk(value)
+            _walk(value, names, stamps)
 
 
 def read_apps(
@@ -277,11 +284,13 @@ def read_apps(
     warn_days: int,
     timeout: float = _CALL_S,
     stop=None,
+    keys_for: frozenset[str] = frozenset(),
 ) -> Apps | NotRead:
     """User-managed service account keys older than ``rotation_days``,
     expiring within ``warn_days``, or unused within ``days`` (last use from
     Policy Intelligence, else the key's creation). Never a partial count: a
-    stop is "read N"."""
+    stop is "read N". With a measured condition in ``keys_for``, the Entity
+    Key (``user:<email>``) of each service account with a key meeting it, once."""
     try:
         key = _key_config()
     except _Stop as stop_:
@@ -298,8 +307,10 @@ def read_apps(
         now = cutoff(0)
         past, rotated, warn = cutoff(days), cutoff(rotation_days), cutoff(-warn_days)
         unread = dict(_NOT_RECORDED)
-        # Every account's user-managed keys, held only for this pass.
+        # Every account's user-managed keys, held only for this pass; the
+        # account's email only while a Finding switch is on.
         names: list[tuple] = []
+        wanted = keys_for & {"old_credential", "expiring", "unused"}
         for account in _pages(
             client,
             "service accounts read",
@@ -326,6 +337,7 @@ def read_apps(
                             str(item["name"]),
                             parse(item.get("validAfterTime")),
                             parse(item.get("validBeforeTime")),
+                            str(account.get("email") or "") if wanted else "",
                         )
                     )
         read = counted = len(names)
@@ -335,20 +347,33 @@ def read_apps(
             last = None
             unread["unused"] = stop_.reason
         counts = {"old_credential": 0, "expiring": 0, "unused": 0}
-        for name, made, ends in names:
+        # One email per service account per condition, however many keys meet it.
+        emails: dict[str, set[str]] = {c: set() for c in wanted}
+
+        def meets(condition: str, email: str) -> None:
+            counts[condition] += 1
+            if condition in emails and email:
+                emails[condition].add(email)
+
+        for name, made, ends, email in names:
             if ends is not None and ends < now:
                 continue  # already expired: neither old nor expiring
             if made is not None and made < rotated:
-                counts["old_credential"] += 1
+                meets("old_credential", email)
             if ends is not None and ends < warn:
-                counts["expiring"] += 1
+                meets("expiring", email)
             if last is not None:
-                seen = last.get(name) or made
+                seen = last.get(_key_id(name)) or made
                 if seen is not None and seen < past:
-                    counts["unused"] += 1
+                    meets("unused", email)
         for condition in unread:
             counts.pop(condition, None)
-        return Apps(read, read, counted, {}, counts, unread)
+            emails.pop(condition, None)
+        keys = {
+            c: [(k, e) for e in sorted(found) if (k := entity_key("user", e))]
+            for c, found in emails.items()
+        }
+        return Apps(read, read, counted, {}, counts, unread, keys)
     except _Stop as stop_:
         return NotRead(f"{stop_.reason}; read {read}" if read else stop_.reason)
     except Exception as exc:  # noqa: BLE001 - never a message: it can carry a URL
