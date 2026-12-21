@@ -4,7 +4,8 @@ Elastic Security Ingestion Service - Ingest detection alerts from Elastic Securi
 Fetches detection alerts via the Kibana Detections API and converts them to
 findings. Without a Kibana URL the configured index pattern is read directly:
 that is how alerts come off an OpenSearch-based Wazuh indexer, which has no
-Kibana and stores every alert as a document in ``wazuh-alerts-4.x-*``.
+Kibana and stores every alert as a document in ``wazuh-alerts-4.x-*`` (4.x) or
+every finding in ``wazuh-findings-v5-*`` (5.x). Documents are read by shape.
 """
 
 import logging
@@ -99,8 +100,40 @@ def severity_for_rule_level(level: Any) -> str:
     return "info"
 
 
+# Wazuh 5 rule levels are words, lowest first.
+WAZUH5_LEVELS = ("informational", "low", "medium", "high", "critical")
+_WAZUH5_SEVERITY = {"informational": "info"}
+
+
+def wazuh5_level_floor(min_rule_level: int) -> List[str]:
+    """The Wazuh 5 level words at or above the 4.x "Minimum Rule Level".
+
+    1-6 is low and up, 7-11 medium and up, 12-14 high and up, 15-16 critical.
+    """
+    floor = 1 + sum(min_rule_level >= t for t in (7, 12, 15))
+    return list(WAZUH5_LEVELS[floor:])
+
+
+def wazuh_level_filter(min_rule_level: int) -> Dict[str, Any]:
+    """One clause matching a 4.x alert or a 5.x finding at or above the floor."""
+    return {
+        "bool": {
+            "should": [
+                {"range": {"rule.level": {"gte": min_rule_level}}},
+                {"terms": {"wazuh.rule.level": wazuh5_level_floor(min_rule_level)}},
+            ],
+            "minimum_should_match": 1,
+        }
+    }
+
+
+def is_wazuh5(source: Mapping[str, Any]) -> bool:
+    """A Wazuh 5 finding: ``wazuh.rule.level``, nested or flat-dotted."""
+    return _dotted(source, "wazuh.rule.level") is not None
+
+
 def is_wazuh_alert(source: Mapping[str, Any]) -> bool:
-    """A Wazuh indexer document: its ``rule`` carries a level.
+    """A Wazuh indexer document: its ``rule`` (4.x) or ``wazuh.rule`` (5.x) carries a level.
 
     Elastic Security alerts keep their rule under ``kibana.alert.rule.*`` (or
     legacy ``signal.rule``) and the ECS ``rule`` field set has no ``level``;
@@ -110,6 +143,8 @@ def is_wazuh_alert(source: Mapping[str, Any]) -> bool:
         return False
     if any(k.startswith("kibana.alert.") for k in source):
         return False
+    if is_wazuh5(source):
+        return True
     rule = source.get("rule")
     return isinstance(rule, dict) and rule.get("level") is not None
 
@@ -179,6 +214,133 @@ def _rule_guide(source: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         (f.get("false_positives") for f in forms if f.get("false_positives")), None
     )
     return rule_guide(note, fps)
+
+
+def _wazuh4_fields(source: Mapping[str, Any]) -> Dict[str, Any]:
+    """A 4.x alert (``wazuh-alerts-4.x-*``, Wazuh's own schema) read into common fields."""
+    rule = source.get("rule") or {}
+    agent = source.get("agent") or {}
+    data = source.get("data") or {}
+    win = data.get("win") or {}
+    eventdata = win.get("eventdata") or {}
+    mitre = rule.get("mitre") or {}
+    title = rule.get("description") or "Wazuh Alert"
+    hosts = [agent.get("name")]
+    if agent.get("id") == "000":
+        # Agent 000 is the manager; for syslog it relays, the sending host
+        # is the one the predecoder saw.
+        hosts.append((source.get("predecoder") or {}).get("hostname"))
+    level = rule.get("level")
+    parsed = _rule_level(level)
+    return {
+        "title": title,
+        # Windows eventchannel alerts carry no full_log.
+        "description": source.get("full_log")
+        or (win.get("system") or {}).get("message")
+        or title,
+        "level": level,
+        "severity": severity_for_rule_level(level),
+        "score": (
+            round(min(max(parsed, 0), 15) / 15, 2) if parsed is not None else None
+        ),
+        "rule_id": rule.get("id", ""),
+        "groups": _as_list(rule.get("groups")),
+        "technique_ids": _as_list(mitre.get("id")),
+        "tactics": _as_list(mitre.get("tactic")),
+        "techniques": _as_list(mitre.get("technique")),
+        "agent_id": agent.get("id", ""),
+        "agent_name": agent.get("name", ""),
+        "src_ips": [data.get("srcip"), eventdata.get("ipAddress")],
+        "dest_ips": [data.get("dstip")],
+        "hostnames": hosts,
+        "usernames": [
+            data.get("srcuser"),
+            data.get("dstuser"),
+            eventdata.get("targetUserName"),
+            eventdata.get("subjectUserName"),
+        ],
+    }
+
+
+def _wazuh5_fields(source: Mapping[str, Any]) -> Dict[str, Any]:
+    """A 5.x finding (``wazuh-findings-v5-*``: ``wazuh.*`` plus ECS) read into common fields."""
+
+    def get(path: str) -> Any:
+        return _dotted(source, path)
+
+    title = get("wazuh.rule.title") or get("wazuh.rule.description") or "Wazuh Finding"
+    level = str(get("wazuh.rule.level")).strip().lower()
+    rank = WAZUH5_LEVELS.index(level) if level in WAZUH5_LEVELS else None
+    return {
+        "title": title,
+        "description": get("message") or title,
+        "level": get("wazuh.rule.level"),
+        "severity": (
+            _WAZUH5_SEVERITY.get(level, level) if rank is not None else "medium"
+        ),
+        "score": (
+            round((rank + 1) / len(WAZUH5_LEVELS), 2) if rank is not None else None
+        ),
+        "rule_id": get("wazuh.rule.id") or "",
+        "groups": _as_list(get("wazuh.rule.tags")),
+        "technique_ids": _as_list(get("wazuh.rule.mitre.technique.id"))
+        + _as_list(get("wazuh.rule.mitre.subtechnique.id")),
+        "tactics": _as_list(get("wazuh.rule.mitre.tactic.name")),
+        "techniques": _as_list(get("wazuh.rule.mitre.technique.name"))
+        + _as_list(get("wazuh.rule.mitre.subtechnique.name")),
+        "agent_id": get("wazuh.agent.id") or "",
+        "agent_name": get("wazuh.agent.name") or "",
+        "src_ips": _as_list(get("source.ip")),
+        "dest_ips": _as_list(get("destination.ip")),
+        "hostnames": _as_list(get("wazuh.agent.name")) + _as_list(get("host.name")),
+        "usernames": _as_list(get("user.name")),
+    }
+
+
+def wazuh_finding(
+    alert: Dict[str, Any], alert_id: str, finding_id: str, data_source: str
+) -> Dict[str, Any]:
+    """A finding from a Wazuh indexer document, 4.x alert or 5.x finding.
+
+    The one Wazuh transform: the Elastic and OpenSearch integrations both call it.
+    """
+    source = alert.get("_source") or {}
+    f = _wazuh5_fields(source) if is_wazuh5(source) else _wazuh4_fields(source)
+    entity_context: Dict[str, List[str]] = {
+        key: [] for key in ("src_ips", "dest_ips", "hostnames", "usernames")
+    }
+    for key, bucket in entity_context.items():
+        for value in f[key]:
+            _add(bucket, value)
+    return {
+        "finding_id": finding_id,
+        "external_id": fit_id("", alert_id, EXTERNAL_ID_MAX),
+        "data_source": data_source,
+        "timestamp": source.get("@timestamp")
+        or source.get("timestamp")
+        or utcnow().isoformat(),
+        "severity": f["severity"],
+        "title": f["title"],
+        "description": str(f["description"])[:500],
+        "entity_context": entity_context,
+        "raw_data": alert,
+        "anomaly_score": f["score"],
+        "mitre_predictions": {str(tid): None for tid in f["technique_ids"] if tid},
+        "metadata": {
+            "elastic_alert_id": alert_id,
+            "vendor": "wazuh",
+            "wazuh_alert_id": source.get("id", alert_id),
+            "rule_id": f["rule_id"],
+            "rule_level": f["level"],
+            "rule_name": f["title"],
+            "rule_groups": f["groups"],
+            "mitre_tactics": f["tactics"],
+            "mitre_techniques": f["techniques"],
+            "agent_id": f["agent_id"],
+            "agent_name": f["agent_name"],
+            "index": alert.get("_index", ""),
+        },
+    }
 
 
 class ElasticIngestion(SIEMIngestionService):
@@ -269,7 +431,7 @@ class ElasticIngestion(SIEMIngestionService):
             # _id needs id fielddata on Elasticsearch 8).
             if not svc.kibana_url:
                 time_filter["bool"]["filter"].append(
-                    {"range": {"rule.level": {"gte": self.min_rule_level}}}
+                    wazuh_level_filter(self.min_rule_level)
                 )
                 result = await svc.search(
                     query=time_filter,
@@ -320,7 +482,9 @@ class ElasticIngestion(SIEMIngestionService):
             )
 
             if is_wazuh_alert(source):
-                return self._wazuh_finding(alert, source, alert_id, finding_id)
+                return wazuh_finding(
+                    alert, alert_id, finding_id, self.integration_id or "elastic"
+                )
 
             # Title from kibana.alert.rule.name or signal.rule.name
             kibana_alert = source.get("kibana.alert.rule.name") or ""
@@ -433,90 +597,6 @@ class ElasticIngestion(SIEMIngestionService):
         except Exception as e:
             logger.error(f"Error transforming Elastic alert: {e}")
             return None
-
-    def _wazuh_finding(
-        self,
-        alert: Dict[str, Any],
-        source: Dict[str, Any],
-        alert_id: str,
-        finding_id: str,
-    ) -> Dict[str, Any]:
-        """A finding from a Wazuh alert document (Wazuh's schema, not ECS)."""
-        rule = source.get("rule") or {}
-        agent = source.get("agent") or {}
-        data = source.get("data") or {}
-        win = data.get("win") or {}
-        eventdata = win.get("eventdata") or {}
-        level = rule.get("level")
-
-        title = rule.get("description") or "Wazuh Alert"
-        # Windows eventchannel alerts carry no full_log.
-        description = (
-            source.get("full_log") or (win.get("system") or {}).get("message") or title
-        )
-
-        entity_context: Dict[str, List[str]] = {
-            "src_ips": [],
-            "dest_ips": [],
-            "hostnames": [],
-            "usernames": [],
-        }
-        _add(entity_context["src_ips"], data.get("srcip"))
-        _add(entity_context["src_ips"], eventdata.get("ipAddress"))
-        _add(entity_context["dest_ips"], data.get("dstip"))
-        _add(entity_context["hostnames"], agent.get("name"))
-        if agent.get("id") == "000":
-            # Agent 000 is the manager; for syslog it relays, the sending host
-            # is the one the predecoder saw.
-            _add(
-                entity_context["hostnames"],
-                (source.get("predecoder") or {}).get("hostname"),
-            )
-        for user in (
-            data.get("srcuser"),
-            data.get("dstuser"),
-            eventdata.get("targetUserName"),
-            eventdata.get("subjectUserName"),
-        ):
-            _add(entity_context["usernames"], user)
-
-        mitre = rule.get("mitre") or {}
-        parsed_level = _rule_level(level)
-        return {
-            "finding_id": finding_id,
-            "external_id": fit_id("", alert_id, EXTERNAL_ID_MAX),
-            "data_source": self.integration_id or "elastic",
-            "timestamp": source.get("@timestamp")
-            or source.get("timestamp")
-            or utcnow().isoformat(),
-            "severity": severity_for_rule_level(level),
-            "title": title,
-            "description": str(description)[:500],
-            "entity_context": entity_context,
-            "raw_data": alert,
-            "anomaly_score": (
-                round(min(max(parsed_level, 0), 15) / 15, 2)
-                if parsed_level is not None
-                else None
-            ),
-            "mitre_predictions": {
-                str(tid): None for tid in _as_list(mitre.get("id")) if tid
-            },
-            "metadata": {
-                "elastic_alert_id": alert_id,
-                "vendor": "wazuh",
-                "wazuh_alert_id": source.get("id", alert_id),
-                "rule_id": rule.get("id", ""),
-                "rule_level": level,
-                "rule_name": title,
-                "rule_groups": _as_list(rule.get("groups")),
-                "mitre_tactics": _as_list(mitre.get("tactic")),
-                "mitre_techniques": _as_list(mitre.get("technique")),
-                "agent_id": agent.get("id", ""),
-                "agent_name": agent.get("name", ""),
-                "index": alert.get("_index", ""),
-            },
-        }
 
     def calls_kibana(self) -> bool:
         """Whether a status push would leave this process at all.

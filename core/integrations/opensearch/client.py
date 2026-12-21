@@ -338,7 +338,13 @@ class OpenSearchService:
         return await self.search(
             query=multi_match_query(
                 hostname,
-                ["host.name", "host.hostname", "agent.hostname", "agent.name"],
+                [
+                    "host.name",
+                    "host.hostname",
+                    "agent.hostname",
+                    "agent.name",
+                    "wazuh.agent.name",  # Wazuh 5 findings
+                ],
                 hours,
             ),
             index=index or LOG_INDICES,

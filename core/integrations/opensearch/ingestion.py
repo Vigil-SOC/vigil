@@ -10,6 +10,10 @@ rules that matched (``queries``, each with the rule's id, name and tags), the
 source index, the ids of the triggering documents (``related_doc_ids``), and a
 ``timestamp`` in epoch milliseconds — so ingestion reads the findings indices directly with the search API, the same
 way the Elastic slice reads a Wazuh indexer that has no Kibana.
+
+Pointed at a Wazuh indexer instead (``wazuh-alerts-4.x-*``,
+``wazuh-findings-v5-*``), it reads those documents with the Elastic slice's
+query and Wazuh transform, so both integrations make the same findings.
 """
 
 import logging
@@ -30,7 +34,13 @@ from core.integrations._base.ids import (
     fit_id,
     instance_prefix,
 )
-from core.integrations.elastic.ingestion import gen_ai_agent
+from core.integrations.elastic.ingestion import (
+    gen_ai_agent,
+    is_wazuh_alert,
+    min_rule_level_from_config,
+    wazuh_finding,
+    wazuh_level_filter,
+)
 from core.integrations.opensearch.client import OpenSearchService, service_for
 from core.integrations.opensearch.descriptor import OPENSEARCH
 from core.time import utcnow
@@ -130,6 +140,15 @@ def log_type_of(index_name: str) -> str:
     return match.group(1) if match else ""
 
 
+def reads_wazuh(index_pattern: str) -> bool:
+    """Whether the pattern names Wazuh indexer indices (``wazuh-*``) and no
+    Security Analytics findings, which keep their own query."""
+    names = [e.strip().lstrip("-").rsplit(":", 1)[-1] for e in index_pattern.split(",")]
+    return any(n.startswith("wazuh-") for n in names) and not any(
+        n.startswith(".opensearch-sap-") for n in names
+    )
+
+
 class OpenSearchIngestion(SIEMIngestionService):
     """OpenSearch Security Analytics ingestion service."""
 
@@ -137,6 +156,8 @@ class OpenSearchIngestion(SIEMIngestionService):
         super().__init__(integration_id)
         self.siem_name = "OpenSearch"
         self.config = resolve(OPENSEARCH, integration_id=integration_id)
+        # This card has no level setting, so Wazuh documents get the default floor (7).
+        self.min_rule_level = min_rule_level_from_config(self.config)
         self._opensearch_service: Optional[OpenSearchService] = None
 
     def _get_opensearch_service(self) -> Optional[OpenSearchService]:
@@ -177,6 +198,9 @@ class OpenSearchIngestion(SIEMIngestionService):
             if not start_time:
                 start_time = utcnow() - timedelta(hours=24)
 
+            if reads_wazuh(svc.index_pattern):
+                return await self._fetch_wazuh(svc, start_time, end_time, limit)
+
             window: Dict[str, int] = {"gte": _epoch_ms(start_time)}
             if end_time:
                 window["lte"] = _epoch_ms(end_time)
@@ -203,11 +227,60 @@ class OpenSearchIngestion(SIEMIngestionService):
             # Raise, not []: federation must record the failure and keep its cursor.
             raise
 
+    async def _fetch_wazuh(
+        self,
+        svc: OpenSearchService,
+        start_time: datetime,
+        end_time: Optional[datetime],
+        limit: int,
+    ) -> List[Dict[str, Any]]:
+        """Wazuh alerts and findings in the window at or above the level floor.
+
+        The Elastic indexer path's query: ``@timestamp`` oldest first, ``_doc``
+        as tiebreaker, one clause for both the 4.x and 5.x level.
+        """
+        window: Dict[str, str] = {"gte": start_time.isoformat() + "Z"}
+        if end_time:
+            window["lte"] = end_time.isoformat() + "Z"
+        query = {
+            "bool": {
+                "filter": [
+                    {"range": {"@timestamp": window}},
+                    wazuh_level_filter(self.min_rule_level),
+                ]
+            }
+        }
+        result = await svc.search(
+            query=query,
+            size=limit,
+            sort=[{"@timestamp": {"order": "asc"}}, {"_doc": {"order": "asc"}}],
+        )
+        if result is None:
+            raise RuntimeError(
+                f"OpenSearch Wazuh index search failed: {svc.index_pattern}"
+            ) from svc.last_search_error
+        hits = result.get("hits", {}).get("hits", [])
+        logger.info(f"Fetched {len(hits)} Wazuh alerts from {svc.index_pattern}")
+        return hits
+
     def transform_alert_to_finding(
         self, alert: Dict[str, Any]
     ) -> Optional[Dict[str, Any]]:
         try:
             source = alert.get("_source", {})
+            if is_wazuh_alert(source):
+                # Wazuh ids are the hit's own _id, as on the Elastic path.
+                alert_id = str(alert.get("_id") or uuid.uuid4().hex[:12])
+                return wazuh_finding(
+                    alert,
+                    alert_id,
+                    fit_id(
+                        instance_prefix("opensearch-", self.integration_id),
+                        alert_id,
+                        FINDING_ID_MAX,
+                    ),
+                    self.integration_id or "opensearch",
+                )
             # The finding's own id lives in the document; fall back to the
             # hit id, which is the same value in the findings indices.
             finding_ref = str(
