@@ -19,7 +19,8 @@ no person accounts, so their pass reads the apps part alone.
 Findings (#6580): a second row (``FINDINGS_KEY``) switches Findings on per
 application identity condition, all off by default. While one is on, a complete
 ``apps`` read also returns the matching identities' Entity Keys, held in memory
-for the pass only, and each raises one Finding. Its ``(data_source,
+for the pass only, and each raises one Finding: Entra and Okta apps, AWS IAM
+users and roles, and Google Cloud service accounts (#6707). Its ``(data_source,
 external_id)`` pair, ``<provider>:<condition>:<entity key>``, is unique in the
 findings table, so a Finding raised once, open or closed, is a skip after that.
 """
@@ -158,9 +159,9 @@ FINDINGS_KEY = "identity.findings"
 FINDING_SOURCE = "vigil-identity"
 _FINDING_TEXT = {
     "no_owner": "has no owner",
-    "unused": "has not signed in within {days} days",
+    "unused": "has not been used within {days} days",
     "old_credential": "has a credential older than {rotation} days",
-    "expiring": "has no credential lasting past {warn} days",
+    "expiring": "has a credential expiring within {warn} days",
 }
 _CONDITION_TEXT = {
     "no_owner": "no owner",
@@ -329,7 +330,7 @@ def _raise(provider: str, found, days: int, rotation: int) -> None:
                     "severity": "medium",
                     "title": f"{LABEL[provider]} application identity {label}",
                     "description": (
-                        f"Day 1 identity check: an {LABEL[provider]} application "
+                        f"Day 1 identity check: this {LABEL[provider]} application "
                         f"identity {label}. {_UNVERIFIED[provider][0].upper()}"
                         f"{_UNVERIFIED[provider][1:]}."
                     ),
@@ -466,14 +467,14 @@ def _pass(provider: str, interval: timedelta) -> bool:
     if days is None or rotation is None:
         found = NotRead("the selection could not be read")
     else:
-        # Only the Entra and Okta readers take Entity Keys for Findings
-        # (#6580); the AWS and GCP readers keep counts only (#6578).
-        extra = {"keys_for": _switched_on()} if provider in _WITH_PEOPLE else {}
+        # Every reader returns the switched-on conditions' Entity Keys
+        # (#6580, #6707): Entra and Okta app ids, AWS ARNs, GCP account emails.
+        keys_for = _switched_on()
         found = _guard(
             provider,
             "apps",
             lambda: reader.read_apps(
-                days, rotation, EXPIRY_WARN_DAYS, stop=stop, **extra
+                days, rotation, EXPIRY_WARN_DAYS, stop=stop, keys_for=keys_for
             ),
         )
     _store(

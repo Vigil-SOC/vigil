@@ -3,7 +3,9 @@
 Plain functions, not the aws-security tool server: ``read_apps`` returns counts
 or a ``NotRead``. Same rules as the other identity readers: counts only, no
 ARN, user name, role name, key ID or key material in a result, a reason or a
-log line, and nothing per identity outlives the count.
+log line, and nothing per identity outlives the count. The exception is
+``Apps.keys``: with a condition in ``keys_for``, the matching users' and
+roles' ARNs, held for the pass only to raise Findings (#6707).
 
 Reads (boto3 IAM, the integration's own credential or the default chain, as
 ``failing_controls.py`` builds it): ``GenerateCredentialReport`` /
@@ -27,6 +29,7 @@ from botocore.exceptions import ClientError, NoCredentialsError
 from core.integrations._base.config import resolve
 from core.integrations._base.identity_result import Apps, NotRead, cutoff, parse
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
+from core.memory.entity_keys import entity_key
 
 logger = logging.getLogger(__name__)
 
@@ -156,8 +159,9 @@ def _keys(row: Mapping[str, Any]) -> list[tuple]:
     return out
 
 
-def _roles(client, deadline: float, stop=None):
-    """Each role with its last use (or its creation, with none)."""
+def _roles(client, deadline: float, stop=None, arns: bool = False):
+    """Each role's (ARN, last use or creation with none); the ARN only when
+    ``arns``, else None."""
     paginator = client.get_paginator("list_roles")
     for page in paginator.paginate(PaginationConfig={"PageSize": PAGE}):
         for summary in page.get("Roles") or []:
@@ -173,7 +177,10 @@ def _roles(client, deadline: float, stop=None):
             except ClientError as exc:
                 raise _Stop(_refused("role read", exc)) from None
             used = role.get("RoleLastUsed") or {}
-            yield parse(used.get("LastUsedDate")) or parse(role.get("CreateDate"))
+            yield (
+                summary.get("Arn") if arns else None,
+                parse(used.get("LastUsedDate")) or parse(role.get("CreateDate")),
+            )
 
 
 def read_apps(
@@ -182,11 +189,14 @@ def read_apps(
     warn_days: int,
     timeout: float = _CALL_S,
     stop=None,
+    keys_for: frozenset[str] = frozenset(),
 ) -> Apps | NotRead:
     """IAM users with an active access key unused within ``days`` or older
     than ``rotation_days``, and roles unused within ``days``. ``warn_days`` is
     kept for the same call as the other readers'; keys have no end date.
-    Never a partial count: a stop is "read N"."""
+    Never a partial count: a stop is "read N". With ``unused`` or
+    ``old_credential`` in ``keys_for``, the matching identities' Entity Keys
+    (``arn:<ARN>``) too."""
     del warn_days  # access keys have no end date; expiring always reads not checked
     try:
         client = _client(timeout)
@@ -209,38 +219,56 @@ def read_apps(
             raise _Stop(_refused("credential report read", exc)) from None
         unread = dict(_NOT_RECORDED)
         unused = old = counted = 0
+        # Only the switched-on conditions this read measures keep keys.
+        keys: dict[str, list[tuple[str, str]]] = {
+            c: [] for c in keys_for if c in ("unused", "old_credential")
+        }
+
+        def meets(condition: str, arn: Any) -> None:
+            if condition in keys and (key := entity_key("arn", str(arn or ""))):
+                keys[condition].append((key, str(arn)))
+
         for row in rows:
             if stop and stop():
                 raise _Stop(SWITCHED_OFF)
             if time.monotonic() > deadline:
                 raise _Stop("the read ran past its 60-minute budget")
-            if not isinstance(row, dict) or row.get("user_name") in (
+            if not isinstance(row, dict) or row.get("user") in (
                 None,
                 "<root_account>",
             ):
                 continue
             read += 1
             counted += 1
-            keys = _keys(row)
+            creds = _keys(row)
             if any(
                 (used or rotated_key) is not None and (used or rotated_key) < past
-                for rotated_key, used in keys
+                for rotated_key, used in creds
             ):
                 unused += 1
-            if any(start is not None and start < rotated for start, _ in keys):
+                meets("unused", row.get("arn"))
+            if any(start is not None and start < rotated for start, _ in creds):
                 old += 1
+                meets("old_credential", row.get("arn"))
         try:
-            role_last = list(_roles(client, deadline, stop))
+            role_last = list(_roles(client, deadline, stop, "unused" in keys))
         except ClientError as exc:
             raise _Stop(_refused("roles read", exc)) from None
-        for last in role_last:
+        for arn, last in role_last:
             read += 1
             counted += 1
             if last is not None and last < past:
                 unused += 1
+                meets("unused", arn)
         total = read
         return Apps(
-            read, total, counted, {}, {"unused": unused, "old_credential": old}, unread
+            read,
+            total,
+            counted,
+            {},
+            {"unused": unused, "old_credential": old},
+            unread,
+            keys,
         )
     except _Stop as stop_:
         of = f" of {total}" if total else ""

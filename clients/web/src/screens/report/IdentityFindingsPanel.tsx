@@ -10,10 +10,10 @@ type Switches = Schema<'IdentityFindings'>
 type Condition = keyof Switches
 
 const CONDITIONS: { id: Condition; label: string; hint: string }[] = [
-  { id: 'no_owner', label: 'No owner', hint: 'Entra only: Okta records no owner.' },
-  { id: 'unused', label: 'Unused', hint: 'Entra only: Okta records no last use.' },
-  { id: 'old_credential', label: 'Old credential', hint: 'Entra and Okta.' },
-  { id: 'expiring', label: 'Expiring credential', hint: 'Entra only: Okta secrets carry no end date.' },
+  { id: 'no_owner', label: 'No owner', hint: 'Entra only: Okta, AWS and Google Cloud record no owner.' },
+  { id: 'unused', label: 'Unused', hint: 'Entra, AWS and Google Cloud: Okta records no last use.' },
+  { id: 'old_credential', label: 'Old credential', hint: 'Entra, Okta, AWS and Google Cloud.' },
+  { id: 'expiring', label: 'Expiring credential', hint: 'Entra and Google Cloud: Okta secrets and AWS keys carry no end date.' },
 ]
 
 /** The identity card's Finding switches (#6580): one per application identity condition. */
