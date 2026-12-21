@@ -1345,7 +1345,7 @@ services:
 
   # PgAdmin for database management (optional, can be commented out in production)
   pgadmin:
-    image: dpage/pgadmin4:9.19.0
+    image: dpage/pgadmin4:9.20.0
     container_name: deeptempo-pgadmin
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@deeptempo.ai}
@@ -1384,7 +1384,7 @@ services:
   # OpenTelemetry Collector — receives OTLP spans/metrics, fans out to Jaeger + Prometheus
   otel-collector:
     logging: *logging
-    image: otel/opentelemetry-collector-contrib:0.166.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     container_name: deeptempo-otel-collector
     command: ["--config=/etc/otel/otel-collector.yaml"]
     volumes:
@@ -1742,7 +1742,7 @@ services:
       - misp
 
   misp-modules:
-    image: ghcr.io/misp/misp-docker/misp-modules:v3.1.6
+    image: ghcr.io/misp/misp-docker/misp-modules:v3.1.9
     container_name: deeptempo-misp-modules
     environment:
       - REDIS_BACKEND=misp-redis
