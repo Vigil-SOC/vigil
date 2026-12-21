@@ -131,7 +131,10 @@ async def get_servers_status(mcp_client=Depends(provide_mcp_client)):
     statuses = []
     for name in mcp_service.list_servers():
         is_up = bool(connected.get(name))
-        needs = None if is_up else mcp_service.setup_required(name)
+        # An OAuth grant refused or removed elsewhere holds a live session too.
+        signs_in = getattr(mcp_service.servers.get(name), "oauth", None) is not None
+        needs = None if is_up and not signs_in else mcp_service.setup_required(name)
+        is_up = is_up and not needs
         missing = (
             None
             if is_up or not mcp_client
@@ -358,6 +361,131 @@ async def reload_servers(
         "servers": servers,
         **result,
     }
+
+
+# --- Signing in to a remote server with OAuth (#6678) -----------------------
+#
+# Connect here; the browser comes back to services/api/routers/mcp_oauth.py.
+
+
+class OAuthConnectRequest(BaseModel):
+    """An admin's client ID (and secret) for a server that offers no dynamic
+    registration, or whose vendor issued one. Omitted: the one saved, else
+    dynamic registration."""
+
+    client_id: Optional[str] = None
+    client_secret: Optional[str] = None
+
+
+def _oauth_server(server_name: str):
+    """The remote entry ``server_name`` with ``oauth``, else 404."""
+    _validate_known_server(server_name)
+    server = mcp_service.servers[server_name]
+    if not server.url or getattr(server, "oauth", None) is None:
+        raise HTTPException(
+            status_code=404, detail=f"{server_name} does not sign in with OAuth"
+        )
+    return server
+
+
+async def _oauth_target(server) -> tuple:
+    try:
+        return await run_in_threadpool(mcp_service.remote_target, server)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.get("/servers/{server_name}/oauth")
+async def get_server_oauth(server_name: str):
+    """Who granted access, when, the scopes, the last renewal and any refusal.
+    Never a token or the client secret."""
+    from core.integrations.mcp import oauth_client
+
+    url, _headers = await _oauth_target(_oauth_server(server_name))
+    return await run_in_threadpool(oauth_client.status, server_name, url)
+
+
+@router.post("/servers/{server_name}/oauth/connect", dependencies=_INTEGRATIONS_WRITE)
+async def connect_server_oauth(
+    server_name: str,
+    body: OAuthConnectRequest,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Start the sign-in: returns the authorization URL to send the browser to.
+
+    The page it returns to is ``VIGIL_FRONTEND_URL`` + the callback path, never
+    a request header. A Lax cookie ties the callback to this browser.
+    """
+    from fastapi.responses import JSONResponse
+
+    from core.auth.auth_cookies import _cookie_secure
+    from core.integrations.mcp import oauth_client
+
+    server = _oauth_server(server_name)
+    url, headers = await _oauth_target(server)
+    try:
+        authorization_url, binder = await oauth_client.start(
+            server_name,
+            url,
+            headers,
+            server.oauth,
+            str(current_user.user_id),
+            current_user.username,
+            client_id=(body.client_id or "").strip() or None,
+            client_secret=(body.client_secret or "").strip() or None,
+        )
+    except oauth_client.SignInRefused as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    logger.info(
+        "User %s started the OAuth sign-in of %s", current_user.user_id, server_name
+    )
+    response = JSONResponse(
+        {
+            "server": server_name,
+            "authorization_url": authorization_url,
+            "redirect_uri": oauth_client.redirect_uri(server_name),
+        }
+    )
+    response.set_cookie(
+        oauth_client.BINDER_COOKIE,
+        binder,
+        max_age=oauth_client.PENDING_TTL,
+        path=oauth_client.binder_path(server_name),
+        secure=_cookie_secure(),
+        httponly=True,
+        samesite="lax",
+    )
+    return response
+
+
+@router.delete("/servers/{server_name}/oauth", dependencies=_INTEGRATIONS_WRITE)
+async def disconnect_server_oauth(
+    server_name: str,
+    current_user: User = Depends(get_current_active_user),
+    mcp_client=Depends(provide_mcp_client),
+    registry: MCPRegistry = Depends(provide_mcp_registry),
+):
+    """Ask the server to revoke the grant where it offers that, then delete it."""
+    from core.integrations.mcp import oauth_client
+
+    server = _oauth_server(server_name)
+    _url, headers = await _oauth_target(server)
+    try:
+        revoked = await oauth_client.disconnect(
+            server_name, headers, str(current_user.user_id)
+        )
+    except oauth_client.SignInRefused as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    try:
+        if mcp_client is not None:
+            await mcp_client.disconnect_from_server(server_name)
+        deactivate(registry, server_name)
+    except Exception as exc:  # noqa: BLE001 - the grant is gone; the next read is held
+        logger.debug("Closing %s after its disconnect failed: %s", server_name, exc)
+    logger.info(
+        "User %s disconnected the OAuth grant of %s", current_user.user_id, server_name
+    )
+    return {"server": server_name, "disconnected": True, "revoked": revoked}
 
 
 # --- Vigil's own MCP surface ------------------------------------------------

@@ -561,6 +561,20 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "source.credential_deleted": lambda p: f"Deleted {p.get('key') or 'a credential'} "
     f"of declared source {p.get('source') or 'unknown'}"
     + (f" ({p['reason']})" if p.get("reason") else ""),
+    # Signing in to a remote MCP server (core/integrations/mcp/oauth_client.py)
+    "mcp.oauth_connected": lambda p: f"Connected {p.get('server') or 'an MCP server'} "
+    "by signing in with OAuth"
+    + (f" (scopes: {p['scopes']})" if p.get("scopes") else ""),
+    "mcp.oauth_renewal_failed": lambda p: "Could not renew the OAuth grant of "
+    f"{p.get('server') or 'an MCP server'}"
+    + (f" (HTTP {p['status']})" if p.get("status") else "")
+    + "; the next read tries again",
+    "mcp.oauth_refused": lambda p: f"{p.get('server') or 'An MCP server'} refused "
+    "its OAuth grant; reads are held until an admin signs in again"
+    + (f" ({p['reason']})" if p.get("reason") else ""),
+    "mcp.oauth_disconnected": lambda p: "Disconnected the OAuth grant of "
+    f"{p.get('server') or 'an MCP server'}"
+    + (" and revoked it at the server" if p.get("revoked") else ""),
     "autonomy.emulation_changed": _emulation,
     "emulation.unlisted_host": lambda p: f"{p.get('tool') or 'An emulator'} reported steps "
     f"on hosts not listed for emulation: {', '.join(p.get('hosts') or []) or 'unknown'}",

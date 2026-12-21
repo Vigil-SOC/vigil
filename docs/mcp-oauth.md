@@ -222,3 +222,31 @@ After a grant ends, its access token gets a 401 at `/mcp` and its refresh token 
 ## On the audit trail
 
 Registration, a metadata document's fetch or refusal, consent, the grant and refresh reuse each write an entry. [The audit trail page](audit-trail.md#oauth-on-the-mcp-surface) lists them. A tool call through a grant acts as the person who approved it, and the trail names that person; case handoff and closure entries also carry the grant's `credential_id`.
+
+## Connecting Vigil to a server that signs in with OAuth
+
+Everything above is about clients signing in to Vigil. Vigil can also be the client: it signs in to a remote MCP server that accepts only OAuth, and then the backend and the daemon read that server with no person present.
+
+**Mark the entry.** A remote entry in `mcp-config.json`, or a declared source's front matter (`sources/<name>.md`), carries `oauth`:
+
+```yaml
+url: https://mcp.example.com/mcp
+oauth: true            # or: oauth: {scope: "read:findings"}
+```
+
+An entry with `oauth` may not also set an `Authorization` header; Vigil refuses it. No shipped catalogue entry has the key. For a declared source, `oauth` is part of its launch, so adding or changing it waits for a person to accept, as a new URL does.
+
+**Connect.** Until an admin connects it, the server is held with the reason "not connected": `GET /api/mcp/servers/status` reads `not_set_up` with `setup_action: oauth_connect`, and nothing is sent to it.
+
+- `POST /api/mcp/servers/{name}/oauth/connect` (needs `integrations.write`) discovers the server's authorization server from the server itself, identifies Vigil, and answers with `authorization_url`. Send the browser there.
+  - Vigil identifies itself with dynamic registration where the server offers it. A body of `{"client_id": "...", "client_secret": "..."}` wins over that, for a vendor that issues Vigil a client ID; it is kept for later Connects. The secret is optional.
+  - The sign-in returns to `VIGIL_FRONTEND_URL` + `/api/mcp/oauth/{name}/callback`. Like everything on this page, that address comes from `VIGIL_FRONTEND_URL`, never from a request, and must be https or loopback. Register it with the vendor when you enter a client ID. Against Vigil's own OAuth server, put it on **Redirect URIs allowed**.
+- The callback checks that the sign-in is pending for that server, from the browser that pressed Connect (a short-lived cookie), started by an admin who still holds `integrations.write`. It exchanges the code and returns to Settings with `mcp_oauth=connected`, or `mcp_oauth=failed&reason=…`. A sign-in that is stopped or refused leaves a grant already in place as it was.
+- `GET /api/mcp/servers/{name}/oauth` reads who granted access, when, the scopes, the last renewal, and any refusal. It never returns a token or the client secret.
+- `DELETE /api/mcp/servers/{name}/oauth` asks the server to revoke the grant, where its metadata has a `revocation_endpoint`, and deletes the stored grant.
+
+**Reading with no person present.** The grant is one per server, made by an admin, and every read uses it: the daemon's, each agent's, each worker's. It is one secret, `MCP_OAUTH_GRANT_<NAME>`, in Vigil's secrets store. Vigil renews the access token a minute before it expires, through the same CA bundle, proxy and destination guard as the read. One renewal runs at a time across processes (a database lock per server), and a process that finds the grant already renewed uses that one, so a server that rotates refresh tokens does not see one used twice. Where secrets cannot be saved (`VIGIL_DIR_EPHEMERAL`), Connect is refused.
+
+**When the grant fails.** A renewal answered 400 or 401, or a read still answered 401 after a renewal, marks the grant refused. From then on the server is held with "not checked: sign in again", on its status, on its source health, and on each tool call. No further request is sent to it, and Vigil does not retry: an admin connects again. A renewal that fails another way (a 5xx, a 429) fails that read only, and the next read tries again.
+
+The four trail entries are listed in [the audit trail page](audit-trail.md#signing-in-to-a-remote-mcp-server). The grant secret's name is redacted in a support bundle by its prefix.
