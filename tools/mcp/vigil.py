@@ -1586,10 +1586,14 @@ async def create_approval_action(
     application identity holds, ``grant:<identity>/<grant>`` with the grant
     written as its fact read writes it), open_fix, custom.
 
-    open_fix proposes the fix for a cloud misconfiguration. The target is the
-    resource's Entity Key (``arn:arn:aws:...``) and ``fix`` is required:
-    ``{control_id, resource_type, files: [{path, contents}], text, depends_on,
-    not_read}``. ``files`` are paths from the repository root with their whole
+    open_fix proposes the fix for a failing control on a cloud resource. The
+    target is the resource's Entity Key, of a kind a tool bound to
+    failing_controls reads (``arn:arn:aws:...``, ``gcp_resource://...``), and
+    ``fix`` is required: ``{control_id, tool, resource_type, files: [{path,
+    contents}], text, depends_on, not_read}``. ``tool`` is the tool that
+    reported the control, as the entity facts' failing_controls row names it
+    (its label or catalogue name); leave it out when one tool reads the kind.
+    Vigil reads the control again through it once the fix lands. ``files`` are paths from the repository root with their whole
     new contents, read first through the github server; ``text`` is the
     provider's remediation step, for a resource no declared repository holds.
     Give files, text or both. ``depends_on`` lists what depends on the
@@ -1615,8 +1619,13 @@ async def create_approval_action(
         check_until,
     )
 
-    # Only the kinds a run may propose, and the target must fit the kind.
-    checked, code = check_target(action_type, target)
+    # Only the kinds a run may propose, and the target must fit the kind; a
+    # fix's reads the bindings.
+    checked, code = (
+        await asyncio.to_thread(check_target, action_type, target)
+        if action_type == "open_fix"
+        else check_target(action_type, target)
+    )
     if code:
         return jdump({"error": REASON_SENTENCES[code], "reason_code": code})
     target = checked
@@ -1626,7 +1635,12 @@ async def create_approval_action(
 
         try:
             drafted = await asyncio.to_thread(
-                open_fix.draft, target, fix, title=title, description=description
+                open_fix.draft,
+                target,
+                fix,
+                asyncio.get_running_loop(),
+                title=title,
+                description=description,
             )
         except open_fix.FixRefused as e:
             return jdump({"error": str(e), "reason_code": "fix_refused"})
@@ -1701,6 +1715,7 @@ def list_approval_actions(
     status: Optional[str] = None,
     action_type: Optional[str] = None,
     control_id: Optional[str] = None,
+    tool: Optional[str] = None,
 ) -> str:
     """List approval actions.
 
@@ -1710,13 +1725,17 @@ def list_approval_actions(
     investigation filed with its containment (band, lowest factor, what would
     raise it, factors); both are null on a row without one.
 
-    ``control_id`` (a Security Hub control such as S3.8) keeps the cloud fixes
-    drafted for that control. An ``open_fix`` row carries ``fix``: its control,
-    resource type, repository, PR URL or Jira key, and how it ended (``outcome``
-    cleared, reopened or rejected, with ``reason``; null while unconfirmed).
+    ``control_id`` (a control as its tool names it, such as S3.8) keeps the
+    cloud fixes drafted for that control; ``tool`` (the catalogue name of the
+    tool bound to failing_controls that reported it, such as
+    read_failing_controls for AWS Security Hub) those whose control that tool
+    reads. Controls of different tools are never the same control. An
+    ``open_fix`` row carries ``fix``: its control, tool, resource type,
+    repository, PR URL or Jira key, and how it ended (``outcome`` cleared,
+    reopened or rejected, with ``reason``; null while unconfirmed).
     """
     try:
-        from core.response.approval_service import screen_actions
+        from core.response.approval_service import FIX_TOOL_BEFORE, screen_actions
 
         def fix_of(a) -> Optional[dict]:
             fix = (a.parameters or {}).get("fix")
@@ -1726,6 +1745,7 @@ def list_approval_actions(
             outcome = a.parameters.get("fix_outcome") or {}
             return {
                 "control_id": fix.get("control_id"),
+                "tool": fix.get("tool") or FIX_TOOL_BEFORE,
                 "resource_type": fix.get("resource_type"),
                 "repository": (fix.get("repository") or {}).get("name"),
                 "pr_url": result.get("pr_url"),
@@ -1740,6 +1760,7 @@ def list_approval_actions(
                 status=ActionStatus(status) if status else None,
                 action_type=ActionType(action_type) if action_type else None,
                 control_id=control_id or None,
+                tool=tool or None,
             )
         )
         return jdump(

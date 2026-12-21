@@ -549,6 +549,18 @@
         ],
         "default": null,
         "title": "Status"
+      },
+      "tool": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Tool"
       }
     },
     "title": "list_approval_actionsArguments",
