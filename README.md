@@ -319,7 +319,7 @@ On the host, `./start.sh -d` also runs the daemon (`services/daemon/main.py`), o
 
 ### Run released images
 
-Compose can run a release's images with nothing built on the host. Every image comes from one variable, each defaulting to what a checkout builds or pulls today:
+Compose can run a release's images with nothing built on the host. Every image comes from one variable, each defaulting to what a checkout builds or pulls today. For a site with no route out, [docs/air-gapped.md](docs/air-gapped.md) builds a bundle on a connected machine, checks it at the site and loads it, on Compose or Helm, setting these variables for you:
 
 | Variable | Services | Default |
 |---|---|---|
@@ -331,6 +331,7 @@ Compose can run a release's images with nothing built on the host. Every image c
 | `VIGIL_MEDIC_GATEWAY_IMAGE` | `medic-gateway` | `vigil-medic-gateway:local` |
 | `VIGIL_MEDIC_DOCKERPROXY_IMAGE` | `medic-dockerproxy` | `vigil-medic-dockerproxy:local` |
 | `VIGIL_POSTGRES_IMAGE` | `postgres` | `postgres:19-alpine@sha256:…` (pinned; must be a 19 image) |
+| `VIGIL_POSTGRES_PREVIOUS_IMAGE` | `postgres-export` | `postgres:16-alpine@sha256:…` (pinned; must be a 16 image) |
 | `VIGIL_REDIS_IMAGE` | `redis` | `redis:7-alpine@sha256:…` (pinned) |
 | `VIGIL_BIFROST_IMAGE` | `bifrost` | `maximhq/bifrost:${BIFROST_IMAGE_TAG:-v2.2.1@sha256:…}` (pinned) |
 

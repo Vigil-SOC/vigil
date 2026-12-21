@@ -104,19 +104,13 @@ fetch() {
     tar -xzf "$WORK/source.tar.gz" -C "$SRC" --strip-components=1
     echo "$version" > "$WORK/version"
 
-    # Every Compose image, by the reference the list gives it, and the variable it goes in.
-    : > "$WORK/images.env"
-    while read -r ref name; do
+    # Every Compose image, by the reference the list gives it, and the variable it
+    # goes in: scripts/airgap.sh holds that mapping (this checkout's, not the beta's).
+    local ref
+    for ref in $(jq -r '.images[] | select(.sources | index("compose")) | .ref' "$WORK/list.json"); do
         docker pull -q "$ref" > /dev/null
-        case "$name" in
-            "$REG"/vigil-*) var=$(basename "${name%%:*}" | tr 'a-z-' 'A-Z_') ;;
-            postgres:19-*) var=VIGIL_POSTGRES ;;
-            redis:*) var=VIGIL_REDIS ;;
-            maximhq/bifrost:*) var=VIGIL_BIFROST ;;
-            *) continue ;;  # pinned in the Compose file itself (postgres-export's 16)
-        esac
-        echo "${var}_IMAGE=$ref" >> "$WORK/images.env"
-    done < <(jq -r '.images[] | select(.sources | index("compose")) | "\(.ref) \(.name)"' "$WORK/list.json")
+    done
+    "$(dirname "$0")/airgap.sh" env "$WORK/list.json" --ref > "$WORK/images.env"
     cat "$WORK/images.env" >&2
 
     # The harness's own two images, and the model in its volume.
