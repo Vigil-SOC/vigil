@@ -7,13 +7,19 @@ profile, an EKS IRSA or Pod Identity role, an ECS task role, a mounted shared
 config named by `AWS_CONFIG_FILE` / `AWS_PROFILE`, or `AWS_*` environment
 variables). A **role ARN** set on a card is assumed from that base, with its
 **External ID** when one is set, and the credentials refresh themselves before
-they expire.
+they expire. A host outside AWS can skip the base chain with **IAM Roles
+Anywhere**: a certificate and key saved on the card, exchanged for a role's
+credentials ([below](#iam-roles-anywhere)).
 
 | Card | Modes |
 |---|---|
-| AWS Security Hub | `auth_mode`: **IAM Role** (`iam_role`, the default) or **IAM Access Keys** (`access_keys`) |
-| SQS Webhook Relay | The base chain, or a per-queue `role_arn` ([sqs-relay.md](sqs-relay.md)) |
-| Amazon Security Lake | The runner's base chain, or a `role_arn` ([security-lake-aws.md](security-lake-aws.md)) |
+| AWS Security Hub | `auth_mode`: **IAM Role** (`iam_role`, the default), **IAM Access Keys** (`access_keys`) or **IAM Roles Anywhere** (`roles_anywhere`) |
+| SQS Webhook Relay | `auth_mode` per queue: **IAM Role** (the base chain, or a `role_arn`; the default) or **IAM Roles Anywhere** ([sqs-relay.md](sqs-relay.md)) |
+| Amazon Security Lake | `auth_mode`: **IAM Role** (the runner's base chain, or a `role_arn`; the default) or **IAM Roles Anywhere** ([security-lake-aws.md](security-lake-aws.md)) |
+
+Only the selected mode's fields are read. Switch a card to another mode and
+the previous mode's saved secrets (keys, a certificate and key) stay stored but
+unused.
 
 ## Which process needs the base chain
 
@@ -66,6 +72,72 @@ is refused on save. A wrong one fails Test with STS's error code
 `AssumeRole` events: `vigil-security-hub` (an instance:
 `vigil-security-hub-<label>`) and `vigil-sqs-relay-<label>`.
 
+## IAM Roles Anywhere
+
+For a Vigil outside AWS. Vigil signs a `CreateSession` request with the card's
+private key (AWS Labs' `iam-rolesanywhere-session`; no `aws_signing_helper` is
+needed) and gets temporary credentials for the card's role, which it asks for
+again before they expire. The base chain is not read, and the External ID is
+not used.
+
+**Set up in AWS** (IAM Roles Anywhere console, in one region):
+
+1. **Trust anchor**: the CA that issues Vigil's certificate. A private CA of
+   your own is fine: upload its certificate as an external certificate bundle,
+   or use AWS Private CA.
+2. **Role**, whose trust policy lets Roles Anywhere assume it. Narrow it to
+   your trust anchor, and if you like to the certificate's subject:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Principal": { "Service": "rolesanywhere.amazonaws.com" },
+       "Action": ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"],
+       "Condition": {
+         "ArnEquals": { "aws:SourceArn": "arn:aws:rolesanywhere:<region>:<account id>:trust-anchor/<id>" },
+         "StringEquals": { "aws:PrincipalTag/x509Subject/CN": "<certificate CN>" }
+       }
+     }]
+   }
+   ```
+
+   Give the role the card's read permissions (Security Hub, the queue, the
+   Security Lake query access).
+3. **Profile** that lists the role. Its session duration caps the credentials'
+   lifetime: Vigil asks for an hour. Keep it at an hour or more, since the SDK
+   renews credentials 15 minutes before they lapse, so a 15-minute session is
+   asked for again on every call.
+
+**The certificate** is an X.509 end-entity certificate issued by the trust
+anchor's CA (directly, or through intermediates pasted as the **Certificate
+Chain**), with `digitalSignature` key usage, signed with SHA-256 or stronger, and in date.
+Its **private key** is RSA or EC (P-256 or P-384), in PEM and unencrypted: there is
+no passphrase, PKCS#11 or TPM support.
+
+**On the card**, choose **IAM Roles Anywhere** and fill in the **Trust Anchor
+ARN**, **Profile ARN** and **Role ARN**, and paste the **Certificate**,
+**Private Key** and, if needed, the **Certificate Chain**. The certificate,
+key and chain are stored as secrets. Saving refuses a malformed ARN, a trust
+anchor and a profile in different regions, a PEM that does not parse, an
+encrypted key, and a key that does not match the certificate. Vigil calls
+Roles Anywhere in the trust anchor's region, through the same proxy and CA
+bundle as its other AWS calls.
+
+**Test** fails with the code alone, never AWS's message text: an untrusted CA,
+a certificate the trust anchor does not accept, or a role the profile does not
+list is `IAM Roles Anywhere refused the certificate or role (HTTP 403,
+AccessDeniedException)` on Security Hub, and the same code on the relay and
+Security Lake. CloudTrail records each `CreateSession` and the role's
+`AssumeRole` with the certificate's serial number as the session name.
+
+The backend, the daemon and the Security Lake server build the session
+in-process from the saved fields. The `aws-security` tool server gets the
+certificate, key and chain as 0600 files (`VIGIL_AWS_CERTIFICATE_FILE`,
+`VIGIL_AWS_PRIVATE_KEY_FILE`, `VIGIL_AWS_CERTIFICATE_CHAIN_FILE`), never as
+environment values, and its bridge reads them.
+
 ## AWS Security Hub
 
 - **IAM Role** reads with the base chain, assuming the Role ARN when one is
@@ -74,6 +146,8 @@ is refused on save. A wrong one fails Test with STS's error code
 - **IAM Access Keys** reads with the key pair saved on the card and nothing
   else: with either key missing, the read fails instead of falling back to the
   base chain.
+- **IAM Roles Anywhere** reads with the [saved certificate](#iam-roles-anywhere)'s
+  role, and neither saved keys nor the base chain.
 - A card saved before this choice existed, with both keys, is IAM Access Keys
   until it is saved with another mode. Nothing has to be entered again.
 
@@ -92,8 +166,9 @@ card's session with the same builder and prints the SDK's credential JSON:
 `SessionToken` and `Expiration` for temporary credentials, so the SDK asks
 again before they lapse.
 
-- The bridge reads only its environment: the mode, Role ARN and External ID, and
-  the key pair in IAM Access Keys mode only. The server has no database or
+- The bridge reads only its environment: the mode, Role ARN and External ID, the
+  key pair in IAM Access Keys mode only, and in IAM Roles Anywhere mode the
+  ARNs and the certificate, key and chain files. The server has no database or
   secret-store access.
 - The host's own pointers reach the server as `VIGIL_HOST_<name>`. Only the
   bridge puts them back under their own names, so the server itself cannot sign

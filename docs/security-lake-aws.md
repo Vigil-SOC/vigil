@@ -29,6 +29,11 @@ The Settings test runs on the backend's chain, not the runner's. Give both the
 same source. If the backend resolves static keys from its environment, the test
 says the server will not receive them and runs no discovery.
 
+**Off AWS**, set **Authentication** to **IAM Roles Anywhere** and save a
+certificate and key on the card instead: the server and the test exchange them
+for the role's credentials and read no base chain, so none of the above applies.
+Setting it up is in [aws-credentials.md](aws-credentials.md#iam-roles-anywhere).
+
 ## Compose
 
 On an EC2 host with an instance role, nothing needs configuring.

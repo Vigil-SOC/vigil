@@ -369,7 +369,7 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
         absent = missing(config, "access_key_id", "secret_access_key")
         if absent:
             return _absent(absent)
-    elif why := aws.role_refusal(config):
+    elif why := aws.setup_refusal(config):
         return False, why, "config"
     try:
         from botocore.config import Config
@@ -380,7 +380,7 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
         return False, "boto3 not installed. Install: pip install boto3"
 
     region = hub.region(config)
-    role_arn = mode == aws.IAM_ROLE and config.get("role_arn")
+    role_arn = mode != aws.ACCESS_KEYS and config.get("role_arn")
 
     def read() -> None:
         client = hub.session(config, iid).client(
@@ -405,11 +405,10 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
         # a refused AssumeRole (a wrong External ID) is STS's, not the Hub's.
         error = exc.response.get("Error") or {}
         status = (exc.response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
-        who = (
-            "AWS STS refused to assume role_arn"
-            if exc.operation_name == "AssumeRole"
-            else "AWS Security Hub refused the read"
-        )
+        who = {
+            "AssumeRole": "AWS STS refused to assume role_arn",
+            "CreateSession": "IAM Roles Anywhere refused the certificate or role",
+        }.get(exc.operation_name, "AWS Security Hub refused the read")
         return failed(
             f"{who} (HTTP {status}, {error.get('Code') or 'no error code'})",
             exc=exc,
@@ -424,7 +423,11 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
     source = (
         ""
         if mode == aws.ACCESS_KEYS
-        else f" as {role_arn}" if role_arn else " (default AWS credentials)"
+        else (
+            f" as {role_arn} through IAM Roles Anywhere"
+            if mode == aws.ROLES_ANYWHERE
+            else f" as {role_arn}" if role_arn else " (default AWS credentials)"
+        )
     )
     return True, f"Read AWS Security Hub findings in {region}{source}"
 
@@ -439,13 +442,19 @@ def _env_keys() -> bool:
 
 
 async def _security_lake(iid: Optional[str] = None) -> Outcome:
+    from core.integrations._base import aws
     from core.integrations.amazon_security_lake import lake
 
     config = resolve(AMAZON_SECURITY_LAKE, iid)
+    if why := aws.setup_refusal(config):
+        return False, why, "config"
     # Static keys in this backend's environment win its chain and are never
     # forwarded to the server: whatever they can read, the server cannot.
     # Checked on the base chain, not the session a role_arn wraps as "assume-role".
-    if await asyncio.to_thread(_env_keys):
+    # Roles Anywhere never reads the chain.
+    if aws.auth_mode(config) != aws.ROLES_ANYWHERE and await asyncio.to_thread(
+        _env_keys
+    ):
         return False, (
             "This backend signs in to AWS with static keys (AWS_ACCESS_KEY_ID), "
             "which the Security Lake server never receives: give it a role "
@@ -482,7 +491,13 @@ async def _sqs_relay(iid: Optional[str] = None) -> Outcome:
         )
     except Exception as exc:  # noqa: BLE001 - named by code, never its text
         return failed(f"Could not read the queue ({describe_exc(exc)})", exc=exc)
-    role = " as the queue's role" if config.get("role_arn") else ""
+    from core.integrations._base import aws
+
+    role = (
+        " as the queue's role through IAM Roles Anywhere"
+        if aws.auth_mode(config) == aws.ROLES_ANYWHERE
+        else " as the queue's role" if config.get("role_arn") else ""
+    )
     return (
         True,
         f"Read the queue's attributes{role} (visibility timeout {visibility} s)",

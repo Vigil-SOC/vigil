@@ -17,6 +17,8 @@ httpx>=0.29.0
 requests>=2.34.2
 urllib3>=2.8.0
 boto3>=1.44.23
+# IAM Roles Anywhere: an X.509 certificate exchanged for AWS credentials (core/integrations/_base/aws.py)
+iam-rolesanywhere-session>=3.0.0
 aiohttp>=3.14.5
 
 # Core declared transitive deps

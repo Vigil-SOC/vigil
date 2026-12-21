@@ -1,4 +1,4 @@
-import { IntegrationMetadata } from './integrationSchema'
+import { IntegrationField, IntegrationMetadata } from './integrationSchema'
 import { basePath } from './basePath'
 import cloudflareLogo from '../assets/vendors/cloudflare.svg'
 import deeptempoShieldLogo from '../assets/vendors/deeptempo-shield.svg'
@@ -46,6 +46,87 @@ function severityBandsRefusal(value: string): string | null {
   const bands = parts.map(Number)
   const ok = bands.length === 3 && parts.every(Boolean) && bands.every(Number.isFinite) && bands[0] < bands[1] && bands[1] < bands[2]
   return ok ? null : 'Must be three strictly rising numbers where medium, high and critical begin, comma-separated (e.g. 4,7,9).'
+}
+
+// The server's ARN and PEM rules (core/integrations/_base/aws.py field_refusal), shown before
+// saving. That a key matches its certificate is checked on save only.
+const ROLE_ARN = /^arn:aws(?:-cn|-us-gov)?:iam::\d{12}:role\/(?:[\w+=,.@-]+\/)*[\w+=,.@-]{1,64}$/
+const EXTERNAL_ID = /^[\w+=,.@:/-]{2,1224}$/
+const raArn = (kind: string) =>
+  new RegExp(`^arn:aws(?:-cn|-us-gov)?:rolesanywhere:[a-z]{2}(?:-[a-z]+)+-\\d:\\d{12}:${kind}/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+const pemBlocks = (value: string, label: string) =>
+  value.match(new RegExp(`-----BEGIN ${label}-----[A-Za-z0-9+/=\\s]+-----END ${label}-----`, 'g')) ?? []
+
+/** The Authentication select and each mode's fields, for an AWS card: `select` its own modes
+ *  (Roles Anywhere is added) and help; `role` the Role ARN's placeholder and help. */
+function awsAuthFields(
+  select: Pick<IntegrationField, 'helpText' | 'defaultIfSaved'> & { options: Array<{ value: string; label: string }> },
+  role: { placeholder: string; helpText: string },
+): IntegrationField[] {
+  const ra = { field: 'auth_mode', values: ['roles_anywhere'] }
+  const pem = (name: string, label: string, required: boolean, helpText: string, refusal: (v: string) => string | null): IntegrationField => ({
+    name, label, type: 'password', multiline: true, required, helpText, refusal, showWhen: ra,
+    placeholder: `-----BEGIN ${name === 'private_key' ? 'PRIVATE KEY' : 'CERTIFICATE'}-----\n...`,
+  })
+  return [
+    {
+      name: 'auth_mode',
+      label: 'Authentication',
+      type: 'select',
+      default: 'iam_role',
+      ...select,
+      options: [...select.options, { value: 'roles_anywhere', label: 'IAM Roles Anywhere' }],
+    },
+    {
+      name: 'trust_anchor_arn',
+      label: 'Trust Anchor ARN',
+      type: 'text',
+      required: true,
+      placeholder: 'arn:aws:rolesanywhere:us-east-1:123456789012:trust-anchor/…',
+      helpText: 'The trust anchor holding the CA that issued the certificate below. Its region is where Vigil asks for credentials.',
+      refusal: (v) => (raArn('trust-anchor').test(v.trim()) ? null : 'Must be an IAM Roles Anywhere trust anchor ARN, arn:aws:rolesanywhere:<region>:<account id>:trust-anchor/<id>.'),
+      showWhen: ra,
+    },
+    {
+      name: 'profile_arn',
+      label: 'Profile ARN',
+      type: 'text',
+      required: true,
+      placeholder: 'arn:aws:rolesanywhere:us-east-1:123456789012:profile/…',
+      helpText: 'The Roles Anywhere profile that lists the role below, in the trust anchor\'s region.',
+      refusal: (v) => (raArn('profile').test(v.trim()) ? null : 'Must be an IAM Roles Anywhere profile ARN, arn:aws:rolesanywhere:<region>:<account id>:profile/<id>.'),
+      showWhen: ra,
+    },
+    {
+      name: 'role_arn',
+      label: 'Role ARN',
+      type: 'text',
+      required: false,
+      placeholder: role.placeholder,
+      helpText: `${role.helpText} Required for IAM Roles Anywhere: the role the certificate signs in as, one the profile lists.`,
+      refusal: (v) => (ROLE_ARN.test(v.trim()) ? null : 'Must be an IAM role ARN, arn:aws:iam::<account id>:role/<name>.'),
+      showWhen: { field: 'auth_mode', values: ['iam_role', 'roles_anywhere'] },
+    },
+    {
+      name: 'external_id',
+      label: 'External ID',
+      type: 'text',
+      required: false,
+      helpText: 'Optional. Sent when assuming the role above, if its trust policy requires one.',
+      refusal: (v) => (EXTERNAL_ID.test(v) ? null : 'Must be 2 to 1224 letters, digits or +=,.@:/-_.'),
+      showWhen: { field: 'auth_mode', values: ['iam_role'] },
+    },
+    pem('certificate', 'Certificate (PEM)', true, 'The X.509 end-entity certificate, issued by the trust anchor\'s CA.', (v) =>
+      pemBlocks(v, 'CERTIFICATE').length === 1 ? null : 'Must be one X.509 certificate in PEM, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----.'),
+    pem('private_key', 'Private Key (PEM)', true, 'The certificate\'s RSA or EC private key, unencrypted: there is no passphrase field.', (v) =>
+      /-----BEGIN ENCRYPTED PRIVATE KEY-----|Proc-Type: 4,ENCRYPTED/.test(v)
+        ? 'The key is encrypted. Paste it unencrypted: there is no passphrase field.'
+        : ['PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY'].some((l) => pemBlocks(v, l).length === 1)
+          ? null
+          : 'Must be an RSA or EC private key in PEM, from -----BEGIN PRIVATE KEY----- to -----END PRIVATE KEY-----.'),
+    pem('certificate_chain', 'Certificate Chain (PEM)', false, 'Optional. Intermediate CA certificates between the certificate and the trust anchor.', (v) =>
+      pemBlocks(v, 'CERTIFICATE').length > 0 ? null : 'Must be one or more X.509 certificates in PEM.'),
+  ]
 }
 
 const INTEGRATIONS: IntegrationMetadata[] = [
@@ -874,21 +955,16 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     description: 'Search the OCSF sources Amazon Security Lake keeps in each region with read-only Athena SQL, where the data sits. Regions, sources and OCSF versions are discovered from the Glue catalogue shared to the query access.',
     functionality_type: 'Log Analysis & SIEM',
     fields: [
-      {
-        name: 'role_arn',
-        label: 'Role ARN',
-        type: 'text',
-        required: false,
-        placeholder: 'arn:aws:iam::123456789012:role/vigil-security-lake-query',
-        helpText: 'Optional. A role to assume for querying, from the default AWS credentials of the host the server runs on (instance role, IRSA or Pod Identity, or a mounted shared config). There is no access-key field. The Vigil backend and the MCP runner must share that credential source: the connection test runs on the backend, queries run in the runner.',
-      },
-      {
-        name: 'external_id',
-        label: 'External ID',
-        type: 'text',
-        required: false,
-        helpText: 'Optional. Sent when assuming the role above, if its trust policy requires one.',
-      },
+      ...awsAuthFields(
+        {
+          options: [{ value: 'iam_role', label: 'IAM Role' }],
+          helpText: 'IAM Role: the default AWS credentials of the hosts the server runs on (instance role, IRSA or Pod Identity, or a mounted shared config), optionally assuming a role. IAM Roles Anywhere: a certificate and key saved here, exchanged for the role\'s credentials. There is no access-key field. See docs/aws-credentials.md.',
+        },
+        {
+          placeholder: 'arn:aws:iam::123456789012:role/vigil-security-lake-query',
+          helpText: 'IAM Role: optional, a role to assume for querying from the host\'s credentials. The Vigil backend and the MCP runner must share that credential source: the connection test runs on the backend, queries run in the runner.',
+        },
+      ),
       {
         name: 'workgroup',
         label: 'Athena Workgroup',
@@ -1076,36 +1152,21 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     description: 'Integrate with AWS Security Hub for centralized security findings across AWS accounts.',
     functionality_type: 'Cloud Security Posture',
     fields: [
-      {
-        name: 'auth_mode',
-        label: 'Authentication',
-        type: 'select',
-        default: 'iam_role',
-        // a card saved before this choice existed keeps its keys
-        defaultIfSaved: { fields: ['access_key_id', 'secret_access_key'], value: 'access_keys' },
-        options: [
-          { value: 'iam_role', label: 'IAM Role' },
-          { value: 'access_keys', label: 'IAM Access Keys' },
-        ],
-        helpText: 'IAM Role: the AWS credentials of the hosts Vigil runs on (instance or pod role, a mounted shared config), optionally assuming a role; saved access keys are never used. IAM Access Keys: a key pair saved here. See docs/aws-credentials.md.',
-      },
-      {
-        name: 'role_arn',
-        label: 'Role ARN',
-        type: 'text',
-        required: false,
-        placeholder: 'arn:aws:iam::123456789012:role/vigil-security-hub',
-        helpText: 'Optional. A role to assume from the host\'s AWS credentials; unset, those credentials read Security Hub themselves. The backend, the daemon and the MCP runner each need that credential source.',
-        showWhen: { field: 'auth_mode', values: ['iam_role'] },
-      },
-      {
-        name: 'external_id',
-        label: 'External ID',
-        type: 'text',
-        required: false,
-        helpText: 'Optional. Sent when assuming the role above, if its trust policy requires one.',
-        showWhen: { field: 'auth_mode', values: ['iam_role'] },
-      },
+      ...awsAuthFields(
+        {
+          // a card saved before this choice existed keeps its keys
+          defaultIfSaved: { fields: ['access_key_id', 'secret_access_key'], value: 'access_keys' },
+          options: [
+            { value: 'iam_role', label: 'IAM Role' },
+            { value: 'access_keys', label: 'IAM Access Keys' },
+          ],
+          helpText: 'IAM Role: the AWS credentials of the hosts Vigil runs on (instance or pod role, a mounted shared config), optionally assuming a role; saved access keys are never used. IAM Access Keys: a key pair saved here. IAM Roles Anywhere: a certificate and key saved here, exchanged for the role\'s credentials. See docs/aws-credentials.md.',
+        },
+        {
+          placeholder: 'arn:aws:iam::123456789012:role/vigil-security-hub',
+          helpText: 'IAM Role: optional, a role to assume from the host\'s AWS credentials; unset, those credentials read Security Hub themselves. The backend, the daemon and the MCP runner each need that credential source.',
+        },
+      ),
       {
         name: 'access_key_id',
         label: 'AWS Access Key ID',
@@ -1563,23 +1624,18 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         required: true,
         placeholder: 'https://sqs.us-east-1.amazonaws.com/123456789012/vigil-webhooks',
         helpText:
-          'An SQS Standard queue (not FIFO) that carries the relay envelope (docs/sqs-relay.md). Vigil does not create the queue: give it a dead-letter queue (redrive policy) and a visibility timeout well above processing time. AWS credentials come from the default AWS credential chain (instance or pod role, a mounted shared config, environment), never from this form; set a Role ARN below to assume a queue-specific role from it.',
+          'An SQS Standard queue (not FIFO) that carries the relay envelope (docs/sqs-relay.md). Vigil does not create the queue: give it a dead-letter queue (redrive policy) and a visibility timeout well above processing time. Authentication is per queue, below.',
       },
-      {
-        name: 'role_arn',
-        label: 'Role ARN',
-        type: 'text',
-        required: false,
-        placeholder: 'arn:aws:iam::123456789012:role/vigil-sqs-relay',
-        helpText: 'Optional. A role to assume for this queue, from the default AWS credentials; unset, those credentials read the queue themselves. The daemon and the Vigil backend must share that credential source: the daemon polls, the backend runs Test, which reads only the queue\'s attributes.',
-      },
-      {
-        name: 'external_id',
-        label: 'External ID',
-        type: 'text',
-        required: false,
-        helpText: 'Optional. Sent when assuming the role above, if its trust policy requires one.',
-      },
+      ...awsAuthFields(
+        {
+          options: [{ value: 'iam_role', label: 'IAM Role' }],
+          helpText: 'IAM Role: the default AWS credential chain (instance or pod role, a mounted shared config, environment), optionally assuming a queue-specific role. IAM Roles Anywhere: a certificate and key saved here, exchanged for the role\'s credentials. There are no access keys. See docs/aws-credentials.md.',
+        },
+        {
+          placeholder: 'arn:aws:iam::123456789012:role/vigil-sqs-relay',
+          helpText: 'IAM Role: optional, a role to assume for this queue from the default AWS credentials; unset, those credentials read the queue themselves. The daemon and the Vigil backend must share that credential source: the daemon polls, the backend runs Test, which reads only the queue\'s attributes.',
+        },
+      ),
       {
         name: 'region',
         label: 'AWS Region',

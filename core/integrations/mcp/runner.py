@@ -118,11 +118,12 @@ def runner_env(server) -> Dict[str, str]:
 def _aws_profile(name: str, base: Optional[str], env: Dict[str, str]) -> Dict[str, str]:
     """aws-security, or an instance of it, signs in through the bridge profile
     (``_base/aws_profile``): the card's fields leave ``env`` under every name
-    they arrived by, and only the selected mode's come back, under the bridge's.
+    they arrived by, and only the selected mode's come back, under the bridge's
+    (a certificate or key as a file, by its ``file_env``).
     awslabs' server always opens a named profile, so keys in env alone go unread."""
     import sys
 
-    from core.integrations._base import aws_profile
+    from core.integrations._base import aws, aws_profile
     from core.integrations.aws_security_hub import client as hub
     from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
     from core.integrations.integration_bridge_service import instance_keys
@@ -133,13 +134,7 @@ def _aws_profile(name: str, base: Optional[str], env: Dict[str, str]) -> Dict[st
         return env
     hub_id, own = AWS_SECURITY_HUB.id, instance_keys(name) if base else {}
     config: Dict[str, str] = {}
-    for field in (
-        "auth_mode",
-        "role_arn",
-        "external_id",
-        "access_key_id",
-        "secret_access_key",
-    ):
+    for field in (f for f in aws.SESSION_FIELDS if f != "region"):
         names = (
             env_var_for(hub_id, field),
             UPSTREAM_ENV[hub_id].get(field),
@@ -150,6 +145,11 @@ def _aws_profile(name: str, base: Optional[str], env: Dict[str, str]) -> Dict[st
             config[field] = value
     config["region"] = env.get(env_var_for(hub_id, "region"), "")
     env.update(aws_profile.child_env(config, hub.session_name(name if base else None)))
+    if aws.auth_mode(config) == aws.ROLES_ANYWHERE:
+        # Back under a name take_key_files reads, which turns each into a 0600 file.
+        for field in aws_profile.PEM_FILES:
+            if config.get(field):
+                env[env_var_for(hub_id, field)] = config[field]
     env[aws_profile.PYTHON] = sys.executable  # the runner names its own
     return env
 
