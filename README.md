@@ -354,7 +354,7 @@ Without Medic, leave out its `compose.env`, its Compose file and `--profile medi
 
 **On Compose, an image's integrity holds when it is loaded, not when it runs.** Compose starts whatever the tag points at when the container is created, and anyone with Docker on the host can retag it afterwards. Verify each image when you load it (`cosign verify`, see [SECURITY.md](SECURITY.md)), and name it by digest (`ghcr.io/vigil-soc/vigil-backend@sha256:…`) to make a retag visible.
 
-The optional profiles (`dev`, `observability`, `splunk`, `kafka`, `elastic`, `misp`, `wazuh-sandbox`) are not covered: their images are pinned to exact upstream releases, pulled from their registries, and kept current by Dependabot's `docker-compose` updates. After an upgrade, `docker compose pull` and recreate a profile's containers to move them to the new release.
+The optional profiles (`dev`, `observability`, `splunk`, `kafka`, `elastic`, `misp`, `wazuh-sandbox`) are not covered: their images are pinned to exact upstream releases, pulled from their registries, and kept current by Dependabot's `docker-compose` updates. After an upgrade, `docker compose pull` and recreate a profile's containers to move them to the new release. An existing `misp` install moving to MISP 3.0 also needs its one-time database upgrade first ([docs/upgrading.md](docs/upgrading.md#misp-30-under---profile-misp)).
 
 ### Install on Kubernetes
 

@@ -635,3 +635,40 @@ A hosted model you still reach through a proxy can be priced by hand in the gate
 **OCR.** The backend image carries Tesseract's English data (`eng.traineddata`) in `/usr/share/vigil/tessdata`, which `TESSDATA_PREFIX` names, so a scanned English page is read without a download. Other languages are still fetched on first use; with no route out, put their `.traineddata` files in a folder and point `TESSDATA_PREFIX` at it. That folder must hold `eng.traineddata` too.
 
 **Rule libraries.** A library imported from a repo cannot update without a route to its host, and says so. To keep those rules current, copy them onto the server and add them as a local source under a root listed in `VIGIL_DETECTION_LOCAL_ROOTS`.
+
+## MISP 3.0 under `--profile misp`
+
+The `misp` profile now runs MISP 3.0.1 (`misp-core` and `misp-nginx` v3.0.1). Moving an existing MISP 2.5 database to 3.0 is a one-way, offline migration that MISP does not run on its own. Until it runs, `https://localhost:8443` shows only MISP's upgrade page and its API does not answer Vigil's `misp` tools. A fresh install (no `misp_db` volume) needs none of this; it starts on 3.0.
+
+The backup is the only way back: once the upgrade has run, a 2.5 image cannot open the database. A small instance upgrades in minutes; a large one can take hours, with MISP down throughout.
+
+From the repo root, in a shell with the secrets `./start.sh secrets` prints exported (as for any `docker compose` run of this file):
+
+1. Back up the database while it is still on 2.5:
+
+   ```bash
+   docker exec deeptempo-misp-db mariadb-dump --single-transaction --routines --triggers \
+     --databases misp -umisp -pmisp > misp-backup.sql
+   ```
+
+2. Pull the 3.0 images and recreate the profile's containers:
+
+   ```bash
+   docker compose -f infra/docker/docker-compose.yml --profile misp pull misp-core misp-certs misp-nginx
+   docker compose -f infra/docker/docker-compose.yml --profile misp up -d misp-core misp-certs misp-nginx
+   ```
+
+3. Once `deeptempo-misp-core` is up, check what is pending, then run the upgrade:
+
+   ```bash
+   docker exec -u www-data deeptempo-misp-core /var/www/MISP/app/Console/cake Admin migrationStatus
+   docker exec -u www-data deeptempo-misp-core /var/www/MISP/app/Console/cake Admin runUpgrade
+   ```
+
+4. Restart the profile:
+
+   ```bash
+   docker compose -f infra/docker/docker-compose.yml --profile misp restart misp-core misp-nginx
+   ```
+
+Events, users and auth keys are kept, so `MISP_API_KEY` keeps working. To go back, restore `misp-backup.sql` into an empty `misp_db` volume and run the 2.5 images (`v2.5.53`).
