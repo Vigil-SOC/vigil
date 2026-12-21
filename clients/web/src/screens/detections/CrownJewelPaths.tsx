@@ -112,7 +112,7 @@ const restrictedSteps = (b: Body) => new Set(
 
 const ROUTE: Record<WeakRoute, string> = { crown_jewel: 'crown jewel', administrator: 'administrator', dependency: 'dependency', zone: 'zone' }
 const HUNT_WF = { id: 'threat-hunt', name: 'Threat hunt', huntLike: true, runKind: 'hunt' }
-const SOURCE_NAME: Record<string, string> = { day1_site: 'Day 1 site module', kev: 'Known-exploited list', aws_security_hub: 'AWS Security Hub', paths: 'Administrator paths', traffic: 'Site traffic' }
+const SOURCE_NAME: Record<string, string> = { day1_site: 'Day 1 site module', kev: 'Known-exploited list', paths: 'Administrator paths', traffic: 'Site traffic' }
 const owned = (o: string[] | string) => (Array.isArray(o) ? `owner ${o.join(', ')}` : o)
 const TITLE: Record<string, string> = {
   new_undeclared_admin: 'New undeclared admin access',
@@ -228,8 +228,8 @@ function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNe
         <>
           {w.selector && w.selector !== w.entry && <div className="x1-muted">Read for <span className="x1-mono">{w.selector}</span></div>}
           {w.named_by_open_finding && <div className="x1-muted">An open finding from another source names this resource.</div>}
-          {/* AWS finding data: link https only. */}
-          {w.remediation_url?.startsWith('https://') && <div className="x1-muted"><a className="de-link" href={w.remediation_url} target="_blank" rel="noreferrer">AWS’s remediation</a></div>}
+          {/* The reporting tool's data: link https only, named after that tool. */}
+          {w.remediation_url?.startsWith('https://') && <div className="x1-muted"><a className="de-link" href={w.remediation_url} target="_blank" rel="noreferrer">{w.source ? `Remediation from ${w.source}` : 'Remediation'}</a></div>}
           {w.not_alerted && <div className="x1-muted">{w.not_alerted.charAt(0).toUpperCase() + w.not_alerted.slice(1)}.</div>}
         </>
       )}

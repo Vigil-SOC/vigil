@@ -1967,7 +1967,7 @@ export interface WeakPoint {
   /** Second-hop blind spot: the declared blind spot, and the services its zone reached the crown jewel over. */
   spot?: string
   services?: string[]
-  /** Failing cloud control (#6586): the arn: selector read, the resource and the control, as AWS Security Hub answers. */
+  /** Failing cloud control (#6586): the selector read (any kind a bound controls part reads), the resource and the control, as the reporting tool answers. */
   selector?: string
   resource?: string
   control?: string
