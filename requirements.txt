@@ -15,8 +15,8 @@ openai>=1.40.0
 httpx>=0.29.0
 # No longer used by any application code — only the scripts/ utilities.
 requests>=2.34.2
-urllib3>=2.8.0
-boto3>=1.44.23
+urllib3>=2.8.1
+boto3>=1.45.3
 aiohttp>=3.14.5
 
 # Core declared transitive deps
@@ -40,7 +40,7 @@ email-validator>=2.4.0
 liteparse>=2.19.0
 
 # Database
-sqlalchemy>=2.1.8
+sqlalchemy>=2.1.10
 psycopg2-binary>=2.9.13
 # Schema revisions (core/upgrade): runs SQL files, no autogenerate.
 alembic>=1.20.1
@@ -117,7 +117,7 @@ opentelemetry-sdk>=1.45.1
 opentelemetry-exporter-otlp-proto-grpc>=1.45.2
 opentelemetry-exporter-otlp-proto-http>=1.45.1
 opentelemetry-exporter-prometheus>=0.66b1
-opentelemetry-instrumentation-fastapi>=0.66b1
+opentelemetry-instrumentation-fastapi>=0.67b2
 opentelemetry-instrumentation-sqlalchemy>=0.46b0
 opentelemetry-instrumentation-redis>=0.66b2
 opentelemetry-instrumentation-logging>=0.66b2
