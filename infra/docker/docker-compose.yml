@@ -119,9 +119,11 @@ services:
   # nothing once postgres_db holds the new cluster, or on a fresh install. `up`
   # stops the old postgres container (recreating it) before this starts.
   # The scripts are the chart's (infra/helm/vigil/files/postgres), not copies.
+  # VIGIL_POSTGRES_PREVIOUS_IMAGE (a 16 image) is for an install with no registry:
+  # an image loaded into Docker has no multi-arch index for this digest to name.
   postgres-export:
     logging: *logging
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: ${VIGIL_POSTGRES_PREVIOUS_IMAGE:-postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d}
     container_name: deeptempo-postgres-export
     entrypoint: ["/bin/sh", "/pg-export.sh"]
     environment:

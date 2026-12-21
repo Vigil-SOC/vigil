@@ -242,7 +242,7 @@ From 1.4.0 the bundled Postgres is `postgres:19-alpine` (Compose, the desktop ap
 
 **Removing the old data** is yours to do, once you are satisfied; Vigil never does it. Compose and `start.sh`: `docker volume rm docker_postgres_data` (the desktop app's is `vigil_postgres_data`), after which rolling back to a 16 release starts an empty database, and upgrading from that again would carry the empty database across (your 19 data is then the `19/docker.stale-*` directory). Helm: `kubectl exec` into the postgres pod and remove `/var/lib/postgresql/pgdata`. Remove any `19/docker.stale-*` directories the same way (on Compose they are in the `postgres_db` volume).
 
-**`VIGIL_POSTGRES_IMAGE`** must now name a 19 image (a mirror of the pinned one). The export always runs the pinned 16 image, `postgres:16-alpine@sha256:f2f98726…`, so air-gapped installs load or mirror both.
+**`VIGIL_POSTGRES_IMAGE`** must now name a 19 image (a mirror of the pinned one). The export runs the pinned 16 image, `postgres:16-alpine@sha256:f2f98726…`, or the 16 image `VIGIL_POSTGRES_PREVIOUS_IMAGE` names, so air-gapped installs load or mirror both ([air-gapped](air-gapped.md) sets both).
 
 **External and managed databases** are unaffected: nothing is exported, and they keep whatever server they run. Backups work against servers 16 through 19.
 

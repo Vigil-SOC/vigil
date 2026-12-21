@@ -6,6 +6,12 @@
 #       release's signed list (ghcr.io/vigil-soc/vigil-release:<version>).
 #   scripts/airgap.sh check <bundle> --version <v> --trusted-root <file> [--identity <id>]
 #       Site side, no network. Exits non-zero, naming what differed, on any mismatch.
+#   scripts/airgap.sh load <bundle> <check's options> --compose <dir>
+#   scripts/airgap.sh load <bundle> <check's options> --registry <host> [--insecure]
+#           [--release <name>] [--namespace <ns>] [-- <helm install options>]
+#       Site side. `check` first, then install from what it verified (docs/air-gapped.md).
+#   scripts/airgap.sh env <list.json> [--ref]
+#       Compose's VAR=image lines for a list, by name (--ref: by digest).
 #
 # Identity: a release is signed by release.yml at tag v<version>, which is the
 # default. A beta passes its own (SECURITY.md):
@@ -32,7 +38,8 @@
 # check, and the signed manifests are what bind the content.
 #
 # Needs: skopeo, cosign (v3), helm, jq, coreutils, tar (build); cosign, jq, coreutils, tar,
-# cmp and diff (check).
+# cmp and diff (check); and skopeo with docker (load --compose) or helm and kubectl
+# (load --registry).
 set -eu
 
 REG=ghcr.io/vigil-soc
@@ -41,7 +48,7 @@ SIGN_TYPE=https://sigstore.dev/cosign/sign/v1
 BUNDLE_TYPE=application/vnd.dev.sigstore.bundle.v0.3+json
 
 die() { echo "error: $*" >&2; exit 1; }
-usage() { sed -n '4,8p' "$0" >&2; exit 2; }
+usage() { sed -n '4,15p' "$0" >&2; exit 2; }
 release_identity() { echo "https://github.com/Vigil-SOC/vigil/.github/workflows/release.yml@refs/tags/v$1"; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 # The list's platform digest of image <i> for linux/<arch> (arm64 may be written arm64/v8).
@@ -294,9 +301,227 @@ verify() {
   die "$1: $2 has no signature by $identity under the passed root"
 }
 
+# ---------------------------------------------------------------------------
+# The one mapping from a list entry to the Compose variable that names its image.
+# Postgres 16 is the one-shot export's (postgres-export).
+compose_var() {
+  case $1 in
+    "$REG"/vigil-*) n=${1#"$REG"/}; echo "$(echo "${n%%[:@]*}" | tr 'a-z-' 'A-Z_')_IMAGE" ;;
+    postgres:19-*) echo VIGIL_POSTGRES_IMAGE ;;
+    postgres:16-*) echo VIGIL_POSTGRES_PREVIOUS_IMAGE ;;
+    redis:*) echo VIGIL_REDIS_IMAGE ;;
+    maximhq/bifrost:*) echo VIGIL_BIFROST_IMAGE ;;
+  esac
+}
+
+# The chart's image keys a list entry sets (llmWorker takes the backend's).
+helm_keys() {
+  case $1 in
+    "$REG"/vigil-agent:*) echo agentWorker.image agentServe.image ;;
+    "$REG"/vigil-mcp-runner:*) echo mcpRunner.image ;;
+    "$REG"/vigil-medic-gateway:*) echo medic.gateway.image ;;
+    "$REG"/vigil-backend:*|"$REG"/vigil-daemon:*|"$REG"/vigil-medic:*)
+      n=${1#"$REG"/vigil-}; echo "${n%%:*}.image" ;;
+    library/postgres:16-*) echo postgresql.previousImage ;;
+    library/postgres:*) echo postgresql.image ;;
+    library/redis:*) echo redis.image ;;
+    maximhq/bifrost:*) echo bifrost.image ;;
+  esac
+}
+
+images_env() {
+  case $# in 1) f=name ;; 2) [ "$2" = --ref ] || usage; f=ref ;; *) usage ;; esac
+  jq -e '.images' "$1" >/dev/null || die "$1 is not a release list"
+  jq -r --arg f "$f" '.images[] | select(.sources | index("compose")) | "\(.name) \(.[$f])"' "$1" |
+    while read -r name ref; do
+      var=$(compose_var "$name")
+      [ -z "$var" ] || echo "$var=$ref"
+    done
+}
+
+# ---------------------------------------------------------------------------
+load() {
+  [ $# -ge 1 ] || usage
+  b=$1; shift
+  version='' root='' identity='' dir='' registry='' insecure='' release=vigil ns=vigil
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --version) version=${2:-}; shift 2 ;;
+      --trusted-root) root=${2:-}; shift 2 ;;
+      --identity) identity=${2:-}; shift 2 ;;
+      --compose) dir=${2:-}; shift 2 ;;
+      --registry) registry=${2:-}; shift 2 ;;
+      --insecure) insecure=1; shift ;;
+      --release) release=${2:-}; shift 2 ;;
+      --namespace) ns=${2:-}; shift 2 ;;
+      --) shift; break ;;
+      *) usage ;;
+    esac
+  done
+  # Whatever follows -- goes to helm install.
+  [ -n "$dir" ] || [ -n "$registry" ] || die "load needs --compose <dir> or --registry <host>"
+  [ -z "$dir" ] || [ -z "$registry" ] || die "--compose and --registry are two installs: pick one"
+  [ -n "$registry" ] || [ $# -eq 0 ] || usage
+  case $registry in */*) die "--registry takes a host[:port], with no path" ;; esac
+  if [ -n "$dir" ]; then need="skopeo docker"; else need="skopeo helm kubectl"; fi
+  for t in $need jq tar; do command -v "$t" >/dev/null || die "$t is not installed"; done
+
+  # The check, unchanged: on any refusal nothing is loaded.
+  out=$( (check "$b" --version "$version" --trusted-root "$root" ${identity:+--identity "$identity"}) ) || { echo "$out"; exit 1; }
+  echo "$out"
+  arch=$(echo "$out" | sed -n 's#^arch: *linux/##p')
+  b=$(cd "$b" && pwd)
+  lay=$b/images list=$b/list.json
+  ltmp=$(mktemp -d); trap 'rm -rf "$ltmp"' EXIT
+
+  # One architecture per bundle: refuse a host or a node of another, before anything is loaded.
+  if [ -n "$dir" ]; then
+    h=$(docker info --format '{{.Architecture}}') || die "docker is not running"
+    case $h in x86_64) h=amd64 ;; aarch64) h=arm64 ;; esac
+    [ "$h" = "$arch" ] || die "this host is $h and the bundle is $arch"
+  else
+    kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.labels.kubernetes\.io/arch}{"\n"}{end}' \
+      >"$ltmp/nodes" || die "kubectl cannot list the cluster's nodes"
+    [ -s "$ltmp/nodes" ] || die "the cluster has no nodes"
+    while read -r node a; do
+      [ "$a" = "$arch" ] || die "node $node is ${a:-of no kubernetes.io/arch} and the bundle is $arch"
+    done <"$ltmp/nodes"
+  fi
+
+  if [ -n "$dir" ]; then load_compose; else load_helm "$@"; fi
+}
+
+# Every image into Docker under every name the list gives its digest, the source
+# tree into <dir>, and <dir>/images.env naming each image by tag: a digest does
+# not resolve on an image loaded without a registry.
+load_compose() {
+  [ ! -e "$dir" ] || [ -z "$(ls -A "$dir")" ] || die "$dir is not empty: load each release into a new directory"
+  mkdir -p "$dir"; dir=$(cd "$dir" && pwd)
+  : >"$ltmp/ids"
+  n=$(jq '.images | length' "$list")
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    name=$(jq -r --argjson i "$i" '.images[$i].name' "$list")
+    d=$(platform_digest "$i" "$arch" "$list")
+    cfg=$(jq -r .config.digest "$lay/blobs/sha256/${d#sha256:}")
+    first=$(awk -v d="$d" '$2 == d {print $1; exit}' "$ltmp/ids")
+    if [ -n "$first" ]; then
+      docker tag "$first" "$name" || die "$name: could not tag $first"
+    else
+      # An OCI archive keeps the manifest, so the image ID is the list's digest
+      # (Docker's containerd store; the classic store's is the config's).
+      echo "--- $name@$d" >&2
+      full=$(repo_of "$name"):${name##*:}
+      skopeo copy -q "oci:$lay:$name" "oci-archive:$ltmp/image.tar:$full" >/dev/null || die "$name: could not copy it out of the bundle"
+      docker load -q -i "$ltmp/image.tar" >/dev/null || die "$name: docker load failed"
+      rm -f "$ltmp/image.tar"
+      docker tag "$full" "$name" || die "$name: docker load did not name it $full"
+    fi
+    echo "$name $d $cfg" >>"$ltmp/ids"
+    i=$((i + 1))
+  done
+
+  tar -xzf "$b/vigil-$version-source.tar.gz" -C "$dir" --strip-components=1 || die "could not unpack the source tree"
+  { images_env "$list"; echo BIFROST_LOCAL_SHEETS=true; } >"$dir/images.env"
+
+  # Every image the release's Compose runs (default set, daemon, medic) must be one
+  # just loaded, by its name; refuse one that resolves to anything else.
+  (
+    cd "$dir"
+    for v in $(sed 's/=.*//' images.env); do unset "$v"; done
+    # Compose renders nothing without these; the values play no part.
+    export REDIS_PASSWORD=x POSTGRES_PASSWORD=x POSTGRES_APP_PASSWORD=x POSTGRES_AGENT_PASSWORD=x \
+      AGENT_INTERNAL_TOKEN=x BIFROST_ADMIN_PASSWORD=x JWT_SECRET_KEY=x
+    docker compose --env-file images.env -f infra/docker/docker-compose.yml \
+      -f infra/docker/medic/docker-compose.medic.yml --profile daemon --profile medic config --images
+  ) >"$ltmp/names" 2>"$ltmp/compose.err" || { cat "$ltmp/compose.err" >&2; die "docker compose could not read the release's Compose files"; }
+  for name in $(sort -u "$ltmp/names"); do
+    set -- $(awk -v n="$name" '$1 == n {print $2, $3; exit}' "$ltmp/ids")
+    if [ $# -eq 0 ]; then
+      case $name in
+        *@sha256:*) die "$name: the release's Compose pins it by a digest the bundle does not carry (its linux/$arch manifest is there), so Docker cannot find it offline" ;;
+        *) die "$name: the release's Compose runs it and the bundle does not carry it" ;;
+      esac
+    fi
+    id=$(docker image inspect -f '{{.Id}}' "$name" 2>/dev/null) || die "$name: not in Docker after loading"
+    [ "$id" = "$1" ] || [ "$id" = "$2" ] || die "$name: resolves to $id, not the bundle's $1"
+  done
+
+  # Compose prefers the shell's value to images.env's.
+  for v in $(sed 's/=.*//' "$dir/images.env"); do
+    eval "[ -z \"\${$v+x}\" ]" || echo "warning: $v is set in this shell and would override images.env: unset it before up" >&2
+  done
+  cat <<EOF
+loaded: $(wc -l <"$ltmp/ids") names, every image the release's Compose runs
+source: $dir
+images: $dir/images.env
+Next, in $dir (an upgrade: copy .env from the release before first; docs/air-gapped.md):
+  ./start.sh secrets               # then the export lines it prints
+  scripts/medic/enable-compose.sh --secrets-only
+  docker compose --env-file .env --env-file images.env --env-file ~/.vigil-medic/secrets/compose.env \\
+    -f infra/docker/docker-compose.yml -f infra/docker/medic/docker-compose.medic.yml \\
+    --profile daemon --profile medic up -d --no-build
+EOF
+}
+
+# Every chart image pushed to <registry> at its platform digest, with its path
+# (library/ written out); a values file naming those digests; then helm install.
+load_helm() {
+  values=$PWD/vigil-$version-airgap.yaml
+  : >"$ltmp/keys"
+  n=$(jq '.images | length' "$list")
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    if [ "$(jq -r --argjson i "$i" '.images[$i].sources | index("helm") != null' "$list")" = true ]; then
+      name=$(jq -r --argjson i "$i" '.images[$i].name' "$list")
+      d=$(platform_digest "$i" "$arch" "$list")
+      keys=$(helm_keys "$name")
+      [ -n "$keys" ] || die "$name: no chart value names this image"
+      path=$(repo_of "$name"); path=${path#*/}
+      case $path in */*) ;; *) path=library/$path ;; esac
+      echo "--- $registry/$path@$d" >&2
+      skopeo copy -q --preserve-digests ${insecure:+--dest-tls-verify=false} \
+        "oci:$lay:$name" "docker://$registry/$path:${name##*:}" >/dev/null || die "$name: could not push it to $registry"
+      for k in $keys; do echo "$k $d" >>"$ltmp/keys"; done
+    fi
+    i=$((i + 1))
+  done
+  jq -Rn --arg r "$registry" 'reduce (inputs | split(" ")) as [$k, $d]
+      ({global: {imageRegistry: $r}, bifrost: {localSheets: true}}; setpath(($k | split(".")) + ["digest"]; $d))' \
+    <"$ltmp/keys" >"$values"
+  echo "values: $values"
+
+  # Every image the chart renders must be one just pushed: for an installed
+  # release, rendered on its own values, as the upgrade's --reuse-values will.
+  chart=$b/vigil-$version.tgz
+  old=''
+  if helm status "$release" -n "$ns" >/dev/null 2>&1; then
+    old=$ltmp/old.yaml
+    helm get values "$release" -n "$ns" -o yaml >"$old" || die "could not read $release's values"
+  fi
+  helm template "$release" "$chart" -n "$ns" ${old:+-f "$old"} -f "$values" --set medic.enabled=true "$@" >"$ltmp/chart.yaml" \
+    || die "helm template failed (pass the install's own values after --)"
+  sed -n 's/^ *image: *//p' "$ltmp/chart.yaml" | tr -d "\"'" | sort -u >"$ltmp/images"
+  while read -r img; do
+    grep -q " ${img##*@}\$" "$ltmp/keys" && [ "${img%%/*}" = "$registry" ] \
+      || die "the chart renders $img, which is not an image just pushed to $registry"
+  done <"$ltmp/images"
+
+  if [ -n "$old" ]; then
+    cat <<EOF
+$release is installed in $ns: upgrade it as docs/upgrading.md says, adding the values just written:
+  helm upgrade $release $chart -n $ns --reuse-values -f $values --timeout 30m ...
+EOF
+    return 0
+  fi
+  helm install "$release" "$chart" -n "$ns" --create-namespace -f "$values" --set medic.enabled=true "$@"
+}
+
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in
   build) build "$@" ;;
   check) check "$@" ;;
+  load) load "$@" ;;
+  env) images_env "$@" ;;
   *) usage ;;
 esac
