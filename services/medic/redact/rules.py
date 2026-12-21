@@ -38,7 +38,7 @@ from services.medic.redact.secret_names import NAMES
 
 REDACTED = "[REDACTED]"
 # Bumped whenever a rule changes what is redacted; stamped on every observation.
-REDACTION_VERSION = "k2min-2"
+REDACTION_VERSION = "k2min-3"
 
 _PEM = re2.compile(
     r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----.*?"
@@ -144,6 +144,9 @@ def secret_key(key: str) -> bool:
         return False
     flat = s.replace("_", "")
     if flat in _NAMES or flat.endswith("authorization"):
+        return True
+    # One per server (MCP_OAUTH_GRANT_<NAME>): a JSON grant with its tokens.
+    if flat.startswith("mcpoauthgrant"):
         return True
     # Not in secret-names.txt (that file is a pinned copy). Redis --requirepass.
     if flat == "requirepass":

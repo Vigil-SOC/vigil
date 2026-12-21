@@ -38,6 +38,7 @@ from core.integrations._base.identity_result import (
 )
 from core.integrations.azure_ad.descriptor import AZURE_AD
 from core.integrations.kev_rows import retry_after
+from core.memory.entity_keys import entity_key
 
 logger = logging.getLogger(__name__)
 
@@ -442,12 +443,14 @@ def read_apps(
     warn_days: int,
     timeout: float = _CALL_S,
     stop=None,
+    keys_for: frozenset[str] = frozenset(),
 ) -> Apps | NotRead:
     """Service principals with no owner, no sign-in within ``days``, a live
     credential older than ``rotation_days``, or no live credential lasting past
     ``warn_days``. Microsoft first-party, other-tenant and managed identities are
     counted apart. A refused sign-in read leaves only "unused" not checked; any
-    other stop is "read N of M", never a partial count."""
+    other stop is "read N of M", never a partial count. For each condition in
+    ``keys_for``, the matching apps' Entity Keys (``user:<appId>``) too."""
     config = resolve(AZURE_AD)
     if missing(config, "tenant_id", "client_id", "client_secret"):
         return NotRead(_MISSING)
@@ -508,6 +511,14 @@ def read_apps(
             apart = {"first_party": 0, "other_tenant": 0, "managed": 0}
             counts = {"no_owner": 0, "unused": 0, "old_credential": 0, "expiring": 0}
             counted = 0
+            keys: dict[str, list[tuple[str, str]]] = {c: [] for c in keys_for}
+
+            def meets(condition: str) -> None:
+                counts[condition] += 1
+                app_id = str(sp.get("appId"))
+                if condition in keys and (key := entity_key("user", app_id)):
+                    keys[condition].append((key, app_id))
+
             for sp in _paced(
                 client,
                 read_,
@@ -535,28 +546,29 @@ def read_apps(
                     counted += 1
                     owned, app_creds, created = app
                     if not (owned or sp.get("owners")):
-                        counts["no_owner"] += 1
+                        meets("no_owner")
                     live = [
                         (start, end)
                         for start, end in _creds(sp) + app_creds
                         if end is None or end > now
                     ]
                     if any(start is not None and start < rotated for start, _ in live):
-                        counts["old_credential"] += 1
+                        meets("old_credential")
                     # Nothing lasts past the warning: a newer credential replaces none.
                     if live and all(end is not None and end < warn for _, end in live):
-                        counts["expiring"] += 1
+                        meets("expiring")
                     if (
                         used is not None
                         and str(sp.get("appId")) not in used
                         and (created is None or created < past)
                     ):
-                        counts["unused"] += 1
+                        meets("unused")
         except _Refused as exc:
             raise _Stop(_refused(read_, exc.status)) from None
         for condition in unread:
             counts.pop(condition, None)
-        return Apps(read, total or read, counted, apart, counts, unread)
+            keys.pop(condition, None)
+        return Apps(read, total or read, counted, apart, counts, unread, keys)
     except _Stop as stop_:
         # A partial count is never returned: how far it got is all that is said.
         of = f" of {total}" if total else ""

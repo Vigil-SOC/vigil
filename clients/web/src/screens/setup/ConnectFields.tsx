@@ -3,7 +3,9 @@ import { Icon } from '../../shared/icons'
 import { Field, NumberInput, PasswordInput, SecretTextArea, Select, TextInput, ToggleRow } from '../../shared/ui'
 import {
   SECTION_LABELS,
+  fieldValue,
   fieldValueError,
+  shownFields,
   type IntegrationField,
   type IntegrationMetadata,
 } from '../../config/integrationSchema'
@@ -22,17 +24,15 @@ export default function ConnectFields({
   onChange: (name: string, value: unknown) => void
 }) {
   const [open, setOpen] = useState(false)
-  const fields = useMemo(() => fieldsOf(integration), [integration])
+  const all = useMemo(() => fieldsOf(integration), [integration])
+  const fields = shownFields(all, config, secretsSet)
   const main = fields.filter((f) => !f.section)
   const sectioned = fields.filter((f) => f.section)
-  const sections = useMemo(() => {
-    const groups: Record<string, IntegrationField[]> = {}
-    for (const f of fields) if (f.section) (groups[f.section] ??= []).push(f)
-    return groups
-  }, [fields])
+  const sections: Record<string, IntegrationField[]> = {}
+  for (const f of sectioned) (sections[f.section!] ??= []).push(f)
 
   const render = (f: IntegrationField) => {
-    const value = config[f.name] ?? f.default ?? ''
+    const value = fieldValue(f, config, secretsSet) ?? ''
     if (f.type === 'boolean')
       return (
         <ToggleRow

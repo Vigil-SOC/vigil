@@ -85,20 +85,20 @@ jobs:
 
     steps:
       - name: Checkout the SBOM check
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           sparse-checkout: scripts/check-image-sboms.sh
           sparse-checkout-cone-mode: false
 
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@v4.1.4
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # Sign digests, not tags: tags are mutable. --recursive signs each index
       # and every manifest it lists, so a single platform verifies on its own.
@@ -144,10 +144,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Build support tarball
-        run: scripts/build-support-tarball.sh "${{ needs.version.outputs.version }}" support-dist
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/build-support-tarball.sh "$VERSION" support-dist
 
       # The digests come from the build: the multi-arch index digest of each
       # image, which the sign job signed. Refuse to publish a blank or non-sha256 value.
@@ -173,7 +175,7 @@ jobs:
           exit "$fail"
 
       - name: Append image refs to release notes
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           append_body: true
           files: |

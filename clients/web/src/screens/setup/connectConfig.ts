@@ -1,4 +1,4 @@
-import { fieldValueError, fieldsWithProxy, type IntegrationMetadata } from '../../config/integrationSchema'
+import { fieldValue, fieldValueError, fieldsWithProxy, shownFields, type IntegrationMetadata } from '../../config/integrationSchema'
 
 export type ConnectConfig = Record<string, unknown>
 
@@ -13,14 +13,14 @@ export function missingFields(
   config: ConnectConfig,
   secretsSet: Record<string, boolean>,
 ) {
-  return fieldsOf(i).filter((f) => {
+  return shownFields(fieldsOf(i), config, secretsSet).filter((f) => {
     if (!f.required) return false
-    const v = config[f.name] ?? f.default
+    const v = fieldValue(f, config, secretsSet)
     return (v === undefined || v === '') && secretsSet[f.name] !== true
   })
 }
 
-/** Fields whose value cannot be saved as entered (a key that is not JSON). */
-export function invalidFields(i: IntegrationMetadata, config: ConnectConfig) {
-  return fieldsOf(i).filter((f) => fieldValueError(f, config[f.name]))
+/** Shown fields whose value cannot be saved as entered (a key that is not JSON). */
+export function invalidFields(i: IntegrationMetadata, config: ConnectConfig, secretsSet: Record<string, boolean> = {}) {
+  return shownFields(fieldsOf(i), config, secretsSet).filter((f) => fieldValueError(f, config[f.name]))
 }

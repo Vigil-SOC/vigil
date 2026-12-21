@@ -146,6 +146,13 @@ def oauth_refusal() -> Optional[str]:
     """Why OAuth cannot be on right now, or None when nothing stands in the way."""
     if not is_enabled():
         return "The MCP surface is closed; open it before turning on OAuth."
+    return public_base_refusal()
+
+
+def public_base_refusal() -> Optional[str]:
+    """Why the public base URL may not carry an OAuth redirect: not https or
+    loopback, or with a query or fragment. Also checks where Vigil's own
+    sign-in to a remote MCP server returns to (core.integrations.mcp.oauth_client)."""
     base = oauth_urls()["base"]
     parts = urlsplit(base)
     if parts.query or parts.fragment:

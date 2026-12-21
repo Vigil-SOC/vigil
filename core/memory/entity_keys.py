@@ -126,6 +126,13 @@ _JS_WS = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufe
 _TEXT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("arn", re.compile(rf"\barn:aws:[a-z0-9-]*:[^\"',{_JS_WS}]*", _FLAGS)),
     ("aws_key", re.compile(r"\b(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}\b", re.ASCII)),
+    # A Google Cloud full resource name; the lookbehind refuses the `//host/...` of an http(s) URL.
+    (
+        "gcp_resource",
+        re.compile(
+            rf"(?<![\w:])//[a-z0-9-]+\.googleapis\.com/[^\"'<>,{_JS_WS}]+", _FLAGS
+        ),
+    ),
     ("url", re.compile(rf"\bhttps?://[^\"'<>{_JS_WS}]+", _FLAGS)),
     ("email", re.compile(r"\b[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,24}\b", _FLAGS)),
     ("hash", re.compile(r"\b(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})\b", _FLAGS)),

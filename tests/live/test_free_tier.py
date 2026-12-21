@@ -91,7 +91,9 @@ def _firecrawl_scrape(payload: Any) -> str:
 
 def _pagerduty_me(payload: Any) -> str:
     email, user_id = _find(payload, "email"), _find(payload, "id")
-    assert email and "@" in str(email), f"no user email in the answer: {_text(payload)[:300]}"
+    assert email and "@" in str(
+        email
+    ), f"no user email in the answer: {_text(payload)[:300]}"
     assert user_id, f"no user id in the answer: {_text(payload)[:300]}"
     return f"user {user_id}"
 
@@ -104,9 +106,9 @@ def _pagerduty_me(payload: Any) -> str:
 
 
 def _okta_users(payload: Any) -> str:
-    assert isinstance(payload, dict) and payload.get("users"), (
-        f"no users in the answer: {_text(payload)[:300]}"
-    )
+    assert isinstance(payload, dict) and payload.get(
+        "users"
+    ), f"no users in the answer: {_text(payload)[:300]}"
     user = payload["users"][0]
     login = (user.get("profile") or {}).get("login")
     assert user.get("id") and login, f"user record has no id/login: {_text(user)[:300]}"
@@ -125,8 +127,12 @@ def _okta_users(payload: Any) -> str:
 
 def _scc_findings(payload: Any) -> str:
     assert isinstance(payload, dict), f"unexpected answer: {_text(payload)[:300]}"
-    assert not payload.get("error"), f"{payload.get('error')}: {payload.get('details', '')[:300]}"
-    assert isinstance(payload.get("top_findings"), list), f"no findings list: {_text(payload)[:300]}"
+    assert not payload.get(
+        "error"
+    ), f"{payload.get('error')}: {payload.get('details', '')[:300]}"
+    assert isinstance(
+        payload.get("top_findings"), list
+    ), f"no findings list: {_text(payload)[:300]}"
     return f"{payload.get('count')} findings"
 
 
@@ -165,7 +171,9 @@ PROBES = [
     ),
     Probe("pagerduty", "get_user_data", {}, expect=_pagerduty_me),
     # Needs OKTA_DOMAIN and OKTA_API_TOKEN; the first uvx fetch clones and installs.
-    Probe("okta", "list_okta_users", {"max_results": 1}, expect=_okta_users, timeout=120.0),
+    Probe(
+        "okta", "list_okta_users", {"max_results": 1}, expect=_okta_users, timeout=120.0
+    ),
 ]
 
 
@@ -219,9 +227,13 @@ async def test_gcp_scc(probe, stdio_only, mcp_client, request):
 
 def _cloudflare_rules(payload: Any) -> str:
     assert isinstance(payload, dict), f"unexpected answer: {_text(payload)[:300]}"
-    assert payload.get("success") is True, f"Cloudflare API call failed: {_text(payload)[:300]}"
+    assert (
+        payload.get("success") is True
+    ), f"Cloudflare API call failed: {_text(payload)[:300]}"
     assert payload.get("ip") == "1.1.1.1", f"wrong lookup: {_text(payload)[:300]}"
-    assert isinstance(payload.get("rule_count"), int), f"no rule_count: {_text(payload)[:300]}"
+    assert isinstance(
+        payload.get("rule_count"), int
+    ), f"no rule_count: {_text(payload)[:300]}"
     return f"account rules readable ({payload['rule_count']} matching 1.1.1.1)"
 
 
@@ -237,7 +249,9 @@ CLOUDFLARE = Probe(
 @pytest.fixture
 def cloudflare_enabled(monkeypatch, tmp_path):
     (tmp_path / "integrations_config.json").write_text(
-        json.dumps({"enabled_integrations": ["cloudflare"], "integrations": {"cloudflare": {}}})
+        json.dumps(
+            {"enabled_integrations": ["cloudflare"], "integrations": {"cloudflare": {}}}
+        )
     )
     monkeypatch.setenv("VIGIL_DIR", str(tmp_path))
 
@@ -251,10 +265,11 @@ async def test_cloudflare(probe, cloudflare_enabled, mcp_client, request):
 # AWS. The server builds every session as boto3.Session(profile_name=...), which
 # never reads plain AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY (an explicit profile
 # switches the env credential provider off, and a missing profile raises
-# ProfileNotFound). mcp-config.json also gates the entry on AWS_PROFILE. So
-# credentials from aws-actions/configure-aws-credentials are written into a
-# throwaway shared-credentials profile here, which is what an operator's
-# ~/.aws/credentials is. An AWS_PROFILE the runner already set wins.
+# ProfileNotFound). Vigil hands it the backend's chain through its own profile
+# (core/integrations/_base/aws_profile.ini), and that chain is what reads these
+# pointers. So credentials from aws-actions/configure-aws-credentials are
+# written into a throwaway shared-credentials profile here, which is what an
+# operator's ~/.aws/credentials is. An AWS_PROFILE the runner already set wins.
 # ---------------------------------------------------------------------------
 
 AWS_SECURITY = Probe(
@@ -271,10 +286,16 @@ def aws_profile(monkeypatch, tmp_path):
     monkeypatch.setenv("AWS_REGION", os.environ.get("AWS_REGION") or "us-east-1")
     if os.environ.get("AWS_PROFILE"):
         return
-    key, secret = os.environ.get("AWS_ACCESS_KEY_ID"), os.environ.get("AWS_SECRET_ACCESS_KEY")
+    key, secret = os.environ.get("AWS_ACCESS_KEY_ID"), os.environ.get(
+        "AWS_SECRET_ACCESS_KEY"
+    )
     if not (key and secret):
         pytest.skip("not configured: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY")
-    lines = ["[vigil-live]", f"aws_access_key_id = {key}", f"aws_secret_access_key = {secret}"]
+    lines = [
+        "[vigil-live]",
+        f"aws_access_key_id = {key}",
+        f"aws_secret_access_key = {secret}",
+    ]
     if os.environ.get("AWS_SESSION_TOKEN"):
         lines.append(f"aws_session_token = {os.environ['AWS_SESSION_TOKEN']}")
     credentials = tmp_path / "credentials"

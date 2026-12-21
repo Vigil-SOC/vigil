@@ -22,6 +22,29 @@ const OLLAMA_INSTALL_URL = "https://ollama.com/download";
 // uses, since it has no repo around it.
 type Mode = "source" | "standalone";
 
+const BACKEND_ORIGIN = new URL(BACKEND_URL).origin;
+const EXTERNAL_SCHEMES = new Set(["http:", "https:", "mailto:"]);
+
+function parseUrl(url: string): URL | null {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+}
+
+// Every window: only the backend's own origin opens in an app window (compared
+// as a parsed origin, not a text prefix); web and mail links go to the system
+// browser; anything else is dropped.
+app.on("web-contents-created", (_event, contents) => {
+  contents.setWindowOpenHandler(({ url }) => {
+    const parsed = parseUrl(url);
+    if (parsed?.origin === BACKEND_ORIGIN) return { action: "allow" };
+    if (parsed && EXTERNAL_SCHEMES.has(parsed.protocol)) void shell.openExternal(parsed.href);
+    return { action: "deny" };
+  });
+});
+
 let mode: Mode | null = null;
 let repoRoot: string | null = null;
 let mainWindow: BrowserWindow | null = null;
@@ -1096,14 +1119,6 @@ function createMainWindow(): void {
     mainWindow?.show();
     if (splashWindow && !splashWindow.isDestroyed()) splashWindow.close();
     splashWindow = null;
-  });
-  // Open external links (docs, integrations) in the system browser.
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (!url.startsWith(BACKEND_URL)) {
-      shell.openExternal(url);
-      return { action: "deny" };
-    }
-    return { action: "allow" };
   });
   // Closing the window means "I'm done" — quit the app, which runs the full
   // shutdown (before-quit). The `quitting` guard avoids recursing when quit

@@ -5,6 +5,14 @@ on:
     # Run at 2 AM UTC every day
     - cron: '0 2 * * *'
   workflow_dispatch:  # Allow manual trigger
+    inputs:
+      local_sheets:
+        description: "No route out: set BIFROST_LOCAL_SHEETS (off proves the job catches getbifrost.ai)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 jobs:
   # ============================================================================
@@ -15,10 +23,10 @@ jobs:
     if: github.repository == 'Vigil-SOC/vigil'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version-file: .python-version
 
@@ -37,7 +45,7 @@ jobs:
           }
 
       - name: Upload audit results
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: security-audit
           path: pip-audit.json
@@ -54,33 +62,93 @@ jobs:
           '
 
   # ============================================================================
+  # No route out (#5146): the latest beta on networks with no route off the
+  # host, first run, a chat and a hunt through the API; red on any lookup of a
+  # name outside the stack or packet to an address outside it.
+  # scripts/egress-check.sh does the work and runs the same way on a laptop.
+  # ============================================================================
+  egress:
+    name: No route out
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'Vigil-SOC/vigil'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    env:
+      WORK: /tmp/egress-check
+      # Scheduled runs have no inputs (null == false here): the sheets stay local
+      # unless a dispatch turns them off.
+      BIFROST_LOCAL_SHEETS: ${{ (github.event_name != 'workflow_dispatch' || inputs.local_sheets) && 'true' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Network still on: the signed list, every image by its digest, the model.
+      - name: Fetch the latest beta
+        run: scripts/egress-check.sh fetch
+
+      - name: Cut the route and bring the stack up
+        run: scripts/egress-check.sh up
+
+      - name: First run, Install Readiness, a chat and a hunt
+        run: scripts/egress-check.sh exercise
+
+      # Also after a failed bring-up: a call out can be why it failed.
+      - name: Anything that tried to leave
+        if: always()
+        run: scripts/egress-check.sh report
+
+      - name: Stack logs
+        if: failure()
+        run: scripts/egress-check.sh logs "$WORK/logs"
+
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: egress-logs
+          path: ${{ env.WORK }}/logs
+          if-no-files-found: warn
+
+  # ============================================================================
   # Notify on Failure
   # ============================================================================
   notify:
     name: Notify Results
     runs-on: ubuntu-latest
-    needs: [security-audit]
-    if: failure() && github.repository == 'Vigil-SOC/vigil'
+    needs: [security-audit, egress]
+    # main only: a dispatch on a branch (a deliberate red egress run) pages nobody.
+    if: failure() && github.repository == 'Vigil-SOC/vigil' && github.ref == 'refs/heads/main'
     # `secrets` is not available in `if`, so it comes through env to be tested.
     env:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     steps:
       - name: Notify Slack
         if: env.SLACK_WEBHOOK_URL != ''
-        uses: slackapi/slack-github-action@v4
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4
         with:
           # v4 wants the webhook as an input; env alone is "Missing input!".
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
           payload: |
             {
-              "text": "⚠️ Nightly Security Audit Failed",
+              "text": "⚠️ Nightly Failed",
               "blocks": [
                 {
                   "type": "section",
                   "text": {
                     "type": "mrkdwn",
-                    "text": "*⚠️ Nightly Security Audit Failed*\n*Repository:* ${{ github.repository }}\n*Branch:* ${{ github.ref_name }}\n*Action:* Review the audit"
+                    "text": "*⚠️ Nightly Failed*\n*Repository:* ${{ github.repository }}\n*Branch:* ${{ github.ref_name }}\n*Security audit:* ${{ needs.security-audit.result }}\n*No route out:* ${{ needs.egress.result }}\n*Run:* ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
                   }
                 }
               ]

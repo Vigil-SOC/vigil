@@ -275,6 +275,21 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
 
                 if why := relay_refusal(field, value):
                     raise IntegrationRejected(name, where, f"{field} {why}")
+            if owner in ("aws-security-hub", "amazon-security-lake"):
+                from core.integrations._base import aws
+
+                modes = (
+                    aws.AUTH_MODES if owner == "aws-security-hub" else aws.ROLE_MODES
+                )
+                if why := aws.field_refusal(field, value, modes):
+                    raise IntegrationRejected(name, where, f"{field} {why}")
+            if owner == "opensearch":
+                from core.integrations.opensearch.descriptor import (
+                    field_refusal as opensearch_refusal,
+                )
+
+                if why := opensearch_refusal(field, value):
+                    raise IntegrationRejected(name, where, f"{field} {why}")
             if owner == "jira":
                 from core.integrations.jira.resolution_map import (
                     field_refusal as jira_refusal,
@@ -284,6 +299,18 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
                     raise IntegrationRejected(name, where, f"{field} {why}")
             fields[field] = value
             lines[f"fields.{field}"] = where
+        if owner in (
+            "sqs-relay",
+            "aws-security-hub",
+            "amazon-security-lake",
+            "opensearch",
+        ):
+            from core.integrations._base.aws import role_refusal
+
+            if why := role_refusal(fields):
+                raise IntegrationRejected(
+                    name, lines.get("fields.external_id", first), why
+                )
 
     return {
         "id": integration_id,

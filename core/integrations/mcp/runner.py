@@ -91,7 +91,7 @@ def runner_env(server) -> Dict[str, str]:
     base = getattr(server, "instance_of", None)
     if base:
         _instance_env(server.name, base, env)
-        return _saved_aws_keys(env)
+        return _aws_profile(server.name, base, env)
     for descriptor in iter_descriptors():
         if server.name not in descriptor.mcp_server_names:
             continue
@@ -112,24 +112,45 @@ def runner_env(server) -> Dict[str, str]:
             value = fields.get(field)
             if value is not None and value != "":
                 env[target] = _env_value(value)
-    return _saved_aws_keys(env)
+    return _aws_profile(server.name, None, env)
 
 
-# Relative to the server's cwd, the repo root under the runner and as a stdio child.
-_SAVED_KEYS_PROFILE = "core/integrations/aws_security_hub/saved_keys.ini"
+def _aws_profile(name: str, base: Optional[str], env: Dict[str, str]) -> Dict[str, str]:
+    """aws-security, or an instance of it, signs in through the bridge profile
+    (``_base/aws_profile``): the card's fields leave ``env`` under every name
+    they arrived by, and only the selected mode's come back, under the bridge's
+    (a certificate or key as a file, by its ``file_env``).
+    awslabs' server always opens a named profile, so keys in env alone go unread."""
+    import sys
 
+    from core.integrations._base import aws, aws_profile
+    from core.integrations.aws_security_hub import client as hub
+    from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
+    from core.integrations.integration_bridge_service import instance_keys
+    from core.integrations.integration_secrets import env_var_for
+    from core.integrations.mcp.child_env import AWS_SECURITY_SERVER
 
-def _saved_aws_keys(env: Dict[str, str]) -> Dict[str, str]:
-    """Keys only a card puts here (the backend's own are never forwarded) also get
-    a profile serving them: awslabs' server always names one, which the SDK
-    reads instead of AWS_ACCESS_KEY_ID. They win over a host profile, as in the SDK:
-    the credentials file is read first, so it is pointed at the key-free profile too."""
-    if env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
-        env.update(
-            AWS_CONFIG_FILE=_SAVED_KEYS_PROFILE,
-            AWS_SHARED_CREDENTIALS_FILE=_SAVED_KEYS_PROFILE,
-            AWS_PROFILE="default",
+    if (launched_server(base) if base else name) != AWS_SECURITY_SERVER:
+        return env
+    hub_id, own = AWS_SECURITY_HUB.id, instance_keys(name) if base else {}
+    config: Dict[str, str] = {}
+    for field in (f for f in aws.SESSION_FIELDS if f != "region"):
+        names = (
+            env_var_for(hub_id, field),
+            UPSTREAM_ENV[hub_id].get(field),
+            own.get(field),
         )
+        values = [env.pop(n, "") for n in names if n]
+        if value := next((v for v in values if v), ""):
+            config[field] = value
+    config["region"] = env.get(env_var_for(hub_id, "region"), "")
+    env.update(aws_profile.child_env(config, hub.session_name(name if base else None)))
+    if aws.auth_mode(config) == aws.ROLES_ANYWHERE:
+        # Back under a name take_key_files reads, which turns each into a 0600 file.
+        for field in aws_profile.PEM_FILES:
+            if config.get(field):
+                env[env_var_for(hub_id, field)] = config[field]
+    env[aws_profile.PYTHON] = sys.executable  # the runner names its own
     return env
 
 

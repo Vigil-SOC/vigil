@@ -40,6 +40,10 @@ REASON_SENTENCES = {
         "the target is not a tool's key (tool:<server>/<tool> or tool:<server>/*,"
         " optionally followed by @agent:<name>)"
     ),
+    "target_not_a_grant": (
+        "the target is not a grant (grant:<identity>/<grant>, the grant written"
+        " as the identity's fact read writes it)"
+    ),
     "target_not_an_arn": (
         "the target is not a cloud resource's Entity Key"
         " (arn:arn:<partition>:<service>:<region>:<account>:<resource>)"
@@ -61,6 +65,7 @@ ACTION_PHRASES = {
     "block_agent": "block an agent",
     "slow_agent": "slow an agent",
     "block_tool": "block a tool",
+    "revoke_grant": "revoke a grant",
     "open_fix": "open a fix for a cloud resource",
     "custom": "take an action",
 }
@@ -88,6 +93,8 @@ _POSIX = re.compile(r"^/(?!/)[^\x00-\x1fA-Za-z0-9]*[A-Za-z0-9][^\x00-\x1f]*")
 _WINDOWS = re.compile(r"^[A-Za-z]:[\\/][^\x00-\x1fA-Za-z0-9]*[A-Za-z0-9][^\x00-\x1f]*")
 _UNC = re.compile(r"^\\\\[^\\\x00-\x1f]+\\[^\x00-\x1f]+")
 _URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]{0,63}://")
+# A Google Cloud full resource name, bare or as its `gcp_resource:` key.
+_GCP_RESOURCE = re.compile(r"(?:gcp_resource:)?//[a-z0-9-]+\.googleapis\.com/", re.I)
 
 
 def _is_ip(value: str) -> bool:
@@ -190,6 +197,26 @@ def tool_scope(value: Any) -> Optional[str]:
     return found[2] if found else None
 
 
+def grant_target(t: str) -> Optional[Tuple[str, str]]:
+    """``grant:<identity>/<grant>`` as (identity, grant text), or None (#6585).
+    Split at the first ``/``: a directory role's scope may hold more."""
+    prefix, _, key = t.partition(":")
+    identity, slash, grant = key.partition("/")
+    if prefix != "grant" or not slash or _user(identity) or not grant.strip():
+        return None
+    return identity, grant
+
+
+def _grant(t: str) -> Optional[str]:
+    return None if grant_target(t) else "target_not_a_grant"
+
+
+def grant_identity(value: Any) -> Optional[str]:
+    """The identity a ``revoke_grant`` target names, or None."""
+    found = grant_target(value.strip()) if isinstance(value, str) else None
+    return found[0] if found else None
+
+
 def _arn(t: str) -> Optional[str]:
     # The resource's Entity Key, as Security Hub alerts carry it (#6587).
     kind, _, arn = t.partition(":")
@@ -214,6 +241,8 @@ TARGET_RULES: Dict[str, Tuple[int, Callable[[str], Optional[str]]]] = {
     "block_agent": (256, _agent),
     "slow_agent": (256, _agent),
     "block_tool": (520, _tool),
+    # An identity (256) and a grant: a resource and scope or a role and its scope.
+    "revoke_grant": (1024, _grant),
     "open_fix": (2048, _arn),
     "custom": (1000, _custom),
 }
@@ -259,8 +288,12 @@ def target_kind(target: Any) -> str:
         return "agent"
     if t.partition(":")[0] == "tool":
         return "tool"
+    if t.partition(":")[0] == "grant":
+        return "grant"
     if t.startswith("arn:"):
         return "arn"
+    if _GCP_RESOURCE.match(t):
+        return "gcp_resource"
     if _URL.match(t):
         return "url"
     if _is_ip(t):
@@ -307,7 +340,9 @@ TARGET_KIND_NOUNS = {
     "token": "a bare token",
     "agent": "an agent's key",
     "tool": "a tool's key",
+    "grant": "a grant",
     "arn": "a cloud resource's key",
+    "gcp_resource": "a Google Cloud resource's key",
 }
 
 
@@ -326,6 +361,7 @@ DONE_STATE = {
     "block_agent": "blocked",
     "slow_agent": "slowed",
     "block_tool": "blocked",
+    "revoke_grant": "revoked",
 }
 # The way back (#5060): what a row carrying ``undoes`` records once the vendor
 # reports it, and the lookup's word (a carrier's ``state``) for that state when
@@ -339,6 +375,7 @@ UNDONE_STATE = {
     "block_agent": "unblocked",
     "slow_agent": "restored",
     "block_tool": "unblocked",
+    "revoke_grant": "restored",
 }
 UNDONE_LOOKUP = {"isolate_host": "not_contained", "disable_user": "enabled"}
 # The undo's verb on the case and in its row's title.
@@ -351,6 +388,7 @@ UNDO_VERBS = {
     "block_agent": "Unblock",
     "slow_agent": "Unblock",
     "block_tool": "Unblock",
+    "revoke_grant": "Restore",
 }
 
 

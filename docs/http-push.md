@@ -87,6 +87,7 @@ segments; at most 256 characters.
 | `src_ips_path` | `entity_context.src_ips` | |
 | `hostnames_path` | `entity_context.hostnames` | |
 | `arns_path` | `entity_context.arns` | AWS ARNs. Findings that share one are linked. |
+| `gcp_resources_path` | `entity_context.gcp_resources` | Google Cloud full resource names (`//storage.googleapis.com/...`), case kept. Findings that share one are linked. |
 
 - **No `id_path`:** the id is the SHA-256 of the whole post. A retried post is
   stored once; two posts that differ anywhere are two findings.

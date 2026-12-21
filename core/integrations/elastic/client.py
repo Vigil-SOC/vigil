@@ -285,6 +285,7 @@ class ElasticService:
                     "agent.hostname",
                     # Wazuh indexer: its pipeline drops `host`
                     "agent.name",
+                    "wazuh.agent.name",  # Wazuh 5 (wazuh-findings-v5-*)
                     "data.win.system.computer",
                 ],
                 hours,

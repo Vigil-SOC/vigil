@@ -24,10 +24,6 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import boto3
 from botocore.config import Config
-from botocore.credentials import (
-    AssumeRoleCredentialFetcher,
-    DeferredRefreshableCredentials,
-)
 from botocore.exceptions import (
     ClientError,
     ConnectTimeoutError,
@@ -36,6 +32,7 @@ from botocore.exceptions import (
     ReadTimeoutError,
 )
 
+from core.integrations._base import aws
 from core.integrations._base.failure_kind import failure_kind
 from core.integrations.amazon_security_lake import schema
 
@@ -67,9 +64,6 @@ _QUERY_CONFIG = Config(
     connect_timeout=3, read_timeout=8, retries={"total_max_attempts": 2}
 )
 
-_STS_CONFIG = Config(
-    connect_timeout=3, read_timeout=5, retries={"total_max_attempts": 2}
-)
 # A boto3 Session is not thread-safe while it builds clients.
 _client_lock = threading.Lock()
 
@@ -118,31 +112,9 @@ def parse_regions(value: Any) -> Tuple[str, ...]:
 
 
 def build_session(config: Mapping[str, Any]) -> boto3.Session:
-    """The default chain of this process, assuming ``role_arn`` when one is set."""
-    base = boto3.Session()
-    role_arn = config.get("role_arn")
-    if not role_arn:
-        return base
-    region = base.region_name or "us-east-1"
-    extra: Dict[str, Any] = {"RoleSessionName": "vigil-security-lake"}
-    if config.get("external_id"):
-        extra["ExternalId"] = config["external_id"]
-    source = base.get_credentials()
-    if source is None:
-        raise NoCredentialsError()
-    fetcher = AssumeRoleCredentialFetcher(
-        client_creator=lambda svc, **kw: base.client(
-            svc, region_name=region, config=_STS_CONFIG, **kw
-        ),
-        source_credentials=source,
-        role_arn=role_arn,
-        extra_args=extra,
-    )
-    botocore_session = base._session  # noqa: SLF001 - the documented refresh hook
-    botocore_session._credentials = DeferredRefreshableCredentials(  # noqa: SLF001
-        refresh_using=fetcher.fetch_credentials, method="assume-role"
-    )
-    return boto3.Session(botocore_session=botocore_session)
+    """The card's ``auth_mode``: this process's default chain, assuming
+    ``role_arn`` when one is set, or IAM Roles Anywhere."""
+    return aws.session_for(config, "vigil-security-lake")
 
 
 def client(session: boto3.Session, service: str, region: str, config: Config):

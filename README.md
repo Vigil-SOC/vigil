@@ -319,7 +319,7 @@ On the host, `./start.sh -d` also runs the daemon (`services/daemon/main.py`), o
 
 ### Run released images
 
-Compose can run a release's images with nothing built on the host. Every image comes from one variable, each defaulting to what a checkout builds or pulls today:
+Compose can run a release's images with nothing built on the host. Every image comes from one variable, each defaulting to what a checkout builds or pulls today. For a site with no route out, [docs/air-gapped.md](docs/air-gapped.md) builds a bundle on a connected machine, checks it at the site and loads it, on Compose or Helm, setting these variables for you:
 
 | Variable | Services | Default |
 |---|---|---|
@@ -331,6 +331,7 @@ Compose can run a release's images with nothing built on the host. Every image c
 | `VIGIL_MEDIC_GATEWAY_IMAGE` | `medic-gateway` | `vigil-medic-gateway:local` |
 | `VIGIL_MEDIC_DOCKERPROXY_IMAGE` | `medic-dockerproxy` | `vigil-medic-dockerproxy:local` |
 | `VIGIL_POSTGRES_IMAGE` | `postgres` | `postgres:19-alpine@sha256:…` (pinned; must be a 19 image) |
+| `VIGIL_POSTGRES_PREVIOUS_IMAGE` | `postgres-export` | `postgres:16-alpine@sha256:…` (pinned; must be a 16 image) |
 | `VIGIL_REDIS_IMAGE` | `redis` | `redis:7-alpine@sha256:…` (pinned) |
 | `VIGIL_BIFROST_IMAGE` | `bifrost` | `maximhq/bifrost:${BIFROST_IMAGE_TAG:-v2.2.1@sha256:…}` (pinned) |
 
@@ -353,7 +354,7 @@ Without Medic, leave out its `compose.env`, its Compose file and `--profile medi
 
 **On Compose, an image's integrity holds when it is loaded, not when it runs.** Compose starts whatever the tag points at when the container is created, and anyone with Docker on the host can retag it afterwards. Verify each image when you load it (`cosign verify`, see [SECURITY.md](SECURITY.md)), and name it by digest (`ghcr.io/vigil-soc/vigil-backend@sha256:…`) to make a retag visible.
 
-The optional profiles (`dev`, `observability`, `splunk`, `kafka`, `elastic`, `misp`, `wazuh-sandbox`) are not covered: their images are pinned to exact upstream releases, pulled from their registries, and kept current by Dependabot's `docker-compose` updates. After an upgrade, `docker compose pull` and recreate a profile's containers to move them to the new release.
+The optional profiles (`dev`, `observability`, `splunk`, `kafka`, `elastic`, `misp`, `wazuh-sandbox`) are not covered: their images are pinned to exact upstream releases, pulled from their registries, and kept current by Dependabot's `docker-compose` updates. After an upgrade, `docker compose pull` and recreate a profile's containers to move them to the new release. An existing `misp` install moving to MISP 3.0 also needs its one-time database upgrade first ([docs/upgrading.md](docs/upgrading.md#misp-30-under---profile-misp)).
 
 ### Install on Kubernetes
 

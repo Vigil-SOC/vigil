@@ -44,7 +44,10 @@ from core.deps import (
 from core.detections.detection_rules_service import DetectionRulesService
 from core.integrations import health as source_health
 from core.integrations import loglm_status
+from core.integrations._base import aws
 from core.integrations._base.descriptor import iter_descriptors
+from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LAKE
+from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
 from core.integrations.credential_check import NotChecked, check_credentials, has_check
 from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
 from core.integrations.declared import (
@@ -82,6 +85,9 @@ from core.integrations.jira.resolution_map import (
 )
 from core.integrations.metrics_endpoint import client as metrics_client
 from core.integrations.metrics_endpoint.descriptor import METRICS_ENDPOINT
+from core.integrations.opensearch.descriptor import OPENSEARCH
+from core.integrations.opensearch.descriptor import field_refusal as opensearch_refusal
+from core.integrations.opensearch.descriptor import unread_secrets
 from core.integrations.readiness import evaluate, sources_settled
 from core.integrations.rss import client as rss_client
 from core.integrations.rss.descriptor import RSS
@@ -106,6 +112,7 @@ from core.response.config import applied_intent, managed_widening, settle_pendin
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.secrets import (
     SECRET_WRITE_REFUSED_DETAIL,
+    delete_secret,
     get_secret,
     secret_write_failure_detail,
     secret_writes_refused,
@@ -1540,6 +1547,7 @@ def set_integrations_config(
     # one requires the caller to supply the credential again. Checked for every
     # integration before anything is written.
     declared_row = applied_integrations(fresh=True)
+    unread: list[str] = []  # secret store keys to drop once every check passed
     for integration_id, raw_config in config.integrations.items():
         # The syslog feed has its own route and audit.forward. A settings save
         # must not retarget it, and must not write a second trail entry for it.
@@ -1628,6 +1636,47 @@ def set_integrations_config(
                     raise HTTPException(
                         status_code=400, detail=f"SQS Webhook Relay: {field} {why}."
                     )
+            if why := aws.role_refusal(raw_config or {}):
+                raise HTTPException(
+                    status_code=400, detail=f"SQS Webhook Relay: {why}."
+                )
+        if AWS_SECURITY_HUB.id in (integration_id, base_of(integration_id)):
+            for field, value in (raw_config or {}).items():
+                if why := aws.field_refusal(field, value):
+                    raise HTTPException(
+                        status_code=400, detail=f"AWS Security Hub: {field} {why}."
+                    )
+            if why := aws.role_refusal(raw_config or {}):
+                raise HTTPException(status_code=400, detail=f"AWS Security Hub: {why}.")
+        if AMAZON_SECURITY_LAKE.id in (integration_id, base_of(integration_id)):
+            # Only a change is checked: a row saved before these rules existed
+            # must not block a toggle, which re-saves every row.
+            saved = stored.get("config") or {}
+            asked = raw_config or {}
+            changed = {f: v for f, v in asked.items() if v != saved.get(f)}
+            for field, value in changed.items():
+                if why := aws.field_refusal(field, value, aws.ROLE_MODES):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Amazon Security Lake: {field} {why}.",
+                    )
+            if changed and (why := aws.role_refusal(asked)):
+                raise HTTPException(
+                    status_code=400, detail=f"Amazon Security Lake: {why}."
+                )
+        if OPENSEARCH.id in (integration_id, base_of(integration_id)):
+            # Only a change is checked, as for Security Lake above. basic is
+            # OpenSearch's own mode, beside the shared AWS ones.
+            saved = stored.get("config") or {}
+            asked = raw_config or {}
+            changed = {f: v for f, v in asked.items() if v != saved.get(f)}
+            for field, value in changed.items():
+                if why := opensearch_refusal(field, value):
+                    raise HTTPException(
+                        status_code=400, detail=f"OpenSearch: {field} {why}."
+                    )
+            if changed and (why := aws.role_refusal(asked)):
+                raise HTTPException(status_code=400, detail=f"OpenSearch: {why}.")
         if JIRA.id in (integration_id, base_of(integration_id)):
             if why := resolution_map_refusal(
                 RESOLUTION_MAP, (raw_config or {}).get(RESOLUTION_MAP)
@@ -1638,6 +1687,13 @@ def set_integrations_config(
         missing = credentials_to_resupply(
             integration_id, stored.get("config") or {}, raw_config or {}
         )
+        # A secret an OpenSearch card's mode never reads (its form hides it) is
+        # not asked for, but dropped so it cannot follow the card to where it
+        # now connects.
+        if OPENSEARCH.id in (integration_id, base_of(integration_id)):
+            drop = [f for f in missing if f in unread_secrets(raw_config or {})]
+            unread += [secret_fields_for(integration_id)[f] for f in drop]
+            missing = [f for f in missing if f not in drop]
         if missing:
             raise HTTPException(
                 status_code=400,
@@ -1655,6 +1711,8 @@ def set_integrations_config(
         for value in split_secrets(integration_id, raw_config)[0].values()
     ):
         raise HTTPException(status_code=500, detail=SECRET_WRITE_REFUSED_DETAIL)
+    for env_key in unread:
+        delete_secret(env_key)
 
     # Build a sanitized integrations dict (no secrets) for DB/JSON
     # persistence. Apply secret writes to the encrypted store.

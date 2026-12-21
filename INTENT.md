@@ -285,9 +285,9 @@ refuses the revision with file and line. The Day 1 Report reads links against
 the kept site traffic; see [Site traffic](docs/site-traffic.md#in-the-day-1-report).
 
 A selector is `cidr:<range>` (matches `ip:` keys) or an Entity Key of kind
-`ip`, `domain`, `host`, `url`, `email`, `hash`, `arn`, `aws_key`, `user` or
-`process`, normalised as Vigil mints keys, where `*` in the value matches any
-run of characters. No other wildcard or regex. No key takes a secret.
+`ip`, `domain`, `host`, `url`, `email`, `hash`, `arn`, `aws_key`, `gcp_resource`,
+`user` or `process`, normalised as Vigil mints keys, where `*` in the value
+matches any run of characters. No other wildcard or regex. No key takes a secret.
 
 The same 30-second poll applies `site/` on its own verdict, in its own
 `site.applied` row, with or without `INTENT.md`; its hash covers `site/*.md`

@@ -54,6 +54,8 @@ function secret_key(k,   s, flat, i) {
     flat = s
     gsub(/_/, "", flat)
     if (flat in names_set || endswith(flat, "authorization")) return 1
+    # One per server (MCP_OAUTH_GRANT_<NAME>): a JSON grant with its tokens.
+    if (substr(flat, 1, 13) == "mcpoauthgrant") return 1
     # Run-together names (PGPASSWORD, apikey) too. A bare "key" is too common a
     # word, so it only counts after an underscore, below.
     if (endswith(flat, "password") || endswith(flat, "passphrase") || endswith(flat, "secret") ||

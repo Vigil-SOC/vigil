@@ -108,7 +108,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   opensearch: 'Query OpenSearch for logs and IOC hits, and ingest Security Analytics findings. Requires an OpenSearch URL and username/password.',
   'amazon-security-lake': 'Search Amazon Security Lake\'s OCSF sources with Athena SQL, one region per call. Read-only. Only the regions you allow return rows; the others answer with a query id and no rows or counts.',
   opencti: 'Look up observables, indicators, threat actors, malware and attack patterns in OpenCTI and walk their relationships. Read-only. Requires the platform URL and an API token.',
-  wazuh: 'Read the Wazuh manager\'s rules and agents\' log collection, and test a rule against a sample event. Read-only. Requires the manager API URL and username/password. Optional for the Day 1 Report: read access to all Wazuh agents, and, for its Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x, an indexer user that can read wazuh-states-vulnerabilities-*. Alerts reach Vigil through the Elastic or OpenSearch integration.',
+  wazuh: 'Read the Wazuh manager\'s rules and agents\' log collection, and test a rule against a sample event. Read-only. Requires the manager API URL and username/password. Optional for the Day 1 Report: read access to all Wazuh agents, and, for its Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x, or 5.x, an indexer user that can read wazuh-states-vulnerabilities-*. Alerts reach Vigil through the Elastic or OpenSearch integration.',
   'azure-sentinel': 'Collect Microsoft Sentinel incidents as findings and list its analytics rules, with a service principal that can read the workspace.',
   'gcp-secops': 'Query Google SecOps (Chronicle) for UDM security events, detection rules, and threat investigation.',
   'cribl-stream': 'Manage Cribl Stream data pipelines — inspect routes, check data flow, and troubleshoot ingestion.',
@@ -118,7 +118,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   'alienvault-otx': 'Query AlienVault OTX for community-sourced threat intelligence pulses, IOCs, and threat reports.',
   misp: 'Connect to a MISP instance for threat sharing, IOC lookups, and collaborative threat intelligence.',
   'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',
-  'gcp-scc': 'Google Cloud Security Command Center for cloud asset inventory, vulnerability findings, and threat detection.',
+  'gcp-scc': 'Search Google Cloud Security Command Center findings by resource, class, category and state, read their details and remediation, and mute or unmute a finding.',
   'palo-alto': "Read threat logs from one Palo Alto firewall (vsys1) and block single IPs via the 'vigil-block' tag.",
   agentgateway: "Deny one AI agent's JWT identity at agentgateway by an expression in the one policy you created for Vigil, and remove it again.",
   okta: 'Query Okta for user authentication events, suspicious sign-ins, and identity-based threat investigation.',
@@ -150,11 +150,17 @@ export function prettyServerName(name: string): string {
 
 export const INTEGRATIONS_DESC = 'The tools Vigil reads from and acts through. Secrets are encrypted and never shown again.'
 
-export type IntegrationsTab = 'connected' | 'add' | 'custom' | 'surface'
+export const MCP_CLIENTS_DESC = 'Let MCP clients outside Vigil connect to Vigil’s own tools. Vigil connecting out to other tools is under Integrations.'
 
-/** `?tab=`: `servers` is the old name of Connected; anything unknown lands there. */
-export function tabFromQuery(value: string | null): IntegrationsTab {
-  if (value === 'servers') return 'connected'
-  if (value === 'connected' || value === 'add' || value === 'custom' || value === 'surface') return value
-  return 'connected'
+/** Your integrations (management) and Catalog (discovery). */
+export type IntegrationsTab = 'mine' | 'catalog'
+
+/** `?tab=`: old links keep working. `servers` and `connected` are Your integrations; `add` is Catalog;
+ *  `custom` is Catalog with the builder open. `surface` moved to its own Settings item (SettingsScreen).
+ *  null: no tab asked for, so the section picks one from what is configured. */
+export function tabFromQuery(value: string | null): { tab: IntegrationsTab; build?: boolean } | null {
+  if (value === 'servers' || value === 'connected' || value === 'mine') return { tab: 'mine' }
+  if (value === 'add' || value === 'catalog') return { tab: 'catalog' }
+  if (value === 'custom') return { tab: 'catalog', build: true }
+  return null
 }
