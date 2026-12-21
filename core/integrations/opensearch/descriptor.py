@@ -6,7 +6,7 @@ Basic with ``username``/``password``, or no auth. ``iam_role`` and
 domain in ``region``, from ``core/integrations/_base/aws.session_for``.
 """
 
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Tuple
 
 from core.integrations._base import aws
 from core.integrations._base.descriptor import (
@@ -52,6 +52,14 @@ def auth_mode(config: Mapping[str, Any]) -> str:
 def signs(config: Mapping[str, Any]) -> bool:
     """Whether the card signs with AWS (``iam_role`` or ``roles_anywhere``)."""
     return auth_mode(config) in aws.ROLE_MODES
+
+
+def unread_secrets(config: Mapping[str, Any]) -> Tuple[str, ...]:
+    """The secret fields the card's mode never reads (the console hides them)."""
+    pems = ("certificate", "private_key", "certificate_chain")
+    return {BASIC: pems, aws.ROLES_ANYWHERE: ("password",)}.get(
+        auth_mode(config), ("password", *pems)
+    )
 
 
 def field_refusal(field: str, value: Any) -> Optional[str]:

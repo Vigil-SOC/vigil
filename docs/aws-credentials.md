@@ -192,6 +192,12 @@ not supported.
 **Basic / no auth** is the default: a card saved before this choice existed
 keeps its username and password, or none, unchanged.
 
+Moving the card (a new URL, Region or CA) asks again only for the secrets its
+mode reads. One it does not read, and the form hides, is deleted instead: the
+Basic password in IAM Role or IAM Roles Anywhere, the certificate and key in
+Basic or IAM Role. So a password saved for a self-hosted cluster never follows
+the card to a domain, nor back.
+
 The signed identity is the base chain's, the assumed **Role ARN**'s, or the
 Roles Anywhere role. A request is allowed only when the domain lets that
 identity in twice:
