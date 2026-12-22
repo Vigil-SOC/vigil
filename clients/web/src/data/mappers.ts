@@ -110,6 +110,7 @@ interface QueueCase {
   assignee?: string | null
   owner_state?: 'current' | 'not_current' | null
   owner_on_team?: boolean | null
+  handoff?: Schema<'CaseHandoffView'> | null
   owner_cannot_read?: boolean | null
   readers?: string[] | null
   reader_teams?: string[] | null
@@ -181,6 +182,7 @@ export function mapQueueCase(c: QueueCase): CaseRow {
     ownerStale: c.owner_state === 'not_current',
     ownerState: c.owner_state,
     ownerOnTeam: c.owner_on_team,
+    handoff: c.handoff ?? null,
     ownerCannotRead: c.owner_cannot_read,
     readers: c.readers ?? [],
     readerTeams: c.reader_teams ?? [],

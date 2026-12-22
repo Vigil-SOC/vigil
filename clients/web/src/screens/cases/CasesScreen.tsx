@@ -724,6 +724,7 @@ function CasesTable({
                         </span>
                         {c.ownerStale && <span className="owner-note">{STALE_OWNER_NOTE}</span>}
                         {c.ownerOnTeam === false && <span className="owner-note">owner no longer on team</span>}
+                        {c.handoff && <span className="owner-note">{c.handoff.state === 'overdue' ? 'overdue' : 'awaiting acknowledgment'}</span>}
                         {c.ownerCannotRead && <span className="owner-note">{OWNER_CANNOT_READ_NOTE}</span>}
                       </span>
                     </span>

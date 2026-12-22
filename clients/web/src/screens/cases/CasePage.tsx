@@ -1402,6 +1402,10 @@ export function CasePage({
   const member = !!(c?.teamId && people.some((person) => person.username === me && onTeam(person, c.teamId!)))
   // Reopen's owner: the stored one unless changed here; sent only when changed.
   const storedOwner = c?.stored.assignee ?? ''
+  // Shown as the server returns it: it decides whether the handover is live and whether it is overdue.
+  const handoff = c?.handoff ?? null
+  const handedAt = parseUtc(handoff?.handed_at)
+  const handedAgo = handedAt ? spanText(Math.round((Date.now() - handedAt.getTime()) / 1000)) : ''
   const [reopenOwner, setReopenOwner] = useState<string | null>(null)
   const [reopenStale, setReopenStale] = useState('') // the owner a Reopen was refused over
   const [needsItems, setNeedsItems] = useState<NeedsYouItem[]>([])
@@ -1834,6 +1838,24 @@ export function CasePage({
     }
   }
 
+  // The new owner acknowledges the handover; the server's refusal (403/409) is shown as it says it.
+  const [ackError, setAckError] = useState('')
+  useEffect(() => setAckError(''), [id])
+  const acknowledge = async () => {
+    if (busy) return
+    setBusy(true)
+    setAckError('')
+    try {
+      await casesApi.acknowledge(id)
+      onChanged()
+    } catch (e) {
+      setAckError(errorDetail(e, 'Couldn’t acknowledge the case'))
+      onChanged() // a refusal means this page is stale: re-read who holds it and what is pending
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const handBack = async () => {
     if (!storedOwner || busy) return
     setBusy(true)
@@ -2065,6 +2087,9 @@ export function CasePage({
             <div className="case-title-row">
               <h2>{c.title}</h2>
               <div className="case-title-actions">
+                {handoff && handoff.recipient === me && (
+                  <button type="button" className="btn" onClick={() => void acknowledge()} disabled={busy}>Acknowledge</button>
+                )}
                 {onClaim && (!storedOwner || c.ownerState === 'not_current') && (
                   <button type="button" className="btn" onClick={onClaim} disabled={busy}>Assign to me</button>
                 )}
@@ -2080,6 +2105,18 @@ export function CasePage({
                 {canWrite && !closed && <button type="button" className="btn primary" onClick={() => setClosing(true)}>Close case</button>}
               </div>
             </div>
+            {handoff && (
+              <p className="case-handoff" role="status">
+                {handoff.state === 'overdue' ? <strong className="overdue">Overdue</strong> : <strong>Not yet acknowledged</strong>}
+                {' · '}handed over by {handoff.hander}
+                {handedAgo && ` ${handedAgo} ago`}
+                {handoff.state !== 'overdue' && handoff.due_at && ` · due ${utcWhen(handoff.due_at) ?? handoff.due_at} UTC`}
+                {handoff.outcome === 'notified' && ` · ${handoff.hander} was notified`}
+                {handoff.outcome === 'no_recipient' && ' · No one to notify'}
+                {ackError && <span className="err"> {ackError}</span>}
+              </p>
+            )}
+            {!handoff && ackError && <p className="case-handoff"><span className="err">{ackError}</span></p>}
             <RecordOutageBanner />
             {recheck && (
               <p className="case-recheck">
