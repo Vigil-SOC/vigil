@@ -1,6 +1,7 @@
 """Detection Rules API endpoints for managing detection rule sources."""
 
 import asyncio
+import functools
 import json
 import logging
 from dataclasses import asdict
@@ -552,7 +553,7 @@ def get_rules(
 
 
 class HealthReadRequest(BaseModel):
-    """Which rule-health entries to mark read: ``change_ids``, or every open one."""
+    """Which rule-health flags to mark read: ``change_ids`` (an item's), or every open one."""
 
     change_ids: Optional[List[int]] = Field(default=None, max_length=1000)
     all: bool = False
@@ -560,8 +561,9 @@ class HealthReadRequest(BaseModel):
 
 @router.get("/health-inbox")
 def get_health_inbox(user: User = Depends(get_current_active_user)):
-    """The open rule-health flags, newest first, each read or unread for the
-    signed-in person, with a summary when many are unread. Read-only."""
+    """The open rule-health flags as items, newest first: one per stopped data
+    source, one per missing field, one per other flag; each read or unread for the
+    signed-in person, with a summary when many rule items are unread. Read-only."""
     return health_inbox.inbox(user.user_id)
 
 
@@ -738,7 +740,8 @@ def get_rule(rule_id: int):
 def get_rule_stages(rule_id: int):
     """A rule's stage rows, newest first: version, from and to stage, actor,
     reason, the earlier copies that version was saved to replace, and time;
-    ``held``, whether a person's Revert holds it in shadow; and ``replaced_by``,
+    ``hold`` per row, as the row wrote it (null when it set none); ``held``,
+    whether a person's Revert or switch off holds it; and ``replaced_by``,
     the rules saved to replace it. Read-only."""
     try:
         return {"rule_id": rule_id, **stages.history(rule_id)}
@@ -793,14 +796,21 @@ def revert_rule(
 def switch_off_rule(
     rule_id: int,
     body: StageChangeRequest,
+    request: Request,
     current_user: User = Depends(get_current_active_user),
 ):
-    """Switches a shadow or live rule off and holds it there; a live copy's
-    deploy PR is closed by the next rollout sweep. It only narrows, so an API
-    token or a service account with detections.write may do it too; a later
-    version still waits in shadow until a person releases the hold. A rule that
-    is neither shadow nor live is refused with 409."""
-    return _stage_change(stages.switch_off, rule_id, body, current_user)
+    """Switches a shadow or live rule off and holds it there; a later version
+    waits in shadow until a person releases the hold. Switching a live rule off
+    takes it out of production, so a person confirms it's them as for Revert
+    (agents and service accounts are not asked); the next rollout sweep closes
+    its open deploy PR. A shadow rule needs no confirmation. A rule that is
+    neither is refused with 409."""
+    live = stages.stage_of(rule_id) == "live"
+    if live:
+        step_up.check(request, current_user.user_id, "switch off a live detection")
+    # Read in shadow: a copy promoted since is refused, not switched off unconfirmed.
+    change = functools.partial(stages.switch_off, live=live)
+    return _stage_change(change, rule_id, body, current_user)
 
 
 @router.post("/rules/{rule_id}/switch-on", dependencies=_SETTINGS_WRITE)

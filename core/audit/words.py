@@ -306,6 +306,12 @@ def _emulation(p: Mapping[str, Any]) -> str:
     ):
         if isinstance(p.get(key), dict):
             parts += [f"{verb} {', '.join(a)} {to} {h}" for h, a in p[key].items()]
+    # The schedule (#6771): {field: [before, after]}.
+    if isinstance(p.get("schedule"), dict):
+        parts += [
+            f"schedule {name} {before} → {after}"
+            for name, (before, after) in p["schedule"].items()
+        ]
     return "Emulators: " + "; ".join(parts) if parts else "Changed the emulators"
 
 

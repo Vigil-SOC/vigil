@@ -16,7 +16,7 @@ Vigil's kernel does the work. This session starts it, steers it and reads it: it
 
 **Held rules.** Two holds differ; keep them apart in what you say:
 - *Held by the import check*: a new repo rule or version that does not count as coverage until its import check passes or a person approves it. List them with `list_detection_rules` and `import_held`; each row's `import_result` (pending, flagged or failed) and `import_reason` say why.
-- A row's `held` field is a person's hold keeping the rule in shadow. It is not the import check.
+- A row's `held` field is a person's hold: a Revert keeping the rule in shadow, or a switch off keeping it off. It is not the import check.
 
 Approve a rule the import check holds only when the analyst asks: `approve_detection_rule` with the rule id and their reason. Vigil refuses it when lint fails or the rule is not held; its next version is held again.
 

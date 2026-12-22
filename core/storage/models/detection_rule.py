@@ -146,6 +146,8 @@ class DetectionRuleCheckChange(Base):
 
     ``check_key`` is 'runs', 'sees' or 'status'; ``old_result`` is the previous row's
     ``new_result`` for that rule and check, any version, or None on first sight.
+    ``data_source`` / ``missing_fields``: what a Sees result named (#6775); NULL
+    on other checks and on rows from before.
     """
 
     __tablename__ = "detection_rule_check_changes"
@@ -168,6 +170,10 @@ class DetectionRuleCheckChange(Base):
     old_result: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     new_result: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    data_source: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    missing_fields: Mapped[Optional[List[str]]] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
     changed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

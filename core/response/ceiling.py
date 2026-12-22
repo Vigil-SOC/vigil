@@ -1883,6 +1883,11 @@ def unattended_refusal(
             from core.response.reversals import reversal_held
 
             return reversal_held(tool, _string_values(args), args)
+    return ceiling_refusal(tool, effect)
+
+
+def ceiling_refusal(tool: str, effect: Optional[str]) -> str:
+    """The ceiling's word for an outside call it does not let an unattended run make."""
     return (
         f"{tool} is {effect or 'unclassified'} and the autonomy ceiling "
         "does not let a run no person started take it"

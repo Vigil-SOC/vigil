@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { createPortal } from 'react-dom'
-import { detectionRulesApi, noticesApi, type HealthEntry, type HealthInbox, type Notice, type Notices } from '../services/api'
+import { detectionRulesApi, noticesApi, type HealthEntry, type HealthGroup, type HealthItem, type HealthInbox, type Notice, type Notices } from '../services/api'
 import { Icon } from '../shared/icons'
 import { errorText } from '../shared/errorText'
 import { relativeTime } from '../screens/settings/integrationHealth'
@@ -24,6 +24,7 @@ const KIND: Record<string, { label: string; plural: string; why: string; tone: s
 const kindOf = (check: string) => KIND[check] ?? { label: `${check} failing`, plural: `${check} failing`, why: 'A check that passed now fails.', tone: 'poor' }
 const SIEM_NAME: Record<string, string> = { elastic: 'Elastic', splunk: 'Splunk', wazuh: 'Wazuh', overlay: 'Vigil', repo: 'Repo' }
 const POLL_MS = 60_000
+const isGroup = (item: HealthItem): item is HealthGroup => item.cause === 'source' || item.cause === 'field'
 
 /** An in-app path a notice or condition carries ('/cases?x=1'): the screen and its query. Anything else is not a link. */
 const inApp = (link?: string | null) => {
@@ -47,6 +48,8 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   const canHealth = hasPermission('detections.read')
   // A Vigil rule's Revert to shadow, asked in place: the entry asking why, and the ones reverted from here.
   const [asking, setAsking] = useState<number | null>(null)
+  // Source and field items showing their rules, by key.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [reverted, setReverted] = useState<Set<number>>(new Set())
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
@@ -77,7 +80,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   }, [])
 
   useEffect(() => {
-    if (!open) { setEarlierOpen(false); return }
+    if (!open) { setEarlierOpen(false); setExpanded(new Set()); return }
     place()
     load()
     const onDoc = (e: MouseEvent) => {
@@ -133,10 +136,16 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
     go('detections', { search: `?rules=${ruleIds.join(',')}` })
   }
 
-  const openEntry = (entry: HealthEntry) => {
-    if (!entry.read) markRead([entry.change_id])
-    openRules([entry.rule_id])
+  const openEntry = (entry: HealthItem) => {
+    if (!entry.read) markRead(entry.change_ids)
+    openRules(isGroup(entry) ? entry.rule_ids : [entry.rule_id])
   }
+
+  const toggle = (key: string) => setExpanded((x) => {
+    const next = new Set(x)
+    if (!next.delete(key)) next.add(key)
+    return next
+  })
 
   const conditions = notes?.conditions ?? []
   const noticeUnread = notes?.unread ?? 0
@@ -192,7 +201,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
           ? `Vigil moved it back to shadow: ${e.reason}. Analysts no longer get its alerts.`
           : e.check === 'off' && e.reason
             ? `Vigil turned it off: ${e.reason}. It no longer runs anywhere.`
-            : k.why
+            : e.note ? `${k.why} Its data source was not recorded.` : k.why
     return (
       <li key={e.change_id} className={`rh-item${e.read ? '' : ' unread'}`}>
         <span className={`rh-dot ${k.tone}`} aria-hidden="true" />
@@ -217,6 +226,54 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
       </li>
     )
   }
+
+  // One data source with no events, or one field missing from it: the flags it causes fold under it.
+  const groupRow = (g: HealthGroup) => {
+    const isOpen = expanded.has(g.key)
+    const rules = `${g.rules.toLocaleString()} active ${g.rules === 1 ? 'rule' : 'rules'}`
+    return (
+      <li key={g.key} className={`rh-item${g.read ? '' : ' unread'}`}>
+        <span className="rh-dot fair" aria-hidden="true" />
+        <div className="rh-body">
+          <div className="rh-kind fair">
+            {g.cause === 'source' ? 'Data source stopped' : <>Missing field <code className="rh-code">{g.field}</code></>}
+            {g.read ? '' : <span className="rh-sr"> (unread)</span>}
+          </div>
+          <div className="rh-source" title={g.data_source}>{g.data_source}</div>
+          {/* What Sees knows, less its stored "fail: " lead. */}
+          <div className="rh-why">{g.reason ? `${g.reason.replace(/^fail:\s*/i, '')}. ` : ''}Blinds {rules}.</div>
+          <div className="rh-meta">
+            <span className="rh-siem">{SIEM_NAME[g.siem] ?? g.siem}</span>
+            <span>{relativeTime(g.since)}</span>
+            <button type="button" className="rh-link" aria-expanded={isOpen} onClick={() => toggle(g.key)}>
+              {isOpen ? 'Hide flags' : `Show ${g.flags.length.toLocaleString()} ${g.flags.length === 1 ? 'flag' : 'flags'}`}
+            </button>
+            {!g.read && (
+              <button type="button" className="rh-link" disabled={busy} onClick={() => markRead(g.change_ids)}>Mark read</button>
+            )}
+          </div>
+          {isOpen && (
+            <>
+              <ul className="rh-members">
+                {g.flags.map((m) => (
+                  <li key={`${m.change_id}`}>
+                    <span className="rh-member-name" title={m.name}>{m.name}</span>
+                    <span className="rh-member-check">{g.cause === 'field' && m.check === 'sees' ? 'Missing field' : kindOf(m.check).label}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="rh-acts">
+                <button type="button" className="rh-link strong" onClick={() => openEntry(g)}>
+                  {g.rule_ids.length === 1 ? 'Open it on Rules' : `Open the ${g.rule_ids.length.toLocaleString()} rules on Rules`}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </li>
+    )
+  }
+  const itemRow = (e: HealthItem) => (isGroup(e) ? groupRow(e) : entryRow(e))
 
   const root = ref.current?.closest('.soc-console') as HTMLElement | null
   const pop = open && pos ? (
@@ -270,13 +327,13 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
                 <button type="button" className="rh-link strong" onClick={() => openRules(summary.rule_ids)}>
                   {summary.rule_ids.length < summary.rules ? `Open the newest ${summary.rule_ids.length} on Rules` : 'Open them on Rules'}
                 </button>
-                <button type="button" className="rh-link" disabled={busy} onClick={() => markRead('all')}>Mark all read</button>
+                <button type="button" className="rh-link" disabled={busy} onClick={() => markRead(summary.change_ids)}>Mark all read</button>
               </div>
             </div>
           </li>
         )}
         {(notes?.notices ?? []).map((n) => noticeRow(n))}
-        {listed.map((e) => entryRow(e))}
+        {listed.map((e) => itemRow(e))}
       </ul>
       {total > 0 && !unread && <p className="rh-empty">Nothing unread.</p>}
       {earlierTotal > 0 && (
@@ -288,7 +345,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
           {earlierOpen && (
             <ul className="rh-list">
               {noticesEarlier.map((n) => noticeRow(n))}
-              {earlier.map((e) => entryRow(e))}
+              {earlier.map((e) => itemRow(e))}
               {(box?.earlier_total ?? 0) > earlier.length && <li className="rh-more">and {((box?.earlier_total ?? 0) - earlier.length).toLocaleString()} more, on Rules</li>}
             </ul>
           )}

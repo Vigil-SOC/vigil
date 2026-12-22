@@ -970,13 +970,6 @@ export const configApi = {
   setOperatorInstructions: (text: string) =>
     api.post<OperatorInstructions>('/config/operator-instructions', { text }),
 
-  getAIOperations: () => api.get('/config/ai-operations'),
-  setAIOperations: (data: {
-    local_ollama_recovery_enabled: boolean
-    local_ollama_recovery_retry_limit: number
-    local_ollama_recovery_restart_gateway: boolean
-  }) => api.post('/config/ai-operations', data),
-
   getDarktrace: () => api.get('/config/darktrace'),
   setDarktrace: (data: {
     enabled: boolean
@@ -1543,19 +1536,58 @@ export interface OverlayOnlyRule {
   } | null
 }
 
-/** One open rule-health flag: a check on a live rule that went pass -> fail. */
+/** One open rule-health flag: a check on a live rule that went pass -> fail (unknown results skipped). A rule or drift item in the bell. */
 export interface HealthEntry {
+  key: string
+  cause: 'rule' | 'drift'
   change_id: number
+  /** [change_id]: what marking it read sends. */
+  change_ids: number[]
   rule_id: number
   name: string
   tool: string
+  siem: string | null
   status: string
   /** A check key; or Vigil's own move, its change_id negative: 'revert' (live -> shadow) or 'off' (turned off from live or shadow). */
   check: string
   reason: string | null
+  /** A Sees flag whose data source was not recorded (from before sources were kept). */
+  note?: string
   since: string
   read: boolean
 }
+
+/** One flag folded under a source or field item. */
+export interface HealthMember {
+  change_id: number
+  rule_id: number
+  name: string
+  tool: string
+  check: string
+  reason: string | null
+  since: string
+}
+
+/** One SIEM data source with no events ('source'), or one required field missing from it ('field'): every Sees flag it causes, and (a source) the Runs and Silent flags of the rules it blinds. */
+export interface HealthGroup {
+  key: string
+  cause: 'source' | 'field'
+  siem: string
+  data_source: string
+  field?: string
+  /** What Sees knows, from the newest Sees flag ('no events in 7d'). */
+  reason: string | null
+  /** Active rules it blinds. */
+  rules: number
+  /** Its oldest open flag. */
+  since: string
+  change_ids: number[]
+  rule_ids: number[]
+  flags: HealthMember[]
+  read: boolean
+}
+
+export type HealthItem = HealthEntry | HealthGroup
 
 /** Each rollout metric carries where its numbers come from and what they can't say. */
 interface MetricNotes { source: string; unknown: string[] }
@@ -2180,15 +2212,15 @@ export interface DetectionMetrics {
 }
 
 export interface HealthInbox {
-  /** Unread entries, newest first; empty when the summary stands for them. */
-  entries: HealthEntry[]
-  /** The newest few read entries, for the panel's Earlier row. */
-  earlier: HealthEntry[]
+  /** Unread items, newest first; source and field items always, rule and drift ones only when no summary stands for them. */
+  entries: HealthItem[]
+  /** The newest few read items, for the panel's Earlier row. */
+  earlier: HealthItem[]
   earlier_total: number
   total: number
   unread: number
-  /** Past five unread: the unread count by check and the rules they name. */
-  summary: { count: number; by_check: Record<string, number>; rules: number; rule_ids: number[]; since: string } | null
+  /** Past five unread rule and drift items: their count by check, the rules they name, and their change ids (what its Mark all read sends). */
+  summary: { count: number; by_check: Record<string, number>; rules: number; rule_ids: number[]; change_ids: number[]; since: string } | null
 }
 
 /** One notice addressed to the signed-in person. */
@@ -2225,6 +2257,8 @@ export interface RuleStageRow {
   /** 'system' for Vigil's own moves, else the person's username. */
   actor: string
   reason: string
+  /** What the row did to a person's hold: true a Revert or switch off set it, false a release lifted it; null otherwise. */
+  hold?: boolean | null
   at: string
 }
 
@@ -2232,7 +2266,7 @@ export interface RuleStages {
   rule_id: number
   /** Newest first. */
   stages: RuleStageRow[]
-  /** A person's Revert holds it in shadow until a person releases it. */
+  /** A person's Revert (in shadow) or switch off (off) holds it until a person releases it. */
   held: boolean
 }
 
@@ -2483,7 +2517,7 @@ export const detectionRulesApi = {
   /** One rule copy: its latest version's query, description and stored checks. */
   rule: (ruleId: number) => api.get<RuleDetail>(`/detection-rules/rules/${ruleId}`),
 
-  /** Switches a shadow or live rule off and holds it there; a signed-in person only. */
+  /** Switches a shadow or live rule off and holds it there; a live one asks the person to confirm it's them. */
   switchOffRule: (ruleId: number, reason: string) =>
     api.post<RuleStageChange>(`/detection-rules/rules/${ruleId}/switch-off`, { reason }),
 
@@ -2495,7 +2529,7 @@ export const detectionRulesApi = {
   approveRule: (ruleId: number, reason: string) =>
     api.post<{ success: boolean; rule_id: number; version: number; import: ImportCheck }>(`/detection-rules/rules/${ruleId}/approve`, { reason }),
 
-  /** Lifts a person's hold: the normal rollout applies to the rule again. */
+  /** Lifts a person's hold: the normal rollout applies again. A rule a person switched off goes back to shadow (Switch on). */
   releaseRule: (ruleId: number, reason: string) =>
     api.post<RuleStageChange>(`/detection-rules/rules/${ruleId}/release`, { reason }),
 

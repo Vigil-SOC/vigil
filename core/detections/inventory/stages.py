@@ -45,6 +45,7 @@ def _row(r: Any) -> Dict[str, Any]:
         "actor": r.actor,
         "reason": r.reason,
         "replaces": (r.proof or {}).get("replaces") or [],
+        "hold": (r.proof or {}).get("hold"),
         "at": r.at.isoformat() if r.at else None,
     }
 
@@ -212,8 +213,20 @@ def revert(rule_id: int, who: Tuple[str, str], reason: str) -> Dict[str, Any]:
         return _write(session, rule, latest, "shadow", True, who, reason, "revert")
 
 
-def switch_off(rule_id: int, who: Tuple[str, str], reason: str) -> Dict[str, Any]:
-    """shadow or live -> off by a person, held there. ``who`` is (username, principal id).
+def stage_of(rule_id: int) -> Optional[str]:
+    """The overlay copy's current stage, None when it has none (or is no overlay copy)."""
+    with get_db_manager().session_scope() as session:
+        _, latest = _state(session, rule_id)
+        return latest.stage if latest is not None else None
+
+
+def switch_off(
+    rule_id: int, who: Tuple[str, str], reason: str, live: bool = True
+) -> Dict[str, Any]:
+    """shadow or live -> off by a person, held there. ``who`` is (username,
+    principal id). A live copy's open deploy PR is closed by the next rollout
+    sweep (``rollout._withdraw``), not here. ``live`` False refuses a live copy:
+    the caller confirmed nothing because it read the copy in shadow.
 
     The rollout sweep moves only shadow and live copies, and sync stages an
     unchanged copy again only when it comes back after removal, so the rule
@@ -224,7 +237,9 @@ def switch_off(rule_id: int, who: Tuple[str, str], reason: str) -> Dict[str, Any
     any copy that left live."""
     with get_db_manager().session_scope() as session:
         rule, latest = _context(rule_id, session)
-        if latest.stage not in ("shadow", "live"):
+        if latest.stage not in ("shadow", "live") or (
+            latest.stage == "live" and not live
+        ):
             raise ValueError(f"Rule {rule_id} is {latest.stage}, not shadow or live")
         from core.detections.inventory.rollout_approval import withdraw_promotions
 
