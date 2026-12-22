@@ -1136,7 +1136,7 @@ services:
   # is a contract. Before bumping BIFROST_IMAGE_TAG (here and in
   # clients/desktop/standalone/docker-compose.yml), check at the new tag that
   # these still answer in the same shape:
-  #   /health (healthcheck below, core/llm/providers/recovery.py)
+  #   /health (healthcheck below)
   #   /api/providers/{name}[/keys] and /api/models/details
   #     (core/llm/bifrost/admin.py); /api/models/details also carries the
   #     *_cost_per_token / *_input_token_cost pricing fields

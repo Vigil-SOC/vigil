@@ -926,18 +926,12 @@ _Avoid_: page, tab, view
   **`findings`** domain, deferred until PR #537 (`services/findings/enrichment/`,
   issue #470) lands, then consolidated into `core/findings/` in a follow-up.
   Until then both stay in `services/`.
-- **`platform` was absorbing LLM config.** `defaults.py` and `runtime_config.py`
-  read as "central config" but their content is model/thinking/AI-ops settings.
-  Resolved: they're **LLM-slice** files (#485), not `platform`. `defaults.py`
-  (`DEFAULT_MODEL`, `EFFORT_LEVELS`) now lives at `core/llm/defaults.py`
-  — moved with the worker slice (#508), which also killed the `core/llm/gateway`
-  → `services.defaults` inversion. **Amended (R9):** `runtime_config.py` cannot
-  "stay in `services/`" — `services/` now means deployables only (`api`, `daemon`,
-  `worker`). Re-resolved by the mechanism-vs-knowledge cut: it is a DB > env >
-  default resolver with a TTL cache — a *mechanism* — so it lands at
-  `core/platform/runtime_config.py`, not `core/llm/`. Its keys are LLM-ops; the
-  resolver is not. This also removes the last `core.chat`/`core.llm` →
-  `services.*` inversions.
+- **`platform` was absorbing LLM config.** `defaults.py` read as "central
+  config" but its content is model/thinking settings. Resolved: it's an
+  **LLM-slice** file (#485), not `platform`. `defaults.py` (`DEFAULT_MODEL`,
+  `EFFORT_LEVELS`) now lives at `core/llm/defaults.py` — moved with the worker
+  slice (#508), which also killed the `core/llm/gateway` → `services.defaults`
+  inversion.
 - **`platform` ↔ `llm` was a cycle, not a violation (R9).** `core/platform/
   service_manager.py` and `core/llm/providers/ollama.py` imported each other
   across the tier boundary — 7 edges, every one a function-local import deferred

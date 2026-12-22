@@ -3849,33 +3849,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/config/ai-operations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Ai Operations Config
-         * @description Return the local-Ollama recovery toggles (defaults merged with DB overrides).
-         *
-         *     Keys the schema no longer declares — leftover cost/perf knobs in an
-         *     existing row — are dropped. They are not migrated and not fatal.
-         */
-        get: operations["get_api_config_ai-operations"];
-        put?: never;
-        /**
-         * Set Ai Operations Config
-         * @description Persist the AI-operations toggles and invalidate the in-process cache.
-         */
-        post: operations["post_api_config_ai-operations"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/config/claude": {
         parameters: {
             query?: never;
@@ -12989,32 +12962,6 @@ export interface components {
             };
             /** Components */
             components: string[];
-        };
-        /**
-         * AIOperationsSettingsConfig
-         * @description Local Ollama enrichment recovery toggles.
-         *
-         *     Persisted in ``system_config`` at key ``ai_operations.settings``.
-         *     Consumed via ``core.platform.runtime_config.get_ai_operations_setting``
-         *     which layers DB → env var → default. Exposed in Settings → AI Config
-         *     so operators can flip values live without restarting the backend.
-         */
-        AIOperationsSettingsConfig: {
-            /**
-             * Local Ollama Recovery Enabled
-             * @default true
-             */
-            local_ollama_recovery_enabled: boolean;
-            /**
-             * Local Ollama Recovery Restart Gateway
-             * @default true
-             */
-            local_ollama_recovery_restart_gateway: boolean;
-            /**
-             * Local Ollama Recovery Retry Limit
-             * @default 1
-             */
-            local_ollama_recovery_retry_limit: number;
         };
         /** AcceptInvite */
         AcceptInvite: {
@@ -31038,72 +30985,6 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "get_api_config_ai-operations": {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "post_api_config_ai-operations": {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AIOperationsSettingsConfig"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
