@@ -519,6 +519,10 @@ def _ran(
         hits = dict(block.get("days") or {})
         hits[day] = int(hits.get(day) or 0) + int(total or 0)
         block["days"] = _trimmed(hits, day)
+        # Kept past KEEP_DAYS: when a run last saw a hit, and since when that is counted.
+        block.setdefault("last_hit_counted_since", end.isoformat())
+        if total:
+            block["last_hit_at"] = end.isoformat()
         if stage == "shadow" and docs:
             block["sample"] = [_sample(d) for d in docs[:SAMPLE]]
         out[stage] = block
