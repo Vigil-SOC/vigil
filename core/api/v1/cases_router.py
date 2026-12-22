@@ -40,16 +40,20 @@ from core.cases.assignee import (
     require_current_owner,
     require_owner_reads,
     resolve_assignee,
+    with_handoff,
     with_owner_state,
 )
 from core.cases.case_evidence_service import CaseEvidenceService
 from core.cases.case_handoff import (
+    acknowledge_case,
     assignee_needs_assign,
     claim_case,
+    handoff_handed_back,
 )
 from core.cases.case_handoff import move_case as move_case_row
 from core.cases.case_handoff import (
     newly_set_owner,
+    note_hand_back,
     note_owner,
     require_case_owner_on_team,
     require_owner_can_write,
@@ -675,6 +679,7 @@ def get_cases(
             )
         # owner_state and owner_on_team, from one membership lookup.
         with_owner_state(session, cases)
+        with_handoff(session, cases, now)
     return {
         "cases": cases,
         "total": total,
@@ -798,6 +803,7 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
         detail_fields(case.get("status"), investigations, closure, runs, steps, facts)
     )
     with_owner_state(session, [case])
+    with_handoff(session, [case], utcnow())
     if session is not None:
         case["alerts_since_last_run"] = case_records_service.alerts_since_last_run(
             session, case_id
@@ -1081,6 +1087,14 @@ def update_case(
     )
 
     change = status_change(case.get("status"), case_data.status)
+    # Read before the write: a hand back while a handoff waits tells its hander.
+    handed_back = (
+        handoff_handed_back(
+            session, case_id, updates["assignee"], current_user.username
+        )
+        if "assignee" in updates and not data_service.is_demo_mode()
+        else None
+    )
 
     # The write and a close share this session: a refused trail append raises
     # (500, nothing written); Paused is a 503.
@@ -1094,6 +1108,7 @@ def update_case(
             previous=case.get("assignee"),
             new=updates["assignee"],
         )
+        note_hand_back(session, case_id, handed_back)
 
     if change:
         record_status_change(
@@ -1164,6 +1179,26 @@ def claim_case_route(
     stored owner is not a current account.
     """
     case = claim_case(session, case_id, current_user)
+    return CaseSchema.dump(case)
+
+
+@router.post(
+    "/{case_id}/acknowledge",
+    dependencies=_CASES_WRITE,
+    response_model=CaseSchema,
+    openapi_extra=_BETA["openapi_extra"],
+)
+def acknowledge_case_route(
+    case_id: str,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
+    """Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
+
+    Only the owner may, while the handoff that gave it to them is waiting; a
+    case with nothing waiting is a 409.
+    """
+    case = acknowledge_case(session, case_id, current_user.username)
     return CaseSchema.dump(case)
 
 

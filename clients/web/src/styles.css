@@ -4835,6 +4835,107 @@
       padding-right: 0;
    }
 
+   /* the intake line sits under the poll's, and wraps rather than widening its column */
+   .settings-content .fed-table .fed-intake,
+   .settings-content .fed-table .fed-intake-off {
+      display: flex;
+      margin-top: 6px;
+      white-space: normal;
+      max-width: 34ch;
+   }
+
+   .settings-content .fed-table .fed-intake-off {
+      font-size: 12px;
+      color: var(--tx2);
+   }
+
+   /* a source's intake hours sit under its row, read as one */
+   .settings-content .fed-table tbody tr.open > td {
+      border-bottom: 0;
+   }
+
+   .settings-content .fed-table tbody tr.fed-expand,
+   .settings-content .fed-table tbody tr.fed-expand:hover {
+      background: transparent;
+   }
+
+   .settings-content .fed-table tbody tr.fed-expand > td {
+      white-space: normal;
+      padding-top: 0;
+      padding-bottom: 16px;
+   }
+
+   /* a container, so a source's intake hours can be held to the visible width */
+   .fed-wrap {
+      container-type: inline-size;
+   }
+
+   /* pinned left at the card's visible width, so a table that scrolls sideways never hides them */
+   .fed-intake-detail {
+      position: sticky;
+      left: 0;
+      max-width: min(var(--text-max), 100cqw);
+   }
+
+   .fed-hours {
+      list-style: none;
+      margin: 8px 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      background: var(--ln0);
+      border: 1px solid var(--ln0);
+      border-radius: 10px;
+      overflow: hidden;
+   }
+
+   .fed-hour {
+      background: var(--bg2);
+      padding: 8px 12px;
+   }
+
+   .fed-hour-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 10px;
+   }
+
+   .fed-hour-range {
+      font-size: 12px;
+   }
+
+   .fed-hour-note {
+      margin: 4px 0 0;
+      font-size: 12px;
+      color: var(--tx2);
+   }
+
+   .fed-ids {
+      margin-top: 6px;
+   }
+
+   .fed-ids > span {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+   }
+
+   .fed-ids ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px 14px;
+      font-size: 12px;
+   }
+
+   .fed-ids li {
+      overflow-wrap: anywhere;
+   }
+
    /* SLA policies: the table sits on the board's 16px card and 2px cell padding; inline editor (SettingsSLA board) */
    .settings-content .sla-list .card-b {
       padding: 8px 16px 10px;

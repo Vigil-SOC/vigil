@@ -31,6 +31,8 @@ FIX_CONFIRM_INTERVAL = 3600
 # An act with an end time is undone within this long of it (#6359).
 END_ACTS_INTERVAL = 60
 SLACK_READBACK_INTERVAL = 120
+# A handoff's hander is told within a minute of its acknowledgment falling due (#6750).
+HANDOFF_OVERDUE_INTERVAL = 60
 
 
 def _sandbox_poll_enabled() -> bool:
@@ -252,6 +254,15 @@ class TaskScheduler:
                 name="jira_readback",
                 func=self._run_jira_readback,
                 interval=JIRA_READBACK_INTERVAL,
+            )
+        )
+
+        # Fixed, no setting (#6750): each tick reads the open cases with a handoff.
+        self._tasks.append(
+            ScheduledTask(
+                name="handoff_overdue",
+                func=self._run_handoff_overdue,
+                interval=HANDOFF_OVERDUE_INTERVAL,
             )
         )
 
@@ -627,6 +638,14 @@ class TaskScheduler:
         read = await asyncio.to_thread(poll)
         if read:
             logger.info("Read back %d Jira issue(s)", read)
+
+    async def _run_handoff_overdue(self):
+        """Tell each hander, once, of a handoff not acknowledged in time (#6750)."""
+        from core.cases.case_handoff import escalate_overdue_handoffs
+
+        told = await asyncio.to_thread(escalate_overdue_handoffs)
+        if told:
+            logger.info("Recorded %d overdue handoff(s)", told)
 
     async def _run_fix_confirm(self):
         """Confirm delivered cloud fixes: cleared, reopened or rejected (#6589)."""

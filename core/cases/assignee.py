@@ -10,6 +10,7 @@ active, non-service person whose account is not deleted. Open work may be saved
 only with a current owner or none (#4263).
 """
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, Iterable, Literal, Optional
 
@@ -17,7 +18,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from core.exceptions import SOCError
-from core.storage.models import Principal, TeamMembership, User
+from core.storage.models import Case, Principal, TeamMembership, User
 
 OwnerState = Literal["current", "not_current"]
 CURRENT: OwnerState = "current"
@@ -235,6 +236,75 @@ def with_owner_state(
             row["owner_cannot_read"] = (row.get("case_id"), owner) in stranded
         else:
             row.pop("owner_cannot_read", None)
+    return rows
+
+
+HANDOFF_PENDING, HANDOFF_OVERDUE = "pending", "overdue"
+
+
+def live_handoff(
+    handoff: Any, assignee: Optional[str], status: Optional[str]
+) -> Optional[dict]:
+    """The stored handoff while it still describes the case, else None (#6750).
+
+    It counts only while its recipient is the owner and the case is not closed,
+    so a later reassign, move, claim, agent or MCP write, or any close leaves a
+    stale value dead without that writer clearing it.
+    """
+    # case_status.CLOSED; importing it here pulls core.federation into ingestion.
+    if not isinstance(handoff, dict) or status == "closed":
+        return None
+    recipient = handoff.get("recipient")
+    if not recipient or recipient != (assignee or "").strip():
+        return None
+    return handoff
+
+
+def _when(value: Any) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def handoff_due(handoff: dict) -> Optional[datetime]:
+    """When the handoff falls overdue: naive UTC, as stored."""
+    return _when(handoff.get("due_at"))
+
+
+def handoff_view(handoff: Optional[dict], now: datetime) -> Optional[dict]:
+    """The read field for a live handoff: pending until its due time, then overdue."""
+    if handoff is None:
+        return None
+    due = handoff_due(handoff)
+    return {
+        "recipient": handoff.get("recipient"),
+        "hander": handoff.get("hander"),
+        "handed_at": _when(handoff.get("handed_at")),
+        "due_at": due,
+        "state": HANDOFF_OVERDUE if due is not None and now >= due else HANDOFF_PENDING,
+        "outcome": handoff.get("outcome"),
+    }
+
+
+def with_handoff(
+    session: Optional[Session], rows: list[dict], now: datetime
+) -> list[dict]:
+    """Set ``handoff`` on each case row: the live one, or None. One query."""
+
+    ids = [row["case_id"] for row in rows if row.get("case_id")]
+    stored: dict = {}
+    if ids and session is not None:
+        stored = {
+            case_id: live_handoff(handoff, assignee, status)
+            for case_id, handoff, assignee, status in session.execute(
+                select(Case.case_id, Case.handoff, Case.assignee, Case.status).where(
+                    Case.case_id.in_(ids), Case.handoff.is_not(None)
+                )
+            )
+        }
+    for row in rows:
+        row["handoff"] = handoff_view(stored.get(row.get("case_id")), now)
     return rows
 
 
