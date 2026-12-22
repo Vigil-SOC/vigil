@@ -251,9 +251,8 @@ def live_handoff(
     so a later reassign, move, claim, agent or MCP write, or any close leaves a
     stale value dead without that writer clearing it.
     """
-    from core.cases.case_status import CLOSED
-
-    if not isinstance(handoff, dict) or status == CLOSED:
+    # case_status.CLOSED; importing it here pulls core.federation into ingestion.
+    if not isinstance(handoff, dict) or status == "closed":
         return None
     recipient = handoff.get("recipient")
     if not recipient or recipient != (assignee or "").strip():
