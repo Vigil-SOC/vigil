@@ -673,6 +673,14 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.assign": _assign,
     "case.move": _move,
     "case.claim": "Claimed the case",
+    "case.acknowledge": lambda p: "Acknowledged the case"
+    + (", after it was overdue" if p.get("overdue") else ""),
+    "case.handoff.overdue": lambda p: "Noted a handoff not acknowledged in time"
+    + (
+        ", and told the person who handed it over"
+        if p.get("outcome") == "notified"
+        else ": the person who handed it over could not be told"
+    ),
     "case.reopen": _reopen_team,
     "case.edit": lambda p: "Edited the case" + _fields(p.get("changed")),
     "case.findings.link": _findings("Linked", "linked"),

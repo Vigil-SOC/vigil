@@ -2999,6 +2999,29 @@ export interface paths {
         patch: operations["patch_api_cases_case_id"];
         trace?: never;
     };
+    "/api/cases/{case_id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge Case Route
+         * @description Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
+         *
+         *     Only the owner may, while the handoff that gave it to them is waiting; a
+         *     case with nothing waiting is a 409.
+         */
+        post: operations["post_api_cases_case_id_acknowledge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/activities": {
         parameters: {
             query?: never;
@@ -11439,6 +11462,29 @@ export interface paths {
         patch: operations["patch_api_v1_cases_case_id"];
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge Case Route
+         * @description Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
+         *
+         *     Only the owner may, while the handoff that gave it to them is waiting; a
+         *     case with nothing waiting is a 409.
+         */
+        post: operations["post_api_v1_cases_case_id_acknowledge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/claim": {
         parameters: {
             query?: never;
@@ -13905,6 +13951,7 @@ export interface components {
             description?: string | null;
             /** Finding Ids */
             finding_ids?: string[];
+            handoff?: components["schemas"]["CaseHandoffView"] | null;
             /**
              * Investigations
              * @default []
@@ -14100,6 +14147,31 @@ export interface components {
             override_priority?: string | null;
             /** Title */
             title: string;
+        };
+        /**
+         * CaseHandoffView
+         * @description A handoff waiting on the owner's acknowledgment (#6750). Read only.
+         *
+         *     Present only while its recipient owns the open case. ``overdue`` once
+         *     ``due_at`` has passed; ``outcome`` is what the overdue notice to the hander
+         *     did, null until it runs.
+         */
+        CaseHandoffView: {
+            /** Due At */
+            due_at?: string | null;
+            /** Handed At */
+            handed_at?: string | null;
+            /** Hander */
+            hander: string;
+            /** Outcome */
+            outcome?: ("notified" | "no_recipient") | null;
+            /** Recipient */
+            recipient: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "pending" | "overdue";
         };
         /**
          * CaseHeldImportsResponse
@@ -14397,6 +14469,7 @@ export interface components {
              * @default 0
              */
             findings_count: number;
+            handoff?: components["schemas"]["CaseHandoffView"] | null;
             /** Health Status */
             health_status?: string | null;
             /** Iteration Count */
@@ -29304,6 +29377,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_cases_case_id_acknowledge: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseSchema"];
                 };
             };
             /** @description Validation Error */
@@ -44617,6 +44723,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_v1_cases_case_id_acknowledge: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseSchema"];
                 };
             };
             /** @description Validation Error */

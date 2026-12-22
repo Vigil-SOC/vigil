@@ -605,6 +605,8 @@ def _detail(entry: Mapping[str, Any], text: str) -> str:
         "case.claim",
         "case.move",
         "case.reopen",
+        "case.acknowledge",
+        "case.handoff.overdue",
         "case.resolution_step",
         "case.journal",
     ):

@@ -1814,6 +1814,11 @@
   "nullable": true,
   "type": "text"
  },
+ "column cases.handoff": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
  "column cases.indicators_stale_since": {
   "default": null,
   "nullable": true,

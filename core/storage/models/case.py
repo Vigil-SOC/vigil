@@ -9,10 +9,12 @@ from sqlalchemy import (
     Index,
     String,
     Text,
+    event,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm.base import NEVER_SET, NO_VALUE
 
 from core.storage.models.base import Base, JSONBList, case_findings
 from core.time import utcnow
@@ -63,6 +65,11 @@ class Case(Base):
     # Opened from a re-check (#5095): source, closed_at, run_id. Null otherwise.
     # Agreement leaves a marked Case out. One column is the whole mark.
     recheck_mark: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+
+    # A person's handoff awaiting acknowledgment (#6750): recipient, hander,
+    # handed_at, due_at, outcome. It counts only while its recipient owns the open
+    # case (core.cases.assignee.live_handoff); null otherwise or once acknowledged.
+    handoff: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     # Tags (array of strings)
     tags: Mapped[List[str]] = mapped_column(ARRAY(String), nullable=True, default=list)
@@ -148,3 +155,21 @@ class Case(Base):
             postgresql_using="gin",
         ),
     )
+
+
+@event.listens_for(Case.assignee, "set", active_history=True)
+def _owner_changed(target: Case, value, oldvalue, _initiator) -> None:
+    # A handoff is read live (core.cases.assignee.live_handoff); clearing it here
+    # keeps one from coming back if its recipient is later given the case again.
+    if (
+        oldvalue not in (NO_VALUE, NEVER_SET)
+        and (oldvalue or "").strip() != (value or "").strip()
+    ):
+        target.handoff = None
+
+
+@event.listens_for(Case.status, "set", active_history=True)
+def _status_set(target: Case, value, oldvalue, _initiator) -> None:
+    # A closed case owes no acknowledgment, and a reopen starts none.
+    if value == "closed" and oldvalue != "closed":
+        target.handoff = None
