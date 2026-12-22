@@ -33,18 +33,38 @@ def get_overview(
     (``window_start``/``window_end`` name it), or not at all.
 
     A missing read leaves that part empty and names the permission. The keys
-    stay arrays: the console calls ``feed.find``.
+    stay arrays: the console calls ``feed.find``. The open-now line is not
+    bounded by ``range``.
     """
     payload = overview_payload(range=range)
     missing = []
+    line = payload.get("open_now")
     if missing_permission(user.user_id, "findings.read"):
         payload["arrivals"] = []
         payload["outcomes"] = []
         payload["feed"] = []
+        if isinstance(line, dict):
+            line["last_alert_at"] = None
+            line["last_alert_denied"] = True
         missing.append("findings.read")
     if missing_permission(user.user_id, "automation.read"):
         payload["agents"] = []
+        if isinstance(line, dict):
+            line["last_run_ended_at"] = None
+            line["last_run_denied"] = True
         missing.append("automation.read")
+    if missing_permission(user.user_id, "ai_decisions.read"):
+        if isinstance(line, dict):
+            line["needs_you"] = None
+            line["needs_you_denied"] = True
+        missing.append("ai_decisions.read")
+    if missing_permission(user.user_id, "cases.read"):
+        if isinstance(line, dict):
+            line["working"] = None
+            line["idle"] = None
+            line["restricted_not_counted"] = None
+            line["cases_denied"] = True
+        missing.append("cases.read")
     if missing:
         payload["missing"] = missing
     return payload

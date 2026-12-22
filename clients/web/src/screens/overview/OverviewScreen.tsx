@@ -32,6 +32,7 @@ import { errorText } from '../../shared/errorText'
 import { overviewCache } from './overviewCache'
 import FindingDetails from '../../shared/FindingDetails'
 import { caseLabel } from '../../shared/caseLabel'
+import OpenNow from './OpenNow'
 
 const NOISE_INFO =
   'The alert reads Dropped and leaves this feed and any read of open findings. Triage does not learn from the mark yet. Undo clears it.'
@@ -97,8 +98,43 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
   const wanted = useRef(range)
   wanted.current = range
   const loadedRange = useRef(range)
+  // Needs you is compared only across good live reads. Cache, failure, range, pause and a hidden tab reset it.
+  const baseline = useRef<number | null>(null)
+  const skipCompare = useRef(true)
+  const [added, setAdded] = useState<number | null>(null)
+  const [pulse, setPulse] = useState(false)
+  const openNowText = (payload: OverviewPayload) => {
+    const line = payload.open_now
+    if (!line) return ''
+    const needs = line.needs_you_denied
+      ? 'Needs you not shown'
+      : line.needs_you_error || !line.needs_you
+        ? 'Needs you couldn’t be loaded'
+        : `Needs you ${line.needs_you.count}`
+    const work = line.cases_denied
+      ? 'Working and Idle not shown'
+      : line.cases_error
+        ? 'Working and Idle couldn’t be loaded'
+        : `Working ${line.working}, Idle ${line.idle}`
+    const alert = line.last_alert_denied
+      ? 'Last alert not shown'
+      : line.last_alert_error
+        ? 'Last alert couldn’t be loaded'
+        : line.last_alert_at
+          ? `Last alert ${line.last_alert_at}`
+          : 'No alerts yet'
+    const run = line.last_run_denied
+      ? 'Last run ended not shown'
+      : line.last_run_error
+        ? 'Last run ended couldn’t be loaded'
+        : line.last_run_ended_at
+          ? `Last run ended ${line.last_run_ended_at}`
+          : 'No run has finished yet'
+    return `Open now: ${needs}. ${work}. ${alert}. ${run}.`
+  }
   usePageSnapshot('overview', phase === 'ready' && data ? [
     `Overview, ${rangeWhen(data.range)}. Alerts in by source: ` + (data.arrivals.map((x) => `${x.data_source} ${x.count}`).join(', ') || 'none') + '.',
+    openNowText(data),
     'Outcomes: ' + data.outcomes.map((o) => `${o.label} ${o.count ?? 'not measured'}`).join(', ') + '.',
     'Agents: ' + data.agents.map((g) => `${g.name} ${g.running} running${g.rate === null ? '' : `, ${Math.round(g.rate * 100)}% finish`}`).join('; ') + '.',
     'Newest alerts (time | severity | source | title | case):',
@@ -144,6 +180,31 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
       { replace: id === null },
     )
 
+  const takeNeeds = (payload: OverviewPayload, live: boolean) => {
+    const count = payload.open_now?.needs_you?.count
+    const good = live && typeof count === 'number' && !payload.open_now?.needs_you_error && !payload.open_now?.needs_you_denied
+    if (!good) {
+      setAdded(null)
+      setPulse(false)
+      return
+    }
+    if (paused || skipCompare.current || baseline.current === null) {
+      baseline.current = count
+      skipCompare.current = false
+      setAdded(null)
+      setPulse(false)
+      return
+    }
+    if (count > baseline.current) {
+      setAdded(count - baseline.current)
+      setPulse(true)
+    } else {
+      setAdded(null)
+      setPulse(false)
+    }
+    baseline.current = count
+  }
+
   const load = useCallback(() => {
     const since = overviewCache.since()
     overviewApi
@@ -154,25 +215,51 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
         setData(res.data)
         setPhase('ready')
         setError(null)
+        takeNeeds(res.data, true)
       })
       .catch(() => {
         setPhase('error')
         setError('Couldn’t load overview')
+        setAdded(null)
+        setPulse(false)
       })
-  }, [range])
+  }, [range, paused])
 
   // Pausing clears the interval; resuming loads at once and starts a fresh one.
   // A range change loads once even while paused.
   useEffect(() => {
     const rangeChanged = loadedRange.current !== range
     loadedRange.current = range
+    if (rangeChanged) {
+      skipCompare.current = true
+      setAdded(null)
+      setPulse(false)
+    }
     if (paused) {
+      setAdded(null)
+      setPulse(false)
       if (rangeChanged) load()
       return
     }
     load()
     return pollWhileVisible(load, POLL_MS)
   }, [load, paused, range])
+
+  // Returning from pause or a hidden tab starts the comparison afresh.
+  useEffect(() => {
+    if (!paused) skipCompare.current = true
+  }, [paused])
+  useEffect(() => {
+    const onVis = () => {
+      if (!document.hidden) {
+        skipCompare.current = true
+        setAdded(null)
+        setPulse(false)
+      }
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
 
   // The rail scrolls on its own, so the screen takes the full-height view.
   useEffect(() => {
@@ -331,6 +418,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
       {phase === 'ready' && data && (
         <>
           <IntakeBanners autoOpsOff={autoOpsOff} goSettings={goSettings} />
+          <OpenNow data={data} paused={paused} wall={wall} added={added} pulse={pulse} />
           <FlowDiagram data={data} wall={wall} onToggleWall={toggleWall} range={range} onRange={setRange} />
           {!wall && <AgentCards data={data} go={go} autoOpsOff={autoOpsOff} />}
         </>

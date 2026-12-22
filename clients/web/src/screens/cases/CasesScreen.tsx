@@ -254,7 +254,8 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
   const selected = searchParams.get('case')
   // ?state=closed, ?needs_you=1, ?working=1 and ?idle=1 open the list on that chip, and ?closed_by and
   // ?alerts_from and ?alerts_or_new_from narrow it, so an Overview count can link to the cases its alerts are in; ?owner opens
-  // it on one assignee's cases (?unassigned=1 on cases with none), as a notice about an account's open work links
+  // it on one assignee's cases (?unassigned=1 on cases with none), as a notice about an account's open work links;
+  // ?teams=all opens Everyone's, so a count of every team's cases matches the list
   const [filters, setFilters] = useState<CaseFilters>(() => {
     const closedBy = searchParams.get('closed_by')
     const alertsFrom = searchParams.get('alerts_from')
@@ -294,7 +295,7 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
   return selected ? (
     <CasesDetail id={selected} openTab={searchParams.get('tab')} openRun={searchParams.get('run')} onBack={backToList} onClose={leave} onCollapse={collapse} pageKey="cases" seed={caseSeed} onSeedConsumed={onCaseSeedConsumed} />
   ) : (
-    <CasesTable filters={filters} onFilters={setFilters} onSelect={openCase} />
+    <CasesTable filters={filters} onFilters={setFilters} onSelect={openCase} everyone={searchParams.get('teams') === 'all'} />
   )
 }
 
@@ -311,10 +312,12 @@ function CasesTable({
   filters,
   onFilters,
   onSelect,
+  everyone,
 }: {
   filters: CaseFilters
   onFilters: (next: CaseFilters) => void
   onSelect: (id: string) => void
+  everyone: boolean
 }) {
   const { kinds, names: workflowNames } = useWorkflowCatalog()
   const owners = useCaseOwners()
@@ -324,8 +327,8 @@ function CasesTable({
   const myTeams = people.find((person) => person.username === me)?.teams ?? []
   const mineKey = myTeams.map((team) => team.id).join('\n')
   // 'mine' is My teams (the whole queue for someone on no team), 'all' Everyone's, else one team's id.
-  // A ?owner= link opens on Everyone's, so the list matches the count of that owner's cases that linked to it.
-  const [pickedTeam, setTeamPick] = useState(() => (filters.assignee ? 'all' : 'mine'))
+  // A ?owner= link or ?teams=all opens on Everyone's, so the list matches the count that linked to it.
+  const [pickedTeam, setTeamPick] = useState(() => (filters.assignee || everyone ? 'all' : 'mine'))
   // "Assigned to me" spans every team the person owns cases on, so it overrides the My teams default
   // (an explicitly chosen team still narrows it); the select then says Everyone's, as the list shows.
   const teamPick = pickedTeam === 'mine' && me && filters.assignee === me ? 'all' : pickedTeam

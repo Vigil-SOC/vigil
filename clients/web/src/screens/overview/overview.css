@@ -72,6 +72,86 @@
   background: var(--bg3);
 }
 
+.ov-now {
+  background: var(--bg1);
+  border: 1px solid var(--ln0);
+  border-radius: 14px;
+  padding: 12px 16px;
+}
+.ov-now-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ov-now-h h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--tx0);
+}
+.ov-now-paused {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tx2);
+}
+.ov-now-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 16px;
+  margin-top: 8px;
+}
+.ov-now-nwrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.ov-now-n {
+  color: var(--tx0);
+  text-decoration: none;
+  font-size: 13px;
+}
+.ov-now-n b {
+  font-family: 'Roboto Mono', monospace;
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--tx0);
+}
+.ov-now-n.needs b {
+  color: var(--poor);
+}
+.ov-now-n.pulse {
+  animation: ov-now-pulse 0.7s ease-out 1;
+}
+@keyframes ov-now-pulse {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.08); }
+  100% { transform: scale(1); }
+}
+.ov-now-added {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--tx0);
+}
+.ov-now-break,
+.ov-now-when,
+.ov-now-miss {
+  font-size: 12px;
+  color: var(--tx2);
+}
+.ov-now-break { display: block; margin-top: 6px; }
+.ov-now-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+.ov-now { position: relative; }
+@media (prefers-reduced-motion: reduce) {
+  .ov-now-n.pulse { animation: none; }
+}
+
 .ov-flow-h {
   display: flex;
   align-items: center;
