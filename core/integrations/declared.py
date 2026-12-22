@@ -275,11 +275,13 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
 
                 if why := relay_refusal(field, value):
                     raise IntegrationRejected(name, where, f"{field} {why}")
-            if owner in ("aws-security-hub", "amazon-security-lake"):
+            if owner in ("aws-security-hub", "aws-mcp", "amazon-security-lake"):
                 from core.integrations._base import aws
 
                 modes = (
-                    aws.AUTH_MODES if owner == "aws-security-hub" else aws.ROLE_MODES
+                    aws.ROLE_MODES
+                    if owner == "amazon-security-lake"
+                    else aws.AUTH_MODES
                 )
                 if why := aws.field_refusal(field, value, modes):
                     raise IntegrationRejected(name, where, f"{field} {why}")
@@ -302,6 +304,7 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
         if owner in (
             "sqs-relay",
             "aws-security-hub",
+            "aws-mcp",
             "amazon-security-lake",
             "opensearch",
         ):

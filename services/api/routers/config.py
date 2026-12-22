@@ -47,6 +47,7 @@ from core.integrations import loglm_status
 from core.integrations._base import aws
 from core.integrations._base.descriptor import iter_descriptors
 from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LAKE
+from core.integrations.aws_mcp.descriptor import AWS_MCP
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
 from core.integrations.credential_check import NotChecked, check_credentials, has_check
 from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
@@ -1640,14 +1641,16 @@ def set_integrations_config(
                 raise HTTPException(
                     status_code=400, detail=f"SQS Webhook Relay: {why}."
                 )
-        if AWS_SECURITY_HUB.id in (integration_id, base_of(integration_id)):
+        for card, label in ((AWS_SECURITY_HUB, "AWS Security Hub"), (AWS_MCP, "AWS MCP")):
+            if card.id not in (integration_id, base_of(integration_id)):
+                continue
             for field, value in (raw_config or {}).items():
                 if why := aws.field_refusal(field, value):
                     raise HTTPException(
-                        status_code=400, detail=f"AWS Security Hub: {field} {why}."
+                        status_code=400, detail=f"{label}: {field} {why}."
                     )
             if why := aws.role_refusal(raw_config or {}):
-                raise HTTPException(status_code=400, detail=f"AWS Security Hub: {why}.")
+                raise HTTPException(status_code=400, detail=f"{label}: {why}.")
         if AMAZON_SECURITY_LAKE.id in (integration_id, base_of(integration_id)):
             # Only a change is checked: a row saved before these rules existed
             # must not block a toggle, which re-saves every row.

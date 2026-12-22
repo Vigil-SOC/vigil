@@ -1302,7 +1302,7 @@ services:
       all_proxy:
       no_proxy:
       # AWS credential pointers (AWS_POINTER_VARS), forwarded to the Security
-      # Lake and aws-security servers only (docs/aws-credentials.md). Pass-through; empty means unset. Never the raw keys
+      # Lake, aws-security and aws-mcp servers only (docs/aws-credentials.md). Pass-through; empty means unset. Never the raw keys
       # (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN). A file
       # they name is copied, as root, into that server's own HOME: mount it
       # root-owned 0600 (0640 root:1000 to share it with the backend), read-only.

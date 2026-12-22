@@ -1,5 +1,5 @@
 """The credential_process bridge for an MCP server that always opens a named
-profile (awslabs' ``aws-security``), so it reads neither environment keys nor
+profile (awslabs' ``aws-security``, AWS's ``aws-mcp`` proxy), so it reads neither environment keys nor
 the host's chain unless a profile hands them over.
 
 ``child_env`` is what the backend puts in that server's env: ``PROFILE`` as its
@@ -35,7 +35,7 @@ _RA_ARNS = {
     "trust_anchor_arn": "VIGIL_AWS_TRUST_ANCHOR_ARN",
     "profile_arn": "VIGIL_AWS_PROFILE_ARN",
 }
-# The Security Hub fields' file_env: each names the 0600 file holding that PEM.
+# The AWS Security Hub and AWS MCP fields' file_env: each names the 0600 file holding that PEM.
 PEM_FILES = {
     "certificate": "VIGIL_AWS_CERTIFICATE_FILE",
     "private_key": "VIGIL_AWS_PRIVATE_KEY_FILE",

@@ -14,6 +14,7 @@ credentials ([below](#iam-roles-anywhere)).
 | Card | Modes |
 |---|---|
 | AWS Security Hub | `auth_mode`: **IAM Role** (`iam_role`, the default), **IAM Access Keys** (`access_keys`) or **IAM Roles Anywhere** (`roles_anywhere`) |
+| AWS MCP | The same three modes as AWS Security Hub ([aws-mcp.md](aws-mcp.md)) |
 | SQS Webhook Relay | `auth_mode` per queue: **IAM Role** (the base chain, or a `role_arn`; the default) or **IAM Roles Anywhere** ([sqs-relay.md](sqs-relay.md)) |
 | Amazon Security Lake | `auth_mode`: **IAM Role** (the runner's base chain, or a `role_arn`; the default) or **IAM Roles Anywhere** ([security-lake-aws.md](security-lake-aws.md)) |
 | OpenSearch | `auth_mode`: **Basic / no auth** (`basic`, the default, for a self-hosted cluster), **IAM Role** or **IAM Roles Anywhere** for an Amazon OpenSearch Service domain ([below](#amazon-opensearch-service)) |
@@ -31,7 +32,7 @@ Give them all the same source.
 |---|---|
 | Backend (`backend`) | Settings → Test, the Day 1 Report, failing controls on an alert's resource |
 | Daemon (`soc-daemon`) | The Security Hub findings poll, the SQS relay consumer, the OpenSearch findings poll |
-| MCP runner (`mcp-runner`) | The `amazon-security-lake`, `aws-security` and `opensearch` tool servers |
+| MCP runner (`mcp-runner`) | The `amazon-security-lake`, `aws-security`, `aws-mcp` and `opensearch` tool servers |
 
 The MCP runner passes its servers credential *pointers* only (files, profile,
 web identity token, container endpoint: `AWS_POINTER_VARS` in
@@ -135,10 +136,10 @@ Security Lake. CloudTrail records each `CreateSession` and the role's
 `AssumeRole` with the certificate's serial number as the session name.
 
 The backend, the daemon and the Security Lake server build the session
-in-process from the saved fields. The `aws-security` tool server gets the
+in-process from the saved fields. The `aws-security` and `aws-mcp` tool servers get the
 certificate, key and chain as 0600 files (`VIGIL_AWS_CERTIFICATE_FILE`,
 `VIGIL_AWS_PRIVATE_KEY_FILE`, `VIGIL_AWS_CERTIFICATE_CHAIN_FILE`), never as
-environment values, and its bridge reads them.
+environment values, and their bridge reads them.
 
 ## AWS Security Hub
 
@@ -178,6 +179,9 @@ again before they lapse.
 - The bridge runs under the interpreter that has boto3 and Vigil's code
   (`VIGIL_AWS_PYTHON`: the runner image's Python under the runner, the
   backend's for a stdio child), not the server's own.
+
+The `aws-mcp` server ([aws-mcp.md](aws-mcp.md)) signs in through the same
+bridge, from the AWS MCP card's fields.
 
 ## Amazon OpenSearch Service
 

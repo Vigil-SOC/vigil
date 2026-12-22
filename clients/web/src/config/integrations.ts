@@ -1,5 +1,6 @@
 import { IntegrationField, IntegrationMetadata } from './integrationSchema'
 import { basePath } from './basePath'
+import awsLogo from '../assets/vendors/aws.svg'
 import cloudflareLogo from '../assets/vendors/cloudflare.svg'
 import deeptempoShieldLogo from '../assets/vendors/deeptempo-shield.svg'
 import elasticLogo from '../assets/vendors/elastic.svg'
@@ -1222,6 +1223,52 @@ const INTEGRATIONS: IntegrationMetadata[] = [
       },
     ],
     docs_url: 'https://docs.aws.amazon.com/securityhub/',
+  },
+  {
+    id: 'aws-mcp',
+    name: 'AWS MCP',
+    logo: awsLogo,
+    category: 'Cloud Security',
+    description: 'Give agents the AWS-managed MCP Server (Agent Toolkit for AWS): AWS documentation, skills and Region availability, and run_script for AWS API calls made as the IAM identity below, with whatever its policy allows. Test checks that this identity signs in and that Vigil connects and discovers the tools, not what the identity may do in AWS.',
+    functionality_type: 'Agent tools',
+    fields: [
+      ...awsAuthFields(
+        {
+          options: [
+            { value: 'iam_role', label: 'IAM Role' },
+            { value: 'access_keys', label: 'IAM Access Keys' },
+          ],
+          helpText: 'IAM Role: the AWS credentials of the hosts Vigil runs on (instance or pod role, a mounted shared config), optionally assuming a role; saved access keys are never used. IAM Access Keys: a key pair saved here; prefer a role where you can. IAM Roles Anywhere: a certificate and key saved here, exchanged for the role\'s credentials. The tools can do whatever this identity\'s IAM policy allows; a passing Test does not check its permissions. See docs/aws-mcp.md.',
+        },
+        {
+          placeholder: 'arn:aws:iam::123456789012:role/vigil-aws-mcp',
+          helpText: 'IAM Role: optional, a role to assume from the host\'s AWS credentials; unset, those credentials are used as they are. The backend and the MCP runner each need that credential source.',
+        },
+      ),
+      {
+        name: 'access_key_id',
+        label: 'AWS Access Key ID',
+        type: 'text',
+        required: true,
+        showWhen: { field: 'auth_mode', values: ['access_keys'] },
+      },
+      {
+        name: 'secret_access_key',
+        label: 'AWS Secret Access Key',
+        type: 'password',
+        required: true,
+        showWhen: { field: 'auth_mode', values: ['access_keys'] },
+      },
+      {
+        name: 'region',
+        label: 'AWS Region',
+        type: 'text',
+        required: false,
+        placeholder: 'e.g., us-east-1',
+        helpText: 'Optional. The Region the tools operate in; blank uses the host\'s, else us-east-1. The server itself is always reached at aws-mcp.us-east-1.api.aws.',
+      },
+    ],
+    docs_url: 'https://docs.aws.amazon.com/agent-toolkit/latest/userguide/understanding-mcp-server-tools.html',
   },
   {
     id: 'gcp-scc',

@@ -872,6 +872,7 @@ _SERVER_TITLES = {
     "splunk-selfhosted": "Splunk (Self-Hosted)",
     "opencti": "OpenCTI",
     "amazon-security-lake": "Amazon Security Lake",
+    "aws-mcp": "AWS MCP",
     "netbox": "NetBox",
     "metrics-endpoint": "Metrics endpoint",
     "rss": "RSS",
