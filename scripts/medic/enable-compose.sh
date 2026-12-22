@@ -44,7 +44,11 @@
 #                             live tests' stubs)
 # Vigil's own settings come from the repo .env, as for `docker compose
 # --env-file .env` (README; VIGIL_MEDIC_DOTENV names another file); variables
-# already in the environment win over it, and Medic's compose.env over both.
+# already in the environment win over it, except the three database passwords
+# (POSTGRES_PASSWORD, POSTGRES_APP_PASSWORD, POSTGRES_AGENT_PASSWORD), which
+# come from the State Directory files (~/.vigil, or VIGIL_DIR). A value still
+# in the repo's .env wins over its file and is moved into it. Medic's
+# compose.env wins over both for Medic's own settings.
 set -euo pipefail
 
 # The group that reads api_key: Medic and the backend `group_add` it (S6-3 / V2-7).
@@ -68,6 +72,10 @@ done
 # shellcheck source=SCRIPTDIR/../lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 
+# Before .env or VIGIL_MEDIC_DOTENV can replace them: an export is named later
+# if this run does not use it, and is never written into a missing file.
+stash_exported_postgres_passwords
+
 dir="${VIGIL_MEDIC_SECRETS_DIR:-${HOME:-}/.vigil-medic/secrets}"
 case "$dir" in
     /*) ;;
@@ -81,6 +89,14 @@ esac
 base="$REPO_ROOT/infra/docker/docker-compose.yml"
 overlay="$REPO_ROOT/infra/docker/medic/docker-compose.medic.yml"
 settings="$dir/compose.env"
+
+# Full enable only: refuse before Medic's secrets, compose.env, or even the
+# secrets directory, when a database password is missing and a database
+# already exists. --secrets-only needs neither Docker nor a database password.
+if [ "$secrets_only" = 0 ]; then
+    medic_dotenv="${VIGIL_MEDIC_DOTENV:-}"
+    prepare_compose_enable_postgres_passwords ${medic_dotenv:+"$medic_dotenv"} || exit 1
+fi
 
 mode_of() {
     if [ "$(uname -s)" = Darwin ]; then stat -f %Lp "$1"; else stat -c %a "$1"; fi

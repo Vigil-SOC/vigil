@@ -28,6 +28,7 @@ from tests.medic_compose.compose import (
     clean_env,
     compose_cmd,
     compose_project,
+    refuse_checkout_db_passwords,
     require_compose_project,
 )
 from tests.medic_eval import medic_api
@@ -132,6 +133,7 @@ class Stack:
 
     def __init__(self, home: Path, project: str | None = None) -> None:
         # Before any docker call.
+        refuse_checkout_db_passwords()
         self.project = (
             compose_project(PROJECT_ENV, "medic-eval")
             if project is None

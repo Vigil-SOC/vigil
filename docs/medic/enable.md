@@ -71,6 +71,8 @@ Medic's overlay needs **Docker Engine 28.0 or later** (tested on 28.0.4 and 29.9
 scripts/medic/enable-compose.sh
 ```
 
+The three database passwords come from the State Directory's files (`~/.vigil/postgres_password`, `postgres_app_password` and `postgres_agent_password`, or `VIGIL_DIR`), not from the environment. A value still in the repo's `.env` wins over its file and is moved into it. Other exported variables, such as `JWT_SECRET_KEY`, still win over `.env`. The script does not check that a file's password is the one the database or a running service has: a wrong owner's password is expected to fail at the upgrade step, after Medic's secrets and `compose.env` are written, and Vigil's API stays down until the file is corrected and the script is run again (with `--rotate` if that failed run had it); a changed app or agent password may need any running service that uses the database, the backend included, recreated. After *Change a database password* in the README, run this script again: that section's recreate command leaves Medic's overlay and settings out.
+
 The script is the whole enable, and it is safe to re-run. It:
 
 1. creates the name and Medic API key as `0600` files in `~/.vigil-medic/secrets` (override with `VIGIL_MEDIC_SECRETS_DIR`, an absolute path);
