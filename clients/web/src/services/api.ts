@@ -3118,6 +3118,44 @@ export interface FederationSourceView {
   quiet?: boolean
   is_configured: boolean
   default_interval_seconds: number
+  /** Null where the intake check does not cover the source (#6748). Absent on a PATCH response. */
+  intake_check?: IntakeCheckSummary | null
+}
+
+export type IntakeCheckState = 'verified' | 'recovered' | 'missed' | 'could_not_check'
+export type IntakeCheckReason = 'auth_failed' | 'rate_limited' | 'listing_incomplete' | 'upstream_error'
+
+/** One checked UTC hour; counts and ID lists are null when it could not be checked. */
+export interface IntakeCheckHour {
+  window_start: string
+  window_end: string
+  state: IntakeCheckState
+  reason: IntakeCheckReason | null
+  checked_at: string
+  min_severity: string | null
+  upstream: number | null
+  stored: number | null
+  filtered: number | null
+  recovered: number | null
+  missed: number | null
+  missed_ids: string[] | null
+  recovered_ids: string[] | null
+}
+
+export interface IntakeCheckSummary {
+  /** Null for a covered source with no checked hour yet. */
+  checked_at: string | null
+  verified_through: string | null
+  overdue: boolean
+  /** The newest hour whose state is not verified, without its ID lists. */
+  latest_unverified: Omit<IntakeCheckHour, 'missed_ids' | 'recovered_ids'> | null
+}
+
+export interface IntakeChecksResponse {
+  source_id: string
+  covered: boolean
+  /** Newest first. */
+  checks: IntakeCheckHour[]
 }
 
 interface FederationListResponse {
@@ -3313,6 +3351,8 @@ export const federationApi = {
       `/federation/sources/${sourceId}/poll-now`,
     ),
   getHealth: () => api.get('/federation/health'),
+  intakeChecks: (sourceId: string) =>
+    api.get<IntakeChecksResponse>(`/federation/sources/${sourceId}/intake-checks`),
 }
 
 // returns raw axios responses (read `res.data`), matching casesApi
