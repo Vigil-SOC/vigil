@@ -44,10 +44,10 @@ def _sandbox_poll_interval() -> int:
 
 
 def _last_scheduled_at(
-    workflow_id: str, trigger_type: str = "scheduled"
+    workflow_id: str, trigger_type: str = "scheduled", *, strict: bool = False
 ) -> Optional[datetime]:
     """When ``workflow_id`` was last queued by the scheduler with ``trigger_type``;
-    None if never or the read failed.
+    None if never or the read failed (``strict``: a failed read raises).
 
     Intel rows share kind "schedule" but must not hold back the hunt, nor a
     scheduled emulation the daily gaps run.
@@ -68,6 +68,8 @@ def _last_scheduled_at(
                 .scalar()
             )
     except Exception as e:  # noqa: BLE001 -- a hunt with no history still runs
+        if strict:
+            raise
         logger.warning("could not read when %s was last queued: %s", workflow_id, e)
         return None
 

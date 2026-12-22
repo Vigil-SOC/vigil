@@ -21,7 +21,7 @@ from core.response import emulation
 from core.storage.connection import get_db_manager
 from core.storage.intake_queue import insert_intake_trigger
 from core.storage.models import IntakeTrigger, Investigation
-from core.storage.models.workflow import WORKING_INVESTIGATION_STATUSES
+from core.storage.models.workflow import LIVE_INVESTIGATION_STATUSES
 from core.time import utcnow
 from core.workflows.routing import DETECTION_GAPS_WORKFLOW
 
@@ -64,7 +64,8 @@ def _rows():
 
 
 def _unfinished() -> bool:
-    """An earlier scheduled emulation is still queued, or its run is working."""
+    """An earlier scheduled emulation is still queued, or its run is not finished
+    (working, paused or waiting on a person)."""
     with get_db_manager().session_scope() as session:
         stmt = (
             _rows()
@@ -77,7 +78,7 @@ def _unfinished() -> bool:
                     IntakeTrigger.state == "queued",
                     and_(
                         IntakeTrigger.state == "launched",
-                        Investigation.status.in_(WORKING_INVESTIGATION_STATUSES),
+                        Investigation.status.in_(LIVE_INVESTIGATION_STATUSES),
                     ),
                 )
             )
@@ -139,7 +140,7 @@ def offer(client: Any = None) -> Optional[int]:
     settings = emulation.read_stored()
     if not settings.on:
         return None
-    last = _last_scheduled_at(DETECTION_GAPS_WORKFLOW, TRIGGER)
+    last = _last_scheduled_at(DETECTION_GAPS_WORKFLOW, TRIGGER, strict=True)
     if last is not None and utcnow() - last < timedelta(days=settings.every_days):
         return None
     if why := emulation.blocked(settings, _registry(client)):
