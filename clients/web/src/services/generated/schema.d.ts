@@ -2137,13 +2137,16 @@ export interface paths {
         get: operations["get_api_autonomy_emulation"];
         /**
          * Put Emulation
-         * @description Edit the hosts emulators may run on.
+         * @description Edit the hosts emulators may run on, and the scheduled emulation.
          *
          *     Adding a host lets an emulator act where it could not: a person's
          *     ``ai_autonomy.write``, refused while stopped, as loosening a tool's class
          *     is. Removing one is ``ai_autonomy.stop``. A host's addresses change only
          *     what its steps are joined to, never where an emulator runs: changing them is
-         *     ``ai_autonomy.write`` alone. One trail entry names who changed what.
+         *     ``ai_autonomy.write`` alone. The schedule is held as hosts are, with no
+         *     refusal of a service account: turning it on, a shorter interval or more
+         *     techniques is ``ai_autonomy.write``, refused while stopped; the reverse is
+         *     ``ai_autonomy.stop``. One trail entry names who changed what.
          */
         put: operations["put_api_autonomy_emulation"];
         post?: never;
@@ -3843,33 +3846,6 @@ export interface paths {
         get: operations["get_api_commands"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/config/ai-operations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Ai Operations Config
-         * @description Return the local-Ollama recovery toggles (defaults merged with DB overrides).
-         *
-         *     Keys the schema no longer declares — leftover cost/perf knobs in an
-         *     existing row — are dropped. They are not migrated and not fatal.
-         */
-        get: operations["get_api_config_ai-operations"];
-        put?: never;
-        /**
-         * Set Ai Operations Config
-         * @description Persist the AI-operations toggles and invalidate the in-process cache.
-         */
-        post: operations["post_api_config_ai-operations"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5576,8 +5552,9 @@ export interface paths {
         };
         /**
          * Get Health Inbox
-         * @description The open rule-health flags, newest first, each read or unread for the
-         *     signed-in person, with a summary when many are unread. Read-only.
+         * @description The open rule-health flags as items, newest first: one per stopped data
+         *     source, one per missing field, one per other flag; each read or unread for the
+         *     signed-in person, with a summary when many rule items are unread. Read-only.
          */
         get: operations["get_api_detection-rules_health-inbox"];
         put?: never;
@@ -6000,8 +5977,10 @@ export interface paths {
         put?: never;
         /**
          * Release Rule
-         * @description Lifts a person's hold, leaving the rule in its current stage; the normal
-         *     rollout applies again.
+         * @description Lifts a person's hold; the normal rollout applies again. A rule a person
+         *     switched off is switched back on into shadow, its shadow days counted from
+         *     now (409 when its latest version fails lint or the rule was removed); any
+         *     other held rule stays in its current stage.
          */
         post: operations["post_api_detection-rules_rules_rule_id_release"];
         delete?: never;
@@ -6042,7 +6021,8 @@ export interface paths {
          * Get Rule Stages
          * @description A rule's stage rows, newest first: version, from and to stage, actor,
          *     reason, the earlier copies that version was saved to replace, and time;
-         *     ``held``, whether a person's Revert holds it in shadow; and ``replaced_by``,
+         *     ``hold`` per row, as the row wrote it (null when it set none); ``held``,
+         *     whether a person's Revert or switch off holds it; and ``replaced_by``,
          *     the rules saved to replace it. Read-only.
          */
         get: operations["get_api_detection-rules_rules_rule_id_stages"];
@@ -6065,10 +6045,12 @@ export interface paths {
         put?: never;
         /**
          * Switch Off Rule
-         * @description Switches a shadow rule off and holds it there. It only narrows, so an API
-         *     token or a service account with detections.write may do it too; a later
-         *     version still waits in shadow until a person releases the hold. A rule that
-         *     is not in shadow is refused with 409.
+         * @description Switches a shadow or live rule off and holds it there; a later version
+         *     waits in shadow until a person releases the hold. Switching a live rule off
+         *     takes it out of production, so a person confirms it's them as for Revert
+         *     (agents and service accounts are not asked); the next rollout sweep closes
+         *     its open deploy PR. A shadow rule needs no confirmation. A rule that is
+         *     neither is refused with 409.
          */
         post: operations["post_api_detection-rules_rules_rule_id_switch-off"];
         delete?: never;
@@ -12990,32 +12972,6 @@ export interface components {
             /** Components */
             components: string[];
         };
-        /**
-         * AIOperationsSettingsConfig
-         * @description Local Ollama enrichment recovery toggles.
-         *
-         *     Persisted in ``system_config`` at key ``ai_operations.settings``.
-         *     Consumed via ``core.platform.runtime_config.get_ai_operations_setting``
-         *     which layers DB → env var → default. Exposed in Settings → AI Config
-         *     so operators can flip values live without restarting the backend.
-         */
-        AIOperationsSettingsConfig: {
-            /**
-             * Local Ollama Recovery Enabled
-             * @default true
-             */
-            local_ollama_recovery_enabled: boolean;
-            /**
-             * Local Ollama Recovery Restart Gateway
-             * @default true
-             */
-            local_ollama_recovery_restart_gateway: boolean;
-            /**
-             * Local Ollama Recovery Retry Limit
-             * @default 1
-             */
-            local_ollama_recovery_retry_limit: number;
-        };
         /** AcceptInvite */
         AcceptInvite: {
             /** Password */
@@ -16471,8 +16427,14 @@ export interface components {
             addresses?: {
                 [key: string]: string[];
             } | null;
+            /** Every Days */
+            every_days?: number | null;
             /** Hosts */
             hosts?: string[] | null;
+            /** On */
+            on?: boolean | null;
+            /** Techniques */
+            techniques?: number | null;
             /** Tools */
             tools?: unknown[] | null;
         };
@@ -16482,21 +16444,36 @@ export interface components {
             addresses: {
                 [key: string]: string[];
             };
+            /** Every Days */
+            every_days: number;
             /** Hosts */
             hosts: string[];
+            /** On */
+            on: boolean;
+            /** Techniques */
+            techniques: number;
         };
         /**
          * EmulationResponse
-         * @description The hosts emulators may run on, their addresses, and the defaults.
+         * @description The hosts emulators may run on, their addresses, the schedule, the
+         *     defaults, and why a scheduled run would not start now (null: it would).
          */
         EmulationResponse: {
             /** Addresses */
             addresses: {
                 [key: string]: string[];
             };
+            /** Blocked */
+            blocked: string | null;
             defaults: components["schemas"]["EmulationDefaults"];
+            /** Every Days */
+            every_days: number;
             /** Hosts */
             hosts: string[];
+            /** On */
+            on: boolean;
+            /** Techniques */
+            techniques: number;
         };
         /**
          * EndSignInsRequest
@@ -17066,7 +17043,7 @@ export interface components {
         };
         /**
          * HealthReadRequest
-         * @description Which rule-health entries to mark read: ``change_ids``, or every open one.
+         * @description Which rule-health flags to mark read: ``change_ids`` (an item's), or every open one.
          */
         HealthReadRequest: {
             /**
@@ -31040,72 +31017,6 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "get_api_config_ai-operations": {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "post_api_config_ai-operations": {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AIOperationsSettingsConfig"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

@@ -566,7 +566,13 @@ def _start_principal(
         person_id = principal_id_for_username(username)
     if person_id or username:
         origin = "person"
-    elif trigger_type in ("schedule", "scheduled", "rollout", KEV_TRIGGER):
+    elif trigger_type in (
+        "schedule",
+        "scheduled",
+        "scheduled_emulation",
+        "rollout",
+        KEV_TRIGGER,
+    ):
         origin = "schedule"
     else:
         origin = "alert"

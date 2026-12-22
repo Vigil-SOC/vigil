@@ -43,10 +43,14 @@ def _sandbox_poll_interval() -> int:
     return max(30, get_settings().sandbox_poll_interval)
 
 
-def _last_scheduled_at(workflow_id: str) -> Optional[datetime]:
-    """When ``workflow_id`` was last queued by the scheduler; None if never or the read failed.
+def _last_scheduled_at(
+    workflow_id: str, trigger_type: str = "scheduled", *, strict: bool = False
+) -> Optional[datetime]:
+    """When ``workflow_id`` was last queued by the scheduler with ``trigger_type``;
+    None if never or the read failed (``strict``: a failed read raises).
 
-    Intel rows share kind "schedule" but must not hold back the hunt.
+    Intel rows share kind "schedule" but must not hold back the hunt, nor a
+    scheduled emulation the daily gaps run.
     """
     try:
         from sqlalchemy import func
@@ -58,12 +62,14 @@ def _last_scheduled_at(workflow_id: str) -> Optional[datetime]:
                 session.query(func.max(IntakeTrigger.created_at))
                 .filter(
                     IntakeTrigger.kind == "schedule",
-                    IntakeTrigger.payload["trigger_type"].astext == "scheduled",
+                    IntakeTrigger.payload["trigger_type"].astext == trigger_type,
                     IntakeTrigger.payload["workflow_id"].astext == workflow_id,
                 )
                 .scalar()
             )
     except Exception as e:  # noqa: BLE001 -- a hunt with no history still runs
+        if strict:
+            raise
         logger.warning("could not read when %s was last queued: %s", workflow_id, e)
         return None
 
@@ -132,6 +138,16 @@ class TaskScheduler:
                 name="detection_gaps",
                 func=self._run_detection_gaps,
                 interval=DETECTION_GAPS_INTERVAL,
+            )
+        )
+
+        # Hourly tick (#6771); the stored interval since the last scheduled
+        # emulation row, read on each tick, paces it, so no restored clock.
+        self._tasks.append(
+            ScheduledTask(
+                name="scheduled_emulation",
+                func=self._run_scheduled_emulation,
+                interval=3600,
             )
         )
 
@@ -449,6 +465,12 @@ class TaskScheduler:
             logger.info("Queued the daily detection gaps run: %s", outcome.message)
         else:
             logger.info("Daily detection gaps run: %s", outcome.message)
+
+    async def _run_scheduled_emulation(self):
+        """Queue the scheduled emulation when due (``services.daemon.scheduled_emulation``)."""
+        from services.daemon.scheduled_emulation import run_pass
+
+        await run_pass()
 
     async def _run_site_refresh(self):
         """The daily site refresh (``core.site_proposal.start_refresh``)."""

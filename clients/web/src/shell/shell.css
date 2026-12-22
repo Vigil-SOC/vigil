@@ -3370,6 +3370,51 @@ select.vg-side-input {
   text-decoration: underline;
 }
 
+/* A source or field item: the source as Sees stores it, and the flags under it. */
+.rh-source {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--tx0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rh-code {
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+.rh-members {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  border-left: 2px solid var(--ln1);
+}
+
+.rh-members li {
+  display: flex;
+  gap: 8px;
+  padding: 3px 0 3px 10px;
+  font-size: 12px;
+}
+
+.rh-member-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--tx0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rh-member-check {
+  flex: none;
+  color: var(--tx2);
+}
+
 .rh-break {
   margin-top: 3px;
   font-size: 12.5px;

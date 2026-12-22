@@ -165,8 +165,6 @@ RESOLVES = ("elastic", "wazuh", "splunk")
 HISTORY_TOOLS = ("elastic", "wazuh", "splunk")
 CHANGE = DetectionRuleCheckChange
 RECENT_CHANGES = 10
-# A row that changed the result; a fail -> fail row only changed the reason.
-RESULT_CHANGED = CHANGE.old_result.is_distinct_from(CHANGE.new_result)
 # The Detections page's rule listing: health states worst first, and its caps.
 HEALTH_ORDER = (
     "fails_to_run",
@@ -215,30 +213,95 @@ FIRES_LISTED = 50
 RULE_ROWS = 300
 
 
-def _latest_changes():
-    """The latest result-changing row per (rule, check)."""
+def _series(*where: Any):
+    """Each (rule, check)'s change rows less the unknown ones: an unknown neither
+    opens nor closes a flag (#6775). ``prev`` is the result before in this series;
+    ``run`` numbers the stretches that start at a non-fail row, so that row and
+    the fails after it share one. ``where`` narrows the rows read."""
+    w = {
+        "partition_by": (CHANGE.rule_id, CHANGE.check_key),
+        "order_by": (CHANGE.changed_at, CHANGE.id),
+    }
     return (
-        select(CHANGE)
-        .where(RESULT_CHANGED)
-        .distinct(CHANGE.rule_id, CHANGE.check_key)
-        .order_by(
-            CHANGE.rule_id, CHANGE.check_key, CHANGE.changed_at.desc(), CHANGE.id.desc()
+        select(
+            CHANGE,
+            func.lag(CHANGE.new_result).over(**w).label("prev"),
+            func.count()
+            .filter(CHANGE.new_result.is_distinct_from("fail"))
+            .over(**w)
+            .label("run"),
         )
-        .subquery()
+        .where(CHANGE.new_result.is_distinct_from("unknown"), *where)
+        .cte("series")
     )
 
 
 def _flags():
-    """(latest change, rule) for every open flag."""
-    latest = _latest_changes()
+    """Every open flag: its opening row (a fail following a pass), the latest row of
+    its series (what the check says now) as ``now_*``, and the rule. A flag stays
+    open while every row after its opener is a fail, so its id survives an unknown
+    and a fail -> fail reason change."""
+    s = _series()
+    latest = (
+        select(s)
+        .distinct(s.c.rule_id, s.c.check_key)
+        .order_by(s.c.rule_id, s.c.check_key, s.c.changed_at.desc(), s.c.id.desc())
+        .subquery("latest")
+    )
     return (
-        select(latest, DetectionRule)
-        .join(DetectionRule, DetectionRule.id == latest.c.rule_id)
+        select(
+            s.c.id,
+            s.c.rule_id,
+            s.c.check_key,
+            s.c.version,
+            s.c.changed_at,
+            latest.c.reason.label("now_reason"),
+            latest.c.data_source.label("now_source"),
+            latest.c.missing_fields.label("now_missing"),
+            DetectionRule,
+        )
+        .join(
+            latest,
+            and_(
+                latest.c.rule_id == s.c.rule_id,
+                latest.c.check_key == s.c.check_key,
+                latest.c.run == s.c.run,
+            ),
+        )
+        .join(DetectionRule, DetectionRule.id == s.c.rule_id)
         .where(
-            latest.c.old_result == "pass",
-            latest.c.new_result == "fail",
+            s.c.prev == "pass", s.c.new_result == "fail", latest.c.new_result == "fail"
         )
     )
+
+
+def siem_of(source: str, language: Optional[str]) -> Optional[str]:
+    """The SIEM a rule's Sees searches: a SIEM copy's own, an overlay copy's language's."""
+    if source in SEES_TOOLS:
+        return source
+    if source == OVERLAY_SOURCE and language in SEES_TOOLS:
+        return language
+    return None
+
+
+def source_key(
+    siem: Optional[str], data_source: Optional[str], field: Optional[str] = None
+) -> tuple:
+    """What one data source is, for the bell's items and ``blind_spots`` alike: the
+    SIEM Sees searched and the source as Sees stores it; with a field, one missing
+    field of it. A Kibana rule and its Elastic overlay copy on one index share it."""
+    key = (siem or "unknown", data_source or "unknown")
+    return key + (field,) if field else key
+
+
+def flag_cause(check: str, source: Optional[str], missing: Any) -> str:
+    """source, field, drift or rule: a Sees flag's cause comes from its latest
+    non-unknown row; one with no source recorded (from before #6775) is a rule cause."""
+    if check == "drift":
+        return "drift"
+    if check != "sees" or not source:
+        return "rule"
+    return "field" if missing else "source"
 
 
 def _change_row(c: Any) -> Dict[str, Any]:
@@ -366,26 +429,38 @@ def held_state(checks: Optional[Dict[str, Any]]) -> Optional[str]:
 
 
 def open_flags() -> List[Dict[str, Any]]:
-    """Every open flag, newest first. ``change_id`` is its pass -> fail change row,
-    so a check that clears and breaks again is a new flag with a new id."""
+    """Every open flag, newest first. ``change_id`` is its opening (pass -> fail)
+    change row, so a check that clears and breaks again is a new flag with a new
+    id. ``reason`` is the check's latest; ``cause`` (``flag_cause``), ``siem``, and
+    on a Sees flag the ``data_source`` and ``missing_fields`` it last named."""
     with get_db_manager().session_scope() as session:
-        flags = [
-            {
+        flags = []
+        for row in session.execute(_flags()).all():
+            rule = row.DetectionRule
+            flag = {
                 "change_id": row.id,
                 "rule_id": row.rule_id,
-                "name": row.DetectionRule.name,
-                "tool": tool_of(row.DetectionRule.source),
-                "status": row.DetectionRule.status,
-                **_change_row(row),
+                "name": rule.name,
+                "tool": tool_of(rule.source),
+                "siem": siem_of(rule.source, rule.language),
+                "status": rule.status,
+                "check": row.check_key,
+                "old": "pass",
+                "new": "fail",
+                "version": row.version,
+                "reason": row.now_reason,
+                "cause": flag_cause(row.check_key, row.now_source, row.now_missing),
                 "since": row.changed_at.isoformat(),
             }
-            for row in session.execute(_flags()).all()
-        ]
+            if row.check_key == "sees":
+                flag["data_source"] = row.now_source
+                flag["missing_fields"] = list(row.now_missing or [])
+                if not row.now_source:
+                    flag["note"] = "the data source was not recorded"
+            flags.append(flag)
         # A Caught fail names its emulation run and host: hidden as on a rule's row.
         redact_caught(session, flags)
     flags.sort(key=lambda f: f["since"], reverse=True)
-    for flag in flags:
-        del flag["changed_at"]
     return flags
 
 
@@ -445,8 +520,10 @@ def vigil_moves(rows: Iterable[Any]) -> List[Dict[str, Any]]:
                 "rule_id": row.rule_id,
                 "name": row.name,
                 "tool": tool_of(row.source),
+                "siem": None,
                 "status": row.status,
                 "check": check,
+                "cause": "rule",
                 "old": prev,
                 "new": row.stage,
                 "version": row.version,
@@ -457,46 +534,118 @@ def vigil_moves(rows: Iterable[Any]) -> List[Dict[str, Any]]:
     return sorted(out, key=lambda f: f["since"], reverse=True)
 
 
+HEALTH_MAX_DAYS = 90
+
+
 def rule_health(days: int = 7) -> Dict[str, Any]:
-    """The open flags, and how many flags opened and cleared in the last ``days``."""
+    """The open flags as the bell's items (``health_inbox.items``, no read state),
+    how many flags opened and cleared in the last ``days`` (at most
+    ``HEALTH_MAX_DAYS``), and ``by_source``: each data source's outages then."""
+    from core.detections.inventory.health_inbox import items
+
+    days = min(max(int(days), 1), HEALTH_MAX_DAYS)
     since = datetime.now(timezone.utc) - timedelta(days=days)
-    # Cleared: a change to pass whose previous result change was pass -> fail.
-    prev_old = func.lag(CHANGE.old_result).over(
-        partition_by=(CHANGE.rule_id, CHANGE.check_key),
-        order_by=(CHANGE.changed_at, CHANGE.id),
-    )
-    history = (
-        select(
-            CHANGE.old_result,
-            CHANGE.new_result,
-            CHANGE.changed_at,
-            prev_old.label("prev"),
-        )
-        .where(RESULT_CHANGED)
-        .subquery()
-    )
-    flags = [
-        {k: v for k, v in flag.items() if k != "change_id"} for flag in open_flags()
-    ]
+    led = _led(_series())
     with get_db_manager().session_scope() as session:
         opened, cleared = session.execute(
             select(
+                # The same series the open flags read: unknown rows skipped.
+                func.count().filter(led.c.prev == "pass", led.c.new_result == "fail"),
                 func.count().filter(
-                    history.c.old_result == "pass", history.c.new_result == "fail"
+                    led.c.prev == "fail",
+                    led.c.new_result.is_distinct_from("fail"),
+                    led.c.prev_lead == "pass",
                 ),
-                func.count().filter(
-                    history.c.new_result == "pass",
-                    history.c.old_result == "fail",
-                    history.c.prev == "pass",
-                ),
-            ).where(history.c.changed_at >= since)
+            ).where(led.c.changed_at >= since)
         ).one()
     return {
-        "flags": flags,
+        "items": items(open_flags() + open_vigil_moves()),
         "days": days,
         "opened": opened,
         "cleared": cleared,
+        "by_source": by_source(since),
     }
+
+
+def _led(s: Any):
+    """``s`` with each row's ``lead``, the row its run starts at (a fail run led by
+    a pass is an open flag), and ``prev_lead``, the previous row's."""
+    lead = func.first_value(s.c.new_result).over(
+        partition_by=(s.c.rule_id, s.c.check_key, s.c.run),
+        order_by=(s.c.changed_at, s.c.id),
+    )
+    inner = select(s, lead.label("lead")).subquery("led_inner")
+    prev_lead = func.lag(inner.c.lead).over(
+        partition_by=(inner.c.rule_id, inner.c.check_key),
+        order_by=(inner.c.changed_at, inner.c.id),
+    )
+    return select(inner, prev_lead.label("prev_lead")).subquery("led")
+
+
+def by_source(since: datetime) -> List[Dict[str, Any]]:
+    """Per (SIEM, data source) since ``since``, from the Sees rows' ``data_source``:
+    how many times it opened, its open hours (total and longest) and whether it is
+    open now, most hours first. A source is open while any rule's open Sees flag
+    has it as a source cause (``flag_cause``); rows from before #6775 name none."""
+    led = _led(_series(CHANGE.check_key == "sees"))
+    before = (
+        select(led.c.id)
+        .where(led.c.changed_at < since)
+        .distinct(led.c.rule_id)
+        .order_by(led.c.rule_id, led.c.changed_at.desc(), led.c.id.desc())
+    )
+    now = datetime.now(timezone.utc)
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(
+                led.c.rule_id,
+                led.c.changed_at,
+                led.c.new_result,
+                led.c.lead,
+                led.c.data_source,
+                led.c.missing_fields,
+                DetectionRule.source,
+                DetectionRule.language,
+            )
+            .join(DetectionRule, DetectionRule.id == led.c.rule_id)
+            .where(or_(led.c.changed_at >= since, led.c.id.in_(before)))
+            .order_by(led.c.rule_id, led.c.changed_at, led.c.id)
+        ).all()
+    # Each rule's stretches down on one source, clipped to the window.
+    spans: Dict[tuple, List[Tuple[datetime, datetime]]] = {}
+    for i, row in enumerate(rows):
+        down = (
+            row.new_result == "fail"
+            and row.lead == "pass"
+            and flag_cause("sees", row.data_source, row.missing_fields) == "source"
+        )
+        if not down:
+            continue
+        nxt = rows[i + 1] if i + 1 < len(rows) else None
+        end = nxt.changed_at if nxt and nxt.rule_id == row.rule_id else now
+        key = source_key(siem_of(row.source, row.language), row.data_source)
+        spans.setdefault(key, []).append((max(row.changed_at, since), end))
+    out = []
+    for (siem, source), parts in spans.items():
+        merged: List[List[datetime]] = []
+        for start, end in sorted(parts):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        hours = [(end - start).total_seconds() / 3600 for start, end in merged]
+        out.append(
+            {
+                "siem": siem,
+                "data_source": source,
+                # An outage already open when the window began did not open in it.
+                "opened": sum(1 for start, _ in merged if start > since),
+                "open_hours": round(sum(hours), 1),
+                "longest_hours": round(max(hours), 1),
+                "open_now": merged[-1][1] == now,
+            }
+        )
+    return sorted(out, key=lambda r: (-r["open_hours"], r["siem"], r["data_source"]))
 
 
 def recent_changes(rule_id: int, limit: int = RECENT_CHANGES) -> List[Dict[str, Any]]:
@@ -945,7 +1094,8 @@ def siem_rules_by_technique() -> Dict[str, Set[int]]:
 
 
 def blind_spots() -> List[Dict[str, Any]]:
-    """Each data source an active SIEM rule fails Sees on, and the rules it starves."""
+    """Each data source an active SIEM rule fails Sees on, and the rules it starves:
+    one per ``source_key`` (SIEM and source), as the bell's source items are."""
     with get_db_manager().session_scope() as session:
         rows = session.execute(
             select(DetectionRule, DetectionRuleVersion.checks["sees"])
@@ -953,9 +1103,12 @@ def blind_spots() -> List[Dict[str, Any]]:
             .where(ACTIVE, SEES == "fail")
             .order_by(DetectionRule.id)
         ).all()
-        spots: Dict[str, List[Dict[str, Any]]] = {}
+        spots: Dict[tuple, List[Dict[str, Any]]] = {}
         for rule, sees in rows:
-            spots.setdefault(sees.get("data_source") or "unknown", []).append(
+            key = source_key(
+                siem_of(rule.source, rule.language), sees.get("data_source")
+            )
+            spots.setdefault(key, []).append(
                 {
                     "rule_id": rule.id,
                     "id": rule.native_key,
@@ -966,8 +1119,8 @@ def blind_spots() -> List[Dict[str, Any]]:
                 }
             )
     return [
-        {"data_source": source, "rules": rules}
-        for source, rules in sorted(spots.items(), key=lambda kv: -len(kv[1]))
+        {"siem": siem, "data_source": source, "rules": rules}
+        for (siem, source), rules in sorted(spots.items(), key=lambda kv: -len(kv[1]))
     ]
 
 
@@ -1508,16 +1661,22 @@ def _copies_listed(session: Any) -> Dict[str, Any]:
         "waiting": _not_loaded(rows),
         "unproven": _unproven(rows),
         "rule_of": _rule_of_copy(session),
-        "blind_spots": [
-            {
-                "data_source": spot["data_source"],
-                "tool": rule["tool"],
-                "rules": sum(1 for r in spot["rules"] if r["tool"] == rule["tool"]),
-            }
-            for spot in blind_spots()
-            for rule in {r["tool"]: r for r in spot["rules"]}.values()
-        ],
+        "blind_spots": _blind_by_tool(),
     }
+
+
+def _blind_by_tool() -> List[Dict[str, Any]]:
+    """Each blind spot's rules per tool, one row per (source, tool): an overlay
+    copy's spots on two SIEMs under one source name count as one row."""
+    rows: Dict[tuple, int] = {}
+    for spot in blind_spots():
+        for rule in spot["rules"]:
+            key = (spot["data_source"], rule["tool"])
+            rows[key] = rows.get(key, 0) + 1
+    return [
+        {"data_source": source, "tool": tool, "rules": count}
+        for (source, tool), count in rows.items()
+    ]
 
 
 def _not_loaded(rows: List[Any]) -> Dict[int, Dict[str, str]]:

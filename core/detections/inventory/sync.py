@@ -484,6 +484,8 @@ def _change(
     old: Optional[str],
     new: Optional[str],
     reason: Optional[str] = None,
+    data_source: Optional[str] = None,
+    missing_fields: Optional[List[str]] = None,
 ) -> dict:
     return {
         "rule_id": rule_id,
@@ -492,6 +494,8 @@ def _change(
         "old_result": old,
         "new_result": new,
         "reason": reason,
+        "data_source": data_source,
+        "missing_fields": missing_fields,
     }
 
 
@@ -800,7 +804,9 @@ def sync_source(
                 rule.id,
                 rule.latest_version,
                 stored,
-                DROPPED_WHEN_DISABLED,
+                # An overlay copy's kept proof goes with it: its flag closes too.
+                DROPPED_WHEN_DISABLED
+                + (("kept",) if source == readers.OVERLAY_SOURCE else ()),
                 last,
                 f"no longer listed by {source}",
             )
@@ -824,6 +830,10 @@ def sync_source(
                     )
                 rule.status = "removed"
                 report.removed += 1
+                if source == readers.OVERLAY_SOURCE:
+                    from core.detections import proof_events
+
+                    proof_events.drop(session, rule.id)  # its kept proof goes with it
                 stage(
                     rule.id,
                     rule.latest_version,

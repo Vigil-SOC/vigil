@@ -12,13 +12,14 @@ from types import MappingProxyType
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from core.api.v1.autonomy_router import CeilingResponse, _http, _view
 from core.auth.current_user import is_machine_request
 from core.auth.permissions import deny_unless, permission_gate
-from core.deps import provide_workflows
+from core.deps import provide_mcp_registry, provide_workflows
 from core.detections.inventory import rollout_limits
+from core.integrations.mcp.registry import MCPRegistry
 from core.response import emulation
 from core.response.ceiling import (
     ACT,
@@ -481,31 +482,56 @@ class EmulationBody(BaseModel):
     hosts: Optional[List[str]] = Field(None, max_length=500)
     # Listed host -> the IP addresses findings may name it by; replaces what is stored.
     addresses: Optional[Dict[str, List[str]]] = Field(None, max_length=500)
+    # The scheduled emulation (#6771); bounds as emulation.SCHEDULE_BOUNDS.
+    on: Optional[StrictBool] = None
+    every_days: Optional[StrictInt] = Field(None, ge=1, le=30)
+    techniques: Optional[StrictInt] = Field(None, ge=1, le=10)
+
+    def schedule(self) -> Dict[str, Any]:
+        return {
+            n: getattr(self, n)
+            for n in emulation.SCHEDULE
+            if getattr(self, n) is not None
+        }
 
 
 class EmulationDefaults(BaseModel):
     hosts: List[str]
     addresses: Dict[str, List[str]]
+    on: bool
+    every_days: int
+    techniques: int
 
 
 class EmulationResponse(BaseModel):
-    """The hosts emulators may run on, their addresses, and the defaults."""
+    """The hosts emulators may run on, their addresses, the schedule, the
+    defaults, and why a scheduled run would not start now (null: it would)."""
 
     hosts: List[str]
     addresses: Dict[str, List[str]]
+    on: bool
+    every_days: int
+    techniques: int
+    blocked: Optional[str]
     defaults: EmulationDefaults
 
 
-def _emulation_view(current: emulation.Emulation) -> EmulationResponse:
+def _emulation_view(
+    current: emulation.Emulation, registry: MCPRegistry
+) -> EmulationResponse:
     return EmulationResponse(
-        **emulation.dump(current), defaults=emulation.dump(emulation.DEFAULTS)
+        **emulation.dump(current),
+        blocked=emulation.blocked(current, registry),
+        defaults=emulation.dump(emulation.DEFAULTS),
     )
 
 
 @router.get("/emulation", dependencies=_READ, response_model=EmulationResponse)
-def get_emulation() -> EmulationResponse:
+def get_emulation(
+    registry: MCPRegistry = Depends(provide_mcp_registry),
+) -> EmulationResponse:
     try:
-        return _emulation_view(emulation.read_stored())
+        return _emulation_view(emulation.read_stored(), registry)
     except Exception as exc:
         raise HTTPException(
             status_code=503, detail="Could not read the emulators"
@@ -517,18 +543,24 @@ def put_emulation(
     body: EmulationBody,
     session: UnitOfWorkSession,
     current_user: User = Depends(get_current_active_user),
+    registry: MCPRegistry = Depends(provide_mcp_registry),
 ) -> EmulationResponse:
-    """Edit the hosts emulators may run on.
+    """Edit the hosts emulators may run on, and the scheduled emulation.
 
     Adding a host lets an emulator act where it could not: a person's
     ``ai_autonomy.write``, refused while stopped, as loosening a tool's class
     is. Removing one is ``ai_autonomy.stop``. A host's addresses change only
     what its steps are joined to, never where an emulator runs: changing them is
-    ``ai_autonomy.write`` alone. One trail entry names who changed what.
+    ``ai_autonomy.write`` alone. The schedule is held as hosts are, with no
+    refusal of a service account: turning it on, a shorter interval or more
+    techniques is ``ai_autonomy.write``, refused while stopped; the reverse is
+    ``ai_autonomy.stop``. One trail entry names who changed what.
     """
+    schedule = body.schedule()
     if (
         body.hosts is None
         and body.addresses is None
+        and not schedule
         and "tools" not in body.model_fields_set
     ):
         raise HTTPException(status_code=422, detail="Nothing to change")
@@ -545,19 +577,20 @@ def put_emulation(
         raise HTTPException(
             status_code=503, detail="Could not read the emulators"
         ) from exc
-    if body.hosts is None and body.addresses is None:  # only the ignored tools
-        return _emulation_view(current)
+    if body.hosts is None and body.addresses is None and not schedule:
+        return _emulation_view(current, registry)  # only the ignored tools
     try:
         change = emulation.diff(
-            current, emulation.proposed(current, body.hosts, body.addresses)
+            current,
+            emulation.proposed(current, body.hosts, body.addresses, schedule),
         )
     except emulation.EmulationRefusal as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     if change.readdresses:
         deny_unless(current_user.user_id, "ai_autonomy.write", session)
-    if change.adds:
+    if change.adds or change.loosens:
         deny_unless(current_user.user_id, "ai_autonomy.write", session)
-        if is_machine_request(current_user):
+        if change.adds and is_machine_request(current_user):
             raise HTTPException(
                 status_code=403,
                 detail="A service account or API token cannot list a host",
@@ -570,7 +603,7 @@ def put_emulation(
             ) from exc
         if stopped:
             raise HTTPException(status_code=409, detail="Stopped: resume first")
-    if change.removes:
+    if change.removes or change.tightens:
         deny_unless(current_user.user_id, "ai_autonomy.stop", session)
 
     def allow(locked: emulation.Change) -> None:
@@ -581,6 +614,8 @@ def put_emulation(
             # An address map is sent whole: any other address edit meanwhile is redone.
             or locked.addresses_added != change.addresses_added
             or locked.addresses_removed != change.addresses_removed
+            # A schedule edit meanwhile may turn a tightening into a loosening.
+            or locked.schedule != change.schedule
         ):
             raise emulation.EmulationRefusal(409, "Changed meanwhile: reload and retry")
 
@@ -590,8 +625,10 @@ def put_emulation(
                 actor=current_user.principal_id,
                 hosts=body.hosts,
                 addresses=body.addresses,
+                schedule=schedule,
                 allow=allow,
-            )
+            ),
+            registry,
         )
     except emulation.EmulationRefusal as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

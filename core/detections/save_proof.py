@@ -20,6 +20,13 @@ them (a Splunk row's ``_bkt:_cd``, or ``_cd`` alone; an Elasticsearch hit's
 
 Each copy's result is stored as ``checks.replay`` with ``source: siem``. Only a
 ``pass`` from here, or ``caught``, lets the sweep promote a copy (``rollout._due``).
+
+Each copy that passes also keeps up to ``proof_events.KEPT_EVENTS`` whole events
+it was proven on (#6769): the Sigma form's raw attack hits, and each Splunk or
+Elastic copy's own rows whose id matched a named one. A ``not_run`` or
+``unverifiable`` copy keeps nothing. They are returned beside the checks, never
+in ``checks.replay``; ``proof_events.check`` then checks the copy's exceptions
+(and the Sigma form) against them at every save and exception edit.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from core.detections import proof_events
 from core.detections.engineering import siem_replay
 from core.detections.inventory import rollout
 from core.detections.inventory.record import RuleRecord
@@ -40,6 +48,10 @@ SIEMS = ("splunk", "elastic")
 MAX_WINDOW = timedelta(days=365)
 # The hits' own window, widened: a copy's time field may stamp a little apart.
 PAD = timedelta(hours=1)
+
+
+# (events to keep as (siem, event id, hit), how many were too large to keep)
+Kept = Tuple[List[Tuple[str, str, Dict[str, Any]]], int]
 
 
 class Refused(ValueError):
@@ -175,6 +187,7 @@ async def _prove_sigma(
     start: datetime,
     end: datetime,
     excepted: Sequence[Mapping[str, Any]],
+    keep: List[Tuple[str, Dict[str, Any]]],
 ) -> Dict[str, Any]:
     sources, skipped = siem_replay.configured_sources()
     sources = [s for s in sources if s.siem in named]
@@ -191,6 +204,7 @@ async def _prove_sigma(
             end=end,
             skipped=skipped,
             excepted=excepted,
+            keep=keep,
         )
     finally:
         for source in sources:
@@ -234,7 +248,8 @@ async def _prove_copy(
     ids: Sequence[str],
     start: datetime,
     end: datetime,
-) -> Dict[str, Any]:
+) -> Tuple[Dict[str, Any], List[Tuple[str, str, Dict[str, Any]]]]:
+    """(the copy's ``checks.replay``, its rows that are named events)."""
     base: Dict[str, Any] = {
         "source": SOURCE,
         "checked_at": datetime.now(timezone.utc).isoformat(),
@@ -246,33 +261,38 @@ async def _prove_copy(
             **base,
             "result": "not_run",
             "reason": f"no {language} event was named",
-        }
+        }, []
     try:
         rows, docs, why = await _run_copy(language, rule, start, end)
     except Exception as exc:  # noqa: BLE001 -- the SIEM's own error, kept on the check
         logger.warning("save proof: %s copy run failed: %s", language, exc)
         rows, docs, why = None, [], str(exc)[:500] or type(exc).__name__
     if why is not None:
-        return {**base, "result": "not_run", "reason": why}
+        return {**base, "result": "not_run", "reason": why}, []
     found = [i for i in (_event_id(d, language) for d in docs) if i]
     matched = sorted({n for n in ids if any(_same(n, f) for f in found)})
     base.update(rows=rows, matched=matched)
     if matched:
-        return {**base, "result": "pass"}
+        named_docs = [
+            (language, i, d)
+            for d in docs
+            if (i := _event_id(d, language)) and any(_same(n, i) for n in ids)
+        ]
+        return {**base, "result": "pass"}, named_docs
     if docs and not found:
         return {
             **base,
             "result": "unverifiable",
             "reason": "its rows carry no event id (a transforming search), so they "
             "can't be matched to the named events",
-        }
+        }, []
     if (rows or 0) >= rollout.MAX_DOCS:
         return {
             **base,
             "result": "unverifiable",
             "reason": f"it returned {rows} rows, the most one run reads, and none was "
             "a named event: a narrower window may hold it",
-        }
+        }, []
     raise Refused(
         f"{language} copy returned {rows or 0} event(s) between {start.isoformat()} "
         f"and {end.isoformat()}, none of them the {len(ids)} named: run in {language} "
@@ -290,13 +310,18 @@ async def _prove(
     start: datetime,
     end: datetime,
     excepted: Sequence[Mapping[str, Any]],
-) -> Dict[str, Dict[str, Any]]:
-    sigma_check = await _prove_sigma(sigma, named, start, end, excepted)
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Kept]]:
+    sigma_hits: List[Tuple[str, Dict[str, Any]]] = []
+    sigma_check = await _prove_sigma(sigma, named, start, end, excepted, sigma_hits)
     hit_start, hit_end = _hits_window(sigma_check) or (start, end)
     out: Dict[str, Dict[str, Any]] = {}
+    kept: Dict[str, Kept] = {}
     for language, _, record in prepared:
         if language == "sigma":
             out[record.native_key] = sigma_check
+            kept[record.native_key] = proof_events.bound(
+                (siem, siem_replay.event_of(siem, d).id, d) for siem, d in sigma_hits
+            )
         elif language == "wazuh":
             out[record.native_key] = {
                 "result": "not_run",
@@ -304,14 +329,17 @@ async def _prove(
                 "reason": "a Wazuh copy has no on-demand run: its shadow is its proof",
             }
         else:
-            out[record.native_key] = await _prove_copy(
+            check, docs = await _prove_copy(
                 language,
                 rules[record.native_key],
                 named.get(language, []),
                 hit_start,
                 hit_end,
             )
-    return out
+            out[record.native_key] = check
+            if docs:
+                kept[record.native_key] = proof_events.bound(docs)
+    return out, kept
 
 
 def prove(
@@ -321,9 +349,10 @@ def prove(
     started_at: Optional[str] = None,
     ended_at: Optional[str] = None,
     excepted: Sequence[Mapping[str, Any]] = (),
-) -> Dict[str, Dict[str, Any]]:
-    """``checks.replay`` per copy's native key; Refused when the SIEM does not hold the
-    rule up. Blocking: called from ``save_rule``, which runs on a worker thread."""
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Kept]]:
+    """(``checks.replay`` per copy's native key, the events each passing copy keeps
+    with how many were too large); Refused when the SIEM does not hold the rule
+    up. Blocking: called from ``save_rule``, which runs on a worker thread."""
     named = named_ids(proven_event_ids)
     if not sigma:
         raise Refused("proven_event_ids were passed, but there is no sigma form")

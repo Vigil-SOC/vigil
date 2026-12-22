@@ -2801,14 +2801,16 @@ def dismiss_detection_proposal(
     )
 
 
-@tool("Switch a shadow rule off", destructive=True)
+@tool("Switch a shadow or live rule off", destructive=True)
 @requires("detections.write")
 def switch_off_detection_rule(
     rule_id: int, reason: Annotated[str, Field(min_length=1, max_length=2000)]
 ) -> str:
-    """Switches a shadow rule off and holds it there; a promotion still waiting
-    is declined. A later version waits in shadow until a person releases the
-    hold. A rule not in shadow is refused."""
+    """Switches a shadow or live rule off and holds it there; a promotion still
+    waiting is declined, and a live rule's open deploy PR is closed by the next
+    rollout sweep. A later version waits in shadow until a person releases the
+    hold; a person's release switches it back on into shadow. A rule already off
+    is refused."""
     from core.detections.inventory import stages
 
     if not reason.strip():

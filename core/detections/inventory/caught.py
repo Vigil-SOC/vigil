@@ -39,11 +39,13 @@ unknown, with a host and a window) on a technique an active overlay copy in
 shadow declares (parent level) searches that copy once in its SIEM, as rollout
 runs it (``rollout._query`` / ``_splunk_query`` / ``_wazuh_query``), over the
 step's window padded by ``siem_replay.CLAIM_PAD``, spending one search of that
-SIEM's hourly budget under ``caught:<rule id>``. A hit on the step's host inside
-that window (``siem_replay.Claim.holds``) is a pass on the copy's latest version,
-which ``rollout.shown_to_fire`` counts. A spent budget, missing config or failed
-search writes nothing: the step is tried again on a later sync while its run is
-in RUNS_WINDOW; a search that answered is not repeated for that step. This
+SIEM's hourly budget under ``caught:<rule id>``. As the runner does, the copy's
+active exceptions drop the docs they match (an EQL sequence hit by its top-level
+doc) before a hit is credited. A hit left on the step's host inside that window
+(``siem_replay.Claim.holds``) is a pass on the copy's latest version, which
+``rollout.shown_to_fire`` counts; a search whose hits were all excepted is a
+miss. A spent budget, missing config or failed search writes nothing: the step
+is tried again on a later sync while its run is in RUNS_WINDOW; a search that answered is not repeated for that step. This
 path never writes fail, and skips a copy already passing. Its pass carries
 ``shadow``: while the copy is still in shadow, a later step no live rule caught
 does not fail it (that miss is about live rules, not this copy).
@@ -65,7 +67,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from sqlalchemy import or_, select, tuple_
 
-from core.detections import gaps
+from core.detections import exceptions, gaps
 from core.detections.inventory import catalog, readers, sees
 from core.detections.reconstruction import _LOG_LM
 from core.storage.connection import get_db_manager
@@ -487,9 +489,13 @@ def _events(siem: str, doc: Mapping[str, Any]) -> List[Any]:
 
 
 async def _search(
-    language: str, siem: Tuple[str, int, Any, Any], pairs: List[Tuple[Any, List[Step]]]
+    language: str,
+    siem: Tuple[str, int, Any, Any],
+    pairs: List[Tuple[Any, List[Step]]],
+    excepted: Mapping[int, List[Tuple[int, Dict[str, Any]]]],
 ) -> Tuple[int, Dict[Tuple[int, int], Dict[str, Any]]]:
-    """Each copy searched over its steps' windows, newest first, until one holds a hit."""
+    """Each copy searched over its steps' windows, newest first, until one holds a
+    hit no active exception of the copy matches."""
     from core.detections.engineering import siem_replay
     from core.integrations._base import search_budget
 
@@ -522,6 +528,8 @@ async def _search(
                 _answered[(copy.rule_id, copy.version, step.run_id, step.start)] = (
                     step.at
                 )
+                # As rollout._except: an excepted doc is no hit.
+                docs, _, _ = exceptions.split(docs, excepted.get(copy.rule_id, []))
                 if not any(claim.holds(e) for d in docs for e in _events(language, d)):
                     continue
                 out[(copy.rule_id, copy.version)] = {
@@ -601,13 +609,17 @@ def shadow_proof(
         ]
         if mine:
             by_language.setdefault(c.language, []).append((c, mine))
+    # Read once, outside the async searches: active() opens its own session.
+    excepted = exceptions.active(
+        [c.rule_id for pairs in by_language.values() for c, _ in pairs]
+    )
     out: Dict[Tuple[int, int], Dict[str, Any]] = {}
     for language, pairs in by_language.items():
         try:  # one SIEM unreachable leaves the others' searches standing
             siem = _siem(language)
             if siem is None:
                 continue
-            searched, found = asyncio.run(_search(language, siem, pairs))
+            searched, found = asyncio.run(_search(language, siem, pairs, excepted))
         except Exception as exc:  # noqa: BLE001 -- untested this tick
             logger.warning(
                 "detection rules: Caught %s shadow search failed: %s", language, exc

@@ -1,12 +1,12 @@
 """A finding an emulated step explains carries that step (#6773).
 
-Chains after ``0185_aws_mcp_tool_classes``.
+Chains after ``0187_check_change_source``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0186_finding_emulation"
-down_revision = "0185_aws_mcp_tool_classes"
+revision = "0188_finding_emulation"
+down_revision = "0187_check_change_source"
 
 
 def upgrade() -> None:

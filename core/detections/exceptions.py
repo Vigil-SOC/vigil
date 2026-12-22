@@ -13,6 +13,12 @@ add and removal is written to the config audit log in the same transaction.
 An exception an agent adds to a copy that already has alerts judged false
 cites one or more of those alerts that the exception matches. A person's
 exception, a Sigma copy, and a handed-off copy store no citations.
+
+Each add and removal, here or with a save, checks the copy's kept proof events
+against its active exceptions in the same transaction (``proof_events.check``,
+#6769): the answer's ``kept`` says how many are left, and when the exception
+drops every one, ``checks['kept']`` fails and opens a rule-health flag. An
+exception that drops the proof is stored all the same, never refused.
 """
 
 from __future__ import annotations
@@ -477,17 +483,14 @@ def _citations(
 
 def _audit(
     session: Any,
-    who: Tuple[str, Dict[str, Any]],
+    who: Tuple[str, str, Dict[str, Any]],
     action: str,
     old: Optional[Dict[str, Any]],
     new: Dict[str, Any],
     reason: str,
 ) -> None:
-    from core.agents.attribution import principal_id_for_username
-
-    caller, run = who
-    # The trail names people by principal id; the exception row keeps the username.
-    actor = principal_id_for_username(caller) or caller
+    # The trail names the principal; the exception row keeps the username.
+    _caller, actor, run = who
     ConfigService(user_id=actor)._create_audit_log(
         session,
         config_type=AUDIT_TYPE,
@@ -503,7 +506,7 @@ def add_many(
     session: Any,
     rule_id: int,
     items: List[Tuple[Dict[str, Any], str, Any]],
-    who: Tuple[str, Dict[str, Any]],
+    who: Tuple[str, str, Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
     """Add each (match, note, finding ids) to ``rule_id``; one already active with that match stays.
 
@@ -546,7 +549,7 @@ def add_many(
     return added
 
 
-def _who() -> Tuple[str, Dict[str, Any]]:
+def _who() -> Tuple[str, str, Dict[str, Any]]:
     from core.detections.inventory.links import _who as who
 
     return who()
@@ -590,7 +593,12 @@ def edit_exception(
                 return {
                     "error": f"Rule {rid} already has an active exception with that match"
                 }
-            return {"success": True, "action": "add", "exception": added[0]}
+            return {
+                "success": True,
+                "action": "add",
+                "exception": added[0],
+                "kept": _kept(session, rid),
+            }
         eid = _int(exception_id)
         reason = str(reason or "").strip()
         if eid is None:
@@ -610,4 +618,15 @@ def edit_exception(
         row.removed_by, row.removal_reason = who[0], reason
         session.flush()
         _audit(session, who, "delete", old, _row(row), reason)
-        return {"success": True, "action": "remove", "exception": _row(row)}
+        return {
+            "success": True,
+            "action": "remove",
+            "exception": _row(row),
+            "kept": _kept(session, row.rule_id),
+        }
+
+
+def _kept(session: Any, rule_id: int) -> Dict[str, Any]:
+    from core.detections import proof_events
+
+    return proof_events.answer(proof_events.check(session, rule_id))
