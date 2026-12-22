@@ -328,7 +328,9 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   useEffect(() => {
     if (!oauthOutcome || !ready || oauthLanded.current) return
     oauthLanded.current = true
-    if (rows.some((r) => r.connected && r.name === oauthOutcome.server)) setDetailsFor(oauthOutcome.server)
+    const row = rows.find((r) => r.name === oauthOutcome.server)
+    // a server still off lands on its drawer too, so the outcome and the switch are seen
+    if (row && (row.connected || row.signsIn)) openDetails(row.name, !row.connected)
     else openAdvanced()
   }, [oauthOutcome, ready, rows])
   // with no tab asked for, a ready workspace with nothing configured lands on Catalog, once
@@ -348,9 +350,19 @@ export default function IntegrationsSection({ notify }: SectionProps) {
 
   // the details drawer's row, by server name, so it reads live state after a toggle
   const [detailsFor, setDetailsFor] = useState<string | null>(null)
+  // a server the Catalog (or an OAuth return) opened before it is connected: its drawer resolves from every row
+  const [detailsUnconnected, setDetailsUnconnected] = useState<string | null>(null)
+  const openDetails = (name: string, unconnected = false) => {
+    setDetailsUnconnected(unconnected ? name : null)
+    setDetailsFor(name)
+  }
   // while a reload has the rows empty (Fetch rules, a toggle), the drawer keeps the row it last read
   const lastDetails = useRef<ServerRow | undefined>(undefined)
-  const detailsRow = detailsFor ? (connected.find((r) => r.name === detailsFor) ?? (ready ? undefined : lastDetails.current)) : undefined
+  const detailsRow = detailsFor
+    ? (connected.find((r) => r.name === detailsFor) ??
+      (detailsUnconnected === detailsFor ? rows.find((r) => r.name === detailsFor) : undefined) ??
+      (ready ? undefined : lastDetails.current))
+    : undefined
   lastDetails.current = detailsRow
 
   // management: one filter bar over the configured rows
@@ -592,6 +604,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           busy={busy}
           onConnect={(i) => openWizard(i)}
           onTurnOn={(name) => onToggleMcp(name, true)}
+          onSetUp={(name) => openDetails(name, true)}
           onManage={onManage}
           onBuild={() => setBuilding(true)}
         />
