@@ -242,7 +242,7 @@ From 1.4.0 the bundled Postgres is `postgres:19-alpine` (Compose, the desktop ap
 
 **Removing the old data** is yours to do, once you are satisfied; Vigil never does it. Compose and `start.sh`: `docker volume rm docker_postgres_data` (the desktop app's is `vigil_postgres_data`), after which rolling back to a 16 release starts an empty database, and upgrading from that again would carry the empty database across (your 19 data is then the `19/docker.stale-*` directory). Helm: `kubectl exec` into the postgres pod and remove `/var/lib/postgresql/pgdata`. Remove any `19/docker.stale-*` directories the same way (on Compose they are in the `postgres_db` volume).
 
-**`VIGIL_POSTGRES_IMAGE`** must now name a 19 image (a mirror of the pinned one). The export always runs the pinned 16 image, `postgres:16-alpine@sha256:f2f98726…`, so air-gapped installs load or mirror both.
+**`VIGIL_POSTGRES_IMAGE`** must now name a 19 image (a mirror of the pinned one). The export runs the pinned 16 image, `postgres:16-alpine@sha256:f2f98726…`, or the 16 image `VIGIL_POSTGRES_PREVIOUS_IMAGE` names, so air-gapped installs load or mirror both ([air-gapped](air-gapped.md) sets both).
 
 **External and managed databases** are unaffected: nothing is exported, and they keep whatever server they run. Backups work against servers 16 through 19.
 
@@ -594,6 +594,14 @@ From this release the federation runner is the only thing that polls a source (#
 - **`DAEMON_SPLUNK_POLL_INTERVAL` and `DAEMON_CROWDSTRIKE_POLL_INTERVAL` are removed.** Nothing reads them. If you had changed either, set the interval on that source in Settings › Alert collection; the defaults, 300 and 60 seconds, are what each source starts with.
 - **`/status` is unchanged for federation** (`federation.polls`, `findings`, `errors`, `dropped`, `loops`), but `poller` no longer carries the per-source `*_polls`, `*_findings`, `errors`, `dropped` and `sources` keys; it keeps `webhook_findings` and `webhook_rejections`.
 
+## Bundled integration tool servers are opt-in
+
+From this release no bundled integration tool server is on until someone turns it on (#6552). Before, Security Detections (`security-detections`) and self-hosted Splunk (`splunk-selfhosted`) were on whenever no switch had been saved for them, so a fresh install listed both under **Settings › Integrations › Connected** even with no Splunk and no detection rules. Both stay listed under **Add integration**, and adding one there switches it on; Security Detections then offers **Fetch rules** until its rules are on disk.
+
+- **An install already using them keeps them.** Revision `0177_mcp_bundled_opt_in` leaves a one-time marker, and the API's next start saves the switch on for each of the two that has no saved switch and is set up: Splunk with a URL, username and password (saved in Settings or set as `SPLUNK_URL`, `SPLUNK_USERNAME`, `SPLUNK_PASSWORD`), Security Detections with rules already fetched. On Compose the backend now receives those three `SPLUNK_*` values from `.env`, as `soc-daemon` already did, so a Splunk set only there counts. A fresh install takes the same one step, so Splunk set in env before the first start is on too. The change is on the audit trail as a change by `system`, and the API log says which servers it kept on.
+- **Anything else is off.** If you set Splunk up later, or fetch rules after the upgrade, turn the server on under **Settings › Integrations**. `telemetry_search` and root-cause analysis read Splunk only through `splunk-selfhosted`, so they have no Splunk until it is on.
+- **Saved switches are kept.** A server you switched on or off stays that way, and an accepted declared source is still on until switched off. No setting or credential is changed or deleted.
+
 ## One image registry for the Helm chart
 
 From this release `global.imageRegistry` moves every image the chart renders, not only Vigil's own: Postgres, Redis, Bifrost, pgAdmin, Splunk, the `helm test` pod, and the Bitnami and OpenTelemetry subcharts. Its default is now empty. Unset, Vigil's images still come from `ghcr.io/vigil-soc/vigil-<component>` and the others from Docker Hub.
@@ -627,3 +635,40 @@ A hosted model you still reach through a proxy can be priced by hand in the gate
 **OCR.** The backend image carries Tesseract's English data (`eng.traineddata`) in `/usr/share/vigil/tessdata`, which `TESSDATA_PREFIX` names, so a scanned English page is read without a download. Other languages are still fetched on first use; with no route out, put their `.traineddata` files in a folder and point `TESSDATA_PREFIX` at it. That folder must hold `eng.traineddata` too.
 
 **Rule libraries.** A library imported from a repo cannot update without a route to its host, and says so. To keep those rules current, copy them onto the server and add them as a local source under a root listed in `VIGIL_DETECTION_LOCAL_ROOTS`.
+
+## MISP 3.0 under `--profile misp`
+
+The `misp` profile now runs MISP 3.0.1 (`misp-core` and `misp-nginx` v3.0.1). Moving an existing MISP 2.5 database to 3.0 is a one-way, offline migration that MISP does not run on its own. Until it runs, `https://localhost:8443` shows only MISP's upgrade page and its API does not answer Vigil's `misp` tools. A fresh install (no `misp_db` volume) needs none of this; it starts on 3.0.
+
+The backup is the only way back: once the upgrade has run, a 2.5 image cannot open the database. A small instance upgrades in minutes; a large one can take hours, with MISP down throughout.
+
+From the repo root, in a shell with the secrets `./start.sh secrets` prints exported (as for any `docker compose` run of this file):
+
+1. Back up the database while it is still on 2.5:
+
+   ```bash
+   docker exec deeptempo-misp-db mariadb-dump --single-transaction --routines --triggers \
+     --databases misp -umisp -pmisp > misp-backup.sql
+   ```
+
+2. Pull the 3.0 images and recreate the profile's containers:
+
+   ```bash
+   docker compose -f infra/docker/docker-compose.yml --profile misp pull misp-core misp-certs misp-nginx
+   docker compose -f infra/docker/docker-compose.yml --profile misp up -d misp-core misp-certs misp-nginx
+   ```
+
+3. Once `deeptempo-misp-core` is up, check what is pending, then run the upgrade:
+
+   ```bash
+   docker exec -u www-data deeptempo-misp-core /var/www/MISP/app/Console/cake Admin migrationStatus
+   docker exec -u www-data deeptempo-misp-core /var/www/MISP/app/Console/cake Admin runUpgrade
+   ```
+
+4. Restart the profile:
+
+   ```bash
+   docker compose -f infra/docker/docker-compose.yml --profile misp restart misp-core misp-nginx
+   ```
+
+Events, users and auth keys are kept, so `MISP_API_KEY` keeps working. To go back, restore `misp-backup.sql` into an empty `misp_db` volume and run the 2.5 images (`v2.5.53`).

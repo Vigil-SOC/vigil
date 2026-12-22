@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -39,6 +40,15 @@ FORBIDDEN_ENV = (
     "VIGIL_MEDIC_API_KEY",
     "VIGIL_MEDIC_GATEWAY_VIEWER_PASSWORD",
     "POSTGRES_PASSWORD",
+)
+# The three database passwords: files in the State Directory, as a documented install.
+_PG_FILES = (
+    ("POSTGRES_PASSWORD", "postgres_password"),
+    ("POSTGRES_APP_PASSWORD", "postgres_app_password"),
+    ("POSTGRES_AGENT_PASSWORD", "postgres_agent_password"),
+)
+_ENV_ASSIGN = re.compile(
+    r"(?m)^[ \t]*(?:export[ \t]+)?(POSTGRES_PASSWORD|POSTGRES_APP_PASSWORD|POSTGRES_AGENT_PASSWORD)="
 )
 
 HAVE_COMPOSE = shutil.which("docker") is not None and (
@@ -72,6 +82,34 @@ def require_compose_project(name: str) -> str:
     return name
 
 
+def refuse_checkout_db_passwords() -> None:
+    """Stop a live suite that would call dc() or the full enable script.
+
+    The wrapper always reads the checkout .env: a password there would be moved
+    into the suite's throwaway home and lost with it.
+    """
+    path = REPO / ".env"
+    if not path.is_file():
+        return
+    found = sorted(set(_ENV_ASSIGN.findall(path.read_text(encoding="utf-8"))))
+    if found:
+        raise RuntimeError(
+            f"refusing to run: {path} sets {', '.join(found)}; "
+            "move those values into the State Directory files and delete the .env lines"
+        )
+
+
+def write_postgres_password_files(home: Path, env: dict[str, str]) -> None:
+    """The three owner-only files a documented install has, with this stack's values."""
+    state = Path(env.get("VIGIL_DIR") or home / ".vigil")
+    state.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(state, 0o700)
+    for key, name in _PG_FILES:
+        path = state / name
+        path.write_text(env[key], encoding="utf-8")
+        os.chmod(path, 0o600)
+
+
 def clean_env(home: Path, **extra: str) -> dict[str, str]:
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home)}
     for name in ("DOCKER_HOST", "DOCKER_CONTEXT"):
@@ -88,6 +126,7 @@ def clean_env(home: Path, **extra: str) -> dict[str, str]:
     env["POSTGRES_APP_PASSWORD"] = "medic-test-postgres-app-password"
     env["POSTGRES_AGENT_PASSWORD"] = "medic-test-postgres-agent-password"
     env.update(extra)
+    write_postgres_password_files(home, env)
     return env
 
 

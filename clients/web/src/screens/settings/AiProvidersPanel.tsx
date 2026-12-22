@@ -51,8 +51,17 @@ import {
   requestAgentModelPick,
 } from './modelPrompt'
 import './aiModels.css'
+import { providerLabel } from './providerLabels'
 
 export const KEYS_CARD_ID = 'ai-keys'
+
+// Lemonade is not a Bifrost built-in: the preset fills the custom form with
+// the route-profile name and Lemonade's default Docker-host address.
+const LEMONADE_PROVIDER = 'lemonade'
+const LEMONADE_BASE_URL = 'http://host.docker.internal:13305/v1'
+type AddProviderKind = 'built-in' | 'custom' | 'lemonade'
+// the built-in picker's escape hatch to a free-text identifier Bifrost validates
+const OTHER_BUILT_IN = '__other__'
 
 // Only the two outcomes a check actually decided are a level: routable is
 // Good, rejected is Poor. A probe that could not run is a chip, never Fair,
@@ -100,9 +109,18 @@ interface AiProvidersPanelProps extends SectionProps {
   /** the page head's Add provider asked for the dialog; the panel opens it once, then calls onAddProviderOpened */
   addProviderRequested?: boolean
   onAddProviderOpened?: () => void
+  /** a provider card's gear asked for that provider's keys; opened once, then onManageKeysOpened */
+  manageKeysRequested?: string | null
+  onManageKeysOpened?: () => void
 }
 
-export default function AiProvidersPanel({ notify, addProviderRequested, onAddProviderOpened }: AiProvidersPanelProps) {
+export default function AiProvidersPanel({
+  notify,
+  addProviderRequested,
+  onAddProviderOpened,
+  manageKeysRequested,
+  onManageKeysOpened,
+}: AiProvidersPanelProps) {
   const {
     providers,
     shown,
@@ -130,10 +148,22 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
     setAddingProvider(true)
     onAddProviderOpened?.()
   }, [addProviderRequested, onAddProviderOpened])
+  // The provider whose key list is open (from a card's gear); its Edit and Add key hand off to KeyDialog.
+  const [keyProvider, setKeyProvider] = useState<string | null>(null)
+  useEffect(() => {
+    if (!manageKeysRequested) return
+    setKeyProvider(manageKeysRequested)
+    onManageKeysOpened?.()
+  }, [manageKeysRequested, onManageKeysOpened])
   const [newProvider, setNewProvider] = useState('')
   const [newBaseUrl, setNewBaseUrl] = useState('')
-  const [newCustom, setNewCustom] = useState(false)
+  const [newProviderKind, setNewProviderKind] = useState<AddProviderKind>('built-in')
   const [newKeyLess, setNewKeyLess] = useState(false)
+  // the built-in Select's value: a listed name, OTHER_BUILT_IN, or '' for none yet
+  const [builtInChoice, setBuiltInChoice] = useState('')
+  const newCustom = newProviderKind !== 'built-in'
+  const lemonadePreset = newProviderKind === 'lemonade'
+  const lemonadeHeld = providers.some((p) => p.name === LEMONADE_PROVIDER)
   const [editingProvider, setEditingProvider] = useState<BifrostProvider | null>(null)
   const [confirmDel, setConfirmDel] = useState<
     { kind: 'key'; provider: string; key: BifrostKey } | { kind: 'provider'; provider: string } | null
@@ -217,11 +247,38 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
     setAddingProvider(false)
     setNewProvider('')
     setNewBaseUrl('')
-    setNewCustom(false)
+    setNewProviderKind('built-in')
     setNewKeyLess(false)
+    setBuiltInChoice('')
+  }
+
+  const chooseProviderKind = (kind: AddProviderKind) => {
+    if (kind === newProviderKind) return
+    setBuiltInChoice('')
+    if (kind === 'lemonade') {
+      setNewProviderKind(kind)
+      setNewProvider(LEMONADE_PROVIDER)
+      setNewBaseUrl(LEMONADE_BASE_URL)
+      setNewKeyLess(true)
+      return
+    }
+    if (kind === 'built-in') {
+      // The picker starts empty, so no name or host from another type carries over.
+      setNewProvider('')
+      setNewBaseUrl('')
+      setNewKeyLess(false)
+    }
+    setNewProviderKind(kind)
   }
 
   const customName = newProvider.trim().toLowerCase()
+  const builtInOptions = useMemo(
+    () => [
+      ...COMMON_PROVIDERS.filter((n) => !providers.some((p) => p.name === n)).map((n) => ({ value: n, label: n })),
+      { value: OTHER_BUILT_IN, label: 'Other built-in provider…' },
+    ],
+    [providers],
+  )
   const customInvalid = newCustom && (!CUSTOM_PROVIDER_NAME.test(customName) || !newBaseUrl.trim())
 
   const handleAddProvider = async () => {
@@ -495,66 +552,110 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
         <Field
           label="Type"
           hint={
-            newCustom
-              ? 'A server of your own that speaks the OpenAI API (vLLM, LM Studio, a LAN gateway), under a name you choose.'
-              : 'A provider Bifrost already knows by name.'
+            lemonadePreset
+              ? 'AMD Lemonade Server on hardware you control, through its OpenAI-compatible API.'
+              : newCustom
+                ? 'A server of your own that speaks the OpenAI API (vLLM, LM Studio, a LAN gateway), under a name you choose.'
+                : 'A provider Bifrost already knows by name.'
           }
         >
-          <div className="inline-flex gap-1.5">
-            {(
-              [
-                [false, 'Built-in'],
-                [true, 'Custom (OpenAI-compatible)'],
-              ] as const
-            ).map(([custom, label]) => (
-              <button
-                key={label}
-                type="button"
-                className={`btn ${newCustom === custom ? 'primary' : 'ghost'}`}
-                onClick={() => setNewCustom(custom)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <Select
+            label="Type"
+            value={newProviderKind}
+            options={[
+              { value: 'built-in', label: 'Built-in' },
+              // DropOption has no disabled state: a held lemonade simply isn't offered
+              ...(lemonadeHeld ? [] : [{ value: 'lemonade', label: 'Lemonade (AMD)' }]),
+              { value: 'custom', label: 'Custom (OpenAI-compatible)' },
+            ]}
+            onSelect={(v) => chooseProviderKind(v as AddProviderKind)}
+          />
         </Field>
         <div className="mt-3.5">
           <Field
             label="Provider name"
             hint={
-              newCustom
-                ? 'Lowercase letters, digits and dashes. Models are routed as name/model, and the name cannot be a built-in provider.'
-                : "Bifrost's own identifier for the upstream. It validates the name and reports back if it doesn't know it."
+              lemonadePreset
+                ? 'Fixed by the preset: models route as lemonade/model, and the shipped route profile applies to that name.'
+                : newCustom
+                  ? 'Lowercase letters, digits and dashes. Models are routed as name/model, and the name cannot be a built-in provider.'
+                  : "Bifrost's own identifier for the upstream. It validates the name and reports back if it doesn't know it."
             }
             error={newCustom && newProvider.trim() && !CUSTOM_PROVIDER_NAME.test(customName)
               ? 'Use lowercase letters, digits and dashes only (40 at most).'
               : null}
           >
-            <input
-              className="field-input"
-              list={newCustom ? undefined : 'bf-providers'}
-              value={newProvider}
-              onChange={(e) => setNewProvider(e.target.value)}
-              placeholder={newCustom ? 'lan-vllm' : 'anthropic'}
-            />
-            <datalist id="bf-providers">
-              {COMMON_PROVIDERS.filter((n) => !providers.some((p) => p.name === n)).map((n) => (
-                <option key={n} value={n} />
-              ))}
-            </datalist>
+            {newCustom ? (
+              <TextInput
+                value={newProvider}
+                disabled={lemonadePreset}
+                onChange={(e) => setNewProvider(e.target.value)}
+                placeholder={lemonadePreset ? LEMONADE_PROVIDER : 'lan-vllm'}
+              />
+            ) : (
+              <div className="flex flex-col gap-2">
+                <Select
+                  label="Provider name"
+                  value={builtInChoice}
+                  placeholder="Select a provider"
+                  searchable
+                  options={builtInOptions}
+                  onSelect={(v) => {
+                    if (v === builtInChoice) return
+                    setBuiltInChoice(v)
+                    setNewProvider(v === OTHER_BUILT_IN ? '' : v)
+                    setNewBaseUrl('')
+                  }}
+                />
+                {builtInChoice === OTHER_BUILT_IN && (
+                  <TextInput
+                    aria-label="Built-in provider identifier"
+                    value={newProvider}
+                    onChange={(e) => setNewProvider(e.target.value)}
+                    placeholder="e.g. groq"
+                    autoFocus
+                  />
+                )}
+              </div>
+            )}
           </Field>
         </div>
         {(newCustom || BASE_URL_PROVIDERS.includes(newProvider.trim().toLowerCase())) && (
           <div className="mt-3.5">
-            <BaseUrlField value={newBaseUrl} onChange={setNewBaseUrl} required={newCustom} />
+            <BaseUrlField
+              value={newBaseUrl}
+              onChange={setNewBaseUrl}
+              required={newCustom}
+              hint={
+                lemonadePreset
+                  ? 'Resolved by the gateway, not your browser. The preset host is Lemonade on the Docker host; replace it with a LAN address or Kubernetes service for another host. Lemonade must listen on an interface the gateway can reach.'
+                  : undefined
+              }
+              placeholder={lemonadePreset ? LEMONADE_BASE_URL : undefined}
+            />
           </div>
         )}
         {newCustom && (
           <div className="mt-3.5">
-            <Field label="No API key" hint="The server takes no credential. The provider can route without a key.">
+            <Field
+              label="No API key"
+              hint={
+                lemonadePreset
+                  ? 'On only when LEMONADE_API_KEY is unset. If it is set, turn this off, add the provider, then add that key. Use a key when Lemonade is reachable beyond this host.'
+                  : 'The server takes no credential. The provider can route without a key.'
+              }
+            >
               <Toggle checked={newKeyLess} onChange={setNewKeyLess} label="No API key" />
             </Field>
           </div>
+        )}
+        {lemonadePreset && (
+          <p className="text-xs text-tx-3 mt-3">
+            Use a plain chat model with Lemonade&apos;s tool-calling label, loaded with at least
+            64k context. Avoid Omni/router collections: Vigil should run the tools itself. After
+            adding it, state it self-hosted on its provider card if it runs on hardware you
+            control.
+          </p>
         )}
         <div className="flex justify-end gap-2.5 mt-5">
           <button className="btn ghost" onClick={closeAddProvider}>Cancel</button>
@@ -579,6 +680,49 @@ export default function AiProvidersPanel({ notify, addProviderRequested, onAddPr
             onClick={() => { setEditing({ provider: pickProvider!, key: null }); setPickProvider(null) }}
           >
             Continue
+          </button>
+        </div>
+      </Popup>
+
+      <Popup
+        open={keyProvider !== null}
+        onClose={() => setKeyProvider(null)}
+        title={`Keys · ${providerLabel(keyProvider || '')}`}
+        width={440}
+      >
+        <div className="aim-key-list">
+          {keyProvider && (keys[keyProvider] || []).length === 0 && (
+            <p className="aim-key-row text-sm text-tx-3">No keys yet. This provider cannot route until it has one.</p>
+          )}
+          {keyProvider &&
+            (keys[keyProvider] || []).map((key) => (
+              <div key={key.id} className="aim-key-row">
+                <span>{key.name}</span>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  aria-label={`Edit key ${key.name}`}
+                  onClick={() => {
+                    setKeyProvider(null)
+                    setEditing({ provider: keyProvider, key })
+                  }}
+                >
+                  Edit
+                </button>
+              </div>
+            ))}
+        </div>
+        <div className="flex justify-end gap-2.5 mt-5">
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => {
+              if (!keyProvider) return
+              setKeyProvider(null)
+              setEditing({ provider: keyProvider, key: null })
+            }}
+          >
+            <Icon name="plus" size={14} /> Add key
           </button>
         </div>
       </Popup>
@@ -693,11 +837,15 @@ function BaseUrlField({
   value,
   onChange,
   required,
+  hint,
+  placeholder,
 }: {
   value: string
   onChange: (v: string) => void
   /** a custom provider has no host of its own to fall back to */
   required?: boolean
+  hint?: string
+  placeholder?: string
 }) {
   // The gateway resolves this, and the shipped compose runs it in a container.
   const loopback = urlIsLoopback(value)
@@ -705,15 +853,16 @@ function BaseUrlField({
     <Field
       label={required ? 'Base URL' : 'Base URL (optional)'}
       hint={
-        required
+        hint ??
+        (required
           ? 'Where the server answers, e.g. a LAN vLLM. Resolved by the gateway, not by your browser.'
-          : "A self-hosted OpenAI-compatible server, a LAN gateway or a regional endpoint. Leave blank for the provider's own host. Resolved by the gateway, not by your browser."
+          : "A self-hosted OpenAI-compatible server, a LAN gateway or a regional endpoint. Leave blank for the provider's own host. Resolved by the gateway, not by your browser.")
       }
     >
       <TextInput
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder="https://llm.internal.example:8000/v1"
+        placeholder={placeholder ?? 'https://llm.internal.example:8000/v1'}
         autoComplete="off"
         spellCheck={false}
       />
@@ -1367,8 +1516,8 @@ function ModelAllowList({
         )}
         {shown.map((model) => (
           <label key={model} className="flex items-center gap-2 py-0.5 text-xs" style={{ cursor: 'pointer' }}>
-            <input type="checkbox" checked={chosen.includes(model)} onChange={() => toggle(model)} />
-            <span className="font-mono">{model}</span>
+            <input className="shrink-0" type="checkbox" checked={chosen.includes(model)} onChange={() => toggle(model)} />
+            <span className="min-w-0 font-mono" style={{ overflowWrap: 'anywhere' }}>{model}</span>
           </label>
         ))}
       </div>

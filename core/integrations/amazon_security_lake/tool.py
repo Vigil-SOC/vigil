@@ -16,16 +16,17 @@ if _REPO_ROOT not in sys.path:
 import asyncio
 import json
 import logging
-import os
 import time
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 import mcp.types as types
 
+from core.integrations._base import aws
 from core.integrations._base.config import resolve
 from core.integrations._base.failure_kind import failure_kind
 from core.integrations._base.stdio import serve_stdio, tool_server
-from core.integrations.amazon_security_lake import lake
+from core.integrations.amazon_security_lake import lake, schema
 from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LAKE
 
 logger = logging.getLogger(__name__)
@@ -35,8 +36,8 @@ _START_BUDGET_S = 12.0
 _REGION_BUDGET_S = 6.0
 
 _discovery: Optional[asyncio.Task] = None
-# (role_arn, external_id) -> (credential files' fingerprint, session)
-_sessions: Dict[Tuple[Any, Any], Tuple[Any, Any]] = {}
+# The card's session fields (aws.SESSION_FIELDS) -> (credential files' fingerprint, session)
+_sessions: Dict[Tuple[Any, ...], Tuple[Any, Any]] = {}
 
 
 def result(data):
@@ -54,26 +55,10 @@ def _config() -> Dict[str, Any]:
     }
 
 
-def _aws_files() -> Tuple[Any, ...]:
-    """A fingerprint of the shared config and credentials files. botocore loads
-    their keys once per session, so a replaced file (the runner swaps its copy in
-    with a rename) must rebuild the session to drop the previous identity."""
-    marks = []
-    for var, default in (
-        ("AWS_CONFIG_FILE", "~/.aws/config"),
-        ("AWS_SHARED_CREDENTIALS_FILE", "~/.aws/credentials"),
-    ):
-        try:
-            st = os.stat(os.path.expanduser(os.environ.get(var) or default))
-            marks.append((st.st_ino, st.st_mtime_ns, st.st_size))
-        except OSError:
-            marks.append(None)
-    return tuple(marks)
-
-
 def _session(config: Dict[str, Any]):
-    key = (config.get("role_arn"), config.get("external_id"))
-    files = _aws_files()
+    # Every field the session is built from, a new certificate or key included.
+    key = tuple(config.get(f) for f in aws.SESSION_FIELDS)
+    files = aws.chain_files()
     cached = _sessions.get(key)
     if cached is None or cached[0] != files:
         cached = _sessions[key] = (files, lake.build_session(config))
@@ -95,12 +80,54 @@ def _start_discovery() -> asyncio.Task:
     return _discovery
 
 
-# The FROM example, and the one source AWS's CloudTrail examples describe.
+# The FROM example, and the one source AWS's CloudTrail examples describe. Its
+# structs are the first a column summary opens.
 _EXAMPLE_SOURCE = "cloud_trail_mgmt"
+# The OCSF envelope: opened in no summary. Queries filter on the event, not on it.
+_ENVELOPE = ("metadata", "observables")
+# Column lists, in characters: one region's, and every region's together. A list
+# that would pass a limit is not shown. The region, its mode and every source
+# with its OCSF version are outside the limits and always stay.
+_REGION_COLUMNS = 2500
+_ALL_COLUMNS = 6000
+_NOT_SHOWN = "columns not shown"
+_LEGEND = (
+    "In the lists below: {} struct, [] array, <> map, (type) non-string type. "
+    "name{} has unlisted fields."
+)
+# Opened first, and so kept longest, when there is not room to open every struct
+# of the example source: the ones the recorded failures guessed inside. The rest
+# follow in Glue's order.
+_OPEN_FIRST = ("api", "dst_endpoint", "cloud", "actor", "src_endpoint")
+
+Columns = Dict[str, schema.Node]
 
 
 def _has(source: lake.Source, column: str) -> bool:
     return column in source.columns or column in source.partitions
+
+
+def _columns(source: lake.Source) -> Optional[Columns]:
+    """A source's columns and partition keys with their parsed types, in Glue's
+    order. None when discovery kept no types for it."""
+    shown = lake.typed_columns(source)
+    return dict(shown) if shown is not None else None
+
+
+def _is(node: Optional[schema.Node], type_word: str) -> bool:
+    return node is not None and node.kind == schema.SCALAR and node.type == type_word
+
+
+def _time_pair(source: lake.Source) -> bool:
+    """Whether Glue reports time as a bigint and time_dt as a timestamp here.
+    That justifies naming the two types. It says nothing of time's unit, which
+    the catalogue does not record, so the rule words the unit as a condition."""
+    columns = _columns(source)
+    return bool(
+        columns
+        and _is(columns.get("time"), "bigint")
+        and _is(columns.get("time_dt"), "timestamp")
+    )
 
 
 def _allowed_sources(
@@ -108,6 +135,17 @@ def _allowed_sources(
 ) -> List[lake.Source]:
     return [
         source
+        for region in found.named(lake.READABLE)
+        if region in allowed
+        for source in found.regions[region].sources.values()
+    ]
+
+
+def _allowed_by_region(
+    found: lake.Discovery, allowed: Tuple[str, ...]
+) -> List[Tuple[str, lake.Source]]:
+    return [
+        (region, source)
         for region in found.named(lake.READABLE)
         if region in allowed
         for source in found.regions[region].sources.values()
@@ -140,21 +178,59 @@ def _guidance(found: lake.Discovery, allowed: Tuple[str, ...]) -> str:
         "2. Filters: compare scalar fields, never a whole struct. Name a field by "
         "its dot path"
     )
-    if any(s.name == _EXAMPLE_SOURCE and _has(s, "api") for s in sources):
+    if any(_api_operation(s) for s in sources):
         filters += (
             "; for CloudTrail management events AWS's examples use api.operation "
             "(api.operation = 'AttachRolePolicy')"
         )
     filters += ". LIKE takes strings; = and IN need compatible types."
-    literals = (
-        "3. Other time comparisons: use a literal of the column's type, not a bare "
-        "string."
-    )
-    if any(_has(s, "time_dt") for s in sources):
-        literals += (
-            " If your source exposes time_dt as a timestamp: time_dt >= TIMESTAMP "
-            "'2026-11-01 00:00:00'."
+    placed = _allowed_by_region(found, allowed)
+    readable = found.named(lake.READABLE)
+    filters += _nested(placed, len(readable) > 1)
+    epoch: Dict[str, List[str]] = {}
+    for lake_region, source in placed:
+        if _time_pair(source):
+            epoch.setdefault(lake_region, []).append(source.name)
+    if epoch:
+        # Said without a scope only when it is true wherever SQL can run: a
+        # region that returns no rows still runs the query, and two regions can
+        # hold a source of one name. Otherwise it names where it holds: a region
+        # whose sources all qualify, or the sources and their region.
+        everywhere = all(r in allowed for r in readable) and sum(
+            len(found_names) for found_names in epoch.values()
+        ) == len(placed)
+        scope = ""
+        if not everywhere:
+            scope = (
+                "In "
+                + "; ".join(
+                    (
+                        lake_region
+                        if len(found_names) == len(found.regions[lake_region].sources)
+                        else f"{', '.join(found_names)} ({lake_region})"
+                    )
+                    for lake_region, found_names in epoch.items()
+                )
+                + ", "
+            )
+        # The types are Glue's. The unit is not in the catalogue, so it is a
+        # condition, and the sentence is true of any source with these types.
+        literals = (
+            f"3. Other time comparisons: {scope}time is a bigint: if it holds "
+            "epoch milliseconds, compare it with an integer in milliseconds. "
+            "time_dt is a timestamp: compare it with a TIMESTAMP literal (time_dt "
+            ">= TIMESTAMP '2026-11-01 00:00:00')."
         )
+    else:
+        literals = (
+            "3. Other time comparisons: use a literal of the column's type, not a "
+            "bare string."
+        )
+        if any(_time_dt(s) for s in sources):
+            literals += (
+                " If your source exposes time_dt as a timestamp: time_dt >= "
+                "TIMESTAMP '2026-11-01 00:00:00'."
+            )
     rules = "\n".join(
         [
             "SQL rules:",
@@ -173,6 +249,234 @@ def _guidance(found: lake.Discovery, allowed: Tuple[str, ...]) -> str:
         "query_id."
     )
     return "\n\n".join([opening, region, rules, answers])
+
+
+def _api_operation(source: lake.Source) -> bool:
+    """Whether the CloudTrail example fits: the source AWS's examples describe,
+    with a column named api. When its type is known, api.operation is a string."""
+    if source.name != _EXAMPLE_SOURCE or not _has(source, "api"):
+        return False
+    columns = _columns(source)
+    if columns is None:
+        return True
+    return _is(schema.field(columns.get("api"), "operation"), "string")
+
+
+def _nested(placed: List[Tuple[str, lake.Source]], name_region: bool) -> str:
+    """How to read an array of structs and a map, each with one example taken
+    from the example source where its types show it has one. The example is
+    labelled with its source, and with its region when more than one region is
+    readable, because another region's source of the same name may have neither
+    column. Both forms were run on Athena against a source-version-2 CloudTrail
+    table: an array of structs unnests to one column, whose fields are then
+    named by dot path."""
+    array = mapped = ""
+    for region, source in placed:
+        if source.name != _EXAMPLE_SOURCE:
+            continue
+        where = f"{source.name} ({region})" if name_region else source.name
+        for name, node in (_columns(source) or {}).items():
+            item = node.item if node.kind == schema.ARRAY else None
+            if not array and name not in _ENVELOPE and item is not None:
+                inner = next(
+                    (
+                        f
+                        for f, child in (
+                            item.fields if item.kind == schema.STRUCT else ()
+                        )
+                        if child.kind == schema.SCALAR
+                        and schema.plain(f)
+                        and lake.scrub(f) == f
+                    ),
+                    None,
+                )
+                if inner is not None:
+                    array = (
+                        " Read an array of structs with UNNEST, e.g. in "
+                        f"{where}: CROSS JOIN UNNEST({schema.sql_name(name)}) AS "
+                        f"t(item), then item.{schema.sql_name(inner)}."
+                    )
+            # A quoted key fits a map keyed by strings, and no other.
+            if not mapped and node.kind == schema.MAP and _is(node.key, "string"):
+                mapped = (
+                    " Read a string-keyed map by key, e.g. in "
+                    f"{where}: {schema.sql_name(name)}['key']."
+                )
+    return array + mapped
+
+
+def _time_dt(source: lake.Source) -> bool:
+    """Whether the time_dt example fits: a column of that name, and a timestamp
+    when its type is known."""
+    if not _has(source, "time_dt"):
+        return False
+    columns = _columns(source)
+    return columns is None or _is(columns.get("time_dt"), "timestamp")
+
+
+@dataclass
+class _Summary:
+    """The column lists of one region that returns rows, and what they cost."""
+
+    sources: Dict[str, lake.Source]
+    typed: Dict[str, Optional[Columns]]
+    shared: List[str]
+    head: str
+    lists: Dict[str, str]
+    size: int
+    dot_path: str = ""
+
+    def open(self, spare: int) -> int:
+        """Open every source's structs, as many as ``spare`` characters allow,
+        and return the characters used. A closed struct is one an agent guesses
+        inside, so no source is left closed while there is room.
+
+        The example source comes first. The others follow, the one whose
+        structs cost least first, so one wide source does not keep the rest
+        closed. In a source ``_OPEN_FIRST`` come first and the rest in Glue's
+        order. One that does not fit stays closed, marked ``name{}``, and the
+        next is tried. The envelope is never opened."""
+        used = 0
+        for name in self._open_order():
+            used += self._open_source(name, spare - used)
+        self.size += used
+        return used
+
+    def _own(self, name: str) -> List[str]:
+        """The columns a source's own list shows, in order. Empty when the
+        source has no list to open."""
+        columns = self.typed.get(name)
+        if not columns or name not in self.lists:
+            return []
+        return [c for c in columns if c not in self.shared]
+
+    def _open_order(self) -> List[str]:
+        def cost(name: str) -> int:
+            columns = self.typed[name] or {}
+            return sum(
+                len(schema.opened(c, columns[c], lake.scrub))
+                - len(schema.mark(c, columns[c]))
+                for c in self._own(name)
+                if c not in _ENVELOPE
+            )
+
+        others = [n for n in self.lists if n != _EXAMPLE_SOURCE and self._own(n)]
+        first = [_EXAMPLE_SOURCE] if self._own(_EXAMPLE_SOURCE) else []
+        return first + sorted(others, key=lambda n: (cost(n), n))
+
+    def _open_source(self, name: str, spare: int) -> int:
+        """Open one source's structs inside ``spare`` characters, and return
+        the characters used."""
+        columns = self.typed[name] or {}
+        own = self._own(name)
+        order = [c for c in _OPEN_FIRST if c in own]
+        order += [c for c in own if c not in order and c not in _ENVELOPE]
+        text = {c: schema.mark(c, columns[c]) for c in own}
+        used = 0
+        for column in order:
+            wide = schema.opened(column, columns[column], lake.scrub)
+            cost = len(wide) - len(text[column])
+            if 0 < cost <= spare - used:
+                text[column] = wide
+                used += cost
+                if not self.dot_path:
+                    self.dot_path = _dot_path(column, columns[column])
+        self.lists[name] = ", ".join(text[c] for c in own)
+        return used
+
+    def lines(self) -> List[str]:
+        """The text after the region's name and mode, then a line a source."""
+        lines = [f". In every source: {self.head}." if self.head else "."]
+        for name, source in self.sources.items():
+            text = self.lists.get(name)
+            if text is None:
+                text = _NOT_SHOWN
+            elif not text:
+                text = "no other columns"
+            lines.append(f"- {name} (OCSF {source.ocsf_version}): {text}")
+        return lines
+
+
+def _dot_path(column: str, node: schema.Node) -> str:
+    """One opened struct spelled both ways, for the legend: as the list shows it
+    and as SQL names it. Empty when the column has no scalar field that can be
+    shown."""
+    if node.kind != schema.STRUCT:
+        return ""
+    for name, child in node.fields:
+        # A scalar field, so the example is a path SQL can compare.
+        if child.kind != schema.SCALAR:
+            continue
+        if schema.plain(name) and lake.scrub(name) == name:
+            outer, inner = schema.sql_name(column), schema.sql_name(name)
+            return f"{outer}{{{inner}}} -> {outer}.{inner}"
+    return ""
+
+
+def _top_level(sources: Dict[str, lake.Source], budget: int) -> Optional[_Summary]:
+    """A region's top-level columns, marked by kind and not opened. None when
+    discovery kept no types or nothing fits ``budget``, and the plain line stands.
+
+    Columns with one name and one parsed type in every source are listed once.
+    When the lists would pass ``budget``, sources lose theirs in reverse
+    alphabetical order, then the shared list goes. A source is never dropped,
+    only its list.
+    """
+    typed = {name: _columns(source) for name, source in sources.items()}
+    if not any(typed.values()):
+        return None
+    shared: List[str] = []
+    known = [columns for columns in typed.values() if columns]
+    if len(typed) > 1 and len(known) == len(typed):
+        first, *rest = known
+        shared = [
+            name
+            for name, node in first.items()
+            if all(other.get(name) == node for other in rest)
+        ]
+    head = ", ".join(schema.mark(c, known[0][c]) for c in shared)
+    own = {
+        name: ", ".join(
+            schema.mark(column, node)
+            for column, node in columns.items()
+            if column not in shared
+        )
+        for name, columns in typed.items()
+        if columns
+    }
+    names = sorted(own)
+    for keep in range(len(names), -1, -1):
+        lists = {name: own[name] for name in names[:keep]}
+        size = len(head) + sum(len(text) for text in lists.values())
+        if size <= budget and (lists or head):
+            return _Summary(sources, typed, shared, head, lists, size)
+    return None
+
+
+def _plan(
+    found: lake.Discovery, allowed: Tuple[str, ...]
+) -> Dict[str, Optional[_Summary]]:
+    """Every readable region's column lists, inside both limits. None for a
+    region that keeps its plain line.
+
+    Top-level lists are placed first, for every region in turn. Only what is
+    left of the limits then opens structs, so an opened region never takes a
+    later region's lists.
+    """
+    plans: Dict[str, Optional[_Summary]] = {}
+    left = _ALL_COLUMNS
+    for region in found.named(lake.READABLE):
+        plan = None
+        if region in allowed:
+            sources = found.regions[region].sources
+            plan = _top_level(sources, min(_REGION_COLUMNS, left))
+        plans[region] = plan
+        if plan:
+            left -= plan.size
+    for plan in plans.values():
+        if plan:
+            left -= plan.open(min(_REGION_COLUMNS - plan.size, left))
+    return plans
 
 
 def _region_line(
@@ -197,10 +501,30 @@ def _describe(found: lake.Discovery, allowed: Tuple[str, ...]) -> str:
     lines: List[str] = []
     if found.error:
         lines.append(f"Discovery could not read AWS at start ({found.error}).")
-    for region in found.named(lake.READABLE):
-        lines.append(
-            _region_line(region, found.regions[region].sources, region in allowed)
-        )
+    plans = _plan(found, allowed)
+    if any(plans.values()):
+        legend = _LEGEND
+        if spelled := next(
+            (p.dot_path for p in plans.values() if p and p.dot_path), ""
+        ):
+            legend += f" Read struct fields by dot path, e.g. {spelled}."
+        if any(
+            "[]" in text
+            for plan in plans.values()
+            if plan
+            for text in (plan.head, *plan.lists.values())
+        ):
+            legend += " Use UNNEST to access fields inside arrays of structs."
+        lines.append(legend)
+    for region, plan in plans.items():
+        if plan is None:
+            lines.append(
+                _region_line(region, found.regions[region].sources, region in allowed)
+            )
+            continue
+        head, *rest = plan.lines()
+        lines.append(f"{region} [returns rows]{head}")
+        lines.extend(rest)
     if refused := found.named(lake.REFUSED):
         lines.append(
             f"Refused by Glue or Lake Formation (a visibility gap): {', '.join(refused)}."

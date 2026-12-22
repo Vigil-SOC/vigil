@@ -347,6 +347,40 @@
 .sev-mark.medium .sev-box { background: var(--sev-med); }
 .sev-mark.low .sev-box { background: var(--sev-low); }
 
+/* A Needs you group's word and a distinct shape, so the group is not told by colour alone. */
+.ny-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ny-mark {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  background: currentColor;
+}
+
+.ny-group.alarm .ny-mark {
+  width: 0;
+  height: 0;
+  background: transparent;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-bottom: 9px solid currentColor;
+}
+
+.ny-group.not_settled .ny-mark { border-radius: 999px; }
+
+.ny-group.held_dismissal .ny-mark {
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+}
+
 .tab-strip {
   display: flex;
   flex-wrap: wrap;

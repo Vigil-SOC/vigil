@@ -10,6 +10,13 @@
 # Approvals survive new commits on purpose: release-please rewrites its PR every
 # time main moves.
 #
+# Each event posts its own release-approvals check on the head commit, and a
+# review never recounts the pull_request one. So on a review of a release PR the
+# last step re-runs this workflow's pull_request run for the head commit, and the
+# two checks agree: green after the second approval, red after a dismissal. It
+# never re-runs a pull_request_review run, and a re-run raises no review event,
+# so there is no loop.
+#
 # Required by the "release approvals" ruleset (docs/releasing.md, "Repository
 # settings"). It must report on every PR into main and release/**, so: no paths
 # filter, and no job-level if beyond the canonical-repo guard.
@@ -26,6 +33,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  actions: write
 
 # No concurrency cancel-in-progress: a cancelled run would leave a `cancelled`
 # release-approvals check, and this job is cheap and changes nothing.
@@ -87,3 +95,38 @@ jobs:
             exit 1
           fi
           echo "Release PR has $count approvals from people with write access."
+
+      # Runs whether the count passed or failed, so the pull_request check follows
+      # both ways. Same-repo only: a fork's token cannot re-run anything.
+      - name: Recount the pull_request check
+        if: >-
+          always() && github.event_name == 'pull_request_review'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && (startsWith(github.event.pull_request.head.ref, 'release-please--')
+              || startsWith(github.event.pull_request.head.ref, 'medic-pack/'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          id=$(gh run list --workflow release-approvals.yml --event pull_request \
+            --commit "$HEAD_SHA" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$id" ]; then
+            echo "No pull_request run of this workflow for $HEAD_SHA; nothing to re-run."
+            exit 0
+          fi
+          # gh run rerun refuses an active run, and two quick approvals can both
+          # land here: wait for the run to finish, then retry.
+          for attempt in 1 2 3 4 5; do
+            if [ "$(gh run view "$id" --json status --jq .status)" != completed ]; then
+              gh run watch "$id" --interval 5 > /dev/null || true
+            fi
+            if gh run rerun "$id"; then
+              echo "Re-ran pull_request run $id so it recounts the approvals."
+              exit 0
+            fi
+            sleep 10
+          done
+          # This run's own result stays the count; the stale check is the one to fix.
+          echo "::error::Could not re-run the pull_request release-approvals check (run $id). Re-run it by hand: https://github.com/$GH_REPO/actions/runs/$id"

@@ -23,6 +23,7 @@ from sqlalchemy import (
     select,
     union_all,
 )
+from sqlalchemy.dialects.postgresql import array as pg_array
 from sqlalchemy.orm import Session, selectinload
 
 from core.shared_facts import RUN_STATUS_PROPS
@@ -815,6 +816,7 @@ class CaseRepository:
         closed: Optional[bool] = None,
         now: Optional[datetime] = None,
         needs_you_ids: Optional[set[str]] = None,
+        needs_you_order: Optional[Sequence[str]] = None,
         needs_you_only: bool = False,
         workflow_ids: Optional[set[str]] = None,
         working: bool = False,
@@ -828,7 +830,9 @@ class CaseRepository:
         """One page of the queue, its total, and how many restricted cases the
         reader may not read were left out (``hidden_count``, never filtered).
 
-        Ids in ``needs_you_ids`` sort first, then soonest resolution, no SLA
+        Ids in ``needs_you_order`` sort first, in that order (the Needs you
+        list). With no order, ids in ``needs_you_ids`` sort first as one
+        bucket. Then soonest resolution, no SLA
         last. The tie-break is last activity descending: the later of
         ``cases.updated_at`` and the latest investigation's
         ``last_activity_at``. An empty set keeps that SLA order and does not
@@ -966,7 +970,15 @@ class CaseRepository:
         # Membership is a 0/1 key so an empty set can omit it. ``IN ()`` is
         # invalid SQL, and a constant key would not change today's order.
         order = []
-        if needs_you_ids:
+        if needs_you_order:
+            # array_position is null for a case that does not need you, so those
+            # follow, in the SLA order below.
+            order.append(
+                func.array_position(pg_array(list(needs_you_order)), Case.case_id)
+                .asc()
+                .nulls_last()
+            )
+        elif needs_you_ids:
             order.append(case((Case.case_id.in_(sorted(needs_you_ids)), 0), else_=1))
         order.extend(
             (

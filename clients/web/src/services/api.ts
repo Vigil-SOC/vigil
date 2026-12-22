@@ -177,9 +177,16 @@ export const approvalsApi = {
       ? api.get<{ count: number; items: NeedsYouItem[] }>('/approvals/needs-you', { params: { case_id: caseId } })
       : coalesce('needs-you', () => api.get<{ count: number; items: NeedsYouItem[] }>('/approvals/needs-you')),
 
-  /** An isolation or account disable names the resolved candidate it acts on when there are several. */
-  approve: (actionId: string, candidate?: string) =>
-    afterWrite('needs-you', api.post(`/approvals/${actionId}/approve`, candidate ? { candidate } : {})),
+  /** An isolation or account disable names the resolved candidate it acts on when there are several.
+   *  `recordOnly` records an acceptance Vigil will not carry out, and is sent only then. */
+  approve: (actionId: string, candidate?: string, recordOnly?: boolean) =>
+    afterWrite(
+      'needs-you',
+      api.post(`/approvals/${actionId}/approve`, {
+        ...(candidate ? { candidate } : {}),
+        ...(recordOnly ? { record_only: true } : {}),
+      }),
+    ),
 
   /** Release an executed isolation or enable a disabled account (#5060): runs at once, as you.
    *  The reason goes into an analyst note the next run reads (#5273). */
@@ -409,6 +416,9 @@ export const casesApi = {
   /** Assign to me. The case is unowned, or its owner is not a current account. */
   claim: (id: string) => api.post<Schema<'CaseSchema'>>(`/cases/${id}/claim`),
 
+  /** The new owner acknowledges a handover. 403 when not the owner, 409 when nothing is pending. */
+  acknowledge: (id: string) => api.post<Schema<'CaseSchema'>>(`/cases/${id}/acknowledge`),
+
   /** Move the case onto another team. A person sends a reason. */
   move: (id: string, data: Schema<'CaseMove'>) =>
     api.post<Schema<'CaseSchema'>>(`/cases/${id}/move`, data),
@@ -479,6 +489,10 @@ export const casesApi = {
   // take_ownership defaults to true on the server; only the edit dialog sends it.
   closeCase: (id: string, data: Omit<Schema<'ClosureInfo'>, 'take_ownership'> & { take_ownership?: boolean }) =>
     api.post<Schema<'CaseCloseResponse'>>(`/cases/${id}/close`, data),
+
+  /** The disposition block a close now would append. Read-only; not a reason. */
+  closureDispositions: (id: string) =>
+    api.get<Schema<'ClosureDispositionsResponse'>>(`/cases/${encodeURIComponent(id)}/closure-dispositions`),
 
   getEscalations: (id: string) =>
     api.get<Schema<'CaseEscalationsResponse'>>(`/cases/${id}/escalations`),
@@ -622,6 +636,36 @@ export const mcpApi = {
   getTrustedClientIds: () => api.get<TrustedClientIds>('/mcp/surface/oauth/clients'),
   setTrustedClientIds: (clientIds: string[]) =>
     api.put<TrustedClientIds>('/mcp/surface/oauth/clients', { client_ids: clientIds }),
+
+  // A remote server that signs in with OAuth (#6678): its grant's metadata, never a token.
+  getServerOAuth: (name: string) => api.get<ServerOAuth>(`/mcp/servers/${encodeURIComponent(name)}/oauth`),
+  // Answers the URL to send this tab to; the cookie it sets binds the callback to this browser.
+  connectServerOAuth: (name: string, body: { client_id?: string; client_secret?: string }) =>
+    api.post<{ server: string; authorization_url: string }>(`/mcp/servers/${encodeURIComponent(name)}/oauth/connect`, body),
+  disconnectServerOAuth: (name: string) =>
+    api.delete<{ server: string; disconnected: boolean; revoked: boolean }>(`/mcp/servers/${encodeURIComponent(name)}/oauth`),
+}
+
+/** GET /api/mcp/servers/{name}/oauth (core/integrations/mcp/oauth_client.py status). */
+export interface ServerOAuth {
+  server: string
+  state: 'connected' | 'refused' | 'not_connected'
+  /** why reads are held, in the server's words; null when connected */
+  reason: string | null
+  granted_by: string | null
+  granted_at: string | null
+  /** space-separated, as the authorization server granted them */
+  scopes: string | null
+  renewed_at: string | null
+  /** when and why the authorization server refused the grant */
+  refused: { at: string; reason: string } | null
+  revocable: boolean
+  /** `from`: where the client ID came from (an admin's, or dynamic registration) */
+  client: { client_id: string | null; from: string | null; has_secret: boolean } | null
+  /** a sign-in started and not yet back */
+  pending: boolean
+  /** why Connect cannot work here (VIGIL_FRONTEND_URL not https or loopback) */
+  redirect_refused: string | null
 }
 
 export interface RedirectAllowlist {
@@ -856,7 +900,7 @@ export interface LoglmStatus {
 }
 
 export const configApi = {
-  
+  checkForUpdates: () => api.post<Schema<'ReleaseCheck'>>('/config/release-check'),
   getS3: () => api.get('/config/s3'),
   setS3: (data: {
     bucket_name: string
@@ -1053,6 +1097,10 @@ export const day1Api = {
   selection: () => api.get<SelectionView>('/day1-report/selection'),
   setSelection: (data: SelectionDraft) =>
     api.put<SelectionView>('/day1-report/selection', data),
+  // Findings per application identity condition, all off by default (#6580).
+  identityFindings: () => api.get<Schema<'IdentityFindings'>>('/day1-report/selection/identity-findings'),
+  setIdentityFindings: (data: Schema<'IdentityFindingsWrite'>) =>
+    api.put<Schema<'IdentityFindings'>>('/day1-report/selection/identity-findings', data),
 }
 
 export const cappedRecheckApi = {
@@ -1852,6 +1900,116 @@ export interface CrownJewelPaths {
   paths?: { entry: string; kind: string; declared: boolean; sources: string[]; targets: string[]; techniques: PathTechnique[] }[]
   test_next?: { entry: string; technique: string; state: PathResult; reason?: string; source: string; target: string; needs_person?: string }[]
   cannot_test?: { entry: string; technique: string; reason: string; must_change: string | string[] }[]
+  /** On a found crown jewel (#6525): its weak points in a fixed order, read live. */
+  weak_points?: WeakPoints
+  /** Why weak_points is absent on a found crown jewel. */
+  weak_points_not_read?: string
+}
+
+export type CrownJewelTestNext = NonNullable<CrownJewelPaths['test_next']>[number]
+export type WeakRoute = 'crown_jewel' | 'administrator' | 'dependency' | 'zone'
+/** One source's share of a Day 1 traffic line (#6536): kept apart, never summed. */
+export interface WeakLinkSource {
+  source: string
+  days: number
+  change?: string
+  first_day?: string
+  first_kept?: string
+  first_seen?: string
+  last_seen?: string
+}
+/** One next step, offered and never started: a hunt on the entry or zone, the view's own test_next item,
+ *  (standing undeclared admin access) declaring it at the crown jewel's file and line beside a hunt,
+ *  or (failing cloud control) the open case of its Security Hub alert; case_id null when the reader can't read it. */
+export interface WeakNext {
+  hunt?: { hypothesis: string; subjects: string[]; zone?: string }
+  case?: { case_id: string | null; title?: string; restricted?: boolean }
+  test?: CrownJewelTestNext
+  declare?: { file?: string | null; line?: number | null; what: string }
+}
+/** One weak point; fields beyond kind, route and entry depend on the kind. */
+export interface WeakPoint {
+  kind: 'combined' | 'new_undeclared_admin' | 'sensor' | 'flaw' | 'failing_cloud_control' | 'tested_not_caught' | 'standing_undeclared_admin' | 'second_hop_blind_spot' | 'not_tested' | string
+  /** On a sensor item: a declared blind spot, not a sensor gone quiet. */
+  blind_spot?: boolean
+  route: WeakRoute
+  entry: string
+  /** Team names, or "no owner" / "owners not read". */
+  owners: string[] | string
+  evidence?: string
+  source?: string
+  /** The evidence date, and what it means: silent since, record date, last read, tested on. */
+  at?: string | null
+  at_means?: string
+  record_at?: string
+  unverified?: string
+  next?: WeakNext | null
+  host?: string
+  ransomware?: boolean
+  entries?: { cve: string; ransomware: boolean; added: string }[]
+  unverified_source?: string
+  technique?: string
+  state?: PathResult
+  reason?: string
+  must_change?: string | string[]
+  hosts?: { from: string[]; to: string[] }
+  /** Traffic kinds: the line to the crown jewel from entry (the from end), as the Day 1 record keeps it. */
+  to?: string
+  service?: string
+  sources?: WeakLinkSource[]
+  change?: string
+  /** The site module's own words for change. */
+  change_words?: string
+  may_overlap?: boolean
+  why?: string
+  first_day?: string
+  last_seen?: string
+  /** Combined: the items it replaces, each named. */
+  combines?: Partial<WeakPoint>[]
+  cannot_tell?: string
+  /** Second-hop blind spot: the declared blind spot, and the services its zone reached the crown jewel over. */
+  spot?: string
+  services?: string[]
+  /** Failing cloud control (#6586): the selector read (any kind a bound controls part reads), the resource and the control, as the reporting tool answers. */
+  selector?: string
+  resource?: string
+  control?: string
+  title?: string
+  severity?: string
+  remediation_url?: string
+  /** An open Finding from another source names the resource. */
+  named_by_open_finding?: boolean
+  /** No alert of it reached Vigil: there is no next step. */
+  not_alerted?: string
+}
+export interface WeakStrength {
+  kind: 'tested_and_caught' | 'heard_from'
+  route: WeakRoute
+  entry: string
+  at?: string | null
+  technique?: string
+  state?: PathResult
+  hosts?: string[]
+  stale?: string
+  stale_since?: string
+  owners?: string[] | string
+  unverified?: string
+  evidence?: string
+  source?: string
+  record_at?: string
+}
+export interface WeakPoints {
+  order: { kind: string; label: string }[]
+  items: WeakPoint[]
+  /** Declared blind spots in second-hop zones (#6536), a count that opens into its items. */
+  second_hop: { count: number; items: WeakPoint[] }
+  not_tested: { count: number; items: WeakPoint[] }
+  strengths: WeakStrength[]
+  sources: { source: string; label?: string; read_at: string | null; state: string }[]
+  not_checked: { kind: string; what?: string; route?: WeakRoute; entry?: string; since: string | null; reason: string }[]
+  not_read: string
+  none_found?: string
+  source: string
 }
 
 /** An engagement (#5396): an attack Vigil did not start, its window, scope and attacker. */
@@ -2534,14 +2692,15 @@ interface HuntDocument {
   condensed: boolean
 }
 
-export type LeadList = Required<Omit<Schema<'InsiderLeadsBody'>, 'decoy'>>
+export type LeadList = Required<Omit<Schema<'InsiderLeadsBody'>, 'decoy' | 'credential'>>
 export type DecoyPlace = 'off_path' | 'path' | 'jewel'
 export type DecoyReader = 'agent' | 'account' | 'host'
 export type DecoyStep = 'watch' | 'slow' | 'stop'
 /** The step a decoy read's reader gets proposed, by where the read landed and what read it (#6421). */
 export type DecoySteps = Record<DecoyPlace, Record<DecoyReader, DecoyStep>>
-/** The insider list at the top level; the decoy list, of the same shape plus its step map, under ``decoy`` (#5872). */
-export type InsiderLeads = LeadList & { decoy: LeadList & { steps: DecoySteps } }
+/** The insider list at the top level; the decoy list, of the same shape plus its step map, under ``decoy`` (#5872);
+ *  the credential list under ``credential`` (#6588). */
+export type InsiderLeads = LeadList & { decoy: LeadList & { steps: DecoySteps }; credential: LeadList }
 export type LeadOutcome = 'proven' | 'disproven' | 'inconclusive' | 'handed_off' | 'running' | 'none'
 /** What one source or rule name yielded, read as the caller (#5874). Only ``counted`` and
  *  ``no_leads`` carry numbers; ``not_shown_to_you`` is never a zero. */
@@ -2572,7 +2731,7 @@ export type LeadPrecedent = {
   false_person: number
   bound: number
 }
-export type InsiderLeadsRead = InsiderLeads & { lead_yield: Record<'insider' | 'decoy', LeadYieldRow[]> }
+export type InsiderLeadsRead = InsiderLeads & { lead_yield: Record<'insider' | 'decoy' | 'credential', LeadYieldRow[]> }
 /** One suggested kind and place for a path no confirmed decoy is on, and the worked example that fits (#6353). */
 export type DecoySuggestion = { kind: string; place: string; example: string; doc: string | null }
 export type DecoyPath = { relation: 'zone' | 'depends_on' | 'administered_by' | 'agent' } & (
@@ -2962,6 +3121,44 @@ export interface FederationSourceView {
   quiet?: boolean
   is_configured: boolean
   default_interval_seconds: number
+  /** Null where the intake check does not cover the source (#6748). Absent on a PATCH response. */
+  intake_check?: IntakeCheckSummary | null
+}
+
+export type IntakeCheckState = 'verified' | 'recovered' | 'missed' | 'could_not_check'
+export type IntakeCheckReason = 'auth_failed' | 'rate_limited' | 'listing_incomplete' | 'upstream_error'
+
+/** One checked UTC hour; counts and ID lists are null when it could not be checked. */
+export interface IntakeCheckHour {
+  window_start: string
+  window_end: string
+  state: IntakeCheckState
+  reason: IntakeCheckReason | null
+  checked_at: string
+  min_severity: string | null
+  upstream: number | null
+  stored: number | null
+  filtered: number | null
+  recovered: number | null
+  missed: number | null
+  missed_ids: string[] | null
+  recovered_ids: string[] | null
+}
+
+export interface IntakeCheckSummary {
+  /** Null for a covered source with no checked hour yet. */
+  checked_at: string | null
+  verified_through: string | null
+  overdue: boolean
+  /** The newest hour whose state is not verified, without its ID lists. */
+  latest_unverified: Omit<IntakeCheckHour, 'missed_ids' | 'recovered_ids'> | null
+}
+
+export interface IntakeChecksResponse {
+  source_id: string
+  covered: boolean
+  /** Newest first. */
+  checks: IntakeCheckHour[]
 }
 
 interface FederationListResponse {
@@ -3048,6 +3245,8 @@ export interface DeclaredSource {
     credentials_removed?: string[]
   } | null
   accepted: { hash: string; revision: string; by_name: string; at: string } | null
+  /** set when the source signs in with OAuth: true, or its scope */
+  oauth?: true | { scope?: string } | null
 }
 
 /** GET /api/config/integrations/declared (core/integrations/declared.py integrations_view). Never a credential value. */
@@ -3155,6 +3354,8 @@ export const federationApi = {
       `/federation/sources/${sourceId}/poll-now`,
     ),
   getHealth: () => api.get('/federation/health'),
+  intakeChecks: (sourceId: string) =>
+    api.get<IntakeChecksResponse>(`/federation/sources/${sourceId}/intake-checks`),
 }
 
 // returns raw axios responses (read `res.data`), matching casesApi

@@ -9,7 +9,7 @@ import type { Schema } from '../../services/apiTypes'
 import { errorText } from '../../shared/errorText'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { Popup, SettingsCard } from '../../shared/ui'
-import { utcDayClock } from '../../shared/utc'
+import { parseUtc, utcDay, utcDayClock } from '../../shared/utc'
 import type { SectionProps } from './types'
 
 type Site = Schema<'SiteContextResponse'>
@@ -396,6 +396,28 @@ function SiteQuestions({ questions }: { questions: Question[] }) {
   )
 }
 
+// Per identity read (#6579): a date shows its day and how far from today; a
+// label not read says so, never blank.
+const DETAIL_TEXT: Record<string, string> = { owners: 'owners', 'last sign-in': 'last sign-in', 'last rotated': 'last rotated', 'next expiry': 'credential ends' }
+function detailText(label: string, values: string[]) {
+  const t = label === 'owners' ? null : parseUtc(values[0])
+  if (!t) return values.join(', ')
+  const days = Math.round((t.getTime() - Date.now()) / 86_400_000)
+  const n = `${Math.abs(days)} day${Math.abs(days) === 1 ? '' : 's'}`
+  return `${utcDay(values[0])} (${days === 0 ? 'today' : days > 0 ? `in ${n}` : `${n} ago`})`
+}
+const IdentityDetails = ({ identity, details }: { identity: string; details: Record<string, string[] | null> }) => (
+  <span>
+    <span className="mono">{identity}</span>
+    {Object.entries(details).map(([label, values]) => (
+      <span key={label}>
+        {' · '}
+        {DETAIL_TEXT[label] ?? label} {values?.length ? <span className="mono text-tx-2">{detailText(label, values)}</span> : <span className="text-tx-3">not read</span>}
+      </span>
+    ))}
+  </span>
+)
+
 const Texts = ({ items, none }: { items?: string[] | null; none: string }) =>
   items?.length ? <span className="mono text-tx-2">{items.join(', ')}</span> : <span className="text-tx-3">{none}</span>
 
@@ -446,6 +468,9 @@ function Grants({ a }: { a: Agent }) {
                 Not read for <span className="mono">{r.identities_unread.join(', ')}</span>
               </span>
             ) : null}
+            {Object.entries(r.identity_details ?? {}).map(([i, d]) => (
+              <IdentityDetails key={i} identity={i} details={d} />
+            ))}
             {r.granted_not_declared != null && (
               <span>
                 Granted, not declared:{' '}
@@ -517,6 +542,12 @@ function Agents({ agents, dropped, unread, grantsUnread }: { agents: Agent[]; dr
               {' · '}MCP servers: {a.mcp_servers?.length ? <span className="mono text-tx-2">{a.mcp_servers.join(', ')}</span> : <span className="text-tx-3">none declared</span>}
             </span>
           )}
+          {a.file &&
+            Object.entries(a.shared_identities ?? {}).map(([i, others]) => (
+              <span key={i} className="text-xs" style={{ color: 'var(--fair)' }}>
+                <span className="mono">{i}</span> is also listed by <span className="text-tx">{others.join(', ')}</span>
+              </span>
+            ))}
           {a.file && <Grants a={a} />}
           <span>
             Owner: <Owners owners={a.owners} />
@@ -715,6 +746,8 @@ export default function SiteContextCard({
   const blind = site.blind_spots ?? []
   const telemetry = site.telemetry ?? []
   const roles = site.roles ?? []
+  const links = site.links ?? []
+  const subjects = site.subjects ?? []
   // A shipped name carries its D3FEND class; any other name is the operator's own.
   const d3fend = new Map((site.role_names ?? []).map((r) => [r.name, r.d3fend]))
   const files = site.files ?? []
@@ -832,6 +865,30 @@ export default function SiteContextCard({
             {blind.map((b) => (
               <Item key={`${b.file}:${b.line}`} head={<span className="text-tx">{b.what}</span>} at={b}>
                 <Selectors selectors={b.selectors} />
+              </Item>
+            ))}
+          </Group>
+          <Group title="Expected links" count={links.length}>
+            {links.map((l) => (
+              <Item
+                key={`${l.file}:${l.line}`}
+                head={
+                  <span className="text-tx font-medium">
+                    {l.from} → {l.to}
+                  </span>
+                }
+                at={l}
+              >
+                <span>Service: {typeof l.service === 'number' ? `port ${l.service}` : l.service}</span>
+              </Item>
+            ))}
+          </Group>
+          <Group title="Subjects" count={subjects.length}>
+            {subjects.map((x) => (
+              <Item key={`${x.file}:${x.line}`} head={<span className="text-tx font-medium">{x.name}</span>} at={x}>
+                {x.why && <span>{x.why}</span>}
+                <span>One subject: <Selectors selectors={x.selectors} /></span>
+                {!!x.not?.length && <span>Never linked to: <Selectors selectors={x.not} /></span>}
               </Item>
             ))}
           </Group>

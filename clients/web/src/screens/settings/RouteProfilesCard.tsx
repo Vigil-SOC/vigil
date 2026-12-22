@@ -30,7 +30,7 @@ const KIND: Record<string, { label: string; applies: string }> = {
   },
   cache_marker: {
     label: 'Request cache marker',
-    applies: `Marks the request’s system block for caching. Not the catalogue’s “Prompt caching” chip, which says what a model supports. ${AGENT_ONLY}`,
+    applies: `Marks the system prompt and the conversation so far for caching. Not the catalogue’s “Prompt caching” chip, which says what a model supports. ${AGENT_ONLY}`,
   },
   thinking_flag: {
     label: 'Thinking flag',
@@ -57,6 +57,9 @@ export default function RouteProfilesCard({ notify }: SectionProps) {
   const [every, setEvery] = useState(false)
   const [ask, setAsk] = useState<Ask | null>(null)
   const [busy, setBusy] = useState(false)
+  // The card starts closed; its content mounts on first open and then only hides, so drafts survive.
+  const [open, setOpen] = useState(false)
+  const [visited, setVisited] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -94,6 +97,17 @@ export default function RouteProfilesCard({ notify }: SectionProps) {
       id="route-profiles"
       title="Request shapes by route"
       desc="How Vigil words its requests to each route this site serves. What you set here wins over what Vigil ships, and an upgrade never changes it."
+      actions={
+        <button
+          type="button"
+          className="btn ghost"
+          aria-expanded={open}
+          aria-controls="route-profiles-content"
+          onClick={() => { setVisited(true); setOpen(!open) }}
+        >
+          <Icon name={open ? 'chevD' : 'chevR'} /> {open ? 'Hide' : 'Show'}
+        </button>
+      }
     >
       {failed && <EmptyState error compact icon="alert" title="Couldn’t load the request shapes" body={failed} />}
       {!data && !failed && <EmptyState loading compact icon="sparkle" title="Loading request shapes…" />}
@@ -101,7 +115,7 @@ export default function RouteProfilesCard({ notify }: SectionProps) {
         <div className="rp">
           {data.site_error && (
             <div className="aim-banner" role="alert">
-              <Icon name="alert" />
+              <Icon name="alert" size={17} />
               <span>
                 Your site layer can’t be used, so every route runs on the shipped profile. {data.site_error}
               </span>
@@ -109,26 +123,31 @@ export default function RouteProfilesCard({ notify }: SectionProps) {
           )}
           {data.learned_error && (
             <div className="aim-banner" role="alert">
-              <Icon name="alert" />
+              <Icon name="alert" size={17} />
               <span>{data.learned_error}</span>
             </div>
           )}
 
-          {data.routes.length === 0 && (
-            <p className="aim-replay-line">No served route has an entry, a learned step-down or an assigned agent yet.</p>
-          )}
-          {data.routes.map((r) => (
-            <RouteBlock key={r.route} route={r} data={data} canEdit={canEdit} busy={busy} act={act} ask={setAsk} />
-          ))}
-          <div className="rp-more">
-            <button className="btn ghost" onClick={() => setEvery((v) => !v)}>
-              <Icon name={every ? 'chevD' : 'chevR'} />
-              {every ? 'Show only routes in use or with an entry' : `Show all ${data.served_total} served routes`}
-            </button>
-          </div>
+          {/* The banners above stay visible while the card is closed: they say the site layer is ignored. */}
+          {visited && (
+            <div id="route-profiles-content" className="rp" hidden={!open}>
+              {data.routes.length === 0 && (
+                <p className="aim-replay-line">No served route has an entry, a learned step-down or an assigned agent yet.</p>
+              )}
+              {data.routes.map((r) => (
+                <RouteBlock key={r.route} route={r} data={data} canEdit={canEdit} busy={busy} act={act} ask={setAsk} />
+              ))}
+              <div className="rp-more">
+                <button className="btn ghost" onClick={() => setEvery((v) => !v)}>
+                  <Icon name={every ? 'chevD' : 'chevR'} />
+                  {every ? 'Show only routes in use or with an entry' : `Show all ${data.served_total} served routes`}
+                </button>
+              </div>
 
-          <SiteEntries data={data} canEdit={canEdit} busy={busy} ask={setAsk} />
-          <SiteText data={data} canEdit={canEdit} act={act} />
+              <SiteEntries data={data} canEdit={canEdit} busy={busy} ask={setAsk} />
+              <SiteText data={data} canEdit={canEdit} act={act} />
+            </div>
+          )}
         </div>
       )}
       <ConfirmDialog
@@ -155,14 +174,16 @@ type Common = {
 function RouteBlock({ route, data, canEdit, busy, act, ask }: Common & { route: Route; data: RouteProfiles }) {
   const { provider, model } = route
   return (
-    <section className="rp-route" aria-label={`Request shapes for ${route.route}`}>
-      <div className="rp-head">
+    // Native disclosure, closed by default; the summary keeps the step-down marker in view.
+    <details className="rp-route">
+      <summary className="rp-head">
+        <Icon name="chevR" size={14} className="rp-chev" />
         <span className="rp-name">{route.route}</span>
         {route.components.map((c) => (
           <span key={c} className="aim-default-chip">{COMPONENT_LABELS[c]?.label ?? c}</span>
         ))}
         {route.on_step_down && <span className="rp-down">Running on a step-down</span>}
-      </div>
+      </summary>
       <div className="table-wrap">
         <table className="tbl rp-table">
           <thead>
@@ -191,7 +212,7 @@ function RouteBlock({ route, data, canEdit, busy, act, ask }: Common & { route: 
           </table>
         </div>
       )}
-    </section>
+    </details>
   )
 }
 

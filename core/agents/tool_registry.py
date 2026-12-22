@@ -122,6 +122,7 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "get_approval_stats": "ai_decisions.read",
     "lookup_indicators": "findings.read",
     "propose_feed_hunts": "findings.read",
+    "list_rss_entries": "integrations.read",
     RECALL_TOOL: "automation.read",
     FACTS_TOOL: "findings.read",
     "check_hunt_coverage": "automation.read",
@@ -409,13 +410,15 @@ def search_findings(**args: Any) -> Args:
     if counts is None:
         raise MCPFailure("unavailable", "Findings summary unavailable")
     total = counts.pop("total")
-    findings = data.get_findings(
-        limit=limit,
-        offset=offset,
-        sort_by=args.get("sort_by", "anomaly_score"),
-        sort_order=args.get("sort_order", "desc"),
-        **filters,
-    )
+    findings = []
+    if total != 0 or offset < 0:
+        findings = data.get_findings(
+            limit=limit,
+            offset=offset,
+            sort_by=args.get("sort_by", "anomaly_score"),
+            sort_order=args.get("sort_order", "desc"),
+            **filters,
+        )
     return {
         "query": filters["search_query"],
         "total": total,
@@ -981,7 +984,19 @@ def update_case(
         return refusal
 
     updates: Args = {}
-    if title:
+    claims = current_claims()
+    # A run's own agent (no principal behind the call) renames through the run's
+    # retitle rule, after the rest is written.
+    run_title = (
+        title
+        if title
+        and not current_caller()
+        and claims
+        and claims.run_id
+        and data.is_using_database()
+        else None
+    )
+    if title and not run_title:
         updates["title"] = title
         # Marked only when a principal stands behind the call (chat, /mcp): a run's
         # own agent renaming the case must not hold off the run's retitle.
@@ -1035,7 +1050,7 @@ def update_case(
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
     with service_session() if change else nullcontext() as session:
-        if not data.update_case(case_id, session=session, **updates):
+        if updates and not data.update_case(case_id, session=session, **updates):
             return {"error": "Failed to update case"}
         if change:
             record_status_change(
@@ -1046,7 +1061,22 @@ def update_case(
                 by_model=change is StatusChange.CLOSE,
                 take_ownership=assignee is None,
             )
-    return {"success": True, "case_id": case_id}
+    result: Args = {"success": True, "case_id": case_id}
+    if run_title:
+        from core.workflows.run_bridge_router import _retitle_case
+
+        try:
+            # After the close commits, so a case this call closed keeps its title.
+            why = _retitle_case(case_id, claims.run_id, run_title)
+        except Exception:  # noqa: BLE001 — the rest of the call is written
+            why = "the title could not be written"
+        result["title_applied"] = why is None
+        result["title_note"] = (
+            "the case was renamed"
+            if why is None
+            else f"the title was not applied: {why}"
+        )
+    return result
 
 
 # Restricting a case and removing readers (#4358). Both narrow, so any caller
@@ -1474,6 +1504,9 @@ _SECURITY_TOOLS = frozenset(
 
 def _decided(action: Any, verb: str) -> Args:
     if action:
+        from core.response.approval_service import attach_reviews
+
+        attach_reviews([action])
         return asdict(action)
     return {"error": f"Action not found or cannot be {verb}"}
 
@@ -1526,8 +1559,25 @@ def _propose_feed_hunts(args: Args) -> Any:
     return propose_hunts_from_recent_indicators(limit=limit)
 
 
+# The RSS cache the collector fills (services/api/rss_facts.py). Reads only;
+# agents never name a URL or fetch anything.
+def _rss_entries(args: Args) -> Any:
+    from core.integrations.rss.entries import list_entries
+
+    try:
+        return list_entries(
+            feed_id=args.get("feed_id"),
+            since=args.get("since"),
+            limit=args.get("limit", 20),
+            cursor=args.get("cursor"),
+        )
+    except ValueError as exc:
+        raise MCPFailure("invalid_args", str(exc)) from None
+
+
 _INTEL_TOOLS: Dict[str, Callable[[Args], Any]] = {
     "lookup_indicators": _indicator_lookup,
+    "list_rss_entries": _rss_entries,
     "propose_feed_hunts": _propose_feed_hunts,
 }
 
@@ -1664,16 +1714,21 @@ async def get_approval_action(*, action_id: str) -> Args:
 def approve_action(*, action_id: str) -> Args:
     if refusal := permission_refusal(APPROVE_PERMISSION):
         return refusal
-    from core.response.approval_service import may_decide
+    from core.response.approval_service import may_decide, review_words
 
     action = _approvals().get_action(action_id)
     # One on a case the caller can't read is not found, as on the route (#4359).
     if action is None or not may_decide(action):
         raise missing("approval action", action_id)
+    words = review_words(action.review)
+    message = "Confirm this action in Approvals. Chat cannot approve it."
+    if words:
+        message = f"{message} {words}."
     return {
         "action_id": action.action_id,
         "status": action.status,
-        "message": "Confirm this action in Approvals. Chat cannot approve it.",
+        "review": action.review,
+        "message": message,
     }
 
 
@@ -1696,7 +1751,7 @@ async def reject_action(*, action_id: str, reason: str) -> Args:
             return {"error": f"Action {action_id} was not raised by this run"}
     try:
         decided = await decide_reject(
-            _approvals(), action_id, reason, actor(), acting_principal()
+            _approvals(), action_id, reason, actor(), acting_principal(), via="chat"
         )
     except ActionNotFound:
         raise missing("approval action", action_id) from None

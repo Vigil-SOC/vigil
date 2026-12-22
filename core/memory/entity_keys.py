@@ -54,6 +54,9 @@ def _fold(kind: str, text: str) -> str:
         start = sep + 3 if sep >= 0 else 0
         end = next((i for i in range(start, len(text)) if text[i] in "/?#"), len(text))
         return text[:end].lower() + text[end:]
+    if kind == "azure_resource":
+        # Azure compares its IDs without case; a trailing / adds nothing.
+        return text.lower().rstrip("/")
     return text.lower()
 
 
@@ -65,9 +68,8 @@ def entity_key(entity_type: str, value: str) -> str:
     """
     kind = trim_edges(entity_type or "").lower()
     text = defang(trim_edges(value or ""))
-    if not kind or not text:
-        return ""
-    return f"{kind}:{_fold(kind, text)}"
+    folded = _fold(kind, text) if kind and text else ""
+    return f"{kind}:{folded}" if folded else ""
 
 
 def _deduped(minted: Iterable[str]) -> List[str]:
@@ -126,6 +128,24 @@ _JS_WS = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufe
 _TEXT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("arn", re.compile(rf"\barn:aws:[a-z0-9-]*:[^\"',{_JS_WS}]*", _FLAGS)),
     ("aws_key", re.compile(r"\b(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}\b", re.ASCII)),
+    # A Google Cloud full resource name; the lookbehind refuses the `//host/...` of an http(s) URL.
+    (
+        "gcp_resource",
+        re.compile(
+            rf"(?<![\w:])//[a-z0-9-]+\.googleapis\.com/[^\"'<>,{_JS_WS}]+", _FLAGS
+        ),
+    ),
+    # An Azure Resource Manager ID, anchored on its subscription GUID; the lookbehind
+    # refuses one inside a URL's path, query or fragment, or a longer path. Markdown
+    # (` * [ ] |) is never part of an ID.
+    (
+        "azure_resource",
+        re.compile(
+            r"(?<![\w/.\]=#?&-])/subscriptions/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+            rf"(?![\w-])(?:/[^\"'<>,`*\[\]|{_JS_WS}]*)?",
+            _FLAGS,
+        ),
+    ),
     ("url", re.compile(rf"\bhttps?://[^\"'<>{_JS_WS}]+", _FLAGS)),
     ("email", re.compile(r"\b[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,24}\b", _FLAGS)),
     ("hash", re.compile(r"\b(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})\b", _FLAGS)),

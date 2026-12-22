@@ -21,6 +21,7 @@ from typing import Any, Iterable, Optional
 import yaml
 
 from core.detections import wazuh_xml
+from core.detections.engineering import sigma_text
 from core.detections.inventory.record import normalize_query
 
 # The same instruction on both strings that tell the agent to add an exception.
@@ -366,6 +367,8 @@ def lint_sigma(*, rule_yaml: Optional[str] = None) -> dict[str, Any]:
 
 
 def _lint_yaml(text: str) -> dict[str, Any]:
+    if unsafe := sigma_text.unsafe_because(text):
+        return {"passed": False, "error": unsafe}
     try:
         parsed = yaml.safe_load(text)
     except yaml.YAMLError as exc:
@@ -400,7 +403,11 @@ def _lint_doc(parsed: Any) -> dict[str, Any]:
                 seen.add(key)
                 findings.append(finding)
 
-    title = parsed.get("title")
+    meta = parsed.get("metadata")
+    # Wazuh 5's Sigma form keeps its title under metadata.
+    title = parsed.get("title") or (
+        meta.get("title") if isinstance(meta, dict) else None
+    )
     return _report(findings, warnings, title=title if isinstance(title, str) else None)
 
 
@@ -536,11 +543,13 @@ def lint_wazuh(text: str) -> dict[str, Any]:
 def lint_record(record: Any) -> Optional[dict[str, Any]]:
     """A repo or overlay RuleRecord linted: Sigma as ``lint_sigma`` lints its
     YAML, SPL/EQL/ES|QL/Lucene through ``lint_query``, Elastic's kuery as
-    Lucene (its ``field : value`` pairs read the same), and a Wazuh rule's XML
-    through ``lint_wazuh``; None for any other language (Sentinel's KQL), which
-    gets no lint check."""
+    Lucene (its ``field : value`` pairs read the same), a Wazuh rule's XML
+    through ``lint_wazuh`` and a Wazuh 5 rule (Sigma, in YAML) as Sigma; None
+    for any other language (Sentinel's KQL), which gets no lint check."""
     if record.language == "wazuh":
         content = record.content if isinstance(record.content, dict) else {}
+        if "detection" in content:  # Wazuh 5's Sigma form, read by shape
+            return _lint_doc(content)
         return lint_wazuh(str(content.get("_content") or ""))
     if record.language == "sigma":
         return _lint_doc(record.content)

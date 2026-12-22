@@ -3,9 +3,10 @@
 The manager's server API, plus an optional indexer credential (#5915) used for
 one read only: the vulnerability state index (``wazuh-states-vulnerabilities-*``)
 the Known-exploited vulnerabilities report module reads, since Wazuh 4.8 moved
-vulnerability state off the manager API. ``verify_ssl`` and ``ca_cert_path``
-apply to both. Alerts still come off the indexer through the Elastic or
-OpenSearch integration, not this one.
+vulnerability state off the manager API. Read on 4.8+ and 5.x; the manager's
+version, parsed once by ``client.major_version``, picks the index's agent
+fields. ``verify_ssl`` and ``ca_cert_path`` apply to both. Alerts still come
+off the indexer through the Elastic or OpenSearch integration, not this one.
 """
 
 from core.integrations._base.descriptor import (

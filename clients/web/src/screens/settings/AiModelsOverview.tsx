@@ -43,31 +43,9 @@ import { ModelComparison } from './ModelComparison'
 import { ModelRecordTable } from './ModelRecord'
 import { PICK_AGENT_MODEL } from './modelPrompt'
 import type { SectionProps } from './types'
+import { providerLabel } from './providerLabels'
 import './aiModels.css'
 
-const PROVIDER_LABELS: Record<string, string> = {
-  openai: 'OpenAI',
-  bedrock: 'AWS Bedrock',
-  vertex: 'Google Vertex',
-  azure: 'Azure OpenAI',
-  xai: 'xAI',
-  openrouter: 'OpenRouter',
-  together_ai: 'Together AI',
-  anthropic: 'Anthropic',
-  ollama: 'Ollama',
-  gemini: 'Gemini',
-  mistral: 'Mistral',
-  cohere: 'Cohere',
-  groq: 'Groq',
-  perplexity: 'Perplexity',
-  cerebras: 'Cerebras',
-  huggingface: 'Hugging Face',
-  nebius: 'Nebius',
-  parasail: 'Parasail',
-  replicate: 'Replicate',
-}
-// stock providers have a display name; a custom one keeps the name it was typed with, as the Keys table shows it
-const providerLabel = (name: string) => PROVIDER_LABELS[name] || name
 
 /** The gateway provider behind the chat_default assignment. Assignments name an
     llm_provider_configs row ("anthropic-default"); the gateway names the upstream. */
@@ -120,7 +98,10 @@ function selfHostedOf(row: LLMProvider | null): SelfHostedBy | null {
   return s && s.state === 'held' && s.value === 'yes' && s.by_name && s.at ? { by: s.by_name, at: s.at } : null
 }
 
-export default function AiModelsOverview({ notify }: SectionProps) {
+export default function AiModelsOverview({ notify, onManageKeys }: SectionProps & {
+  /** the gear on a card asks the Keys panel (which owns the key editor) to open that provider's keys */
+  onManageKeys?: (provider: string) => void
+}) {
   const ma = useModelAssignment()
   const bf = useBifrostProviders()
   const pr = useProviderRows()
@@ -189,6 +170,11 @@ export default function AiModelsOverview({ notify }: SectionProps) {
                 // null verdicts is "could not ask" — no badge, never Poor
                 routable={bf.verdicts ? !!bf.verdicts.providers?.[provider.name] : null}
                 onStatements={pr.rows ? () => setStating(provider.name) : undefined}
+                onManageKeys={
+                  onManageKeys && !provider.custom_provider_config?.is_key_less
+                    ? () => onManageKeys(provider.name)
+                    : undefined
+                }
               />
             ))}
           </div>
@@ -263,7 +249,7 @@ function hostOf(url: string | undefined): string | null {
   }
 }
 
-function ProviderCard({ provider, keyCount, residency, selfHosted, isDefault, routable, onStatements }: {
+function ProviderCard({ provider, keyCount, residency, selfHosted, isDefault, routable, onStatements, onManageKeys }: {
   provider: BifrostProvider
   keyCount: number
   residency: Residency
@@ -271,6 +257,7 @@ function ProviderCard({ provider, keyCount, residency, selfHosted, isDefault, ro
   isDefault: boolean
   routable: boolean | null
   onStatements?: () => void
+  onManageKeys?: () => void
 }) {
   const { name } = provider
   const url = provider.network_config?.base_url
@@ -282,13 +269,26 @@ function ProviderCard({ provider, keyCount, residency, selfHosted, isDefault, ro
   else if (keyLess && host) keys = `No key needed · ${host}`
   else keys = 'Not set up'
   return (
-    <div className={`aim-card${isDefault ? ' default' : ''}`}>
+    <div className="aim-card">
       <div className="aim-card-top">
         <span className="aim-card-name">
           {providerLabel(name)}
-          {isDefault && <small> · default</small>}
+          {isDefault && <span className="aim-default-chip">Default</span>}
         </span>
-        {routable !== null && (keyCount > 0 || keyLess) && <LevelBadge variant="pill" level={routable ? 'good' : 'poor'} />}
+        <span className="aim-card-actions">
+          {routable !== null && (keyCount > 0 || keyLess) && <LevelBadge variant="pill" level={routable ? 'good' : 'poor'} />}
+          {onManageKeys && (
+            <button
+              type="button"
+              className="btn ghost icon"
+              aria-label={`Manage keys for ${providerLabel(name)}`}
+              title={`Manage keys for ${providerLabel(name)}`}
+              onClick={onManageKeys}
+            >
+              <Icon name="gear" size={15} />
+            </button>
+          )}
+        </span>
       </div>
       <span className="aim-card-keys" title={host ? url : undefined}>{keys}</span>
       <span className={`aim-card-where ${selfHosted ? 'self_hosted' : residency.class}`}>
@@ -818,7 +818,7 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
       wide
       id={AGENT_MODEL_TABLE_ID}
       title="Model for each agent"
-      desc="Pick a model per agent, and optionally how hard it thinks, or leave it on the default. Unassigned rows use Chat (Ask Vigil). Workflow runs use the investigation assignment."
+      desc="Choose a model and thinking level for each agent. Unassigned agents use Chat (Ask Vigil); workflows use the investigation assignment. If a provider has multiple keys for the chosen model, the gateway automatically selects an enabled key by weight."
       actions={
         <button className="btn ghost" disabled={resettable.length === 0 || resetting} onClick={resetAll}>
           Reset to defaults
@@ -890,7 +890,7 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
                               {shownModel?.display_name || shown.model_id}
                               {inherits && <span className="aim-default-chip">default</span>}
                             </span>
-                            <span className="aim-note">{shown.provider_id}</span>
+                            <span className="aim-note" title={shown.provider_id}>{providerName(shown.provider_id)}</span>
                           </div>
                         ) : (
                           <span className="aim-muted">Not set</span>
@@ -898,16 +898,22 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
                       </td>
                       <td>
                         <div className="aim-fallback">
-                        <Select
-                          value={fallbackOf(c)}
-                          placeholder="Stops"
-                          disabled={!ownOf(c) || saving.includes(c)}
-                          options={[
-                            { value: '', label: 'Stops' },
-                            ...fallbackModels(c).map((m) => ({ value: m.model_id, label: m.display_name || m.model_id })),
-                          ]}
-                          onSelect={(v) => setFallback(c, v)}
-                        />
+                          {/* only a row with its own assignment has a fallback to pick */}
+                          {ownOf(c) ? (
+                            <Select
+                              label={`Fallback model for ${meta.label}`}
+                              value={fallbackOf(c)}
+                              placeholder="Stops"
+                              disabled={saving.includes(c)}
+                              options={[
+                                { value: '', label: 'Stops' },
+                                ...fallbackModels(c).map((m) => ({ value: m.model_id, label: m.display_name || m.model_id })),
+                              ]}
+                              onSelect={(v) => setFallback(c, v)}
+                            />
+                          ) : (
+                            <span className="aim-muted">—</span>
+                          )}
                         </div>
                       </td>
                       <td style={{ minWidth: 120 }}>

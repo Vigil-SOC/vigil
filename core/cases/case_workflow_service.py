@@ -35,6 +35,7 @@ from core.cases.closure import (
     false_positive_cause_value,
     trust_word,
 )
+from core.cases.closure_block import append_closure_block
 from core.exceptions import NotFoundError, default_on_error
 from core.storage.case_insert import insert_case
 from core.storage.models import Case, CaseTask, CaseTemplate, User
@@ -555,10 +556,18 @@ class CaseWorkflowService:
             ("recommendations", recommendations),
             ("executive_summary", executive_summary),
             ("false_positive_reason", false_positive_reason),
-            ("closure_notes", closure_notes),
         ):
             if value is not None:
                 setattr(closure, field, value)
+        # Notes accumulate. A stated note is added after what is already there:
+        # replacing the field would drop an earlier disposition block and any
+        # text a person had written (#6483).
+        if closure_notes is not None and closure_notes.strip():
+            existing = closure.closure_notes or ""
+            added = closure_notes.strip()
+            closure.closure_notes = (
+                existing.rstrip("\n") + "\n\n" + added if existing.strip() else added
+            )
 
         CaseSLAService().mark_resolution_complete(case_id, session)
         session.flush()
@@ -581,8 +590,11 @@ class CaseWorkflowService:
                 self._take_on_close(session, case)
         from core.response.approval_service import settle_for_close
 
-        # Its unanswered asks end with it, in this transaction (#5107).
-        settle_for_close(session, case_id)
+        # Its unanswered asks end with it, not taken, in this transaction (#5107).
+        # The disposition block is appended after that, in this same transaction,
+        # including a close that leaves a standing determination (#6483).
+        settle_for_close(session, case_id, closing_person() or actor_text, principal)
+        append_closure_block(session, case_id)
         return closure
 
     @staticmethod
@@ -780,13 +792,14 @@ class CaseWorkflowService:
             # analyst's `false_positive` -- and being the category that writes
             # no Verdict, it would withdraw the one already written. A merge
             # relates two records; it does not overturn what one of them found.
-            from core.response.approval_service import (
-                reparent_for_merge,
-                settle_for_close,
-            )
+            from core.response.approval_service import reparent_for_merge
 
             # The source's asks follow its evidence rather than settle (#5107).
-            reparent_for_merge(session, source_case_id, target_case_id)
+            reparent_for_merge(session, source_case_id, target_case_id, merged_by)
+            # Moved asks no longer name the source. On an already-closed target
+            # they would otherwise never appear in any closure notes (#6483).
+            if target.status == "closed":
+                append_closure_block(session, target_case_id, settling=False)
             standing = session.get(CaseClosureInfo, source_case_id)
             stated = (standing.closure_category or "").strip() if standing else ""
             if stated not in ("", ClosureCategory.UNSPECIFIED.value):
@@ -807,8 +820,6 @@ class CaseWorkflowService:
                     on_trail=False,
                 )
 
-            # A closed target answers what it now holds.
-            settle_for_close(session, target_case_id)
             # Both Cases changed what they hold, whether or not the close ran.
             reconcile_case_safely(session, source_case_id)
             reconcile_case_safely(session, target_case_id)

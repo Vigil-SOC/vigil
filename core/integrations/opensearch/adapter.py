@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Optional
 
+from core.federation.adapters._base import parse_alert_time
 from core.federation.adapters._siem_base import SIEMIngestionAdapter
 from core.federation.contract import FederationAdapter, register_adapter
 from core.integrations.opensearch.ingestion import OpenSearchIngestion, finding_time
@@ -12,11 +13,17 @@ from core.integrations.opensearch.ingestion import OpenSearchIngestion, finding_
 # A detector's doc-level monitor writes a finding some seconds after the
 # triggering event; reading only settled time keeps findings in view.
 SETTLE_DELAY = timedelta(seconds=60)
+# Some take longer: #6731 measured Wazuh 5.0.0 findings becoming searchable up
+# to ~136s after @timestamp. Each tick also re-reads this far behind its
+# cursor; the runner's dedup drops what was already ingested.
+LATE_WINDOW = timedelta(minutes=10)
 
 
 def _alert_time(alert):
-    """Creation time of a raw finding hit (epoch-ms ``timestamp`` on the document)."""
-    return finding_time(alert.get("_source") or {})
+    """Creation time of a raw hit: a finding's epoch-ms ``timestamp``, else a
+    Wazuh document's ``@timestamp``."""
+    source = alert.get("_source") or {}
+    return finding_time(source) or parse_alert_time(source.get("@timestamp"))
 
 
 def _factory(instance: Optional[str] = None) -> FederationAdapter:
@@ -33,6 +40,7 @@ def _factory(instance: Optional[str] = None) -> FederationAdapter:
         external_id_prefix="opensearch",
         alert_time=_alert_time,
         settle_delay=SETTLE_DELAY,
+        late_window=LATE_WINDOW,
     )
 
 

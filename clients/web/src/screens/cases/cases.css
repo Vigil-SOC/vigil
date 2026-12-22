@@ -131,6 +131,12 @@
 .case-page .case-sla.fair { color: var(--fair); }
 .case-page .case-sla.poor { color: var(--poor); }
 
+/* A handover awaiting the new owner's acknowledgment (#6751) */
+.case-page .case-handoff { margin: 0; font-size: 12px; color: var(--tx1); overflow-wrap: anywhere; }
+.case-page .case-handoff strong { font-weight: 650; color: var(--tx0); }
+.case-page .case-handoff .overdue { color: var(--poor); }
+.case-page .case-handoff .err { color: var(--poor); }
+
 .case-page .tab-strip {
   margin-top: 4px;
 }
@@ -177,6 +183,13 @@
   font-size: 18px;
   font-weight: 700;
   line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.case-needs .needs-why {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
@@ -291,6 +304,9 @@
 .case-needs .needs-note,
 .case-needs .needs-row-reason { margin: 0; font-size: 12.5px; color: var(--tx1); overflow-wrap: anywhere; }
 .case-needs .needs-row-reason { color: var(--tx2); }
+.case-recs .rec-reason { display: block; margin-top: 2px; overflow-wrap: anywhere; }
+.case-recs .disposition-mark svg { display: block; }
+.case-recs .needs-row { min-width: 0; }
 
 /* A containment's step score (#5278), and a dismissal's (#5388): the line, its raise line, factors on expand. */
 :is(.case-needs, .case-dismissal) .step-score { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -531,7 +547,7 @@
 .side-note-form textarea { font: inherit; font-size: 12.5px; }
 .side-note-actions { display: flex; gap: 6px; }
 .case-side .text-crit { margin: 0; }
-.side-card .side-meta { margin-top: 2px; }
+.side-card .side-meta { margin-top: 2px; overflow-wrap: anywhere; }
 .side-people > .side-meta { color: var(--tx2); font-size: 12px; }
 
 .side-people-toggle {
@@ -1018,8 +1034,15 @@
 .case-page .case-door .door-label {
   display: flex;
   justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
   font-size: 12px;
   color: var(--tx2);
+}
+
+.case-page .case-door .door-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .case-page .case-door .door-count {
@@ -1743,12 +1766,34 @@
 }
 .cg-title { font-size: 13px; font-weight: 650; color: var(--tx0); }
 .cg-sub { color: var(--tx2); }
+/* The group's mark and the reason, 12px tx2, in the flexible column. The reason
+   wraps and stops at two lines; Enter on the row opens the case, which has the rest. */
+.cg-why {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: 12px;
+  color: var(--tx2);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cg-why-text {
+  min-width: 0;
+  flex: 1 1 12em;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 
 .cg-owner { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .cg-owner-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cg-owner-name { color: var(--tx0); }
 /* a stored owner that is not a current account: meta type, wraps under the name */
 .owner-note { font-size: 12px; color: var(--tx2); overflow-wrap: anywhere; }
+/* The 120px owner column is narrower than "acknowledgment": hyphenate it rather than cut it anywhere */
+.cg-owner .owner-note { hyphens: auto; }
 .cg-avatar {
   flex-shrink: 0;
   display: inline-flex;
@@ -2188,6 +2233,7 @@
   .cases-top .search { flex: 1 1 100%; width: auto; }
   .case-page .detail-head { padding: 14px 16px 0; }
   .case-page .case-stage { flex-direction: column; overflow-y: auto; }
+  .case-page .case-doors { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .case-side { flex: none; width: auto; border-left: 0; border-top: 1px solid var(--ln0); overflow: visible; padding: 16px; }
   /* Record rows: time, type and Why? on one line, the text under them */
   .case-page .rec-text { grid-column: 1 / -1; grid-row: 2; }

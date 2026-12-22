@@ -17,16 +17,13 @@ from core.cases import case_trail
 from core.cases.jira_readback import add_link
 from core.integrations._base.config import resolve
 from core.integrations.jira.descriptor import JIRA
+from core.integrations.jira.issues import create_issue
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.models import Case, User
 from services.api.errors import INTERNAL_ERROR_DETAIL
 from services.api.middleware.auth import get_current_user
 
 logger = logging.getLogger(__name__)
-
-# requests followed redirects by default, httpx does not — and Jira Cloud
-# redirects on site moves and context-path changes.
-_FOLLOW_REDIRECTS = True
 
 router = APIRouter()
 
@@ -206,33 +203,17 @@ def export_case_to_jira(
             return JiraExportResponse(success=False, error=INTERNAL_ERROR_DETAIL)
 
         # Create main issue
-        auth = (username, token)
-        headers = {"Content-Type": "application/json"}
-
-        issue_data = {
-            "fields": {
+        issue_key = create_issue(
+            jira,
+            {
                 "project": {"key": project_key},
                 "summary": f"[Security Case] {case.title}",
                 "description": description,
                 "issuetype": {"name": "Task"},
                 "priority": {"name": jira_priority},
                 "labels": ["security", "ai-soc", f"case-{case_id}"],
-            }
-        }
-
-        response = httpx.post(
-            f"{url}/rest/api/2/issue",
-            auth=auth,
-            headers=headers,
-            json=issue_data,
-            timeout=30,
-            follow_redirects=_FOLLOW_REDIRECTS,
+            },
         )
-        response.raise_for_status()
-        result_data = response.json()
-        issue_key = result_data.get("key")
-        if not issue_key:
-            raise RuntimeError("Jira did not return an issue key")
         # Kept so the daemon reads the issue back (#6223); commits with the request.
         add_link(session, case_id, issue_key)
 
@@ -241,30 +222,20 @@ def export_case_to_jira(
         subtasks_failed = 0
         if request.include_findings and findings:
             for finding in findings[:5]:  # Limit to 5 subtasks
-                subtask_data = {
-                    "fields": {
-                        "project": {"key": project_key},
-                        "parent": {"key": issue_key},
-                        "summary": f"[{(finding.severity or 'unknown').upper()}] {getattr(finding, 'title', None) or finding.finding_id}",
-                        "description": (
-                            finding.description[:500]
-                            if finding.description
-                            else "See parent issue"
-                        ),
-                        "issuetype": {"name": "Sub-task"},
-                    }
+                subtask_fields = {
+                    "project": {"key": project_key},
+                    "parent": {"key": issue_key},
+                    "summary": f"[{(finding.severity or 'unknown').upper()}] {getattr(finding, 'title', None) or finding.finding_id}",
+                    "description": (
+                        finding.description[:500]
+                        if finding.description
+                        else "See parent issue"
+                    ),
+                    "issuetype": {"name": "Sub-task"},
                 }
 
                 try:
-                    sub_response = httpx.post(
-                        f"{url}/rest/api/2/issue",
-                        auth=auth,
-                        headers=headers,
-                        json=subtask_data,
-                        timeout=30,
-                        follow_redirects=_FOLLOW_REDIRECTS,
-                    )
-                    sub_response.raise_for_status()
+                    create_issue(jira, subtask_fields)
                     subtasks_created += 1
                 except Exception as e:
                     subtasks_failed += 1

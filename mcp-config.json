@@ -56,21 +56,18 @@
       }
     },
 
-    "azure-sentinel": {
-      "command": "npx",
-      "args": ["-y", "mcp-remote@0.18.1", "https://sentinelmcp.microsoft.com/v1/mcp"],
-      "env": {
-        "_setup_note": "Microsoft Sentinel MCP (GA Nov 2025). Requires: (1) Onboarding to Microsoft Sentinel data lake, (2) Microsoft Entra OAuth. See: https://learn.microsoft.com/en-us/azure/sentinel/datalake/sentinel-mcp-get-started",
-        "_security_note": "mcp-remote pinned to exactly 0.18.1. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
-      }
-    },
-
     "splunk": {
       "url": "${SPLUNK_MCP_URL}",
       "headers": {
         "Authorization": "Bearer ${SPLUNK_MCP_TOKEN}"
       },
       "_setup_note": "Splunk Official MCP Server. Deploy via Azure Marketplace (Splunk-hosted) or self-managed, then configure it in Settings on the Splunk (Official MCP) card: its URL (https) and the bearer it accepts, stored encrypted as SPLUNK_MCP_URL and SPLUNK_MCP_TOKEN and read at each connect, so no restart. Those environment variables still work as a fallback. Remote: the backend and daemon connect over streamable HTTP themselves, no process and no runner. See: https://www.splunk.com/en_us/blog/artificial-intelligence/unlocking-ai-driven-operations-with-splunk-mcp-server-on-azure-marketplace.html"
+    },
+
+    "wiz": {
+      "url": "https://mcp.app.wiz.io/",
+      "oauth": {"scope": "read:all offline_access"},
+      "_setup_note": "Wiz's hosted MCP server, read-only. An admin connects it from the Wiz card in Settings (Connect in its details drawer); the sign-in uses Wiz's dynamic registration. A tenant that refuses unregistered clients takes a client ID (and an optional secret) saved for the server with Connect. Vigil connects to Wiz's hosted server, so a site with no outbound connection leaves it not connected. The URL is the resource in Wiz's protected-resource metadata, trailing slash included. See docs/mcp-oauth.md"
     },
 
     "splunk-selfhosted": {
@@ -149,10 +146,10 @@
 
     "jira": {
       "command": "npx",
-      "args": ["-y", "mcp-remote@0.18.1", "https://mcp.atlassian.com/v1/mcp"],
+      "args": ["-y", "mcp-remote@0.19.0", "https://mcp.atlassian.com/v1/mcp"],
       "env": {
         "_setup_note": "Atlassian Rovo MCP Server (official). Covers Jira + Confluence + Compass. Uses OAuth 2.1 via browser flow. See: https://github.com/atlassian/atlassian-mcp-server",
-        "_security_note": "mcp-remote pinned to exactly 0.18.1. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
+        "_security_note": "mcp-remote pinned to exactly 0.19.0. CVE-2025-6514 (GHSA-6xpm-ggf7-wc3p, affects >=0.0.5 <0.1.16) is fixed in 0.1.16; keep an exact pin at or above it."
       }
     },
 
@@ -170,7 +167,7 @@
 
     "virustotal": {
       "command": "npx",
-      "args": ["-y", "@burtthecoder/mcp-virustotal@1.0.41"],
+      "args": ["-y", "@burtthecoder/mcp-virustotal@1.0.42"],
       "env": {
         "VIRUSTOTAL_API_KEY": "${VIRUSTOTAL_API_KEY}"
       }
@@ -178,14 +175,14 @@
 
     "shodan": {
       "command": "npx",
-      "args": ["-y", "@burtthecoder/mcp-shodan@1.0.42"],
+      "args": ["-y", "@burtthecoder/mcp-shodan@1.0.43"],
       "env": {
         "SHODAN_API_KEY": "${SHODAN_API_KEY}"
       }
     },
     "firecrawl": {
       "command": "npx",
-      "args": ["-y", "firecrawl-mcp@3.43.1"],
+      "args": ["-y", "firecrawl-mcp@3.45.0"],
       "env": {
         "FIRECRAWL_API_KEY": "${FIRECRAWL_API_KEY}"
       }
@@ -213,8 +210,8 @@
 
     "gcp-scc": {
       "command": "uvx",
-      "_comment": "Pin mcp 1.x: this server uses the v1 mcp.server.fastmcp API, which mcp 2.x removed.",
-      "args": ["--with", "mcp==1.29.1", "--from", "scc-mcp==0.1.1", "scc_mcp"],
+      "_comment": "Git pin: PyPI stops at scc-mcp 0.1.1, which has no search_findings; upstream at this commit adds it, still versioned 0.1.1. Pin mcp 1.x: this server still uses the v1 mcp.server.fastmcp API, which mcp 2.x removed.",
+      "args": ["--with", "mcp==1.29.1", "--from", "git+https://github.com/google/mcp-security.git@7bc425808ec1ddcbe4e4863500aaceb2743519ca#subdirectory=server/scc", "scc_mcp"],
       "env": {}
     },
 
@@ -222,9 +219,16 @@
       "command": "uvx",
       "args": ["awslabs.well-architected-security-mcp-server==0.2.0"],
       "env": {
-        "_setup_note": "AWS Well-Architected Security Assessment MCP. Covers GuardDuty, Security Hub, Inspector, IAM Access Analyzer. Credentials: save an access key ID, secret access key and region on the AWS Security Hub card in Settings. They reach the server as AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION, with AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE set to core/integrations/aws_security_hub/saved_keys.ini, a profile that hands them to the SDK: this server always opens a named profile (AWS_PROFILE, else default), and a named profile ignores AWS keys in the environment. AWS keys in the backend's own environment are never forwarded. With no keys saved, the server needs AWS_PROFILE naming a profile in a config the server can read: run as a stdio child, the backend's AWS_PROFILE, AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE are passed on; under the MCP runner each server has its own HOME, so ~/.aws is not read and only the keys saved on the card reach it. See: https://awslabs.github.io/mcp/servers/well-architected-security-mcp-server",
-        "AWS_REGION": "${AWS_REGION:-}",
-        "AWS_PROFILE": "${AWS_PROFILE:-}"
+        "_setup_note": "AWS Well-Architected Security Assessment MCP. Covers GuardDuty, Security Hub, Inspector, IAM Access Analyzer. Credentials: the AWS Security Hub card in Settings. IAM Role (the default) signs in with the AWS credential chain of the process that starts the server, assuming the card's Role ARN (with its External ID) when one is set; IAM Access Keys uses the key pair saved on the card, which reaches the server only in that mode. IAM Roles Anywhere exchanges the certificate and key saved on the card for the role's credentials; they reach the server only in that mode, as 0600 files, never as environment values. This server always opens a named profile, so AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE point at core/integrations/_base/aws_profile.ini, whose credential_process builds that session and hands the SDK temporary credentials with their expiry. The host's own AWS pointers (AWS_CONFIG_FILE, AWS_PROFILE, AWS_ROLE_ARN, AWS_WEB_IDENTITY_TOKEN_FILE, the container endpoint) reach the server under VIGIL_HOST_ names for that process only; AWS keys in the backend's or runner's own environment are never forwarded. As a stdio child the backend's chain is used; under the MCP runner, the runner's (instance role, IRSA, Pod Identity, a mounted config). See docs/aws-credentials.md and https://awslabs.github.io/mcp/servers/well-architected-security-mcp-server",
+        "AWS_REGION": "${AWS_REGION:-}"
+      }
+    },
+
+    "aws-mcp": {
+      "command": "uvx",
+      "args": ["mcp-proxy-for-aws-cli==2.0.1", "https://aws-mcp.us-east-1.api.aws/mcp"],
+      "env": {
+        "_setup_note": "The AWS-managed MCP Server (Agent Toolkit for AWS) through AWS's SigV4 proxy. Knowledge tools (retrieve_skill, search_documentation, read_documentation, list_regions, get_regional_availability) and AWS API tools (run_script, get_presigned_url, get_tasks), which act with whatever the card's IAM identity is allowed to do. Credentials: the AWS MCP card in Settings, with the same three modes as the AWS Security Hub card. IAM Role (the default) signs in with the AWS credential chain of the process that starts the server, assuming the card's Role ARN (with its External ID) when one is set; IAM Access Keys uses the key pair saved on the card, which reaches the server only in that mode; IAM Roles Anywhere exchanges the certificate and key saved on the card for the role's credentials, which reach the server only in that mode, as 0600 files. AWS_CONFIG_FILE, AWS_SHARED_CREDENTIALS_FILE and AWS_MCP_PROXY_PROFILES name the bridge profile in core/integrations/_base/aws_profile.ini; the host's own AWS pointers reach the server under VIGIL_HOST_ names, and AWS keys in the backend's or runner's own environment are never forwarded. The endpoint is us-east-1; the card's Region is the one tools operate in. Test checks that the card's identity signs in (sts:GetCallerIdentity) and that the proxy connects and lists tools, not what the identity may do. See docs/aws-mcp.md and https://docs.aws.amazon.com/agent-toolkit/latest/userguide/understanding-mcp-server-tools.html"
       }
     },
 
@@ -306,7 +310,7 @@
       "args": ["core/integrations/microsoft_defender/tool.py"],
       "cwd": "${workspaceFolder}",
       "env": {
-        "_note": "Partially covered by Microsoft Sentinel MCP (shared Defender data lake). Evaluate if azure-sentinel entry above can replace this."
+        "_note": "Kept as custom tool: Defender XDR alerts and machines through Microsoft Graph and the Defender API, with the saved app registration."
       }
     },
 
@@ -321,7 +325,7 @@
       "args": ["core/integrations/azure_ad/tool.py"],
       "cwd": "${workspaceFolder}",
       "env": {
-        "_note": "Microsoft Entra (Azure AD rebrand) may be accessible via Sentinel MCP or Okta MCP for identity use cases. Evaluate."
+        "_note": "Kept as custom tool: Microsoft Entra (Azure AD rebrand) users, groups and sign-ins through Microsoft Graph."
       }
     },
 

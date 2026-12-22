@@ -1,5 +1,6 @@
 import type { TerminalState } from '../shared/findingState'
 import type { IconName } from '../shared/icons'
+import type { Schema } from '../services/apiTypes'
 
 export type ConsoleScreenKey =
   | 'overview'
@@ -105,6 +106,8 @@ export interface CaseRow {
   ownerState?: 'current' | 'not_current' | null
   /** False when the owner is not on the case's team. Null when unowned or unknown. */
   ownerOnTeam?: boolean | null
+  /** A handover the owner hasn't acknowledged; the server decides pending/overdue. Null when none. */
+  handoff?: Schema<'CaseHandoffView'> | null
   /** True when the case is restricted and its owner isn't a reader. */
   ownerCannotRead?: boolean | null
   /** Restricted: only ``readers`` (principal ids) and members of ``readerTeams`` (team ids) open it. */
@@ -132,6 +135,10 @@ export interface CaseRow {
   createdTs?: number
   /** True when this queue row is in the same needs-you set that sorted it first. */
   needsYou?: boolean
+  /** The most urgent Needs you item's reason, when the row needs you. */
+  needsReason?: string
+  /** That item's group, when it is a run ending. Absent on an ask and in demo mode. */
+  needsGroup?: 'alarm' | 'not_settled' | 'held_dismissal'
 }
 
 /** A case read, not a queue row. `stored` is unformatted, so a display default is never taken for someone's change. */

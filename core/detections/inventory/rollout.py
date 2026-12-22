@@ -109,7 +109,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import aliased
 
-from core.detections import exceptions, reconstruction
+from core.detections import exceptions, github_rest, reconstruction
 from core.detections.inventory import (
     accurate,
     kibana,
@@ -1087,7 +1087,7 @@ def _read_splunk_files(copies: List[Copy]) -> None:
             )
 
 
-DEPLOY_TIMEOUT = 20.0
+DEPLOY_TIMEOUT = github_rest.TIMEOUT
 # After a failed write, how long to look again for a PR a raced call opened.
 RACE_WAITS = (0.0, 1.0, 2.0)
 
@@ -1164,10 +1164,12 @@ def _deploy(
     )
     from core.secrets import get_secret
 
+    # Asked outside the session: it may call the manager.
+    v5 = any(c.language == WAZUH for c in pending) and wazuh.is_v5()
     with get_db_manager().session_scope() as session:
         excepted = {c.rule_id: exceptions.listed(session, c.rule_id) for c in pending}
         refusals = {
-            c.rule_id: _wazuh_refused(session, c)
+            c.rule_id: _wazuh_refused(session, c, v5)
             for c in pending
             if c.language == WAZUH
         }
@@ -1265,36 +1267,6 @@ def _withdrawn_by_vigil(deploy: Optional[Mapping[str, Any]]) -> bool:
     return isinstance(withdrawn, dict) and withdrawn.get("closed") is True
 
 
-def _api_of(git_url: str) -> Tuple[str, str]:
-    """(REST API base, "owner/repo") of a github.com or GitHub Enterprise Server URL."""
-    from urllib.parse import urlsplit
-
-    from core.detections.detection_rules_service import _repo_key
-
-    host, _, repo = _repo_key(git_url).partition("/")
-    if host == "github.com":
-        return "https://api.github.com", repo
-    parts = urlsplit(git_url.strip())
-    # An http(s) URL keeps its scheme and port; ssh and scp forms reach https.
-    if parts.scheme in ("http", "https"):
-        origin = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
-    else:
-        origin = f"https://{host}"
-    return f"{origin}/api/v3", repo
-
-
-def _ok(resp: Any) -> Any:
-    if resp.is_error:
-        try:
-            why = resp.json().get("message")
-        except ValueError:
-            why = resp.text[:200]
-        raise RuntimeError(
-            f"{resp.request.method} {resp.request.url.path}: {resp.status_code} {why}"
-        )
-    return resp
-
-
 def _deploy_file(copy: Copy) -> Tuple[str, bytes]:
     """(file name, bytes) the deploy PR adds for ``copy``.
 
@@ -1319,17 +1291,24 @@ def _deploy_file(copy: Copy) -> Tuple[str, bytes]:
     return name, copy.toml.encode()
 
 
-def _wazuh_refused(session: Any, copy: Copy) -> Optional[str]:
+def _wazuh_refused(session: Any, copy: Copy, v5: bool = False) -> Optional[str]:
     """Why a Wazuh copy must not be deployed now, or None.
 
     Its id must still be a custom one no other rule file of the manager has
     loaded since it was saved, and it must not set ``overwrite``: a Vigil rule
-    only adds a rule, never replaces one of the customer's.
+    only adds a rule, never replaces one of the customer's. Against a Wazuh 5
+    manager (``v5``) no XML copy is deployed, and no Wazuh 5 (YAML) copy is
+    deployed anywhere: on 5.0.0 a rule promoted through the content-manager to
+    ``custom`` gets no detector, so it would never fire (``V5_UNWRITTEN``).
     """
     import posixpath
 
     from core.detections import wazuh_xml
 
+    if wazuh_shadow.is_sigma(copy.toml):
+        return wazuh_shadow.V5_UNWRITTEN if v5 else wazuh_shadow.V4_SIGMA
+    if v5:
+        return "Wazuh 5 doesn't run XML rules"
     try:
         rule = wazuh_xml.parse(copy.toml)
     except wazuh_xml.NotARule as exc:
@@ -1431,37 +1410,14 @@ def _open_pr(
     import posixpath
     from urllib.parse import quote
 
-    import httpx
-
-    from core.detections.detection_rules_service import (
-        deploy_host_refused,
-        deploy_subdirectory_refused,
-    )
-
-    # Last guard before the token leaves: whoever calls this, an unmarked
-    # non-github.com host, or a subdirectory that climbs out of the repo, gets
-    # no request at all.
-    refused = deploy_host_refused(target) or deploy_subdirectory_refused(target)
-    if refused:
-        raise RuntimeError(f"{target.get('git_url')}: {refused}")
-    api, repo = _api_of(str(target.get("git_url") or ""))
-    owner = repo.partition("/")[0]
-    branch = f"vigil/rule-{copy.rule_id}-v{copy.version}"
-    name, data = _deploy_file(copy)
-    path = posixpath.join(str(target.get("subdirectory") or "").strip("/"), name)
-    r = f"/repos/{repo}"
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    with httpx.Client(
-        base_url=api, headers=headers, timeout=DEPLOY_TIMEOUT, follow_redirects=True
-    ) as http:
+    # The guard runs in connect, before the token leaves.
+    http, r, owner = github_rest.connect(target, token)
+    with http:
+        branch = f"vigil/rule-{copy.rule_id}-v{copy.version}"
+        name, data = _deploy_file(copy)
+        path = posixpath.join(str(target.get("subdirectory") or "").strip("/"), name)
         # Any state: a PR a person closed is their answer, not a reason to reopen.
-        pulls = _ok(
-            http.get(f"{r}/pulls", params={"head": f"{owner}:{branch}", "state": "all"})
-        ).json()
+        pulls = github_rest.pulls(http, r, owner, branch)
         if again:
             # Only an open or merged one still stands; a closed one is why we're here.
             pulls = [p for p in pulls if p.get("state") == "open" or p.get("merged_at")]
@@ -1470,11 +1426,15 @@ def _open_pr(
             if pr.get("state") != "open" and reopen and not pr.get("merged_at"):
                 note = f"Reopened by Vigil: rule {copy.name} v{copy.version} is live again."
                 comments = f"{r}/issues/{pr['number']}/comments"
-                said = _ok(http.get(comments, params={"per_page": 100})).json()
+                said = github_rest.ok(
+                    http.get(comments, params={"per_page": 100})
+                ).json()
                 # Once per reopening: a retry finds it already the latest comment.
                 if not said or said[-1].get("body") != note:
-                    _ok(http.post(comments, json={"body": note}))
-                _ok(http.patch(f"{r}/pulls/{pr['number']}", json={"state": "open"}))
+                    github_rest.ok(http.post(comments, json={"body": note}))
+                github_rest.ok(
+                    http.patch(f"{r}/pulls/{pr['number']}", json={"state": "open"})
+                )
                 return {
                     "pr_url": pr["html_url"],
                     "reopened": True,
@@ -1492,48 +1452,27 @@ def _open_pr(
                 **({"pr_state": "open"} if again else {}),
                 **_supersede(http, r, owner, copy, _by_pr(copy, pr)),
             }
-        base = _ok(http.get(r)).json()["default_branch"]
-        if _same(http, f"{r}/contents/{quote(path)}", base, data)[1]:
+        base = github_rest.default_branch(http, r)
+        if github_rest.same(http, f"{r}/contents/{quote(path)}", base, data)[1]:
             in_repo = f"{path} on {base}"  # a PR would have no commits
             # The file landing outside Vigil's PR still makes older versions' PRs stale.
             note = (
                 f"Superseded: rule {copy.name} v{copy.version} is already in {in_repo}"
             )
             return {"in_repo": in_repo, **_supersede(http, r, owner, copy, note)}
-        ref = http.get(f"{r}/git/ref/heads/{quote(branch)}")
-        if ref.status_code == 404:
-            sha = _ok(http.get(f"{r}/git/ref/heads/{quote(base)}")).json()["object"]
-            made = http.post(
-                f"{r}/git/refs",
-                json={"ref": f"refs/heads/{branch}", "sha": sha["sha"]},
-            )
-            # 422: another click or sweep made the branch first; carry on with it.
-            if made.status_code != 422:
-                _ok(made)
-        else:
-            _ok(ref)
+        github_rest.ensure_branch(http, r, branch, base)
         put: Dict[str, Any] = {
             "message": _pr_title(copy),
             "content": base64.b64encode(data).decode(),
             "branch": branch,
         }
-        sha, same = _same(http, f"{r}/contents/{quote(path)}", branch, data)
+        sha, same = github_rest.same(http, f"{r}/contents/{quote(path)}", branch, data)
         if sha:
             put["sha"] = sha  # the file is there: update it in place
         try:
             if not same:
-                _ok(http.put(f"{r}/contents/{quote(path)}", json=put))
-            pr = _ok(
-                http.post(
-                    f"{r}/pulls",
-                    json={
-                        "title": _pr_title(copy),
-                        "head": branch,
-                        "base": base,
-                        "body": body,
-                    },
-                )
-            ).json()
+                github_rest.ok(http.put(f"{r}/contents/{quote(path)}", json=put))
+            pr = github_rest.open_pull(http, r, branch, base, _pr_title(copy), body)
         except RuntimeError:
             # A raced click or sweep wrote the file or opened the PR first: its PR
             # is this one. Look again briefly, as it may land a moment later.
@@ -1582,7 +1521,7 @@ def _supersede(http: Any, r: str, owner: str, copy: Copy, note: str) -> Dict[str
     for version in range(1, copy.version):
         branch = f"vigil/rule-{copy.rule_id}-v{version}"
         try:
-            pulls = _ok(
+            pulls = github_rest.ok(
                 http.get(
                     f"{r}/pulls", params={"head": f"{owner}:{branch}", "state": "open"}
                 )
@@ -1602,10 +1541,14 @@ def _supersede(http: Any, r: str, owner: str, copy: Copy, note: str) -> Dict[str
                 continue
             comments = f"{r}/issues/{old['number']}/comments"
             try:
-                said = _ok(http.get(comments, params={"per_page": 100})).json()
+                said = github_rest.ok(
+                    http.get(comments, params={"per_page": 100})
+                ).json()
                 if not any(c.get("body") == note for c in said):
-                    _ok(http.post(comments, json={"body": note}))
-                _ok(http.patch(f"{r}/pulls/{old['number']}", json={"state": "closed"}))
+                    github_rest.ok(http.post(comments, json={"body": note}))
+                github_rest.ok(
+                    http.patch(f"{r}/pulls/{old['number']}", json={"state": "closed"})
+                )
             except Exception as exc:  # noqa: BLE001 -- the new version's result stands
                 errors.append(str(exc) or type(exc).__name__)
                 continue
@@ -1614,17 +1557,6 @@ def _supersede(http: Any, r: str, owner: str, copy: Copy, note: str) -> Dict[str
     if errors:
         out["supersede_error"] = "; ".join(errors)[:500]
     return out
-
-
-def _same(http: Any, url: str, ref: str, data: bytes) -> Tuple[Optional[str], bool]:
-    """(blob sha or None, whether it is ``data``) of the file at ``url`` on ``ref``."""
-    import base64
-
-    have = http.get(url, params={"ref": ref})
-    meta = _ok(have).json() if have.status_code != 404 else {}
-    if not isinstance(meta, dict) or not meta.get("sha"):
-        return None, False
-    return meta["sha"], base64.b64decode(meta.get("content") or "") == data
 
 
 def _record_deploy(
@@ -1886,23 +1818,14 @@ def _parse_at(value: Any) -> Optional[datetime]:
 def _pr_state(url: str, target: Mapping[str, Any], token: str) -> Optional[str]:
     """The PR's state (open, closed or merged); None for a URL outside the
     deploy target's repo, which the token is never sent to."""
-    import httpx
-
     from core.detections.detection_rules_service import _repo_key
 
     m = re.fullmatch(r"(.+)/pull/(\d+)/?", url)
-    api, repo = _api_of(str(target.get("git_url") or ""))
+    api, repo = github_rest.api_of(str(target.get("git_url") or ""))
     if not m or _repo_key(m[1]) != _repo_key(str(target.get("git_url") or "")):
         return None
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    with httpx.Client(
-        base_url=api, headers=headers, timeout=DEPLOY_TIMEOUT, follow_redirects=True
-    ) as http:
-        pr = _ok(http.get(f"/repos/{repo}/pulls/{int(m[2])}")).json()
+    with github_rest.client(api, token) as http:
+        pr = github_rest.ok(http.get(f"/repos/{repo}/pulls/{int(m[2])}")).json()
     if pr.get("merged_at"):
         return "merged"
     return "open" if pr.get("state") == "open" else "closed"
@@ -1935,36 +1858,27 @@ def _record_pr_state(copy: Copy, url: str, state: str, now: datetime) -> None:
 def _close_pr(w: Withdrawal, target: Mapping[str, Any], token: str) -> Tuple[bool, str]:
     """(True, "") once the PR is closed with the note; (False, why) for a PR
     left as it is: merged, already closed, or not in the target's repo."""
-    import httpx
-
     from core.detections.detection_rules_service import _repo_key
 
     url = str(w.deploy["pr_url"])
     m = re.fullmatch(r"(.+)/pull/(\d+)/?", url)
-    api, repo = _api_of(str(target.get("git_url") or ""))
+    api, repo = github_rest.api_of(str(target.get("git_url") or ""))
     if not m or _repo_key(m[1]) != _repo_key(str(target.get("git_url") or "")):
         # The token goes only to the target's repo, never wherever a URL points.
         return False, "not in the deploy target's repo"
     r, number = f"/repos/{repo}", int(m[2])
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    with httpx.Client(
-        base_url=api, headers=headers, timeout=DEPLOY_TIMEOUT, follow_redirects=True
-    ) as http:
-        pr = _ok(http.get(f"{r}/pulls/{number}")).json()
+    with github_rest.client(api, token) as http:
+        pr = github_rest.ok(http.get(f"{r}/pulls/{number}")).json()
         if pr.get("merged_at"):
             return False, "merged before the rule left live"
         if pr.get("state") != "open":
             return False, "already closed"  # a person's answer: never reopened
         note = _withdraw_note(w)
         comments = f"{r}/issues/{number}/comments"
-        said = _ok(http.get(comments, params={"per_page": 100})).json()
+        said = github_rest.ok(http.get(comments, params={"per_page": 100})).json()
         if not any(c.get("body") == note for c in said):  # once, across retries
-            _ok(http.post(comments, json={"body": note}))
-        _ok(http.patch(f"{r}/pulls/{number}", json={"state": "closed"}))
+            github_rest.ok(http.post(comments, json={"body": note}))
+        github_rest.ok(http.patch(f"{r}/pulls/{number}", json={"state": "closed"}))
     return True, ""
 
 
@@ -2374,13 +2288,17 @@ async def _archive_events(
     return await service.any_event_since(wazuh_shadow.ARCHIVES, "@timestamp", sees.DAYS)
 
 
-def _write_sees(copies: List[Tuple[Copy, str, str]], now: datetime) -> int:
+def _write_sees(
+    copies: List[Tuple[Copy, str, str]],
+    now: datetime,
+    data_source: Optional[str] = wazuh_shadow.ARCHIVES,
+) -> int:
     """checks['sees'] per (copy, result, reason): the archive is the data source."""
     results = {
         (c.rule_id, c.version): {
             "result": result,
             "reason": reason,
-            "data_source": wazuh_shadow.ARCHIVES,
+            "data_source": data_source,
             "checked_at": now.isoformat(),
         }
         for c, result, reason in copies
@@ -2509,8 +2427,31 @@ def _run_wazuh_copies(copies: List[Copy], now: datetime, report: RolloutReport) 
     reproduce is counted by Vigil's Wazuh sandbox on a sample of the archive
     (``wazuh_sandbox``) when one is configured. A copy neither can count, or
     whose archive is off, is not validated: its runs read unknown with the
-    reason and its Sees is unknown, so it never promotes."""
+    reason and its Sees is unknown, so it never promotes. On Wazuh 5 no XML
+    copy is checked: shadow and the sandbox say so; a Wazuh 5 (YAML) copy runs
+    over ``wazuh-events-v5*`` (``_run_wazuh5_copies``), and on 4.x says it can't."""
     shadow = [c for c in copies if c.stage == "shadow"]
+    sigma = [c for c in shadow if wazuh_shadow.is_sigma(c.toml)]
+    xml = [c for c in shadow if c not in sigma]
+    if shadow and wazuh.is_v5():
+        if xml:
+            report.written += _write_unrunnable([(c, wazuh.V5_XML) for c in xml], now)
+            report.written += _write_sees(
+                [(c, "unknown", wazuh.V5_XML) for c in xml], now, data_source=None
+            )
+            report.skipped.append(wazuh.V5_XML)
+        if sigma:
+            _run_wazuh5_copies(sigma, now, report)
+        return
+    if sigma:
+        why = f"{wazuh_shadow.CANT}{wazuh_shadow.V4_SIGMA}"
+        report.written += _write_unrunnable([(c, why) for c in sigma], now)
+        report.written += _write_sees(
+            [(c, "unknown", why) for c in sigma], now, data_source=None
+        )
+    # The 4.x path reads XML copies only, the sandbox's loaded set too.
+    copies = [c for c in copies if not wazuh_shadow.is_sigma(c.toml)]
+    shadow = xml
     plan = {c.rule_id: wazuh_shadow.translate(c.toml) for c in shadow}
     sandbox = wazuh_sandbox.configured()
     blocked: List[Tuple[Copy, str]] = []
@@ -2599,3 +2540,201 @@ def _run_wazuh_copies(copies: List[Copy], now: datetime, report: RolloutReport) 
             report,
             sampled,
         )
+
+
+def _run_wazuh5_copies(
+    copies: List[Copy], now: datetime, report: RolloutReport
+) -> None:
+    """Shadow runs of Wazuh 5 copies over the streams Wazuh would run each on:
+    its integration's detector source streams (``wazuh.integration_titles``),
+    or every ``wazuh-events-v5*`` stream when the integration names none, on
+    elastic-siem's indexer and budget, as 4.x copies run over the archive.
+    Fields are read with field caps (metadata, no search). A copy's Sees is
+    whether those streams had events in ``sees.DAYS`` (one search per
+    integration); a copy ``translate_v5`` refuses, or whose streams had none,
+    has runs unknown with the reason and never promotes."""
+    events = wazuh.EVENTS
+
+    def unvalidated(pairs: List[Tuple[Copy, str]]) -> None:
+        report.written += _write_unrunnable(pairs, now)
+        report.written += _write_sees(
+            [(c, "unknown", w) for c, w in pairs], now, data_source=events
+        )
+
+    why, config = wazuh_sees.indexer()
+    if why:
+        unvalidated([(c, f"{wazuh_shadow.CANT}{why}") for c in copies])
+        report.skipped.append(why)
+        return
+    try:
+        integrations = wazuh.integration_titles()
+    except wazuh.NotRead as exc:
+        unvalidated([(c, f"{wazuh_shadow.CANT}{exc}") for c in copies])
+        report.skipped.append(str(exc))
+        return
+    except ValueError as exc:  # the copies stay as they were
+        report.error = report.error or f"wazuh: {exc}"
+        return
+    per_hour = config.get("max_searches_per_hour")
+    per_hour = sees.DEFAULT_PER_HOUR if per_hour is None else max(int(per_hour), 0)
+    product: Dict[int, str] = {}
+    fields: Set[str] = set()
+    for c in copies:
+        try:
+            doc = wazuh_shadow.rule_v5(c.toml)
+        except ValueError:
+            continue  # translate_v5 says why
+        product[c.rule_id] = wazuh_shadow.product(doc)
+        fields.update(wazuh_shadow.detection_fields(doc))
+    # The streams each integration's detector reads, else every events stream.
+    streams = {
+        name: ",".join(integrations[name].sources) or events
+        for name in set(product.values())
+        if name in integrations
+    }
+    service = kibana.service_of(config)
+
+    async def _go() -> Tuple[str, Dict[int, Any], Dict[str, bool], Dict[int, tuple]]:
+        try:
+            why, exists_ = await wazuh_sees.indices(service, (events,))
+            if why:
+                raise RuntimeError(why)
+            if not exists_[events]:
+                return "off", {}, {}, {}
+            named = sorted(
+                {s for i in streams.values() for s in i.split(",")} - {events}
+            )
+            if named:  # exact names: a stream's backing index is .ds-<stream>-<n>
+                held = await service.indices_matching(",".join(named))
+                exists_.update({n: _has_stream(n, held) for n in named})
+            types = (
+                await service.field_types(events, sorted(fields), unindexed=True)
+                if fields
+                else {}
+            )
+            plans = {
+                c.rule_id: wazuh_shadow.translate_v5(c.toml, types) for c in copies
+            }
+            seen: Dict[str, bool] = {}
+            for name in sorted(
+                {
+                    product[c.rule_id]
+                    for c in copies
+                    if not plans[c.rule_id].why and product[c.rule_id] in streams
+                }
+            ):
+                if not any(exists_[s] for s in streams[name].split(",")):
+                    seen[name] = False  # none of its streams has an index
+                    continue
+                if not search_budget.spend(
+                    INTEGRATION, per_hour, f"overlay:wazuh-events:{name}"
+                ):
+                    continue  # its copies wait for the next run
+                report.searched += 1
+                total, _ = await service.dsl_search(
+                    _present(streams[name], exists_),
+                    {"match_all": {}},
+                    {"@timestamp": {"gte": f"now-{sees.DAYS}d"}},
+                    0,
+                )
+                seen[name] = total > 0
+            ready = [
+                c
+                for c in copies
+                if not plans[c.rule_id].why and seen.get(product[c.rule_id])
+            ]
+
+            async def query(
+                svc: Any, copy: Copy, start: datetime, end: datetime
+            ) -> Tuple[int, List[Dict[str, Any]]]:
+                window = {
+                    "@timestamp": {"gte": start.isoformat(), "lt": end.isoformat()}
+                }
+                return await svc.dsl_search(
+                    _present(streams[product[copy.rule_id]], exists_),
+                    plans[copy.rule_id].query,
+                    window,
+                    MAX_DOCS,
+                )
+
+            ran = (
+                await _run_all(
+                    INTEGRATION, service, query, ready, per_hour, now, report
+                )
+                if ready
+                else {}
+            )
+            return "ran", plans, seen, ran
+        finally:
+            await service.close()
+
+    try:
+        state, plans, seen, results = asyncio.run(_go())
+    except Exception as exc:  # noqa: BLE001 -- the copies stay as they were
+        report.error = report.error or f"wazuh: {type(exc).__name__}: {exc}"
+        return
+    if state == "off":
+        unvalidated([(c, wazuh_shadow.EVENTS_OFF) for c in copies])
+        return
+    unvalidated([(c, plans[c.rule_id].why) for c in copies if plans[c.rule_id].why])
+    # An integration gone since the copy was saved: Wazuh wouldn't run it.
+    unvalidated(
+        [
+            (
+                c,
+                f"{wazuh_shadow.CANT}{product[c.rule_id]!r} is no longer an "
+                "integration of this Wazuh 5 install",
+            )
+            for c in copies
+            if not plans[c.rule_id].why and product[c.rule_id] not in streams
+        ]
+    )
+
+    def where(name: str) -> str:
+        if integrations[name].sources:
+            return f"{name}'s detector streams ({streams[name]})"
+        return f"{events} ({name}'s detector names no stream)"
+
+    def _write_sees_by_stream(rows: List[Tuple[Copy, str, str]]) -> None:
+        by: Dict[str, List[Tuple[Copy, str, str]]] = {}
+        for row in rows:
+            by.setdefault(streams[product[row[0].rule_id]], []).append(row)
+        for data_source, group in by.items():
+            report.written += _write_sees(group, now, data_source=data_source)
+
+    quiet = [
+        (c, f"no events in {where(product[c.rule_id])} in {sees.DAYS}d")
+        for c in copies
+        if not plans[c.rule_id].why and seen.get(product[c.rule_id]) is False
+    ]
+    # Runs can't validate it; its Sees fails: its streams send nothing.
+    report.written += _write_unrunnable(
+        [(c, f"{wazuh_shadow.CANT}{why}") for c, why in quiet], now
+    )
+    _write_sees_by_stream([(c, "fail", why) for c, why in quiet])
+    report.deferred += sum(
+        1
+        for c in copies
+        if not plans[c.rule_id].why
+        and product[c.rule_id] in streams
+        and product[c.rule_id] not in seen
+    )
+    ran = [c for c in copies if c.rule_id in results]
+    _write_sees_by_stream(
+        [
+            (c, "pass", f"events in {where(product[c.rule_id])} in {sees.DAYS}d")
+            for c in ran
+        ]
+    )
+    _finish(ran, results, now, report)
+
+
+def _has_stream(name: str, indices: List[str]) -> bool:
+    return name in indices or any(
+        re.fullmatch(rf"\.ds-{re.escape(name)}-\d+", i) for i in indices
+    )
+
+
+def _present(streams: str, exists: Mapping[str, bool]) -> str:
+    """The streams of ``streams`` that have an index: a missing one fails a search."""
+    return ",".join(s for s in streams.split(",") if exists.get(s)) or streams

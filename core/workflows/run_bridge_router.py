@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
@@ -23,7 +24,11 @@ from core.cases.closure import ClosureCategory, FalsePositiveCause
 from core.deps import provide_approvals, provide_mcp_registry, provide_workflow_runs
 from core.integrations.mcp.registry import MCPRegistry
 from core.integrations.pagerduty.page import page_proposed_containment
-from core.response.approval_service import ApprovalService, proposal_case_ids
+from core.response.approval_service import (
+    ApprovalService,
+    proposal_case_ids,
+    review_of_run_id,
+)
 from core.response.checkpoints import (
     proposer_principal_id,
     raise_for_checkpoint,
@@ -119,6 +124,29 @@ class TerminalUpdate(BaseModel):
     # result answers (#5780). Loose like the rest; read by the step score, not stored.
     guide_questions: Optional[Any] = None
     guide_answered: Optional[Any] = None
+    # How a call was held and who stopped the run (#6503). Loose like the rest: a
+    # wrong type is left out of the row's ending, never grounds to refuse the terminal.
+    asked: Optional[Any] = None
+    held_because: Optional[Any] = None
+    review: Optional[Any] = None
+    stopped_by: Optional[Any] = None
+
+    # The keys the terminal said, as text, for the row's ending; None if none. The
+    # disposition is the terminal's own word, never the asked one.
+    def ending(self) -> Optional[Dict[str, str]]:
+        said = {
+            "disposition": self.disposition,
+            "asked": self.asked,
+            "held_because": self.held_because,
+            "review": self.review,
+            "stopped_by": self.stopped_by,
+        }
+        kept = {
+            key: value.strip()[:1_000]
+            for key, value in said.items()
+            if isinstance(value, str) and value.strip()
+        }
+        return kept or None
 
     def standing(self) -> Dict[str, Any]:
         """The three facts, the blind-spot count, the unserved tools and the guide counts; None where unsaid."""
@@ -434,6 +462,7 @@ def _deliver(
         outcome=update.outcome,
         reason=update.reason or None,
         stop_cause=update.stop_cause,
+        ending=update.ending(),
         finished_at=_parse_finished_at(update.finished_at),
         facts=update.facts(),
     )
@@ -510,11 +539,12 @@ def _deliver(
                 update.proposed_actions,
                 approvals,
                 registry,
-                # Only a malicious verdict, as the guard left it, may act unattended:
-                # any other verdict's proposals wait for a person.
+                # Only an upheld malicious call may act unattended: a held or
+                # unreviewed run's proposals wait for a person.
                 (
                     _run_claims(run_id, principal)
-                    if (update.disposition or "").strip().lower() == "malicious"
+                    if review_of_run_id(run_id) == "upheld"
+                    and (update.disposition or "").strip().lower() == "malicious"
                     else None
                 ),
                 update.standing(),
@@ -791,6 +821,8 @@ PROPOSAL_TITLES = {
     "block_agent": "Block agent",
     "slow_agent": "Slow agent",
     "block_tool": "Block tool",
+    "revoke_grant": "Revoke grant",
+    "open_fix": "Open a fix for",
     "custom": "Act on",
 }
 
@@ -808,6 +840,9 @@ def _proposal(raw: Any) -> Union[Dict[str, Any], Tuple[str, str]]:
     target, code = check_target(action_type, raw.get("target"))
     if code is None and (not isinstance(reason, str) or not reason.strip()):
         code = "reason_missing"
+    # A fix's files or text come with it, and are checked, at create_approval_action.
+    if code is None and action_type == "open_fix":
+        code = "fix_refused"
     # An end time (#6359), when the proposer states one: the decoy step's slow.
     until = None
     if code is None and raw.get("until"):
@@ -878,7 +913,17 @@ def _propose_actions(
             if (
                 match is not None
                 and match.status == "pending"
-                and _already_asked(service, match, case_id, run_id, title)
+                and _already_asked(
+                    service,
+                    match,
+                    case_id,
+                    run_id,
+                    title,
+                    run_claims=run_claims,
+                    step_score=step_score,
+                    registry=registry,
+                    until=proposal.get("until"),
+                )
             ):
                 continue
             # What the vendor says now, which also sees what was done outside Vigil.
@@ -937,7 +982,8 @@ def _propose_actions(
         _record_proposals(case_id, run_id, filed)
     # Only what this call created: a re-sent terminal, an ask already made, or an
     # act the vendor says already holds pages nobody.
-    if created:
+    # A held run pages nobody, even when its new row stays pending.
+    if created and review_of_run_id(run_id) != "held":
         page_proposed_containment(case_id, run_id, created)
     if unfiled:
         # The rest are filed; a retry finds them by key and files only these.
@@ -968,7 +1014,12 @@ def _run_claims(run_id: str, principal: Optional[str]) -> Optional[Claims]:
 # Run on the app's loop, where the vendor servers' connections live: this route
 # runs in a worker thread. Any failure leaves the row pending.
 def _release_under_ceiling(
-    action: Any, claims: Claims, registry: Optional[MCPRegistry]
+    action: Any,
+    claims: Claims,
+    registry: Optional[MCPRegistry],
+    *,
+    score: Any = ...,
+    join: Optional[Dict[str, Any]] = None,
 ) -> Any:
     from anyio import from_thread
 
@@ -977,7 +1028,9 @@ def _release_under_ceiling(
 
     async def release() -> Any:
         with bound_claims(claims):
-            return await release_under_ceiling(action, claims, registry)
+            return await release_under_ceiling(
+                action, claims, registry, score=score, join=join
+            )
 
     try:
         return from_thread.run(release)
@@ -1063,7 +1116,16 @@ def _note_in_force(
 # here. A rejected or failed one is not an answer to this run's evidence, so it is
 # asked again; nor is an executed one undone since (a released host, an enabled user).
 def _already_asked(
-    service: ApprovalService, match: Any, case_id: str, run_id: str, title: str
+    service: ApprovalService,
+    match: Any,
+    case_id: str,
+    run_id: str,
+    title: str,
+    *,
+    run_claims: Optional[Claims] = None,
+    step_score: Optional[Dict[str, Any]] = None,
+    registry: Optional[MCPRegistry] = None,
+    until: Optional[str] = None,
 ) -> bool:
     if match.status == "pending":
         joined = service.add_proposal_case(match.action_id, case_id)
@@ -1076,6 +1138,27 @@ def _already_asked(
                 f"{title} already requested on {first}",
                 {"action_id": match.action_id, "run_id": run_id, "case_id": first},
             )
+            upheld = review_of_run_id(run_id) == "upheld"
+            row_score = (joined.parameters or {}).get("step_score")
+            # The joining run is judged as itself: its claims, its score, the
+            # ceiling as it stands. The row keeps the values first filed.
+            if upheld and run_claims is not None:
+                joining = (
+                    step_score.get("value") if isinstance(step_score, dict) else None
+                )
+                join = {
+                    "row_step_score": row_score,
+                    "joining_step_score": step_score,
+                    **({"until": until} if until else {}),
+                }
+                joined = _release_under_ceiling(
+                    joined, run_claims, registry, score=joining, join=join
+                )
+            current = service.get_action(match.action_id) or joined
+            if upheld and current.status == "pending":
+                page_proposed_containment(
+                    case_id, run_id, [(title, current.target or match.target)]
+                )
             return True
     from core.response.proposal_targets import undone
 
@@ -1175,47 +1258,86 @@ def _record_proposals(case_id: str, run_id: str, action_ids: List[str]) -> None:
 
 
 TITLE_MAX = 200
+TITLE_REFUSED = "agent_run_retitled_refused"
+# Scripts written without spaces between words: whitespace can't count their words.
+UNSPACED = ("CJK UNIFIED", "CJK COMPATIBILITY IDEOGRAPH", "HIRAGANA", "KATAKANA")
+UNSPACED += ("THAI", "LAO", "KHMER", "MYANMAR")
+
+
+# Two words, or two characters of an unspaced script, so a filler like "OK" names
+# nothing and a real title in any language still does.
+def _names_something(title: str) -> bool:
+    if len(title.split()) >= 2:
+        return True
+    return sum(unicodedata.name(c, "").startswith(UNSPACED) for c in title) >= 2
 
 
 # The case is titled once, from its first alert, so after the run it still reads
-# like that alert. A title a person has edited is never replaced, and a closed
-# case keeps the title it was closed under.
-def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> None:
+# like that alert. A run's title, at its end or partway through, passes this one
+# rule: a title a person has edited is never replaced, a closed case keeps the title
+# it was closed under, and a title too short to describe anything is refused, with
+# an entry on the case once per run. Returns why the title was not applied, None
+# when it was or there was nothing to apply.
+def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[str]:
     from core.cases.agent_closure import service_session
     from core.storage.database_data_service import DatabaseDataService
     from core.storage.models import Case
 
     new = " ".join((title or "").split())[:TITLE_MAX]
     if not new:
-        return
+        return "the title was blank"
     try:
         # The case row stays locked from the read to the write, so a person's
         # edit made meanwhile is waited for and then seen, never overwritten.
         with service_session() as session:
             case = session.get(Case, case_id, with_for_update=True)
             if case is None or str(case.status or "").lower() == "closed":
-                return
-            old = str(case.title or "")
-            if new == old:
-                return
+                return "the case is closed"
             activities = list(case.activities or [])
             if any(a.get("activity_type") == TITLE_EDITED for a in activities):
-                return
-            # The title and its activity in one write, so the write is not taken
-            # for a person's edit.
-            activities.append(
-                {
-                    "timestamp": utcnow().isoformat() + "Z",
+                return "a person has edited the title"
+            old = str(case.title or "")
+            if new == old:
+                return None
+            if _names_something(new):
+                # The title and its activity in one write, so the write is not
+                # taken for a person's edit.
+                entry = {
                     "activity_type": "agent_run_retitled",
                     "description": f"Retitled by the investigation: {old} \u2192 {new}",
                     "details": {"run_id": run_id, "from": old, "to": new},
+                }
+                changes: Dict[str, Any] = {"title": new}
+                refusal = None
+            else:
+                refusal = (
+                    "the title is too short to describe the case: use at least two "
+                    "words, or two characters in a script written without spaces"
+                )
+                if any(
+                    a.get("activity_type") == TITLE_REFUSED
+                    and (a.get("details") or {}).get("run_id") == run_id
+                    for a in activities
+                ):
+                    return refusal
+                entry = {
+                    "activity_type": TITLE_REFUSED,
+                    "description": f"The run offered the title {new!r} and it was not applied: {refusal}",
+                    "details": {"run_id": run_id, "title": new, "reason": refusal},
+                }
+                changes = {}
+            activities.append(
+                {
+                    "timestamp": utcnow().isoformat() + "Z",
+                    **entry,
                     **activity_actor(session=session),
                 }
             )
             if not DatabaseDataService().update_case(
-                case_id, session=session, title=new, activities=activities
+                case_id, session=session, activities=activities, **changes
             ):
                 logger.error("could not retitle case %s", case_id)
+            return refusal
     except Exception:
         logger.exception("could not apply the title of %s to case %s", run_id, case_id)
         raise
@@ -1461,6 +1583,9 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
         details["action_ids"] = _required_actions(_run_activities(case_id, run_id))
         closed_text = RESPONSE_CLOSED if details["action_ids"] else IN_FORCE_CLOSED
     try:
+        # Before the close: once closed, a redo returns at _already_closed and a
+        # score that failed after it would never be retried. Stored once, so a redo is safe.
+        _store_step_score(run_id, step_score, {"check": "closed", "bar": passed})
         if _close_by_run(
             case_id,
             run_id,
@@ -1470,7 +1595,6 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
             closed_text,
             details,
         ):
-            _store_step_score(run_id, step_score, {"check": "closed", "bar": passed})
             # A re-sent terminal finds the first one's held score: moved, not kept.
             WorkflowRunService().close_held_score(run_id, passed)
     except Exception:
@@ -1794,12 +1918,11 @@ def _noting_cases(action: Any) -> List[str]:
 def _store_step_score(
     run_id: str, step_score: Optional[Dict[str, Any]], check: Dict[str, Any]
 ) -> None:
-    try:
-        WorkflowRunService().set_step_score(
-            run_id, {**(step_score or {"value": None, "unscored": True}), **check}
-        )
-    except Exception:  # noqa: BLE001 — the close stands either way
-        logger.exception("could not store the step score of %s", run_id)
+    # Raises: the close step then fails and the delivery is redone, rather than a
+    # dismissal that has no score.
+    WorkflowRunService().set_step_score(
+        run_id, {**(step_score or {"value": None, "unscored": True}), **check}
+    )
 
 
 # The Vigil case a handoff opens (see handoff_cases), so the run page can name it too.

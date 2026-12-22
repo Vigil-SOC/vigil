@@ -156,6 +156,8 @@ ENTITY_TYPES = (
     "hash",
     "arn",
     "aws_key",
+    "gcp_resource",
+    "azure_resource",
     "user",
     "process",
     "agent",

@@ -13,6 +13,7 @@ import httpx
 from core.federation.error_kind import kind_of
 from core.integrations._base.proxy import integration_proxy
 from core.integrations._base.tls import tls_verify
+from core.platform.url_safety import UrlSafetyError, guard_request
 
 # urllib3.disable_warnings() used to live here to silence
 # InsecureRequestWarning; httpx doesn't use urllib3 and emits no such
@@ -37,6 +38,14 @@ _POLL_INTERVAL_S = 1.0
 # httpx.InvalidURL sits outside the httpx.HTTPError tree, but requests
 # folded both into RequestException.
 _HTTP_ERRORS = (httpx.HTTPError, httpx.InvalidURL)
+
+
+def _guard(request: httpx.Request) -> None:
+    # A refused hop surfaces as a transport error, like any other failed request.
+    try:
+        guard_request(request)
+    except UrlSafetyError as exc:
+        raise httpx.ConnectError(str(exc), request=request) from exc
 
 
 # The REST API needs a leading command, but adding one to a query that has it makes
@@ -77,21 +86,46 @@ _READ_COMMANDS = frozenset("""
 _STAGE = re.compile(r"\|\s*([^\s|\[\]]*)|\[\s*([A-Za-z_]\w*)(?![\w=!<>:*.])")
 _SAVED = re.compile(r"savedsearch[\"'\s]*:", re.IGNORECASE)
 _MACRO = re.compile(r"`([^`]*)`")
+_COMMENT = re.compile(r"```.*?```", re.S)
 _MACRO_DEPTH = 10
+
+
+def _quote_comment_overlap(spl: str) -> bool:
+    """A quote inside a ``` comment, or ``` inside a quoted string.
+
+    Either leaves the two passes disagreeing about what is code: the refusal
+    pass blanks strings while blind to comments, and the expander strips
+    comments while blind to strings.
+    """
+    for match in _COMMENT.finditer(spl):
+        if '"' in match.group(0):
+            return True
+    rest = _COMMENT.sub(" ", spl)
+    if any("```" in m.group(0) for m in re.finditer(r'"[^"]*"', rest)):
+        return True
+    # A lone ``` with quotes left: bounds are uncertain on both sides.
+    return "```" in rest and '"' in rest
 
 
 def _stage_refusal(spl: str, macro_calls: bool = False) -> Optional[str]:
     if _SAVED.search(spl):
         return "Refused: a saved search runs SPL this check never sees"
     spl = _as_search(spl)
+    if _quote_comment_overlap(spl):
+        return (
+            "Refused: a ``` comment and a quoted string overlap; "
+            "SPL that hides code can't be checked"
+        )
     # Quoted strings hold rex patterns and values, not commands. Where an escaped
     # quote, a single quote inside or an odd count leaves their bounds uncertain,
-    # every "|" and "[" counts.
+    # every "|" and "[" counts. A string holding a backtick is left alone too:
+    # blanking it could hide a macro call or comment marker.
     quoted = re.findall(r'"[^"]*"', spl)
     if (
         '\\"' not in spl
         and spl.count('"') % 2 == 0
         and not any("'" in q for q in quoted)
+        and not any("`" in q for q in quoted)
     ):
         spl = re.sub(r'"[^"]*"', '""', spl)
     for found in _STAGE.finditer(spl):
@@ -143,7 +177,11 @@ def _expand(query: str, macros: List[Dict]) -> str:
         return body
 
     for _ in range(_MACRO_DEPTH):
-        query = re.sub(r"```.*?```", " ", query, flags=re.S)
+        # A substituted body may bring its own quotes or comments; stripping a
+        # comment that overlaps a string would hide code from the check below.
+        if _quote_comment_overlap(query):
+            raise ValueError("a ``` comment and a quoted string overlap")
+        query = _COMMENT.sub(" ", query)
         if "`" not in query:
             return query
         query = _MACRO.sub(one, query)
@@ -173,6 +211,52 @@ def side_effect_refusal(
 def _quoted(value: str) -> str:
     """``value`` escaped to sit inside an SPL double-quoted string."""
     return str(value).replace("\\", "\\\\").replace('"', '\\"')
+
+
+# SPL parsing shared by the Sees inventory and splunk_execute's scope note.
+def split_spl(text: str, sep: str) -> List[str]:
+    """``text`` split on ``sep`` outside quotes, brackets and parentheses."""
+    parts, depth, quote, start, i = [], 0, False, 0, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote:
+            i += 2
+            continue
+        if c == '"':
+            quote = not quote
+        elif not quote and c in "[(":
+            depth += 1
+        elif not quote and c in "])":
+            depth = max(depth - 1, 0)
+        elif not quote and depth == 0 and c == sep:
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+_TERM = re.compile(
+    r'(?<![\w.])(NOT\s+)?(index|sourcetype)\s*(!=|=)\s*("(?:[^"\\]|\\.)*"|[^\s()\[\]]+)',
+    re.I,
+)
+_TERM_IN = re.compile(r"(?<![\w.])(NOT\s+)?(index|sourcetype)\s+IN\s*\(([^)]*)\)", re.I)
+_NOT_GROUP = re.compile(r"\bNOT\s*\([^()]*\)", re.I)
+
+
+def spl_terms(clause: str) -> Dict[str, List[str]]:
+    """The index and sourcetype values a clause includes (exclusions dropped)."""
+    clause = _NOT_GROUP.sub(" ", clause)
+    out: Dict[str, List[str]] = {"index": [], "sourcetype": []}
+    for neg, name, op, value in _TERM.findall(clause):
+        if not neg and op == "=":
+            out[name.lower()].append(value.strip('"'))
+    for neg, name, values in _TERM_IN.findall(clause):
+        if not neg:
+            out[name.lower()].extend(
+                v.strip().strip('"') for v in values.split(",") if v.strip()
+            )
+    return {k: sorted(set(v)) for k, v in out.items()}
 
 
 class SplunkSearchError(Exception):
@@ -267,6 +351,8 @@ class SplunkService:
                 proxy=integration_proxy("splunk"),
                 timeout=DEFAULT_TIMEOUT,
                 follow_redirects=_FOLLOW_REDIRECTS,
+                # Checked on every hop, so a redirect cannot reach a refused address.
+                event_hooks={"request": [_guard]},
                 headers={
                     "Content-Type": "application/x-www-form-urlencoded",
                     "Accept": "application/json",
@@ -382,6 +468,7 @@ class SplunkService:
         latest_time: str = "now",
         max_count: int = 1000,
         all_fields: bool = False,
+        deadline_s: float = SEARCH_DEADLINE_S,
     ) -> SearchResult:
         """
         Execute a search query in Splunk.
@@ -398,6 +485,8 @@ class SplunkService:
             max_count: Maximum number of results to return
             all_fields: Run in verbose mode so rows carry every field Splunk
                 extracts from the event, not just those the SPL names.
+            deadline_s: Wall-clock ceiling for the job, for best-effort reads
+                that must give up sooner than an agent's search.
 
         Returns:
             SearchResult with the rows, Splunk's event count and its warnings.
@@ -414,7 +503,13 @@ class SplunkService:
         session = self.session
         try:
             return self._run_search(
-                session, query, earliest_time, latest_time, max_count, all_fields
+                session,
+                query,
+                earliest_time,
+                latest_time,
+                max_count,
+                all_fields,
+                deadline_s,
             )
         except SplunkSearchError as e:
             logger.error("Splunk search failed: %s", e)
@@ -435,6 +530,7 @@ class SplunkService:
         latest_time: str,
         max_count: int,
         all_fields: bool = False,
+        deadline_s: float = SEARCH_DEADLINE_S,
     ) -> SearchResult:
         if not self.session_key and not self.authenticate():
             raise SplunkSearchError(
@@ -466,7 +562,7 @@ class SplunkService:
         logger.info(f"Created search job: {sid}")
 
         job_url = f"{search_url}/{sid}"
-        deadline = time.monotonic() + SEARCH_DEADLINE_S
+        deadline = time.monotonic() + deadline_s
         while time.monotonic() < deadline:
             status_response = self._request(
                 "GET", job_url, params={"output_mode": "json"}
@@ -516,9 +612,7 @@ class SplunkService:
         # Try to cancel the job. Status is ignored, same as a successful
         # search's cleanup.
         session.delete(job_url)
-        raise SplunkSearchTimeout(
-            f"Splunk search timed out after {SEARCH_DEADLINE_S:.0f}s"
-        )
+        raise SplunkSearchTimeout(f"Splunk search timed out after {deadline_s:.0f}s")
 
     @staticmethod
     def _earliest_from_hours(hours: int) -> str:

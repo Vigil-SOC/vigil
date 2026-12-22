@@ -237,7 +237,8 @@ nothing, so no key is managed.
 
 Beside `INTENT.md`, a `site/` folder states what Vigil cannot discover about
 the site. Each `site/*.md` is Markdown with YAML front matter; the body is
-prose for people. Any file may hold any of four lists, and only these keys:
+prose for people. Any file may hold any of these lists, and only these keys
+(see `core/site.py` for every list):
 
 ```yaml
 ---
@@ -257,13 +258,36 @@ owners:
 blind_spots:
   - selectors: ["host:ot-*"]
     what: No EDR on the OT hosts
+links:                              # expected links (#6517); they forbid nothing
+  - from: zone:office               # zone:<name>, crown_jewel:<name>,
+    to: zone:core                   # administrators:<crown jewel> or internet
+    service: rdp                    # rdp, ssh, smb, winrm, rpc, vnc, a port, or any
+subjects:                           # keys naming one subject (#6581)
+  - name: dc01                      # unique across all files
+    selectors: ["host:dc01", "host:dc01.corp.example", "ip:10.1.2.4"]
+    not: ["ip:10.1.2.99"]           # optional: no stated link joins these
+    why: One domain controller      # optional
 ---
 ```
 
+A subject links its selectors to each other as **Entity Links**
+([Entity facts](docs/entity-facts.md#entity-links)). Selectors and `not` are
+exact Entity Keys: two or more selectors, no `*`, no `cidr:` and no `agent:`,
+and no key in both; anything else refuses the revision with file and line. A
+`not` key is a split: a link a source states between it and a selector is
+reported as refused. A site proposal that adds, changes or removes a subject
+rests only on a person's answer.
+
+A link names two ends and a service. `administrators:<crown jewel>` is only a
+from end, toward that crown jewel. An end naming nothing declared, a crown
+jewel name two items share, a link from an end to itself, or an unknown service
+refuses the revision with file and line. The Day 1 Report reads links against
+the kept site traffic; see [Site traffic](docs/site-traffic.md#in-the-day-1-report).
+
 A selector is `cidr:<range>` (matches `ip:` keys) or an Entity Key of kind
-`ip`, `domain`, `host`, `url`, `email`, `hash`, `arn`, `aws_key`, `user` or
-`process`, normalised as Vigil mints keys, where `*` in the value matches any
-run of characters. No other wildcard or regex. No key takes a secret.
+`ip`, `domain`, `host`, `url`, `email`, `hash`, `arn`, `aws_key`, `gcp_resource`,
+`azure_resource`, `user` or `process`, normalised as Vigil mints keys, where `*` in the value
+matches any run of characters. No other wildcard or regex. No key takes a secret.
 
 The same 30-second poll applies `site/` on its own verdict, in its own
 `site.applied` row, with or without `INTENT.md`; its hash covers `site/*.md`

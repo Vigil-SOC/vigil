@@ -299,6 +299,10 @@ class WorkflowRun(Base):
     # Why the model path stopped the run, for the console's table to word. Null on a
     # run a model call did not stop, and on every run that ended before this column.
     stop_cause: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # How the run ended (#6503): its disposition as the terminal said it, and where
+    # present the word it asked for, why the review held it, and who stopped it.
+    # Every key is present only when known. Null on a run that said none of them.
+    ending: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     # What the run's report stands on, from its terminal (#4962): whether the turn cap
     # ended it, the cited refs it holds, and its review's grounding. Null is unsaid,
     # never false: a run before these columns, or a plugin that does not cite or ground.

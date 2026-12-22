@@ -17,6 +17,7 @@ import {
   type Skill,
 } from './appData'
 import type { IconName } from '../shared/icons'
+import { isNeedsYouGroup } from '../shared/NeedsYouGroup'
 import { techniqueTactic } from './mitre'
 import type { TerminalState } from '../shared/findingState'
 import { spanText } from '../shared/duration'
@@ -109,6 +110,7 @@ interface QueueCase {
   assignee?: string | null
   owner_state?: 'current' | 'not_current' | null
   owner_on_team?: boolean | null
+  handoff?: Schema<'CaseHandoffView'> | null
   owner_cannot_read?: boolean | null
   readers?: string[] | null
   reader_teams?: string[] | null
@@ -131,6 +133,8 @@ interface QueueCase {
   sla_seconds_left?: number | null
   health_status?: string | null
   needs_you?: boolean | null
+  needs_you_reason?: string | null
+  needs_you_group?: 'alarm' | 'not_settled' | 'held_dismissal' | null
   sla_paused?: boolean | null
   mitre_techniques?: string[] | null
 }
@@ -178,6 +182,7 @@ export function mapQueueCase(c: QueueCase): CaseRow {
     ownerStale: c.owner_state === 'not_current',
     ownerState: c.owner_state,
     ownerOnTeam: c.owner_on_team,
+    handoff: c.handoff ?? null,
     ownerCannotRead: c.owner_cannot_read,
     readers: c.readers ?? [],
     readerTeams: c.reader_teams ?? [],
@@ -204,6 +209,8 @@ export function mapQueueCase(c: QueueCase): CaseRow {
     budgetHealth: c.budget_health,
     comments: c.comment_count ?? undefined,
     needsYou: c.needs_you === true,
+    needsReason: c.needs_you_reason || undefined,
+    needsGroup: isNeedsYouGroup(c.needs_you_group) ? c.needs_you_group : undefined,
   }
 }
 

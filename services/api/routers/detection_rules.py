@@ -611,8 +611,21 @@ async def get_coverage(
     adds each technique's state per layer in the 10 newest kept records. A run
     id on a Case the reader can't read is withheld. ``crown_jewel`` (a declared
     name) adds ``by_layer.crown_jewel``: each declared administrator path's
-    techniques tested, caught, missed or not checked, what to test next. It
-    needs platform.read too, checked before the site is read. Read-only."""
+    techniques tested, caught, missed or not checked, what to test next, and
+    ``weak_points``: its weak points in a fixed order (a silent sensor or flaw
+    on the crown jewel combined with undeclared admin access to it, new
+    undeclared admin access, silent sensor or blind spot from the newest Day 1
+    record, known-exploited flaw, failing cloud control (AWS Security Hub
+    controls on the arn: selectors of the crown jewel, its administrators and
+    dependencies, read live, with the case of its alert when one arrived),
+    tested and not caught, standing undeclared
+    admin access, then counts of blind spots in second-hop zones and of
+    techniques not tested or not checked; the traffic kinds from that record's
+    site traffic section), each with its evidence,
+    date, owners and one next step, plus strengths, when each source was last
+    read and what was not checked. It needs platform.read too, checked before
+    the site is read; flaw and cloud control items need findings.read, else each kind reads
+    "needs findings.read" with no count. Read-only."""
     from core.auth.permissions import missing_permission
     from core.detections.inventory import coverage
     from core.reporting.day1 import KeptRecordError
@@ -644,6 +657,10 @@ async def get_coverage(
             record_id,
             history,
             crown_jewel.strip() if crown_jewel else None,
+            flaws=crown_jewel is None
+            or not await asyncio.to_thread(
+                missing_permission, current_user.user_id, "findings.read"
+            ),
         )
     except KeptRecordError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc))

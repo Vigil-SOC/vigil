@@ -12,6 +12,7 @@ from core.integrations._base.failure_kind import failure_kind
 from core.integrations._base.proxy import integration_proxy
 from core.integrations._base.search_params import multi_match_query, validate_index
 from core.integrations._base.tls import tls_verify
+from core.platform.url_safety import guard_request_async
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,7 @@ class ElasticService:
             verify=tls_verify(self.verify_ssl, self.ca_cert_path),
             proxy=integration_proxy("elastic-siem"),
             timeout=30.0,
+            event_hooks={"request": [guard_request_async]},
         )
 
     def _build_kibana_client(self) -> httpx.AsyncClient:
@@ -138,6 +140,7 @@ class ElasticService:
             verify=tls_verify(self.verify_ssl, self.ca_cert_path),
             proxy=integration_proxy("elastic-siem"),
             timeout=30.0,
+            event_hooks={"request": [guard_request_async]},
         )
 
     @property
@@ -282,6 +285,7 @@ class ElasticService:
                     "agent.hostname",
                     # Wazuh indexer: its pipeline drops `host`
                     "agent.name",
+                    "wazuh.agent.name",  # Wazuh 5 (wazuh-findings-v5-*)
                     "data.win.system.computer",
                 ],
                 hours,
@@ -495,10 +499,10 @@ class ElasticService:
         return self._total(hits, len(docs)), docs
 
     async def alerts_per_rule_id_per_day(
-        self, index: str, days: int, size: int
+        self, index: str, days: int, size: int, field: str = "rule.id"
     ) -> Dict[str, Any]:
-        """Alerts per ``rule.id`` per UTC day in ``index`` (e.g. ``wazuh-alerts-*``)
-        since ``days`` - 1 days ago midnight: one size-0 search on the indexer.
+        """Alerts per ``field`` per UTC day in ``index`` (e.g. ``wazuh-alerts-*`` by
+        ``rule.id``, or Wazuh 5's ``wazuh-findings-v5-*`` by ``wazuh.rule.id``) since ``days`` - 1 days ago midnight: one size-0 search on the indexer.
         Returns the ``rules`` terms aggregation, shaped as
         :meth:`alerts_per_rule_per_day`'s plus ``failed`` (as :meth:`terms_since`'s);
         a missing index reads as no alerts, any other failure raises."""
@@ -511,7 +515,7 @@ class ElasticService:
                 "query": {"range": {"@timestamp": {"gte": f"now-{int(days) - 1}d/d"}}},
                 "aggs": {
                     "rules": {
-                        "terms": {"field": "rule.id", "size": size},
+                        "terms": {"field": field, "size": size},
                         "aggs": {
                             "days": {
                                 "date_histogram": {
@@ -538,9 +542,12 @@ class ElasticService:
         """Which of ``fields`` the mapping of ``index`` has. Metadata, not a search."""
         return set(await self.field_types(index, fields))
 
-    async def field_types(self, index: str, fields: List[str]) -> Dict[str, List[str]]:
+    async def field_types(
+        self, index: str, fields: List[str], unindexed: bool = False
+    ) -> Dict[str, List[str]]:
         """Each field ``fields`` (patterns allowed) matches in ``index``, with its
-        mapped types. From ``_field_caps``: no document is read."""
+        mapped types; with ``unindexed``, a type no query can search reads as
+        ``"<type> (not indexed)"``. From ``_field_caps``: no document is read."""
         resp = await self.es_client.get(
             f"/{validate_index(index)}/_field_caps",
             params={
@@ -551,7 +558,17 @@ class ElasticService:
         )
         resp.raise_for_status()
         caps = resp.json().get("fields") or {}
-        return {name: sorted(types) for name, types in caps.items()}
+        return {
+            name: sorted(
+                (
+                    t
+                    if not unindexed or c.get("searchable", True)
+                    else f"{t} (not indexed)"
+                )
+                for t, c in types.items()
+            )
+            for name, types in caps.items()
+        }
 
     async def unreadable(self, patterns: List[str]) -> List[str]:
         """Which of ``patterns`` this user lacks ``read`` on, from

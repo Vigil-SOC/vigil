@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
 import { HoldButton } from '../../shared/HoldButton'
 import { Icon } from '../../shared/icons'
-import { OverlayPortal, Popup } from '../../shared/ui'
+import { Popup } from '../../shared/ui'
 import { skillsApi, skillsManagedText, type ApiSkillDetail, type ApiSkillScanDetail, type ApiSkillTest } from '../../services/skillsApi'
 import { skillUsageText, type Skill } from '../../data/appData'
 import { SkillLibraryDialog } from './SkillLibraryDialog'
@@ -82,13 +82,13 @@ export function SkillDrawer({
   const [latest, setLatest] = useState<string | null>(null)
   const [updating, setUpdating] = useState(false)
 
+  // Popup focuses its panel in its own effect, which runs before this one; autoFocus would lose to it.
+  const describeRef = useRef<HTMLTextAreaElement>(null)
+  const nameRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+    if (creating) (describeRef.current ?? nameRef.current)?.focus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     if (name === null) return
@@ -192,7 +192,7 @@ export function SkillDrawer({
       .finally(() => setAiBusy(false))
   }
 
-  // The drawer scrolls and the panel sits below the fields: bring it into view when a run starts and when it lands.
+  // The modal body scrolls and the panel sits below the fields: bring it into view when a run starts and when it lands.
   useEffect(() => {
     if (testing || test || testError) panel.current?.scrollIntoView?.({ block: 'nearest' })
   }, [testing, test, testError])
@@ -236,27 +236,10 @@ export function SkillDrawer({
   const err = (text: string) => <span className="text-[12px]" style={{ color: 'var(--crit)' }}>{text}</span>
 
   return (
-    <OverlayPortal>
-      <div className="vg-side-scrim" onMouseDown={onClose}>
-        <aside
-          className="vg-side-panel"
-          role="dialog"
-          aria-label={creating ? 'Build a skill' : `Edit ${name}`}
-          onMouseDown={(event) => event.stopPropagation()}
-        >
-          <div className="flex items-start gap-3">
-            <span className="flex flex-col gap-[3px] grow min-w-0">
-              <span className="text-[20px] font-bold leading-[1.25] tracking-[-0.2px] text-tx break-words">
-                {creating ? 'Build a skill' : `Skill · ${name}`}
-              </span>
-              {ready && <span className="vg-side-hint">{subtitle}</span>}
-            </span>
-            <button type="button" className="vg-side-close" aria-label="Close" onClick={onClose}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
-              </svg>
-            </button>
-          </div>
+    <>
+      <Popup open centered onClose={onClose} title={<span className="break-words">{creating ? 'Build a skill' : `Skill · ${name}`}</span>} width={760}>
+        <div className="sk-editor flex min-w-0 flex-col gap-4">
+          {ready && <span className="vg-side-hint">{subtitle}</span>}
           {loadError && <div className="text-[12.5px]" style={{ color: 'var(--crit)' }}>{loadError}</div>}
           {!ready && !loadError && <p className="text-[13px] text-tx-3">Loading skill…</p>}
           {ready && (
@@ -289,8 +272,8 @@ export function SkillDrawer({
                   <textarea
                     id="vg-s-describe"
                     className="vg-side-input"
+                    ref={describeRef}
                     rows={2}
-                    autoFocus
                     value={aiText}
                     placeholder="e.g. Decides whether a reported login from a new country is the user travelling or a stolen account."
                     onChange={(e) => setAiText(e.target.value)}
@@ -314,7 +297,7 @@ export function SkillDrawer({
                   disabled={nameLocked}
                   autoComplete="off"
                   placeholder={creating ? 'lowercase-with-hyphens' : undefined}
-                  autoFocus={creating && !canDescribe}
+                  ref={nameRef}
                   onChange={(e) => setSkillName(e.target.value)}
                 />
                 <span className="vg-side-hint">Lower case and hyphens, 64 characters at most</span>
@@ -442,12 +425,13 @@ export function SkillDrawer({
               </div>
             </>
           )}
-        </aside>
-      </div>
+        </div>
+      </Popup>
+      {/* A sibling Popup, so its Escape layer sits above the editor's and closes first */}
       {updating && source && name && (
         <SkillLibraryDialog name={name} label={source.label} onClose={() => setUpdating(false)} onUpdated={onSaved} />
       )}
-    </OverlayPortal>
+    </>
   )
 }
 

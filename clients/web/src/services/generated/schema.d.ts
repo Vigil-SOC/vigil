@@ -946,6 +946,9 @@ export interface paths {
          *     isolation or account disable names a resolved candidate (``candidate``);
          *     its call runs at once, as the approver, and the action returned says what
          *     the vendor answered. A failed one may be approved again.
+         *
+         *     A step Vigil cannot carry out (``can_carry_out`` false) is refused with 409
+         *     unless ``record_only`` is set, which records it as accepted: nothing runs.
          */
         post: operations["post_api_approvals_action_id_approve"];
         delete?: never;
@@ -2451,9 +2454,11 @@ export interface paths {
          * @description One page of the case queue, plus the strip.
          *
          *     Default is cases that are not closed. One ``needs_you()`` read supplies
-         *     the case ids that sort first; then resolution time left ascending, rows
-         *     with no SLA last, then last activity descending. The same set marks
-         *     ``needs_you`` on each row. Page size defaults to the repository limit.
+         *     the case ids, in that list's order, which sort first; then resolution time
+         *     left ascending, rows with no SLA last, then last activity descending. The
+         *     same read marks ``needs_you`` on each row and, from its most urgent item,
+         *     ``needs_you_reason`` and ``needs_you_group``. Page size defaults to the
+         *     repository limit.
          *     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
@@ -2994,6 +2999,29 @@ export interface paths {
         patch: operations["patch_api_cases_case_id"];
         trace?: never;
     };
+    "/api/cases/{case_id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge Case Route
+         * @description Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
+         *
+         *     Only the owner may, while the handoff that gave it to them is waiting; a
+         *     case with nothing waiting is a 409.
+         */
+        post: operations["post_api_cases_case_id_acknowledge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/activities": {
         parameters: {
             query?: never;
@@ -3081,6 +3109,32 @@ export interface paths {
          * @description Close case with closure metadata.
          */
         post: operations["post_api_cases_case_id_close"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cases/{case_id}/closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Closure Dispositions
+         * @description The disposition block a close now would append, or empty when it would not.
+         *
+         *     The same text ``close_case`` appends, including Not taken for an ask this
+         *     close would settle. Empty when that text is already the latest block.
+         *     Read-only: the record of who accepted what is not a field the closer edits.
+         *     A caller who cannot read the case gets no text. A recommendation on a case
+         *     the caller cannot read is left out; the close itself stores the full list.
+         */
+        get: operations["get_api_cases_case_id_closure-dispositions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4316,6 +4370,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/release-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check For Updates
+         * @description Check GitHub for the latest stable Vigil release.
+         */
+        post: operations["post_api_config_release-check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/s3": {
         parameters: {
             query?: never;
@@ -4994,6 +5068,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/day1-report/selection/identity-findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Identity Findings */
+        get: operations["get_api_day1-report_selection_identity-findings"];
+        /**
+         * Put Identity Findings
+         * @description Turn Findings on or off per condition. Turning one on asks for a read now.
+         */
+        put: operations["put_api_day1-report_selection_identity-findings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/day1-report/status": {
         parameters: {
             query?: never;
@@ -5277,8 +5372,21 @@ export interface paths {
          *     adds each technique's state per layer in the 10 newest kept records. A run
          *     id on a Case the reader can't read is withheld. ``crown_jewel`` (a declared
          *     name) adds ``by_layer.crown_jewel``: each declared administrator path's
-         *     techniques tested, caught, missed or not checked, what to test next. It
-         *     needs platform.read too, checked before the site is read. Read-only.
+         *     techniques tested, caught, missed or not checked, what to test next, and
+         *     ``weak_points``: its weak points in a fixed order (a silent sensor or flaw
+         *     on the crown jewel combined with undeclared admin access to it, new
+         *     undeclared admin access, silent sensor or blind spot from the newest Day 1
+         *     record, known-exploited flaw, failing cloud control (AWS Security Hub
+         *     controls on the arn: selectors of the crown jewel, its administrators and
+         *     dependencies, read live, with the case of its alert when one arrived),
+         *     tested and not caught, standing undeclared
+         *     admin access, then counts of blind spots in second-hop zones and of
+         *     techniques not tested or not checked; the traffic kinds from that record's
+         *     site traffic section), each with its evidence,
+         *     date, owners and one next step, plus strengths, when each source was last
+         *     read and what was not checked. It needs platform.read too, checked before
+         *     the site is read; flaw and cloud control items need findings.read, else each kind reads
+         *     "needs findings.read" with no count. Read-only.
          */
         get: operations["get_api_detection-rules_coverage"];
         put?: never;
@@ -6264,6 +6372,26 @@ export interface paths {
         patch: operations["patch_api_federation_sources_source_id"];
         trace?: never;
     };
+    "/api/federation/sources/{source_id}/intake-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Intake Checks
+         * @description The source's kept intake-check hours, newest first, with their IDs (#6748).
+         */
+        get: operations["get_api_federation_sources_source_id_intake-checks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/federation/sources/{source_id}/poll-now": {
         parameters: {
             query?: never;
@@ -7031,6 +7159,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mcp/oauth/{server_name}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Oauth Callback
+         * @description Exchange the code and go back to Settings with the outcome in the query.
+         */
+        get: operations["get_api_mcp_oauth_server_name_callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mcp/servers": {
         parameters: {
             query?: never;
@@ -7155,6 +7303,54 @@ export interface paths {
          */
         put: operations["put_api_mcp_servers_server_name_enabled"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/servers/{server_name}/oauth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Server Oauth
+         * @description Who granted access, when, the scopes, the last renewal and any refusal.
+         *     Never a token or the client secret.
+         */
+        get: operations["get_api_mcp_servers_server_name_oauth"];
+        put?: never;
+        post?: never;
+        /**
+         * Disconnect Server Oauth
+         * @description Ask the server to revoke the grant where it offers that, then delete it.
+         */
+        delete: operations["delete_api_mcp_servers_server_name_oauth"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp/servers/{server_name}/oauth/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect Server Oauth
+         * @description Start the sign-in: returns the authorization URL to send the browser to.
+         *
+         *     The page it returns to is ``VIGIL_FRONTEND_URL`` + the callback path, never
+         *     a request header. A Lax cookie ties the callback to this browser.
+         */
+        post: operations["post_api_mcp_servers_server_name_oauth_connect"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10600,6 +10796,9 @@ export interface paths {
          *     isolation or account disable names a resolved candidate (``candidate``);
          *     its call runs at once, as the approver, and the action returned says what
          *     the vendor answered. A failed one may be approved again.
+         *
+         *     A step Vigil cannot carry out (``can_carry_out`` false) is refused with 409
+         *     unless ``record_only`` is set, which records it as accepted: nothing runs.
          */
         post: operations["post_api_v1_approvals_action_id_approve"];
         delete?: never;
@@ -10912,9 +11111,11 @@ export interface paths {
          * @description One page of the case queue, plus the strip.
          *
          *     Default is cases that are not closed. One ``needs_you()`` read supplies
-         *     the case ids that sort first; then resolution time left ascending, rows
-         *     with no SLA last, then last activity descending. The same set marks
-         *     ``needs_you`` on each row. Page size defaults to the repository limit.
+         *     the case ids, in that list's order, which sort first; then resolution time
+         *     left ascending, rows with no SLA last, then last activity descending. The
+         *     same read marks ``needs_you`` on each row and, from its most urgent item,
+         *     ``needs_you_reason`` and ``needs_you_group``. Page size defaults to the
+         *     repository limit.
          *     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
@@ -11261,6 +11462,29 @@ export interface paths {
         patch: operations["patch_api_v1_cases_case_id"];
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge Case Route
+         * @description Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
+         *
+         *     Only the owner may, while the handoff that gave it to them is waiting; a
+         *     case with nothing waiting is a 409.
+         */
+        post: operations["post_api_v1_cases_case_id_acknowledge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/claim": {
         parameters: {
             query?: never;
@@ -11298,6 +11522,32 @@ export interface paths {
          * @description Close case with closure metadata.
          */
         post: operations["post_api_v1_cases_case_id_close"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Closure Dispositions
+         * @description The disposition block a close now would append, or empty when it would not.
+         *
+         *     The same text ``close_case`` appends, including Not taken for an ask this
+         *     close would settle. Empty when that text is already the latest block.
+         *     Read-only: the record of who accepted what is not a field the closer edits.
+         *     A caller who cannot read the case gets no text. A recommendation on a case
+         *     the caller cannot read is left out; the close itself stores the full list.
+         */
+        get: operations["get_api_v1_cases_case_id_closure-dispositions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -12118,18 +12368,19 @@ export interface paths {
          * Get Insider Leads
          * @description Which findings are leads and who reads the cases they open: the insider
          *     list's ``{sources, rule_names, readers, teams}`` and the same for the decoy
-         *     list under ``decoy``, with its ``steps`` map. With no source or rule name,
+         *     list under ``decoy``, with its ``steps`` map, and the credential list under
+         *     ``credential`` (#6588). With no source or rule name,
          *     that kind is off. ``lead_yield`` is, per kind and entry, what its leads came to, read as the
          *     caller: an entry they may not see all of is ``not_shown_to_you``.
          */
         get: operations["get_api_workflows_threat-hunt_insider-leads"];
         /**
          * Set Insider Leads
-         * @description Replace the insider list, and the decoy list when ``decoy`` is given.
+         * @description Replace the insider list, and the decoy and credential lists when given.
          *     Adding anything is a person's own act, not a token's; a list left on needs a
          *     reader or team, each checked as for a restricted case; one matcher is on one
          *     kind only. The decoy ``steps`` map is kept when not given; ``slow`` for an
-         *     account or host is refused. Both rows are checked before either is written.
+         *     account or host is refused. Every row is checked before any is written.
          */
         put: operations["put_api_workflows_threat-hunt_insider-leads"];
         post?: never;
@@ -12150,7 +12401,9 @@ export interface paths {
          * Propose Lead Hunt
          * @description An execute body on a restricted case, of the kind the lead list puts the
          *     finding on: a decoy finding hunts the agent, account or source address that
-         *     read the decoy, any other the data movement of each account it names. Read-only; 404 for an
+         *     read the decoy, a credential finding whether someone else holds the
+         *     credential of each identity it names, any other the data movement of each
+         *     account it names. Read-only; 404 for an
          *     unknown finding, 400 for one naming no key its kind can hunt.
          */
         get: operations["get_api_workflows_threat-hunt_lead-proposal"];
@@ -13004,6 +13257,37 @@ export interface components {
             /** Count */
             count: number;
         };
+        /**
+         * ApprovalReview
+         * @description How the calls behind a pending request were reviewed, read with the approval.
+         */
+        ApprovalReview: {
+            /**
+             * Asked
+             * @description The word a held filer asked for.
+             */
+            asked?: string | null;
+            /**
+             * Because
+             * @description Why a held filer was held.
+             */
+            because?: string | null;
+            /**
+             * Contradicted
+             * @description True when the held reason begins with the review overturning the call.
+             */
+            contradicted?: boolean | null;
+            /**
+             * Run Id
+             * @description The upheld run that stands behind this request: the filer if it is upheld, otherwise one joining run.
+             */
+            run_id?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "held" | "upheld" | "none" | "running" | "unreadable";
+        };
         /** ApproveRequest */
         ApproveRequest: {
             /**
@@ -13016,6 +13300,12 @@ export interface components {
              * @description An isolation or account disable: the id of the stored candidate (parameters.containment.candidates) to act on. May be omitted when there is one.
              */
             candidate?: string | null;
+            /**
+             * Record Only
+             * @description False (the default) expects Vigil to carry the step out: a step with no carrier is refused with 409, as before. True records an acceptance only, for a step with no carrier: it is set to accepted, nothing runs, and four-eyes and holds do not apply. 409 naming the current carrier state when it does not match what was expected; the row stays pending.
+             * @default false
+             */
+            record_only: boolean;
         };
         /**
          * AuditEntry
@@ -13692,6 +13982,7 @@ export interface components {
             description?: string | null;
             /** Finding Ids */
             finding_ids?: string[];
+            handoff?: components["schemas"]["CaseHandoffView"] | null;
             /**
              * Investigations
              * @default []
@@ -13887,6 +14178,31 @@ export interface components {
             override_priority?: string | null;
             /** Title */
             title: string;
+        };
+        /**
+         * CaseHandoffView
+         * @description A handoff waiting on the owner's acknowledgment (#6750). Read only.
+         *
+         *     Present only while its recipient owns the open case. ``overdue`` once
+         *     ``due_at`` has passed; ``outcome`` is what the overdue notice to the hander
+         *     did, null until it runs.
+         */
+        CaseHandoffView: {
+            /** Due At */
+            due_at?: string | null;
+            /** Handed At */
+            handed_at?: string | null;
+            /** Hander */
+            hander: string;
+            /** Outcome */
+            outcome?: ("notified" | "no_recipient") | null;
+            /** Recipient */
+            recipient: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "pending" | "overdue";
         };
         /**
          * CaseHeldImportsResponse
@@ -14184,6 +14500,7 @@ export interface components {
              * @default 0
              */
             findings_count: number;
+            handoff?: components["schemas"]["CaseHandoffView"] | null;
             /** Health Status */
             health_status?: string | null;
             /** Iteration Count */
@@ -14197,6 +14514,10 @@ export interface components {
              * @default false
              */
             needs_you: boolean;
+            /** Needs You Group */
+            needs_you_group?: ("alarm" | "not_settled" | "held_dismissal") | null;
+            /** Needs You Reason */
+            needs_you_reason?: string | null;
             /** Owner Cannot Read */
             owner_cannot_read?: boolean | null;
             /** Owner On Team */
@@ -15136,6 +15457,15 @@ export interface components {
          * @enum {string}
          */
         ClosureCategory: "resolved" | "false_positive" | "duplicate" | "unable_to_resolve" | "unspecified";
+        /**
+         * ClosureDispositionsResponse
+         * @description The disposition block closing this case now would append. Empty when
+         *     there is nothing to record. Not a field the closer edits.
+         */
+        ClosureDispositionsResponse: {
+            /** Text */
+            text: string;
+        };
         /**
          * ClosureInfo
          * @description Close case with metadata.
@@ -16315,8 +16645,15 @@ export interface components {
             /** Label */
             label: string;
             last_failure?: components["schemas"]["EntityFactFailure"] | null;
+            /**
+             * Links
+             * @default 0
+             */
+            links: number;
             /** Newest Fetched At */
             newest_fetched_at?: string | null;
+            /** Newest Link Stated At */
+            newest_link_stated_at?: string | null;
             /** Oldest Fetched At */
             oldest_fetched_at?: string | null;
             /** Rows */
@@ -17167,6 +17504,34 @@ export interface components {
             value: string;
         };
         /**
+         * IdentityFindings
+         * @description Findings raised per application identity condition; all off by default.
+         */
+        IdentityFindings: {
+            /** Expiring */
+            expiring: boolean;
+            /** No Owner */
+            no_owner: boolean;
+            /** Old Credential */
+            old_credential: boolean;
+            /** Unused */
+            unused: boolean;
+        };
+        /**
+         * IdentityFindingsWrite
+         * @description The switches to change; one left out stays as it is.
+         */
+        IdentityFindingsWrite: {
+            /** Expiring */
+            expiring?: boolean | null;
+            /** No Owner */
+            no_owner?: boolean | null;
+            /** Old Credential */
+            old_credential?: boolean | null;
+            /** Unused */
+            unused?: boolean | null;
+        };
+        /**
          * ImportDeleteOut
          * @description The import is gone. Its marked ledgers were kept.
          */
@@ -17400,6 +17765,7 @@ export interface components {
         };
         /** InsiderLeadsBody */
         InsiderLeadsBody: {
+            credential?: components["schemas"]["LeadListBody"] | null;
             decoy?: components["schemas"]["DecoyListBody"] | null;
             /** Readers */
             readers?: string[];
@@ -18387,6 +18753,17 @@ export interface components {
             /** Moves */
             moves?: components["schemas"]["LayerMove"][];
         };
+        /** LeadListBody */
+        LeadListBody: {
+            /** Readers */
+            readers?: string[];
+            /** Rule Names */
+            rule_names?: string[];
+            /** Sources */
+            sources?: string[];
+            /** Teams */
+            teams?: string[];
+        };
         /** LearnedRef */
         LearnedRef: {
             /** Kind */
@@ -18905,6 +19282,11 @@ export interface components {
              */
             args?: string | null;
             /**
+             * Can Carry Out
+             * @description An approval or checkpoint: whether Vigil can carry the step out. False is a recommendation: Accept records it as accepted, not carried out.
+             */
+            can_carry_out?: boolean | null;
+            /**
              * Case Id
              * @description The first of case_ids: the case that asked.
              */
@@ -18934,10 +19316,20 @@ export interface components {
              */
             created_at: string;
             /**
+             * Disposition
+             * @description An approval or checkpoint: always proposed here. None for parked and open_case.
+             */
+            disposition?: string | null;
+            /**
              * Finding Id
              * @description The first stored alert the approval's evidence names, so an item with no case can open it.
              */
             finding_id?: string | null;
+            /**
+             * Group
+             * @description Which wait an open_case run ending is: an alarm, a run that did not settle, or a held dismissal. Absent on an ask and on a demo case.
+             */
+            group?: ("alarm" | "not_settled" | "held_dismissal") | null;
             /**
              * Hypotheses
              * @description A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.
@@ -18945,7 +19337,7 @@ export interface components {
             hypotheses?: components["schemas"]["NeedsYouHypothesis"][];
             /**
              * Kind
-             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a demo-mode case that is not closed, answered by opening the case; its source_id is the case id.
+             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
              * @enum {string}
              */
             kind: "approval" | "checkpoint" | "recommendation" | "parked" | "open_case";
@@ -18962,6 +19354,8 @@ export interface components {
              * @enum {string}
              */
             reversibility: "reversible" | "irreversible";
+            /** @description An approval or checkpoint: how the calls behind it were reviewed. Absent on parked, open_case, and a restricted placeholder. */
+            review?: components["schemas"]["ApprovalReview"] | null;
             /** Run Id */
             run_id?: string | null;
             /** Source Id */
@@ -19061,6 +19455,18 @@ export interface components {
             all: boolean;
             /** Ids */
             ids?: number[] | null;
+        };
+        /**
+         * OAuthConnectRequest
+         * @description An admin's client ID (and secret) for a server that offers no dynamic
+         *     registration, or whose vendor issued one. Omitted: the one saved, else
+         *     dynamic registration.
+         */
+        OAuthConnectRequest: {
+            /** Client Id */
+            client_id?: string | null;
+            /** Client Secret */
+            client_secret?: string | null;
         };
         /** OpenedOut */
         OpenedOut: {
@@ -19364,6 +19770,11 @@ export interface components {
             /** Approved By */
             approved_by?: string | null;
             /**
+             * Can Carry Out
+             * @description Whether Vigil can carry the step out: a carrier is bound for it, or its run or rollout acts on the answer.
+             */
+            can_carry_out?: boolean | null;
+            /**
              * Confidence
              * @description The step score's value (parameters.step_score.value) on a containment an investigation filed; null on a row without one.
              */
@@ -19374,6 +19785,11 @@ export interface components {
             created_by?: string | null;
             /** Description */
             description?: string | null;
+            /**
+             * Disposition
+             * @description What became of the step, read from status and who ended it: proposed (pending); accepted (approved, executed, failed or accepted: an accepted status was recorded and nothing ran); rejected (a person or an agent's reject tool decided it); not_taken (left unanswered at a close or expiry); ended (a run withdrew it or the reason is not stored: read rejection_reason).
+             */
+            disposition?: ("proposed" | "accepted" | "rejected" | "not_taken" | "ended") | null;
             /** Evidence */
             evidence?: unknown | null;
             /** Executed At */
@@ -19404,6 +19820,8 @@ export interface components {
             restricted: boolean;
             /** Reversibility */
             reversibility?: string | null;
+            /** @description How the calls behind this request were reviewed: held, upheld, none, running, or unreadable. Absent on a restricted placeholder. */
+            review?: components["schemas"]["ApprovalReview"] | null;
             /** Status */
             status?: string | null;
             /** Target */
@@ -19735,6 +20153,11 @@ export interface components {
         PostgreSQLConfig: {
             /** Connection String */
             connection_string: string;
+            /**
+             * Database Password
+             * @default
+             */
+            database_password: string;
         };
         /** PriorityBreakdownRow */
         PriorityBreakdownRow: {
@@ -20159,6 +20582,13 @@ export interface components {
             related_case_id: string;
             /** Relationship Type */
             relationship_type: string;
+        };
+        /** ReleaseCheck */
+        ReleaseCheck: {
+            /** Latest Version */
+            latest_version: string;
+            /** Upgrade Available */
+            upgrade_available: boolean | null;
         };
         /** ReplayCaseRow */
         ReplayCaseRow: {
@@ -21237,6 +21667,10 @@ export interface components {
             reach?: components["schemas"]["SiteAgentReach"][];
             /** Selectors */
             selectors?: string[];
+            /** Shared Identities */
+            shared_identities?: {
+                [key: string]: string[];
+            };
             /** State */
             state?: string | null;
         };
@@ -21268,6 +21702,12 @@ export interface components {
             identities?: string[];
             /** Identities Unread */
             identities_unread?: string[];
+            /** Identity Details */
+            identity_details?: {
+                [key: string]: {
+                    [key: string]: string[] | null;
+                };
+            };
             /** Label */
             label: string;
             /** Not Read */
@@ -21318,6 +21758,8 @@ export interface components {
             grants_unread?: string | null;
             /** Hash */
             hash?: string | null;
+            /** Links */
+            links?: components["schemas"]["SiteLink"][];
             /** Owners */
             owners?: components["schemas"]["SiteOwner"][];
             proposal?: components["schemas"]["SiteProposalResponse"] | null;
@@ -21331,6 +21773,8 @@ export interface components {
             report?: {
                 [key: string]: unknown;
             } | null;
+            /** Repositories */
+            repositories?: components["schemas"]["SiteRepository"][];
             /** Revision */
             revision?: string | null;
             /** Role Names */
@@ -21341,6 +21785,8 @@ export interface components {
             site_questions?: components["schemas"]["SiteQuestion"][];
             /** State */
             state: string;
+            /** Subjects */
+            subjects?: components["schemas"]["SiteSubject"][];
             /** Telemetry */
             telemetry?: components["schemas"]["SiteTelemetry"][];
             /** Zones */
@@ -21399,6 +21845,22 @@ export interface components {
             file: string;
             /** Text */
             text: string;
+        };
+        /**
+         * SiteLink
+         * @description An expected link (#6517): two ends and a service; it forbids nothing.
+         */
+        SiteLink: {
+            /** File */
+            file: string;
+            /** From */
+            from: string;
+            /** Line */
+            line: number;
+            /** Service */
+            service: number | string;
+            /** To */
+            to: string;
         };
         /**
          * SiteNotEvaluated
@@ -21569,6 +22031,26 @@ export interface components {
             value: string;
         };
         /**
+         * SiteRepository
+         * @description A repository holding resources' infrastructure as code (#6587).
+         */
+        SiteRepository: {
+            /** File */
+            file: string;
+            /** Git Url */
+            git_url: string;
+            /** Github Enterprise */
+            github_enterprise?: boolean | null;
+            /** Line */
+            line: number;
+            /** Name */
+            name: string;
+            /** Selectors */
+            selectors: string[];
+            /** Subdirectory */
+            subdirectory?: string | null;
+        };
+        /**
          * SiteRole
          * @description What an entity is (#5839); every role an entity matches applies.
          */
@@ -21595,6 +22077,25 @@ export interface components {
             d3fend: string;
             /** Name */
             name: string;
+        };
+        /**
+         * SiteSubject
+         * @description Keys naming one subject (#6581): its selectors link to each other as
+         *     Entity Links; a not key is a split no stated link may join.
+         */
+        SiteSubject: {
+            /** File */
+            file: string;
+            /** Line */
+            line: number;
+            /** Name */
+            name: string;
+            /** Not */
+            not?: string[];
+            /** Selectors */
+            selectors: string[];
+            /** Why */
+            why?: string | null;
         };
         /** SiteTelemetry */
         SiteTelemetry: {
@@ -22715,6 +23216,8 @@ export interface components {
         };
         /** TerminalUpdate */
         TerminalUpdate: {
+            /** Asked */
+            asked?: unknown | null;
             /** Blind Spots */
             blind_spots?: unknown | null;
             /** Capped */
@@ -22735,6 +23238,8 @@ export interface components {
             guide_questions?: unknown | null;
             /** Handoffs */
             handoffs?: components["schemas"]["TerminalHandoff"][];
+            /** Held Because */
+            held_because?: unknown | null;
             /** Outcome */
             outcome: string;
             /** Proposed Actions */
@@ -22744,8 +23249,12 @@ export interface components {
              * @default
              */
             reason: string;
+            /** Review */
+            review?: unknown | null;
             /** Stop Cause */
             stop_cause?: string | null;
+            /** Stopped By */
+            stopped_by?: unknown | null;
             /**
              * Summary
              * @default
@@ -25395,7 +25904,7 @@ export interface operations {
     get_api_approvals: {
         parameters: {
             query?: {
-                /** @description Filter by status: pending | approved | rejected | executed | failed. */
+                /** @description Filter by stored status: pending | approved | rejected | executed | failed | accepted | not_taken. accepted is a recorded acceptance nothing ran; not_taken was left unanswered at a close. Each row's disposition reads them together with legacy rejected rows. */
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;
@@ -28916,6 +29425,39 @@ export interface operations {
             };
         };
     };
+    post_api_cases_case_id_acknowledge: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseSchema"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_api_cases_case_id_activities: {
         parameters: {
             query?: never;
@@ -29056,6 +29598,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_cases_case_id_closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosureDispositionsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -31399,6 +31974,37 @@ export interface operations {
             };
         };
     };
+    "post_api_config_release-check": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseCheck"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_config_s3: {
         parameters: {
             query?: never;
@@ -32722,6 +33328,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SelectionView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_day1-report_selection_identity-findings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityFindings"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_day1-report_selection_identity-findings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IdentityFindingsWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityFindings"];
                 };
             };
             /** @description Validation Error */
@@ -35007,6 +35679,41 @@ export interface operations {
             };
         };
     };
+    "get_api_federation_sources_source_id_intake-checks": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "post_api_federation_sources_source_id_poll-now": {
         parameters: {
             query?: never;
@@ -36498,6 +37205,42 @@ export interface operations {
             };
         };
     };
+    get_api_mcp_oauth_server_name_callback: {
+        parameters: {
+            query?: {
+                state?: string | null;
+                code?: string | null;
+                iss?: string | null;
+                error?: string | null;
+            };
+            header?: never;
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_mcp_servers: {
         parameters: {
             query?: never;
@@ -36605,6 +37348,109 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ServerEnabledRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_api_mcp_servers_server_name_oauth: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_api_mcp_servers_server_name_oauth: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_mcp_servers_server_name_oauth_connect: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                server_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthConnectRequest"];
             };
         };
         responses: {
@@ -42752,7 +43598,7 @@ export interface operations {
     get_api_v1_approvals: {
         parameters: {
             query?: {
-                /** @description Filter by status: pending | approved | rejected | executed | failed. */
+                /** @description Filter by stored status: pending | approved | rejected | executed | failed | accepted | not_taken. accepted is a recorded acceptance nothing ran; not_taken was left unanswered at a close. Each row's disposition reads them together with legacy rejected rows. */
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;
@@ -43925,6 +44771,39 @@ export interface operations {
             };
         };
     };
+    post_api_v1_cases_case_id_acknowledge: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseSchema"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_api_v1_cases_case_id_claim: {
         parameters: {
             query?: never;
@@ -43991,6 +44870,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_cases_case_id_closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosureDispositionsResponse"];
                 };
             };
             /** @description Validation Error */

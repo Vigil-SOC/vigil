@@ -17,12 +17,13 @@ other existing callers) keep working.
 import logging
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Union
 
 from opentelemetry.metrics import Observation
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import String, and_, bindparam, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from core.cases import case_trail
@@ -40,12 +41,23 @@ from core.response.config import (
     split_decision_rule,
 )
 from core.response.proposal_targets import DONE_STATE
+from core.shared_facts import RUN_OUTCOMES
 from core.storage.connection import get_db_manager
 from core.storage.models import ApprovalAction as ApprovalActionRow
-from core.storage.models import Case, Finding, Investigation, WorkflowRun, case_findings
+from core.storage.models import (
+    Case,
+    CaseClosureInfo,
+    Finding,
+    Investigation,
+    User,
+    WorkflowRun,
+    case_findings,
+)
 from core.storage.schemas.base import _iso_utc
+from core.storage.schemas.workflow import WorkflowRunSchema
 from core.telemetry import get_meter
 from core.time import utcnow
+from core.workflows.run_status import LIVE_RUN_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +65,12 @@ _pending_gauge: Any = None
 
 # Rollout acts on these once approved (rollout_approval).
 ROLLOUT_ACTION_TYPES = frozenset({"promote_rule", "deploy_rule"})
+# A drafted cloud fix (#6587): Vigil opens its PR or ticket once approved, with no
+# carrier (core/response/open_fix.py). Not containment: it has no done state.
+OPEN_FIX = "open_fix"
+# The tool a fix drafted before ``parameters.fix.tool`` was recorded read (#6714):
+# Security Hub's, through Vigil's own tool.
+FIX_TOOL_BEFORE = "read_failing_controls"
 # Kinds the backend carries out on approval through a vendor's tool (#5059): each
 # with state words, whether or not a carrier is bound for it (#5313). One with
 # none bound is still resolved, and stays a proposal.
@@ -142,6 +160,29 @@ def _open_lift(session, action_id: str) -> Optional[str]:
     return f"{open_id} is already undoing {action_id}" if open_id else None
 
 
+class CarrierMismatch(Exception):
+    """The Accept expected a carrier state the step is not in (#6481).
+
+    Raised after the check, under the row lock; the row stays pending. The
+    message names the current state.
+    """
+
+    def __init__(self, action_id: str, state: str):
+        super().__init__(state)
+        self.action_id = action_id
+
+
+def carrier_state(action: "PendingAction") -> str:
+    """Whether Vigil can carry the step out, in words, from ``_kind_for_action``."""
+    if action.can_carry_out:
+        return "Vigil can carry this step out: a carrier is bound for it"
+    params = action.parameters if isinstance(action.parameters, dict) else {}
+    missing = (params.get("containment") or {}).get("missing")
+    return "Vigil cannot carry this step out: no carrier is bound for it" + (
+        f" ({missing})" if missing else ""
+    )
+
+
 class FourEyesRefused(Exception):
     """The approver proposed the action, or its run acted for them (#2932).
 
@@ -191,10 +232,12 @@ class ActionType(Enum):
     BLOCK_AGENT = "block_agent"  # deny an agent at agentgateway (#5815)
     SLOW_AGENT = "slow_agent"  # slow an agent at agentgateway (#6359)
     BLOCK_TOOL = "block_tool"  # deny one MCP tool or server (#6229)
+    REVOKE_GRANT = "revoke_grant"  # remove one grant an app identity holds (#6585)
     EXECUTE_SPL_QUERY = "execute_spl_query"
     WORKFLOW_PHASE = "workflow_phase"  # #128 — phase with approval_required=True
     PROMOTE_RULE = "promote_rule"  # shadow -> live under Assist (#4068)
     DEPLOY_RULE = "deploy_rule"  # open a live rule's deploy PR under Assist (#4068)
+    OPEN_FIX = "open_fix"  # a cloud fix's PR or ticket (#6587)
     WAF_BLOCK = "waf_block"  # Cloudflare WAF IP Access Rule
     GATEWAY_BLOCK = "gateway_block"  # Cloudflare Zero Trust Gateway DNS/HTTP rule
     ACCESS_REVOKE = "access_revoke"  # Cloudflare Zero Trust Access session revoke
@@ -209,6 +252,44 @@ class ActionStatus(Enum):
     REJECTED = "rejected"
     EXECUTED = "executed"
     FAILED = "failed"
+    # A person recorded the step as accepted; nothing ran and nothing will.
+    ACCEPTED = "accepted"
+    # Still proposed when its case closed, or filed after that (#6482, #6509).
+    NOT_TAKEN = "not_taken"
+
+
+# The one reading of a row's outcome. ``ended`` is a legacy ``rejected`` row nobody
+# rejected whose reason is unknown: read the stored reason beside it.
+PROPOSED, ACCEPTED, REJECTED, NOT_TAKEN, ENDED = (
+    "proposed",
+    "accepted",
+    "rejected",
+    "not_taken",
+    "ended",
+)
+_ENDED_BY_VIGIL = ("system", "agent")
+_NOT_TAKEN_REASONS = ("settled:", "expired:")
+
+
+def disposition_of(row: Any) -> str:
+    """Proposed, accepted, rejected, not_taken, or ended, for a row or a
+    ``PendingAction``. Stored history is read, not rewritten: a ``rejected`` row is
+    Rejected only when a person or an agent's reject tool decided it; a close or the
+    expiry sweep wrote ``system`` rows that are Not taken, and any other ``system``
+    or ``agent`` row (a run withdrawing its asks) is ended, reason unknown."""
+    status = row.status
+    if status == ActionStatus.PENDING.value:
+        return PROPOSED
+    if status == ActionStatus.NOT_TAKEN.value:
+        return NOT_TAKEN
+    if status != ActionStatus.REJECTED.value:
+        return ACCEPTED  # approved, executed, failed, accepted
+    if row.approved_by not in _ENDED_BY_VIGIL:
+        return REJECTED
+    reason = (row.rejection_reason or "").lstrip()
+    if row.approved_by == "system" and reason.startswith(_NOT_TAKEN_REASONS):
+        return NOT_TAKEN
+    return ENDED
 
 
 def stored_reversibility(effect_class: Optional[str]) -> str:
@@ -258,6 +339,12 @@ class PendingAction:
     # Set at read (#4359): a placeholder for a non-reader, or why it waits.
     restricted: bool = False
     waiting: Optional[str] = None
+    # ``disposition_of`` and whether Vigil can carry the step out, set at read.
+    disposition: str = PROPOSED
+    can_carry_out: bool = True
+    # How the calls behind this request were reviewed, set at read. None on a
+    # placeholder: a restricted case carries none of this.
+    review: Optional[Dict[str, Any]] = None
 
 
 def _proposers(session, row: ApprovalActionRow) -> set[str]:
@@ -334,7 +421,7 @@ def _decider_score(parameters: Any) -> Optional[Dict[str, Any]]:
 
 
 def _row_to_pending(row: ApprovalActionRow) -> PendingAction:
-    return PendingAction(
+    action = PendingAction(
         action_id=row.action_id,
         action_type=row.action_type,
         title=row.title,
@@ -358,7 +445,10 @@ def _row_to_pending(row: ApprovalActionRow) -> PendingAction:
         reversibility=row.reversibility or REVERSIBLE,
         idempotency_key=row.idempotency_key,
         held=bool(row.held),
+        disposition=disposition_of(row),
     )
+    action.can_carry_out = _kind_for_action(action) != "recommendation"
+    return action
 
 
 def _nonfailed_by_key(session, key: str) -> Optional[ApprovalActionRow]:
@@ -592,8 +682,18 @@ class ApprovalService:
                     reversibility=stored_reversibility(effect_class),
                     idempotency_key=key,
                 )
+                # Lock the cases before the insert commits. A close holds the case
+                # row from its status flush until it settles, so this either
+                # commits while the case is still open (and the close settles
+                # the row) or waits and reads closed.
+                late = None
+                if status == ActionStatus.PENDING.value and not _not_the_cases_ask(row):
+                    late = _late_on_closed(session, row)
                 session.add(row)
                 session.flush()
+                if late is not None:
+                    _mark_arrived_after_close(session, row, late)
+                    status = row.status
                 pending = _row_to_pending(row)
                 if status == ActionStatus.PENDING.value:
                     _trail_request(session, row, effect_class)
@@ -618,7 +718,10 @@ class ApprovalService:
             db = get_db_manager()
             with db.session_scope() as session:
                 row = session.get(ApprovalActionRow, action_id)
-                return _row_to_pending(row) if row else None
+                action = _row_to_pending(row) if row else None
+            if action is not None:
+                attach_reviews([action])
+            return action
         except SQLAlchemyError as e:
             logger.error("DB error fetching action %s: %s", action_id, e)
             return None
@@ -631,8 +734,13 @@ class ApprovalService:
         workflow_run_id: Optional[str] = None,
         held: Optional[bool] = None,
         limit: int = 500,
+        control_id: Optional[str] = None,
+        tool: Optional[str] = None,
     ) -> List[PendingAction]:
-        """List actions with optional filters, newest first."""
+        """List actions with optional filters, newest first. ``control_id``
+        keeps the cloud fixes (``parameters.fix.control_id``) for that control;
+        ``tool`` those whose control a tool reads (``parameters.fix.tool``; a fix
+        with none was Security Hub's, ``FIX_TOOL_BEFORE``)."""
         try:
             db = get_db_manager()
             with db.session_scope() as session:
@@ -653,9 +761,22 @@ class ApprovalService:
                     )
                 if held is not None:
                     stmt = stmt.where(ApprovalActionRow.held.is_(held))
+                if control_id:
+                    stmt = stmt.where(
+                        ApprovalActionRow.parameters["fix"]["control_id"].astext
+                        == control_id
+                    )
+                if tool:
+                    fix = ApprovalActionRow.parameters["fix"]
+                    stmt = stmt.where(
+                        fix.isnot(None),
+                        func.coalesce(fix["tool"].astext, FIX_TOOL_BEFORE) == tool,
+                    )
                 stmt = stmt.order_by(ApprovalActionRow.created_at.desc()).limit(limit)
                 rows = session.execute(stmt).scalars().all()
-                return [_row_to_pending(r) for r in rows]
+                actions = [_row_to_pending(r) for r in rows]
+            attach_reviews(actions)
+            return actions
         except SQLAlchemyError as e:
             logger.error("DB error listing actions: %s", e)
             return []
@@ -684,14 +805,53 @@ class ApprovalService:
             logger.error("DB error listing stale pending actions: %s", e)
             return []
 
+    def expire_action(self, action_id: str, reason: str) -> Optional[PendingAction]:
+        """End a pending ask the sweep found unanswered: Not taken, by ``system``,
+        with ``reason``. A run's question or a rollout is rejected as it was, as
+        those runs read ``rejected``. Raises ``AlreadyDecided``."""
+        try:
+            with get_db_manager().session_scope() as session:
+                row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+                if row is None:
+                    return None
+                _refuse_unreadable(row)
+                if row.status != ActionStatus.PENDING.value:
+                    raise AlreadyDecided(action_id, row.status)
+                if not _not_the_cases_ask(row):
+                    row.status = ActionStatus.NOT_TAKEN.value
+                    row.rejection_reason = reason
+                    row.approved_by = row.approved_by_principal_id = SETTLED_BY
+                    row.approved_at = utcnow()
+                    session.flush()
+                    case_trail.append_approval(
+                        session,
+                        action=case_trail.NOT_TAKEN,
+                        principal_id=SETTLED_BY,
+                        action_id=action_id,
+                        username=SETTLED_BY,
+                        operator_text=f"not taken: {reason}",
+                    )
+                    return _row_to_pending(row)
+        except SQLAlchemyError as e:
+            logger.error("DB error expiring action %s: %s", action_id, e)
+            return None
+        return self.reject_action(action_id, reason, rejected_by="system")
+
     def approve_action(
         self,
         action_id: str,
         approved_by: str = "analyst",
         approved_by_principal_id: Optional[str] = None,
         call: Optional[tuple[str, str]] = None,
+        record_only: bool = False,
     ) -> Optional[PendingAction]:
         """Approve a pending action. Raises ``AlreadyDecided`` if it is not pending.
+
+        The carrier state is checked under the row lock. A pending step Vigil
+        cannot carry out is refused (``CarrierMismatch``) unless ``record_only``,
+        which sets ``accepted`` and nothing else: no tool runs, and four-eyes and a
+        stop's hold do not apply, as nothing is run. ``record_only`` on a step with
+        a carrier is refused, and applies to pending rows only.
 
         A failed containment may be approved again. ``call`` is the tool and
         JSON arguments the approval runs, set on the row as it is approved.
@@ -704,6 +864,7 @@ class ApprovalService:
             db = get_db_manager()
             decided: Optional[str] = None
             refused = False
+            mismatch: Optional[str] = None
             pending: Optional[PendingAction] = None
             with db.session_scope() as session:
                 # Ceiling first, then the action row: stop locks them in that order.
@@ -713,12 +874,46 @@ class ApprovalService:
                     logger.warning("Action %s not found", action_id)
                     return None
                 _refuse_unreadable(row)
-                retry = row.action_type in CONTAINMENT_TYPES and (
-                    row.status == ActionStatus.FAILED.value
-                    or (row.status == ActionStatus.APPROVED.value and _stale_run(row))
+                retry = (
+                    not record_only
+                    and (
+                        row.action_type in CONTAINMENT_TYPES
+                        or row.action_type == OPEN_FIX
+                    )
+                    and (
+                        row.status == ActionStatus.FAILED.value
+                        or (
+                            row.status == ActionStatus.APPROVED.value
+                            and _stale_run(row)
+                        )
+                    )
                 )
+                if row.status == ActionStatus.PENDING.value:
+                    now = _row_to_pending(row)
+                    if now.can_carry_out == record_only:
+                        mismatch = carrier_state(now)
                 if row.status != ActionStatus.PENDING.value and not retry:
                     decided = row.status
+                elif mismatch is not None:
+                    pass  # the row stays pending
+                elif record_only:
+                    row.status = ActionStatus.ACCEPTED.value
+                    row.approved_at = utcnow()
+                    row.approved_by = approved_by
+                    row.approved_by_principal_id = approved_by_principal_id
+                    session.flush()
+                    case_trail.append_approval(
+                        session,
+                        action=case_trail.ACCEPT,
+                        principal_id=approved_by_principal_id,
+                        action_id=action_id,
+                        username=approved_by,
+                        operator_text=(
+                            f"{row.title} accepted by {approved_by}, "
+                            "not carried out by Vigil"
+                        ),
+                    )
+                    pending = _row_to_pending(row)
                 elif (
                     four_eyes
                     and approved_by_principal_id is not None
@@ -760,6 +955,11 @@ class ApprovalService:
                     decided,
                 )
                 raise AlreadyDecided(action_id, decided)
+            if mismatch is not None:
+                logger.warning(
+                    "Action %s: carrier state differs: %s", action_id, mismatch
+                )
+                raise CarrierMismatch(action_id, mismatch)
             if refused:
                 logger.warning(
                     "Action %s: four-eyes refused %s", action_id, approved_by
@@ -777,8 +977,12 @@ class ApprovalService:
         reason: str,
         rejected_by: str = "analyst",
         approved_by_principal_id: Optional[str] = None,
+        via: Optional[str] = None,
     ) -> Optional[PendingAction]:
         """Reject a pending action, or an approved one a stop is holding.
+
+        ``via`` is the channel the decision came through (``chat``), recorded on
+        the trail; a caller sets it, never a model's arguments.
 
         Raises ``AlreadyDecided`` when the row is neither.
         """
@@ -813,6 +1017,7 @@ class ApprovalService:
                         action_id=action_id,
                         username=rejected_by,
                         operator_text=reason,
+                        via=via,
                     )
                     if row.action_type in CONTAINMENT_TYPES:
                         from core.response.reversals import write_reversal_note
@@ -1162,9 +1367,24 @@ class ApprovalService:
             "failed": len(
                 [a for a in actions if a.status == ActionStatus.FAILED.value]
             ),
+            # Recorded acceptances, which nothing ran, and steps still proposed at close.
+            "accepted": len(
+                [a for a in actions if a.status == ActionStatus.ACCEPTED.value]
+            ),
+            "not_taken": len(
+                [a for a in actions if a.status == ActionStatus.NOT_TAKEN.value]
+            ),
+            "by_disposition": self._count_by_disposition(actions),
             "requires_approval": len([a for a in actions if a.requires_approval]),
             "by_type": self._count_by_type(actions),
         }
+
+    def _count_by_disposition(self, actions: List[PendingAction]) -> Dict[str, int]:
+        """Count actions by ``disposition_of``, the one reader of an outcome."""
+        counts: Dict[str, int] = {}
+        for action in actions:
+            counts[action.disposition] = counts.get(action.disposition, 0) + 1
+        return counts
 
     def _count_by_type(self, actions: List[PendingAction]) -> Dict[str, int]:
         """Count actions by type."""
@@ -1567,6 +1787,8 @@ def _placeholder(action: PendingAction) -> PendingAction:
         reversibility=action.reversibility,
         held=action.held,
         restricted=True,
+        disposition=action.disposition,
+        can_carry_out=action.can_carry_out,
     )
 
 
@@ -1579,6 +1801,7 @@ def screen_actions(
     if resolved is None:
         lookups = _case_lookups(actions)
         resolved = {a.action_id: _case_ids_for_action(a, *lookups[:3]) for a in actions}
+    attach_reviews(actions, resolved)
     hidden, readers = _restricted_cases(
         {cid for ids in resolved.values() for cid in ids}
     )
@@ -1643,6 +1866,7 @@ def _kind_for_action(action: PendingAction) -> str:
         not action.workflow_run_id
         and not runs
         and action.action_type not in ROLLOUT_ACTION_TYPES
+        and action.action_type != OPEN_FIX
     ):
         return "recommendation"
     return "approval"
@@ -1736,6 +1960,8 @@ def _parked_runs(pending_runs: set[str]) -> List[Dict[str, Any]]:
                     "checkpoint_id": None,
                     "checkpoint_class": None,
                     "hypotheses": [],
+                    # The start is not when it parked; it only orders the ask.
+                    "_started": _iso_utc(row.started_at) if row.started_at else "",
                 }
             )
         return found
@@ -1762,9 +1988,701 @@ def _restricted_item(action: PendingAction, kind: str) -> Dict[str, Any]:
     }
 
 
+# Asks sit after alarms and before a run that did not settle (#6504). Within a
+# kind the oldest finish comes first, so a later run of the same kind never buries it.
+_ASK_RANK = 4
+# Words the review can ask for (services/agent/contracts/events.ts DISPOSITIONS).
+# Any other asked word is a held alarm whose call could not be read.
+_KNOWN_ASKED = frozenset(
+    {
+        "malicious",
+        "suspicious",
+        "benign",
+        "false_positive",
+        "blocked_attempt",
+        "inconclusive",
+        "needs_review",
+    }
+)
+_ALARM_CALLS = frozenset({"malicious", "suspicious"})
+_DISMISSAL_CALLS = frozenset({"benign", "false_positive", "blocked_attempt"})
+_HELD_CHECKS = frozenset({"held", "held_by_cap", "held_by_bar"})
+# Group 2, every declared outcome except a run that completed.
+_NOT_SETTLED = frozenset(outcome for outcome in RUN_OUTCOMES if outcome != "completed")
+# sign_in_runs stops a run as this actor. It is not a person, even if a username matches.
+_SYSTEM_STOP = "system"
+_INVESTIGATE = "investigate"
+# Held alarm whose asked word is not a known call: ahead of a held call we can name,
+# still behind an upheld one. The backfill stores that word as "unknown".
+_KIND_RANK = {
+    "alarm_upheld": 0,
+    "alarm_held_unknown": 1,
+    "alarm_held_malicious": 2,
+    "alarm_held_suspicious": 3,
+    "not_settled": 5,
+    "held_benign": 6,
+    "held_blocked": 7,
+    "held_close": 8,
+}
+
+
+def _naive(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def _ending_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
+
+
+def _sentence(lead: str, detail: str) -> str:
+    """The group in plain words, then the run's own reason."""
+    detail = detail.strip()
+    if not detail:
+        return lead
+    return f"{lead}{'; ' if ':' in lead else ': '}{detail}"
+
+
+def _call_word(word: str) -> str:
+    if word == "false_positive":
+        return "a false positive"
+    if word == "blocked_attempt":
+        return "a blocked attempt"
+    return word
+
+
+def _outcome_lead(outcome: str) -> str:
+    """The group in plain words for a declared outcome that did not complete."""
+    if outcome == "failed":
+        return "Run failed"
+    if outcome == "aborted":
+        return "Run aborted"
+    if outcome == "data_starved":
+        return "The run could not see its data"
+    if outcome == "budget_exhausted":
+        return "The run ran out of budget"
+    if outcome == "abandoned":
+        return "The run was abandoned"
+    return "Run failed"
+
+
+def _row_outcome(status: str, outcome: Optional[str]) -> Optional[str]:
+    """How the row says the run ended, when that is a group-2 outcome.
+
+    A cancelled run with no outcome was aborted. A failed status with none was
+    a failure before the run started.
+    """
+    if outcome in _NOT_SETTLED:
+        return outcome
+    if status == "failed":
+        return "failed"
+    if status == "cancelled":
+        return "aborted"
+    return None
+
+
+def review_of_run(row: Optional[Any]) -> str:
+    """How a stored run's review stands: held, upheld, none, running, or unreadable.
+
+    ``row`` is the run's stored row (status, run_kind or trigger_context, ending)
+    or nothing. A missing row, or an ending that is not a dict, is unreadable
+    and never upheld. Held is an ending that stored ``asked``. Upheld is
+    ``review == "upheld"``, or an investigate run stored before that word with
+    disposition malicious or suspicious and no ``asked``.
+    """
+    if row is None:
+        return "unreadable"
+    if not isinstance(row, dict):
+        row = {
+            "status": getattr(row, "status", None),
+            "outcome": getattr(row, "outcome", None),
+            "run_kind": getattr(row, "run_kind", None),
+            "ending": getattr(row, "ending", None),
+            "trigger_context": getattr(row, "trigger_context", None),
+        }
+    status = row.get("status") or ""
+    if status in LIVE_RUN_STATUSES:
+        return "running"
+    ending = row.get("ending")
+    if not isinstance(ending, dict):
+        return "unreadable"
+    if _ending_text(ending.get("asked")):
+        return "held"
+    if _ending_text(ending.get("review")).lower() == "upheld":
+        return "upheld"
+    kind = row.get("run_kind") or (row.get("trigger_context") or {}).get("run_kind")
+    disposition = _ending_text(ending.get("disposition")).lower()
+    if kind == _INVESTIGATE and disposition in _ALARM_CALLS:
+        return "upheld"
+    return "none"
+
+
+def review_of_run_id(run_id: str) -> str:
+    """``review_of_run`` of the stored row named by ``run_id``."""
+    from core.workflows.workflow_run_service import WorkflowRunService
+
+    try:
+        return review_of_run(WorkflowRunService().get_run(run_id))
+    except Exception:  # noqa: BLE001 — unread is never upheld
+        logger.exception("could not read the review of run %s", run_id)
+        return "unreadable"
+
+
+def _filer_run_id(action: PendingAction) -> Optional[str]:
+    """The run that filed this request: the checkpoint column, else the proposal's run."""
+    params = action.parameters if isinstance(action.parameters, dict) else {}
+    return action.workflow_run_id or _text_id(params.get("run_id"))
+
+
+def _held_fields(row: Any) -> Dict[str, Any]:
+    """asked, because, and contradicted from a held run's stored ending."""
+    ending = (
+        row.get("ending") if isinstance(row, dict) else getattr(row, "ending", None)
+    )
+    ending = ending if isinstance(ending, dict) else {}
+    because = _ending_text(ending.get("held_because"))
+    return {
+        "asked": _ending_text(ending.get("asked")) or None,
+        "because": because or None,
+        "contradicted": because.startswith("the review was overturn"),
+    }
+
+
+def _join_run_ids(
+    action_id: str, case_ids: List[str], activities: Dict[str, List[Any]]
+) -> List[str]:
+    """Runs that joined this request: ``_note_shared`` notes with this action_id."""
+    found: List[str] = []
+    seen: set[str] = set()
+    for case_id in case_ids:
+        for activity in activities.get(case_id) or []:
+            if not isinstance(activity, dict):
+                continue
+            if activity.get("activity_type") != "action_already_requested":
+                continue
+            details = (
+                activity.get("details")
+                if isinstance(activity.get("details"), dict)
+                else {}
+            )
+            if details.get("action_id") != action_id:
+                continue
+            run_id = _text_id(details.get("run_id"))
+            if run_id and run_id not in seen:
+                seen.add(run_id)
+                found.append(run_id)
+    return found
+
+
+def _review_of_action(
+    action: PendingAction,
+    runs: Dict[str, Any],
+    join_ids: List[str],
+) -> Dict[str, Any]:
+    """The review a person reads on this request: filer, then any joining run."""
+    filer_id = _filer_run_id(action)
+    filer = runs.get(filer_id) if filer_id else None
+    filer_state = review_of_run(filer) if filer_id else "none"
+    held = _held_fields(filer) if filer_state == "held" else {}
+    upheld_id = filer_id if filer_state == "upheld" else None
+    if upheld_id is None:
+        for run_id in join_ids:
+            if run_id == filer_id:
+                continue
+            if review_of_run(runs.get(run_id)) == "upheld":
+                upheld_id = run_id
+                break
+    if upheld_id:
+        return {"state": "upheld", "run_id": upheld_id, **held}
+    packed: Dict[str, Any] = {"state": filer_state}
+    packed.update(held)
+    return packed
+
+
+def attach_reviews(
+    actions: List[PendingAction],
+    resolved: Optional[Dict[str, List[str]]] = None,
+) -> None:
+    """Set ``review`` on each action from the filer run and joining notes."""
+    if not actions:
+        return
+    if resolved is None:
+        lookups = _case_lookups(actions)
+        resolved = {
+            action.action_id: _case_ids_for_action(action, *lookups[:3])
+            for action in actions
+        }
+    case_ids = {cid for ids in resolved.values() for cid in ids}
+    activities: Dict[str, List[Any]] = {}
+    if case_ids:
+        with get_db_manager().session_scope() as session:
+            for case_id, rows in session.execute(
+                select(Case.case_id, Case.activities).where(Case.case_id.in_(case_ids))
+            ):
+                activities[case_id] = list(rows or [])
+    join_of = {
+        action.action_id: _join_run_ids(
+            action.action_id, resolved.get(action.action_id, []), activities
+        )
+        for action in actions
+    }
+    run_ids = {
+        run_id
+        for action in actions
+        for run_id in [_filer_run_id(action), *join_of[action.action_id]]
+        if run_id
+    }
+    runs: Dict[str, Any] = {}
+    if run_ids:
+        with get_db_manager().session_scope() as session:
+            for row in session.execute(
+                select(WorkflowRun).where(WorkflowRun.run_id.in_(run_ids))
+            ).scalars():
+                runs[row.run_id] = WorkflowRunSchema.dump(row)
+    for action in actions:
+        action.review = _review_of_action(action, runs, join_of[action.action_id])
+
+
+def review_words(review: Optional[Dict[str, Any]]) -> str:
+    """The same words the console shows for a review object."""
+    if not isinstance(review, dict):
+        return ""
+    state = review.get("state")
+    asked = _ending_text(review.get("asked"))
+    because = _ending_text(review.get("because"))
+    held_bits = []
+    if asked or because or review.get("contradicted"):
+        held_bits.append(f"Held: asked {asked}" if asked else "Held")
+        if because:
+            held_bits.append(because)
+        if review.get("contradicted"):
+            held_bits.append("The review contradicted it")
+    held = ". ".join(held_bits)
+    if state == "held":
+        return held or "Held"
+    if state == "upheld":
+        run_id = _ending_text(review.get("run_id"))
+        named = f"Upheld, run {run_id}" if run_id else "Upheld"
+        return f"{named}. {held}" if held else named
+    if state == "none":
+        return "No review"
+    if state == "running":
+        return "The run is still running"
+    if state == "unreadable":
+        return "Ending unreadable"
+    return ""
+
+
+def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, Any]]:
+    """The one group this finished run puts its case in, or none.
+
+    A person who stopped it left no wait. A hunt, forensic or chat run says
+    nothing by its disposition; a failure on the row still does. Only an
+    investigate run declares a disposition.
+    """
+    ending = run.ending if isinstance(run.ending, dict) else {}
+    asked = _ending_text(ending.get("asked")).lower()
+    disposition = _ending_text(ending.get("disposition")).lower()
+    if _person_stop(run, people):
+        return None
+    held_because = _ending_text(ending.get("held_because"))
+    score = run.step_score if isinstance(run.step_score, dict) else {}
+    check = score.get("check") if isinstance(score.get("check"), str) else ""
+    score_reason = score.get("reason")
+    stored = score_reason.strip() if isinstance(score_reason, str) else ""
+    if not stored and score_reason not in (None, ""):
+        stored = str(score_reason).strip()
+    investigate = run.run_kind == _INVESTIGATE
+
+    def pack(kind: str, group: str, lead: str, detail: str) -> Dict[str, Any]:
+        return {
+            "kind": kind,
+            "group": group,
+            "reason": _sentence(lead, detail),
+            "rank": _KIND_RANK[kind],
+        }
+
+    if investigate and asked:
+        if asked == "malicious":
+            return pack(
+                "alarm_held_malicious",
+                "alarm",
+                "Held: the agent concluded malicious",
+                held_because,
+            )
+        if asked == "suspicious":
+            return pack(
+                "alarm_held_suspicious",
+                "alarm",
+                "Held: the agent concluded suspicious",
+                held_because,
+            )
+        if asked not in _KNOWN_ASKED:
+            return pack(
+                "alarm_held_unknown",
+                "alarm",
+                "Held: the word the agent asked for could not be read",
+                held_because,
+            )
+        if asked in ("benign", "false_positive"):
+            return pack(
+                "held_benign",
+                "held_dismissal",
+                f"Held: the agent concluded {_call_word(asked)}",
+                held_because,
+            )
+        if asked == "blocked_attempt":
+            return pack(
+                "held_blocked",
+                "held_dismissal",
+                "Held: the agent concluded a blocked attempt",
+                held_because,
+            )
+        if asked == "inconclusive":
+            return pack("not_settled", "not_settled", "Run inconclusive", held_because)
+        if asked == "needs_review":
+            return pack("not_settled", "not_settled", "Needs review", held_because)
+    if investigate and disposition in _ALARM_CALLS and review_of_run(run) == "upheld":
+        return pack(
+            "alarm_upheld",
+            "alarm",
+            f"Upheld: the agent concluded {_call_word(disposition)}",
+            run.reason,
+        )
+    if investigate and disposition == "inconclusive":
+        return pack("not_settled", "not_settled", "Run inconclusive", run.reason)
+    if investigate and disposition == "needs_review":
+        return pack("not_settled", "not_settled", "Needs review", run.reason)
+    if investigate and disposition in _DISMISSAL_CALLS:
+        # A stored close ended outside every group. A held check is the close
+        # that was left for a person; no check at all is a dismissal still open.
+        if check == "closed":
+            return None
+        if check in _HELD_CHECKS:
+            return pack(
+                "held_close", "held_dismissal", "Close held", stored or run.reason
+            )
+        return pack("held_close", "held_dismissal", "Close left open", run.reason)
+    if investigate and disposition:
+        # A word this read does not know still waits. Dropping it would hide the case.
+        return pack("not_settled", "not_settled", "Needs review", run.reason)
+    outcome = _row_outcome(run.status, run.outcome)
+    if outcome:
+        return pack("not_settled", "not_settled", _outcome_lead(outcome), run.reason)
+    if (
+        investigate
+        and not disposition
+        and (run.status == "completed" or run.outcome == "completed")
+    ):
+        return pack(
+            "not_settled",
+            "not_settled",
+            "The run completed with no disposition",
+            run.reason,
+        )
+    return None
+
+
+def _person_stop(run: "_GroupedRun", people: set[str]) -> bool:
+    ending = run.ending if isinstance(run.ending, dict) else {}
+    stopped_by = _ending_text(ending.get("stopped_by"))
+    return bool(stopped_by and stopped_by != _SYSTEM_STOP and stopped_by in people)
+
+
+def _clears_case(run: "_GroupedRun", people: set[str]) -> bool:
+    """A newer investigate run moves the case on when it completes with a
+    disposition and closes the case, or ends outside every group.
+
+    A person stopping it is not that. The stop is omitted from the list, and
+    it does not clear an older run that still waits.
+    """
+    if run.run_kind != _INVESTIGATE or _person_stop(run, people):
+        return False
+    if run.status != "completed" and run.outcome != "completed":
+        return False
+    ending = run.ending if isinstance(run.ending, dict) else {}
+    if not _ending_text(ending.get("disposition")):
+        return False
+    score = run.step_score if isinstance(run.step_score, dict) else {}
+    if score.get("check") == "closed":
+        return True
+    return _classify_run(run, people) is None
+
+
+@dataclass
+class _GroupedRun:
+    run_id: str
+    case_id: str
+    title: str
+    status: str
+    outcome: Optional[str]
+    reason: str
+    run_kind: str
+    ending: Any
+    step_score: Any
+    started_at: Optional[datetime]
+    finished_at: Optional[datetime]
+    closed_at: Optional[datetime]
+
+
+def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
+    """Finished and live runs on open cases, one query.
+
+    ``delivery`` pending is still being closed, so it is not an ending yet.
+    Null delivery was written before that column and is already delivered.
+    ``idx_workflow_runs_case_id`` is the case lookup.
+    """
+    case_key = WorkflowRun.trigger_context["case_id"].astext
+    kind_key = WorkflowRun.trigger_context["run_kind"].astext
+    stmt = (
+        select(
+            WorkflowRun.run_id,
+            WorkflowRun.status,
+            WorkflowRun.outcome,
+            WorkflowRun.reason,
+            WorkflowRun.ending,
+            WorkflowRun.step_score,
+            WorkflowRun.started_at,
+            WorkflowRun.finished_at,
+            case_key.label("case_id"),
+            kind_key.label("run_kind"),
+            Case.title,
+            CaseClosureInfo.closed_at,
+        )
+        .join(Case, Case.case_id == case_key)
+        .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
+        .where(WorkflowRun.deleted_at.is_(None))
+        .where(Case.status != CLOSED)
+        .where(or_(WorkflowRun.delivery.is_(None), WorkflowRun.delivery != "pending"))
+    )
+    if wanted:
+        stmt = stmt.where(case_key == wanted)
+    db = get_db_manager()
+    with db.session_scope() as session:
+        rows = session.execute(stmt).all()
+    found = []
+    for row in rows:
+        case_id = _text_id(row.case_id)
+        if not case_id:
+            continue
+        found.append(
+            _GroupedRun(
+                run_id=row.run_id,
+                case_id=case_id,
+                title=(row.title or case_id),
+                status=row.status,
+                outcome=row.outcome,
+                reason=(row.reason or "").strip(),
+                run_kind=row.run_kind or "",
+                ending=row.ending,
+                step_score=row.step_score,
+                started_at=_naive(row.started_at),
+                finished_at=_naive(row.finished_at),
+                closed_at=_naive(row.closed_at),
+            )
+        )
+    return found
+
+
+def _ownership_after(case_ids: set[str]) -> Dict[str, List[datetime]]:
+    """Assign, claim, and an edit that changes the assignee, dated.
+
+    Not ``case.sla.assign`` and not the handoff notice: those do not take the case.
+    """
+    if not case_ids:
+        return {}
+    stmt = text(
+        "SELECT payload->>'case_id' AS case_id, occurred_at"
+        " FROM public.audit_trail"
+        " WHERE payload->>'case_id' = ANY(:ids)"
+        " AND (payload->>'action' IN (:assign, :claim)"
+        " OR (payload->>'action' = :edit"
+        " AND jsonb_exists(payload->'changed', 'assignee')))"
+    ).bindparams(bindparam("ids", type_=ARRAY(String())))
+    db = get_db_manager()
+    with db.session_scope() as session:
+        rows = session.execute(
+            stmt,
+            {
+                "ids": list(case_ids),
+                "assign": case_trail.ASSIGN,
+                "claim": case_trail.CLAIM,
+                "edit": case_trail.EDIT,
+            },
+        ).all()
+    found: Dict[str, List[datetime]] = {}
+    for case_id, occurred in rows:
+        when = _naive(occurred)
+        if case_id and when is not None:
+            found.setdefault(case_id, []).append(when)
+    return found
+
+
+def _person_names(runs: List[_GroupedRun]) -> set[str]:
+    """Usernames a stop can name. Empty when no run recorded who stopped it."""
+    if not any(
+        isinstance(run.ending, dict) and _ending_text(run.ending.get("stopped_by"))
+        for run in runs
+    ):
+        return set()
+    db = get_db_manager()
+    with db.session_scope() as session:
+        return {name for (name,) in session.query(User.username)}
+
+
+def _group_entries(
+    outstanding: set[str], wanted: Optional[str]
+) -> tuple[List[Dict[str, Any]], set[str]]:
+    """One open_case item per open case, the most urgent run since it moved on.
+
+    A live run hides that item. An upheld alarm is hidden while response work
+    is still open, because the ask already shows. A case the caller can't read
+    adds no item; its id is returned so the count keeps one placeholder.
+    """
+    runs = _case_runs(wanted)
+    if not runs:
+        return [], set()
+    by_case: Dict[str, List[_GroupedRun]] = {}
+    for run in runs:
+        by_case.setdefault(run.case_id, []).append(run)
+    people = _person_names(runs)
+    owned = _ownership_after(set(by_case))
+    hidden, _readers = _restricted_cases(set(by_case))
+    items: List[Dict[str, Any]] = []
+    unreadable: set[str] = set()
+    for case_id, group in by_case.items():
+        if any(run.status in LIVE_RUN_STATUSES for run in group):
+            continue
+        assigns = owned.get(case_id, [])
+
+        def moved_on(run: _GroupedRun, assigns: List[datetime] = assigns) -> bool:
+            # A reopen: the close is dated after this run began.
+            if (
+                run.closed_at is not None
+                and run.started_at is not None
+                and run.closed_at > run.started_at
+            ):
+                return True
+            # A person took it after the run finished.
+            return bool(
+                run.finished_at and any(when > run.finished_at for when in assigns)
+            )
+
+        standing = [run for run in group if not moved_on(run)]
+        clearers = [run for run in standing if _clears_case(run, people)]
+        if clearers:
+            cutoff = max(
+                (run.finished_at or run.started_at or datetime.min) for run in clearers
+            )
+            standing = [
+                run
+                for run in standing
+                if (run.finished_at or run.started_at or datetime.min) > cutoff
+            ]
+        ranked = []
+        for run in standing:
+            said = _classify_run(run, people)
+            if said is None:
+                continue
+            when = run.finished_at or run.started_at
+            ranked.append((said, run, when or datetime.max))
+        if not ranked:
+            continue
+        said, run, when = min(
+            ranked, key=lambda one: (one[0]["rank"], one[2], one[1].run_id)
+        )
+        # The ask is the alarm while response work is still open.
+        if said["kind"] == "alarm_upheld" and case_id in outstanding:
+            continue
+        if case_id in hidden:
+            unreadable.add(case_id)
+            continue
+        if wanted is not None and case_id != wanted:
+            continue
+        created = _iso_utc(when) if when != datetime.max else ""
+        items.append(
+            {
+                "kind": "open_case",
+                "group": said["group"],
+                "source_id": case_id,
+                "title": run.title,
+                "reason": said["reason"],
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": case_id,
+                "case_ids": [case_id],
+                "finding_id": None,
+                "run_id": run.run_id,
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "_ord": (said["rank"], created or "\uffff", case_id),
+            }
+        )
+    return items, unreadable
+
+
+def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:
+    """Pending asks, and every pending or approved row, from one read.
+
+    The second list is response work still open: a pending ask or an approved
+    action not yet carried out. Same test as ``_outstanding_response``.
+    """
+    db = get_db_manager()
+    with db.session_scope() as session:
+        rows = (
+            session.execute(
+                select(ApprovalActionRow)
+                .where(
+                    ApprovalActionRow.status.in_(
+                        (ActionStatus.PENDING.value, ActionStatus.APPROVED.value)
+                    )
+                )
+                .order_by(ApprovalActionRow.created_at.asc())
+            )
+            .scalars()
+            .all()
+        )
+        tracked = [_row_to_pending(row) for row in rows]
+    attach_reviews(tracked)
+    pending = [
+        action
+        for action in tracked
+        if action.status == ActionStatus.PENDING.value and action.requires_approval
+    ]
+    return pending, tracked
+
+
+def _case_count(items: List[Dict[str, Any]], unreadable: set[str]) -> int:
+    """Distinct cases, plus one per caseless item, plus one placeholder per
+    case the caller cannot read however many asks and entries it holds."""
+    cases: set[str] = set()
+    caseless = 0
+    for item in items:
+        if item.get("restricted"):
+            continue
+        ids = [one for one in item.get("case_ids") or [] if one]
+        if ids:
+            cases.update(ids)
+        else:
+            caseless += 1
+    return len(cases) + caseless + len(unreadable)
+
+
 def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
-    """Pending rows that need a person, oldest first, with no cap, then the hunts
-    stopped at a limit.
+    """What waits on a person.
+
+    Pending asks, oldest first, then hunts stopped at a limit, and one entry
+    per open case whose run since it last moved on ended in an alarm, unsettled
+    or held-dismissal group. ``count`` is cases, not items: one per distinct
+    case, one per item with no case, and one placeholder per case the caller
+    cannot read. Asked for one case, a readable case returns its items and an
+    unreadable one returns nothing.
 
     Not ``list_pending_approvals`` or ``list_actions``: those are newest-first,
     and ``list_actions`` stops at 500, which hides the oldest asks.
@@ -1779,76 +2697,93 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
 
         _findings, cases = load_demo()
         return needs_you_items(cases, case_id)
-    db = get_db_manager()
-    with db.session_scope() as session:
-        stmt = (
-            select(ApprovalActionRow)
-            .where(ApprovalActionRow.status == ActionStatus.PENDING.value)
-            .where(ApprovalActionRow.requires_approval.is_(True))
-            .order_by(ApprovalActionRow.created_at.asc())
-        )
-        actions = [
-            _row_to_pending(row) for row in session.execute(stmt).scalars().all()
-        ]
-    runs, investigations, evidence_cases, stored, statuses = _case_lookups(actions)
     wanted = _text_id(case_id)
+    actions, tracked = _waiting_rows()
+    runs, investigations, evidence_cases, stored = _case_lookups(tracked)[:4]
     by_action = {
-        a.action_id: _case_ids_for_action(a, runs, investigations, evidence_cases)
-        for a in actions
+        action.action_id: _case_ids_for_action(
+            action, runs, investigations, evidence_cases
+        )
+        for action in tracked
     }
+    outstanding = {cid for ids in by_action.values() for cid in ids}
     items: List[Dict[str, Any]] = []
+    unreadable: set[str] = set()
+    hidden_asks, _readers = _restricted_cases(
+        {cid for action in actions for cid in by_action.get(action.action_id, [])}
+    )
     for original, action in zip(actions, screen_actions(list(actions), by_action)):
         resolved = by_action[action.action_id]
         if wanted is not None and wanted not in resolved:
             continue
         kind = _kind_for_action(original)
-        # Closing its cases answers a recommendation; reopening one asks again.
-        if (
-            kind == "recommendation"
-            and resolved
-            and all(statuses.get(one) == CLOSED for one in resolved)
-        ):
-            continue
         if action.restricted:
             # Asked by case, a case the caller can't read has nothing to show.
+            # The case still counts once, with whatever else it holds.
             if wanted is None:
-                items.append(_restricted_item(action, kind))
+                item = _restricted_item(action, kind)
+                item["_ord"] = (
+                    _ASK_RANK,
+                    action.created_at or "\uffff",
+                    action.action_id,
+                )
+                items.append(item)
+                unreadable.update(cid for cid in resolved if cid in hidden_asks)
             continue
-        items.append(
-            {
-                "kind": kind,
-                "source_id": action.action_id,
-                "title": action.title,
-                "reason": split_decision_rule(action.reason)[0],
-                "created_at": action.created_at,
-                "reversibility": action.reversibility,
-                "case_id": resolved[0] if resolved else None,
-                "case_ids": resolved,
-                # Agent-written evidence is any text: only a stored alert counts.
-                "finding_id": next(
-                    (one for one in _evidence_ids(action) if one in stored), None
-                ),
-                "run_id": action.workflow_run_id,
-                "waiting": action.waiting,
-                "containment": (action.parameters or {}).get("containment"),
-                # The score the person deciding sees (#5278); None when unscored.
-                "step_score": _decider_score(action.parameters),
-                **_checkpoint_fields(action),
-            }
-        )
+        item = {
+            "kind": kind,
+            "disposition": action.disposition,
+            "can_carry_out": original.can_carry_out,
+            "source_id": action.action_id,
+            "title": action.title,
+            "reason": split_decision_rule(action.reason)[0],
+            "created_at": action.created_at,
+            "reversibility": action.reversibility,
+            "case_id": resolved[0] if resolved else None,
+            "case_ids": resolved,
+            # Agent-written evidence is any text: only a stored alert counts.
+            "finding_id": next(
+                (one for one in _evidence_ids(action) if one in stored), None
+            ),
+            "run_id": action.workflow_run_id,
+            "waiting": action.waiting,
+            "review": action.review,
+            "containment": (action.parameters or {}).get("containment"),
+            # The score the person deciding sees (#5278); None when unscored.
+            "step_score": _decider_score(action.parameters),
+            **_checkpoint_fields(action),
+        }
+        item["_ord"] = (_ASK_RANK, action.created_at or "\uffff", action.action_id)
+        items.append(item)
     pending_runs = {action.workflow_run_id for action in actions}
     parked_runs = _parked_runs({run for run in pending_runs if run})
     hidden, _readers = _restricted_cases(
         {p["case_id"] for p in parked_runs if p["case_id"]}
     )
     for parked in parked_runs:
+        started = parked.pop("_started", "")
         if wanted is not None and parked["case_id"] != wanted:
             continue
-        # A run on a case the caller can't read is not theirs to keep going.
+        # A stopped hunt on a case the caller can't read counts in that
+        # case's placeholder, and is not listed on its own.
         if parked["case_id"] in hidden:
+            if wanted is None and parked["case_id"]:
+                unreadable.add(parked["case_id"])
             continue
+        parked["_ord"] = (_ASK_RANK, started or "\uffff", parked["source_id"])
         items.append(parked)
-    return {"count": len(items), "items": items}
+    entries, hidden_entries = _group_entries(outstanding, wanted)
+    items.extend(entries)
+    if wanted is None:
+        unreadable.update(hidden_entries)
+    elif wanted in hidden_entries:
+        return {"count": 0, "items": []}
+    items.sort(key=lambda item: item["_ord"])
+    for item in items:
+        item.pop("_ord", None)
+    if wanted is not None:
+        return {"count": 1 if items else 0, "items": items}
+    return {"count": _case_count(items, unreadable), "items": items}
 
 
 def needs_you_case_ids() -> set[str]:
@@ -2012,9 +2947,122 @@ def ended_acts() -> List[tuple[str, str]]:
         return [(a, why) for a, why in due if _retry_due(failed.get(a, []), now)]
 
 
-def settle_for_close(session, case_id: str) -> int:
-    """Reject, as the system, each pending ask naming ``case_id`` whose every
-    named case is now closed, and end its acts with an end time
+def _lock_case_statuses(session, case_ids: Iterable[str]) -> Dict[str, Optional[str]]:
+    """Status of each case, locked one at a time in id order. None when no row.
+
+    Held to the end of the caller's transaction. A missing id is not closed.
+    """
+    statuses: Dict[str, Optional[str]] = {}
+    for case_id in sorted({one for one in case_ids if one}):
+        statuses[case_id] = session.execute(
+            select(Case.status).where(Case.case_id == case_id).with_for_update()
+        ).scalar_one_or_none()
+    return statuses
+
+
+def _resolved_cases(session, action: PendingAction) -> List[str]:
+    """The action's cases, as ``needs_you`` resolves them, in this session."""
+    runs, investigations, evidence_cases = _case_lookups([action], session)[:3]
+    return _case_ids_for_action(action, runs, investigations, evidence_cases)
+
+
+def _late_on_closed(session, row: ApprovalActionRow) -> Optional[List[str]]:
+    """The row's cases when at least one resolves and every one is closed.
+
+    Locks those rows before reading status. One open case, or an id with no
+    row, leaves the proposal pending. None when it should stay pending.
+    """
+    cases = _resolved_cases(session, _row_to_pending(row))
+    if not cases:
+        return None
+    statuses = _lock_case_statuses(session, cases)
+    if not _cases_closed(statuses, cases):
+        return None
+    return cases
+
+
+def _cases_closed(statuses: Dict[str, Optional[str]], cases: List[str]) -> bool:
+    return bool(cases) and all(statuses.get(one) == CLOSED for one in cases)
+
+
+def _arrived_after_close(cases: List[str]) -> tuple[str, str]:
+    """``(rejection_reason, trail text)`` for a proposal that found its cases closed."""
+    said = (
+        f"arrived after {cases[0]} closed"
+        if len(cases) == 1
+        else "arrived after every case it named closed"
+    )
+    return f"{SETTLED_PREFIX} {said}", said
+
+
+def _mark_arrived_after_close(
+    session, row: ApprovalActionRow, cases: List[str]
+) -> None:
+    reason, said = _arrived_after_close(cases)
+    _mark_not_taken(
+        session,
+        row,
+        cases,
+        reason=reason,
+        actor=SETTLED_BY,
+        principal=None,
+        said=said,
+    )
+
+
+def _mark_not_taken(
+    session,
+    row: ApprovalActionRow,
+    cases: List[str],
+    *,
+    reason: str,
+    actor: str,
+    principal: Optional[str],
+    said: str,
+) -> None:
+    """Write a close's Not taken on a locked pending row and one trail entry per
+    case it names. ``settled_cases`` and the ``settled:`` reason are what
+    ``reopen_settled`` and ``disposition_of`` tell a close from an expiry by."""
+    kind = _kind_for_action(_row_to_pending(row))
+    now = utcnow()
+    row.status = ActionStatus.NOT_TAKEN.value
+    row.rejection_reason = reason
+    row.approved_by = actor
+    row.approved_by_principal_id = principal or actor
+    row.approved_at = now
+    # A new dict: an in-place change to a JSON column is not flushed.
+    row.parameters = {**(row.parameters or {}), "settled_cases": cases}
+    session.flush()
+    for one in cases:
+        case_trail.append_approval(
+            session,
+            action=case_trail.SETTLE,
+            principal_id=row.approved_by_principal_id,
+            action_id=row.action_id,
+            username=actor,
+            operator_text=f"not taken: {said} by {actor} at {now:%Y-%m-%d %H:%M}Z",
+            case_id=one,
+            action_type=row.action_type,
+            kind=kind,
+        )
+
+
+def settled_close_reason(cases: List[str]) -> str:
+    """The reason a close stores on an ask it marks Not taken.
+
+    The closure block's preview says this before the close has written it, so
+    the two cannot drift.
+    """
+    if len(cases) == 1:
+        return f"{SETTLED_PREFIX} {cases[0]} closed with this unanswered"
+    return f"{SETTLED_PREFIX} every case it named closed"
+
+
+def settle_for_close(
+    session, case_id: str, closer: str, principal: Optional[str] = None
+) -> int:
+    """Mark Not taken, by ``closer``, each pending ask naming ``case_id`` whose
+    every named case is now closed, and end its acts with an end time
     (``_end_for_close``). In the caller's transaction; returns how many asks."""
     _end_for_close(session, case_id)
     candidates = [
@@ -2051,37 +3099,97 @@ def settle_for_close(session, case_id: str) -> int:
     for action_id, cases in resolved.items():
         if not all(statuses.get(one) == CLOSED for one in cases):
             continue
-        row = session.get(ApprovalActionRow, action_id)
-        kind = _kind_for_action(_row_to_pending(row))
-        reason = (
-            f"{SETTLED_PREFIX} {cases[0]} closed with this unanswered"
-            if len(cases) == 1
-            else f"{SETTLED_PREFIX} every case it named closed"
+        reason = settled_close_reason(cases)
+        _mark_not_taken(
+            session,
+            session.get(ApprovalActionRow, action_id),
+            cases,
+            reason=reason,
+            actor=closer,
+            principal=principal,
+            said=(
+                f"{cases[0]} closed" if len(cases) == 1 else "its last open case closed"
+            ),
         )
-        row.status = ActionStatus.REJECTED.value
-        row.rejection_reason = reason
-        row.approved_by = SETTLED_BY
-        row.approved_by_principal_id = SETTLED_BY
-        row.approved_at = utcnow()
-        # A new dict: an in-place change to a JSON column is not flushed.
-        row.parameters = {**(row.parameters or {}), "settled_cases": cases}
-        session.flush()
-        for one in cases:
-            case_trail.append_approval(
-                session,
-                action=case_trail.SETTLE,
-                principal_id=SETTLED_BY,
-                action_id=action_id,
-                username=SETTLED_BY,
-                operator_text=reason,
-                case_id=one,
-                action_type=row.action_type,
-                kind=kind,
-            )
         settled += 1
     if settled:
         logger.info("Closing %s settled %d unanswered asks", case_id, settled)
     return settled
+
+
+def settle_pending_on_closed() -> int:
+    """Not taken, by ``system``, for each pending case ask whose cases are all closed.
+
+    The expiry tick's pass for a row filed before a late insert was settled,
+    or a late one on a merge target. One query for the asks; not ``expire_action``.
+    Returns how many.
+    """
+    with get_db_manager().session_scope() as session:
+        candidates = [
+            _row_to_pending(row)
+            for row in session.execute(
+                select(ApprovalActionRow)
+                .where(ApprovalActionRow.status == ActionStatus.PENDING.value)
+                .where(ApprovalActionRow.requires_approval.is_(True))
+                .where(ApprovalActionRow.workflow_run_id.is_(None))
+                .where(ApprovalActionRow.action_type.notin_(ROLLOUT_ACTION_TYPES))
+            ).scalars()
+        ]
+        lookups = _case_lookups(candidates, session)[:3]
+        named = {
+            action.action_id: cases
+            for action in candidates
+            if (cases := _case_ids_for_action(action, *lookups))
+        }
+        # Status comes from the locks, not from the lookup. A close that
+        # committed while this was resolving is read as closed.
+        statuses = _lock_case_statuses(
+            session, (one for cases in named.values() for one in cases)
+        )
+        settled = 0
+        for row in _locked(session, named):
+            if row.status != ActionStatus.PENDING.value or _not_the_cases_ask(row):
+                continue
+            cases = _case_ids_for_action(_row_to_pending(row), *lookups)
+            missing = [one for one in cases if one not in statuses]
+            if missing:
+                statuses.update(_lock_case_statuses(session, missing))
+            if not _cases_closed(statuses, cases):
+                continue
+            _mark_arrived_after_close(session, row, cases)
+            settled += 1
+        if settled:
+            logger.info("Settled %d pending asks on closed cases", settled)
+        return settled
+
+
+def still_proposed_elsewhere(session, case_id: str) -> List[tuple[PendingAction, int]]:
+    """``(ask, n)`` for each ask still Proposed that names ``case_id`` and ``n``
+    other open cases: "still proposed on <n> other open case(s)" in the closure
+    notes. A plain read; an ask on no other open case is not listed."""
+    candidates = [
+        _row_to_pending(row)
+        for row in session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.status == ActionStatus.PENDING.value)
+            .where(ApprovalActionRow.requires_approval.is_(True))
+            .where(ApprovalActionRow.workflow_run_id.is_(None))
+            .where(ApprovalActionRow.action_type.notin_(ROLLOUT_ACTION_TYPES))
+            .order_by(ApprovalActionRow.created_at.asc())
+        ).scalars()
+    ]
+    *lookups, statuses = _case_lookups(candidates, session)
+    found = []
+    for ask in candidates:
+        cases = _case_ids_for_action(ask, *lookups[:3])
+        if case_id not in cases:
+            continue
+        open_ones = [
+            one for one in cases if one != case_id and statuses.get(one) != CLOSED
+        ]
+        if open_ones:
+            found.append((ask, len(open_ones)))
+    return found
 
 
 def _join_case(session, row: ApprovalActionRow, case_id: str) -> None:
@@ -2099,27 +3207,64 @@ def _join_case(session, row: ApprovalActionRow, case_id: str) -> None:
     row.parameters = params
 
 
+def _settled_by_close():
+    """SQL for what a close ended: Not taken, or a ``system`` rejection stored
+    before Not taken existed, with a ``settled:`` reason. Not an expiry's."""
+    return and_(
+        ApprovalActionRow.rejection_reason.like(f"{SETTLED_PREFIX}%"),
+        or_(
+            ApprovalActionRow.status == ActionStatus.NOT_TAKEN.value,
+            and_(
+                ApprovalActionRow.status == ActionStatus.REJECTED.value,
+                ApprovalActionRow.approved_by == SETTLED_BY,
+            ),
+        ),
+    )
+
+
+def _is_settled_by_close(row: ApprovalActionRow) -> bool:
+    return (row.rejection_reason or "").startswith(SETTLED_PREFIX) and (
+        row.status == ActionStatus.NOT_TAKEN.value
+        or (row.status == ActionStatus.REJECTED.value and row.approved_by == SETTLED_BY)
+    )
+
+
 def reopen_settled(session, case_id: str) -> int:
-    """Return to pending what closing ``case_id`` settled, unless a live ask for
-    the same action and target covers it or it is past the expiry window. In the
+    """Return to pending what closing ``case_id`` made Not taken (or, in rows
+    stored before that, rejected by the system), unless a live ask for the same
+    action and target covers it or it is past the expiry window; the case's trail
+    says which stayed Not taken. An expiry's rows are not restored. In the
     caller's transaction; returns how many."""
     from core.config import get_settings
     from core.response.proposal_targets import undone
 
     ids = session.execute(
         select(ApprovalActionRow.action_id)
-        .where(ApprovalActionRow.status == ActionStatus.REJECTED.value)
-        .where(ApprovalActionRow.approved_by == SETTLED_BY)
-        .where(ApprovalActionRow.rejection_reason.like(f"{SETTLED_PREFIX}%"))
+        .where(_settled_by_close())
         .where(ApprovalActionRow.parameters.contains({"settled_cases": [case_id]}))
     ).scalars()
-    cutoff = utcnow() - timedelta(days=get_settings().daemon_approval_expiry_days)
+    days = get_settings().daemon_approval_expiry_days
+    cutoff = utcnow() - timedelta(days=days)
     restored = 0
+
+    def stays(row: ApprovalActionRow, why: str) -> None:
+        case_trail.append_approval(
+            session,
+            action=case_trail.NOT_TAKEN,
+            principal_id=None,
+            action_id=row.action_id,
+            username=None,
+            operator_text=f"stays not taken on reopen: {why}",
+            case_id=case_id,
+            action_type=row.action_type,
+        )
+
     for row in _locked(session, ids):
-        if row.status != ActionStatus.REJECTED.value:
+        if not _is_settled_by_close(row):
             continue
         # The sweep would expire it on its next tick.
         if row.created_at < cutoff:
+            stays(row, f"proposed more than {days} days ago")
             continue
         # The newest live ask, passing over an executed act undone since.
         live = next(
@@ -2137,6 +3282,7 @@ def reopen_settled(session, case_id: str) -> int:
             None,
         )
         if live is not None:
+            stays(row, "a newer ask for the same action and target covers it")
             # A decided row takes no case; a pending one keeps this case asked.
             if live.status == ActionStatus.PENDING.value:
                 live = _lock_row(session, live.action_id)
@@ -2158,9 +3304,13 @@ def reopen_settled(session, case_id: str) -> int:
     return restored
 
 
-def reparent_for_merge(session, source_case_id: str, target_case_id: str) -> int:
+def reparent_for_merge(
+    session, source_case_id: str, target_case_id: str, merged_by: str = "system"
+) -> int:
     """Move pending asks naming the merged-away case onto the case that survives.
-    In the caller's transaction; returns how many."""
+    Into a closed case, the ones moved whose every case is then closed become Not
+    taken, by ``merged_by``; asks already pending on that case are not touched.
+    In the caller's transaction; returns how many moved."""
     params = ApprovalActionRow.parameters
     ids = session.execute(
         select(ApprovalActionRow.action_id)
@@ -2172,7 +3322,7 @@ def reparent_for_merge(session, source_case_id: str, target_case_id: str) -> int
             )
         )
     ).scalars()
-    moved = 0
+    moved: Dict[str, List[str]] = {}
     for row in _locked(session, ids):
         if row.status != ActionStatus.PENDING.value or _not_the_cases_ask(row):
             continue
@@ -2184,6 +3334,24 @@ def reparent_for_merge(session, source_case_id: str, target_case_id: str) -> int
         new.pop("case_id", None)
         new["case_ids"] = list(dict.fromkeys(cases))
         row.parameters = new
-        moved += 1
+        moved[row.action_id] = new["case_ids"]
     session.flush()
-    return moved
+    statuses = dict(
+        session.query(Case.case_id, Case.status).filter(
+            Case.case_id.in_({one for cases in moved.values() for one in cases})
+        )
+    )
+    if statuses.get(target_case_id) == CLOSED:
+        said = f"merged into closed case {target_case_id}"
+        for action_id, cases in moved.items():
+            if all(statuses.get(one) == CLOSED for one in cases):
+                _mark_not_taken(
+                    session,
+                    session.get(ApprovalActionRow, action_id),
+                    cases,
+                    reason=f"{SETTLED_PREFIX} {said} by {merged_by}",
+                    actor=merged_by,
+                    principal=None,
+                    said=said,
+                )
+    return len(moved)

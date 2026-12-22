@@ -158,6 +158,7 @@ _ASKED = {
     "telemetry_search": "Searched telemetry",
     "splunk_search": "Searched Splunk",
     "lookup_indicators": "Looked up in threat intel",
+    "list_rss_entries": "Read RSS feed entries",
     "recall_entity": "Recalled from memory",
     "validate_hypothesis": "Put up for a verdict",
     "conclude_hunt": "Asked to conclude the hunt",
@@ -604,6 +605,8 @@ def _detail(entry: Mapping[str, Any], text: str) -> str:
         "case.claim",
         "case.move",
         "case.reopen",
+        "case.acknowledge",
+        "case.handoff.overdue",
         "case.resolution_step",
         "case.journal",
     ):

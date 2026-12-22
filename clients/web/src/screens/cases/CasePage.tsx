@@ -25,7 +25,10 @@ import { HoldButton } from '../../shared/HoldButton'
 import { ContainmentTargets } from '../../shared/containment'
 import { StepScore } from '../../shared/StepScore'
 import { canApprove, chosenCandidate, containmentOf, undoable, type Containment } from '../../shared/containmentRead'
-import { CaseContainments } from './CaseContainments'
+import { CaseRecommendations } from './CaseContainments'
+import { isCaseAskItem } from './caseAsks'
+import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
+import { reviewWords } from '../../shared/review'
 import { RunModal, type RunSeed } from '../workflows/WorkflowsScreen'
 import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
@@ -254,25 +257,19 @@ function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: Hypo
 /** A paused run's question, or a hunt stopped at a limit: each gets the full block. */
 const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'parked'
 
-/** Advice nothing in Vigil executes: answered in the analyst's own tools, then by closing the case. */
-const advice = (it: NeedsYouItem) => it.kind === 'recommendation'
-
-/** Paused runs first, then proposed approvals, then recommendations, each kind in the order served. */
-function byWeight(items: NeedsYouItem[]): NeedsYouItem[] {
-  return [...items.filter(blocks), ...items.filter((it) => !blocks(it) && !advice(it)), ...items.filter(advice)]
-}
-
-/** What's waiting, in a line: a paused run's ask, else the one proposal, else how many there are; recommendations only when nothing else waits. */
+/** What's waiting, in a line: a paused run's ask, else the one proposal, else how many there are.
+ *  An open case is not an ask: with nothing else waiting, the line is why it waits. */
 function needsAsk(items: NeedsYouItem[]): string | undefined {
   const paused = items.find(blocks)
-  const decisions = items.filter((it) => !advice(it))
-  const pool = decisions.length > 0 ? decisions : items
-  if (paused || pool.length < 2) return (paused ?? pool[0])?.title
-  return decisions.length > 0 ? `${pool.length} proposed actions` : `${pool.length} recommended actions`
+  if (paused) return paused.title
+  const rest = items.filter((it) => it.kind !== 'open_case')
+  if (rest.length === 0) {
+    const open = items.find((it) => it.kind === 'open_case')
+    return open?.reason || open?.title
+  }
+  if (rest.length === 1) return rest[0].title
+  return `${rest.length} proposed actions`
 }
-
-/** Nothing waiting is a decision: only recommendations. */
-const onlyAdvice = (items: NeedsYouItem[]) => items.length > 0 && items.every(advice)
 
 /** Stands in for a run's checkpoint until the approvals queue serves it; answered through the queue. */
 const FROM_RUN = 'run-checkpoint:'
@@ -314,13 +311,13 @@ function approvedRows(item: NeedsYouItem, board: HypothesisRow[]): ApprovedRow[]
 }
 
 /** Under the tabs on every tab but Summary while a decision waits; the decision itself is on Summary. */
-function NeedsStrip({ ask, advising, onDecide }: { ask?: string; advising: boolean; onDecide: () => void }) {
+function NeedsStrip({ ask, onDecide }: { ask?: string; onDecide: () => void }) {
   return (
     <div className="case-needs-strip">
       <span className="strip-dot" aria-hidden="true" />
       <b>Needs you</b>
       {ask && <span className="strip-ask">{ask}</span>}
-      <button type="button" onClick={onDecide}>{advising ? 'Review on Summary' : 'Decide on Summary'}</button>
+      <button type="button" onClick={onDecide}>Decide on Summary</button>
     </div>
   )
 }
@@ -350,22 +347,28 @@ function CaseNeeds({
 }) {
   const [showAll, setShowAll] = useState(false)
   if (items.length === 0) return null
-  // Every paused run gets the full block; with none, the first proposal does. Other proposals wait without blocking, so they collapse.
-  // A recommendation is never a decision, so it never takes the block.
-  const ordered = byWeight(items).filter((it) => !advice(it))
-  const recommended = items.filter(advice)
-  const full = ordered.length > 0 ? Math.max(1, ordered.filter(blocks).length) : 0
-  const rows = ordered.slice(full)
+  // An open case is why the case waits. It is not a proposal, so it is not in the action rows.
+  const openCases = items.filter((it) => it.kind === 'open_case')
+  const decisions = items.filter((it) => it.kind !== 'open_case')
+  // Checkpoints and parked hunts keep the full card. With none, the first of the rest does; the others collapse.
+  const fullCards = decisions.filter(blocks)
+  const rest = decisions.filter((it) => !blocks(it))
+  const lead = fullCards.length > 0 ? fullCards : rest.slice(0, 1)
+  const rows = fullCards.length > 0 ? rest : rest.slice(1)
   const visible = showAll ? rows : rows.slice(0, ROWS_SHOWN)
+  const openFirst = items[0]?.kind === 'open_case'
+  const openBlock = openCases.map((item) => <OpenCaseNeed key={item.source_id} item={item} />)
+  const decisionBlock = lead.map((item) => (
+    <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
+  ))
   return (
     <section className="case-needs" aria-label="Needs you">
       {error && <p role="alert">{error}</p>}
-      {ordered.slice(0, full).map((item) => (
-        <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
-      ))}
+      {openFirst ? openBlock : decisionBlock}
+      {openFirst ? decisionBlock : openBlock}
       {rows.length > 0 && (
         <div className="needs-more">
-          <h3>{ordered[0].kind === 'approval' ? 'More proposed actions' : 'Proposed actions'} · {rows.length}</h3>
+          <h3>{lead[0]?.kind === 'approval' ? 'More proposed actions' : 'Proposed actions'} · {rows.length}</h3>
           <ul aria-label="Proposed actions">
             {visible.map((item) => (
               <CaseNeedRow key={item.source_id} item={item} busy={busy} onApprove={onApprove} onReject={onReject} />
@@ -377,27 +380,6 @@ function CaseNeeds({
               <button type="button" className="btn neutral" onClick={() => setShowAll(true)}>Show all</button>
             </div>
           )}
-        </div>
-      )}
-      {recommended.length > 0 && (
-        <div className="needs-more">
-          <h3>Recommended actions · {recommended.length}</h3>
-          <p className="needs-note">{recommended.length === 1 ? 'Vigil cannot carry this out. Do it' : 'Vigil cannot carry these out. Do them'} in your own tools, then close the case.</p>
-          <ul aria-label="Recommended actions">
-            {recommended.map((item) => (
-              <li key={item.source_id}>
-                <div className="needs-row">
-                  <span className="needs-row-title">{item.title}</span>
-                </div>
-                {item.reason && <p className="needs-row-reason">{item.reason}</p>}
-                {containmentOf(item.containment) ? (
-                  <ContainmentTargets containment={containmentOf(item.containment)!} picked={null} onPick={() => {}} group={item.source_id} />
-                ) : (
-                  <p className="contain-missing">Vigil has no executor for this kind of action.</p>
-                )}
-              </li>
-            ))}
-          </ul>
         </div>
       )}
     </section>
@@ -472,6 +454,27 @@ function RejectForm({ item, busy, onReject }: NeedProps) {
   )
 }
 
+/** Why this case waits. Nothing to approve: opening it is the answer. A demo case has no group. */
+function OpenCaseNeed({ item }: { item: NeedsYouItem }) {
+  const group = isNeedsYouGroup(item.group) ? item.group : null
+  const reason = item.reason || item.title
+  return (
+    <article>
+      <span className="needs-head">
+        <span className="needs-dot" aria-hidden="true" />
+        Needs you
+        {group && (
+          <>
+            {' · '}
+            <NeedsYouGroup group={group} />
+          </>
+        )}
+      </span>
+      {reason && <p className="needs-why">{reason}</p>}
+    </article>
+  )
+}
+
 function CaseNeed(props: NeedProps) {
   const { item, busy, board = [] } = props
   const [rejecting, setRejecting] = useState(false)
@@ -480,6 +483,7 @@ function CaseNeed(props: NeedProps) {
   const approving = approvedRows(item, board)
   const containment = containmentOf(item.containment)
 
+  if (item.kind === 'open_case') return <OpenCaseNeed item={item} />
   if (item.kind === 'parked') return <ParkedNeed item={item} waited={waited} fold={props.foldOf?.(item.run_id || item.source_id) ?? null} onTab={props.onTab ?? (() => {})} />
   return (
     <article>
@@ -505,6 +509,12 @@ function CaseNeed(props: NeedProps) {
           <>
             <dt>Why it stopped</dt>
             <dd>{item.reason}</dd>
+          </>
+        )}
+        {reviewWords(item.review) && (
+          <>
+            <dt>Review</dt>
+            <dd>{reviewWords(item.review)}</dd>
           </>
         )}
         <dt>Reversibility</dt>
@@ -761,6 +771,7 @@ function CaseNeedRow(props: NeedProps) {
           <StepScore score={item.step_score} />
         </div>
       )}
+      {reviewWords(item.review) && <p className="needs-row-reason">{reviewWords(item.review)}</p>}
       {rejecting && <RejectForm {...props} />}
     </li>
   )
@@ -1033,7 +1044,7 @@ function Doors({ counts: n, lines, onOpen }: { counts: Record<Tab, number>; line
     <section className="case-doors" aria-label="Audit doors">
       {TABS.filter((name) => name !== 'Summary').map((name) => (
         <button key={name} type="button" className="case-door" onClick={() => onOpen(name)}>
-          <span className="door-label">{name}<span aria-hidden="true">›</span></span>
+          <span className="door-label"><span className="door-name">{name}</span><span aria-hidden="true">›</span></span>
           <span className="door-count">{n[name]}</span>
           <span className="door-sub">{lines[name as Exclude<Tab, 'Summary'>]}</span>
         </button>
@@ -1399,6 +1410,10 @@ export function CasePage({
   const member = !!(c?.teamId && people.some((person) => person.username === me && onTeam(person, c.teamId!)))
   // Reopen's owner: the stored one unless changed here; sent only when changed.
   const storedOwner = c?.stored.assignee ?? ''
+  // Shown as the server returns it: it decides whether the handover is live and whether it is overdue.
+  const handoff = c?.handoff ?? null
+  const handedAt = parseUtc(handoff?.handed_at)
+  const handedAgo = handedAt ? spanText(Math.round((Date.now() - handedAt.getTime()) / 1000)) : ''
   const [reopenOwner, setReopenOwner] = useState<string | null>(null)
   const [reopenStale, setReopenStale] = useState('') // the owner a Reopen was refused over
   const [needsItems, setNeedsItems] = useState<NeedsYouItem[]>([])
@@ -1831,6 +1846,24 @@ export function CasePage({
     }
   }
 
+  // The new owner acknowledges the handover; the server's refusal (403/409) is shown as it says it.
+  const [ackError, setAckError] = useState('')
+  useEffect(() => setAckError(''), [id])
+  const acknowledge = async () => {
+    if (busy) return
+    setBusy(true)
+    setAckError('')
+    try {
+      await casesApi.acknowledge(id)
+      onChanged()
+    } catch (e) {
+      setAckError(errorDetail(e, 'Couldn’t acknowledge the case'))
+      onChanged() // a refusal means this page is stale: re-read who holds it and what is pending
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const handBack = async () => {
     if (!storedOwner || busy) return
     setBusy(true)
@@ -1912,8 +1945,15 @@ export function CasePage({
 
   // items whose fuse is running stay out of the block, the ask and the count, so a poll can't bring them back
   const served = needsItems.filter((it) => !pending.includes(it.source_id))
-  const shownNeeds = awaitingQueue && runCheckpoint ? [fromRun(runCheckpoint, id, runId), ...served] : served
-  const needsShown = Math.max(0, needsCount - (needsItems.length - served.length)) + (shownNeeds.length - served.length)
+  // A case's asks are the recommendations list, so they leave this block and are not shown twice.
+  const proposedAsks = served.filter(isCaseAskItem)
+  const decisions = served.filter((it) => !isCaseAskItem(it))
+  const shownNeeds = awaitingQueue && runCheckpoint ? [fromRun(runCheckpoint, id, runId), ...decisions] : decisions
+  const needsShown = shownNeeds.length + proposedAsks.length
+  // An open case keeps the Needs you pill on. It is not a decision, so it does not offer Decide on Summary.
+  const toDecide = shownNeeds.filter((it) => it.kind !== 'open_case')
+  const decideCount = toDecide.length + proposedAsks.length
+  const waiting = [...shownNeeds, ...proposedAsks]
   const hypotheses = foldRecord(fold)?.hypotheses ?? []
   const citations = caseCitations(fold, linkedFindings)
   const citeById = new Map(citations.map((cite) => [cite.id, cite]))
@@ -1985,7 +2025,7 @@ export function CasePage({
   const running = runId !== null && !closed && !stopped && !ended && !answeredHere && tone !== 'needs'
   // Reason after the pill: the ask, where a live run stands (its directive is in the Now card), or who closed it.
   const reason =
-    tone === 'needs' ? needsAsk(shownNeeds) : answeredHere ? '' : tone === 'live' ? runSentence(fold) : closed ? closedLine(closure) : stopped ? '' : ended?.reason ?? ''
+    tone === 'needs' ? needsAsk(waiting) : answeredHere ? '' : tone === 'live' ? runSentence(fold) : closed ? closedLine(closure) : stopped ? '' : ended?.reason ?? ''
   // Why root cause did not run, in the activity's own words (rows are newest first).
   const rootCauseNotStarted = rows.find((row) => row.source === 'case_activities' && row.kind === 'agent_run_root_cause_not_started') ?? null
   // Newest run first, which is not `runs` order (primary first).
@@ -2018,7 +2058,7 @@ export function CasePage({
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
-  const containBlock = <CaseContainments key={`contain-${id}`} caseId={id} canDecide={hasPermission('ai_decisions.approve')} refreshKey={needsCount} />
+  const containBlock = <CaseRecommendations key={`recs-${id}`} caseId={id} canDecide={hasPermission('ai_decisions.approve')} refreshKey={needsCount} />
 
   return (
     <div className="detail-pane case-page">
@@ -2055,6 +2095,9 @@ export function CasePage({
             <div className="case-title-row">
               <h2>{c.title}</h2>
               <div className="case-title-actions">
+                {handoff && handoff.recipient === me && (
+                  <button type="button" className="btn" onClick={() => void acknowledge()} disabled={busy}>Acknowledge</button>
+                )}
                 {onClaim && (!storedOwner || c.ownerState === 'not_current') && (
                   <button type="button" className="btn" onClick={onClaim} disabled={busy}>Assign to me</button>
                 )}
@@ -2070,6 +2113,18 @@ export function CasePage({
                 {canWrite && !closed && <button type="button" className="btn primary" onClick={() => setClosing(true)}>Close case</button>}
               </div>
             </div>
+            {handoff && (
+              <p className="case-handoff" role="status">
+                {handoff.state === 'overdue' ? <strong className="overdue">Overdue</strong> : <strong>Not yet acknowledged</strong>}
+                {' · '}handed over by {handoff.hander}
+                {handedAgo && ` ${handedAgo} ago`}
+                {handoff.state !== 'overdue' && handoff.due_at && ` · due ${utcWhen(handoff.due_at) ?? handoff.due_at} UTC`}
+                {handoff.outcome === 'notified' && ` · ${handoff.hander} was notified`}
+                {handoff.outcome === 'no_recipient' && ' · No one to notify'}
+                {ackError && <span className="err"> {ackError}</span>}
+              </p>
+            )}
+            {!handoff && ackError && <p className="case-handoff"><span className="err">{ackError}</span></p>}
             <RecordOutageBanner />
             {recheck && (
               <p className="case-recheck">
@@ -2131,7 +2186,7 @@ export function CasePage({
         />
       </div>
 
-      {needsShown > 0 && tab !== 'Summary' && <NeedsStrip ask={needsAsk(shownNeeds)} advising={onlyAdvice(shownNeeds)} onDecide={() => setTab('Summary')} />}
+      {decideCount > 0 && tab !== 'Summary' && <NeedsStrip ask={needsAsk([...toDecide, ...proposedAsks])} onDecide={() => setTab('Summary')} />}
 
       <div className="case-stage">
         <div className="detail-body" key={tab}>

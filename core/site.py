@@ -5,7 +5,7 @@ matcher every reader calls, owner resolution against active teams, and the
 cached read of the ``site.applied`` row the daemon writes all live here;
 readers import from this module and keep no second model of the site.
 
-Each file's YAML front matter may hold seven lists:
+Each file's YAML front matter may hold these lists:
 
 - ``zones``: ``name``, ``selectors``, ``description``
 - ``crown_jewels``: ``name``, ``mission``, ``selectors``, ``zone``, ``why``,
@@ -33,6 +33,23 @@ Each file's YAML front matter may hold seven lists:
   uses for it), ``description`` (#5839) -- what an entity is. Every role an
   entity matches applies. Preferred names, with their MITRE D3FEND class, ship
   in ``core/site_roles.yaml`` (:func:`role_names`); any other name is accepted.
+
+- ``links``: ``from``, ``to``, ``service`` (#6517) -- an expected link between
+  two ends, each ``zone:<name>``, ``crown_jewel:<name>``,
+  ``administrators:<crown jewel>`` or ``internet``, over an admin-type service
+  name, a port, or ``any``. Read only by the Day 1 Report's site traffic
+  section; it describes what should be there and forbids nothing.
+- ``subjects``: ``name``, ``selectors``, ``not``, ``why`` (#6581) -- keys that
+  name one subject. ``selectors`` (two or more) are linked to each other, and
+  ``not`` keys are a split: no stated Entity Link may join a selector to one.
+  Both are exact Entity Keys: no ``*``, ``cidr:`` or ``agent:``. Read only by
+  ``core.memory.entity_links.linked``; :func:`match` leaves them out.
+- ``repositories``: ``name``, ``git_url``, ``selectors``, ``subdirectory``,
+  ``github_enterprise`` (#6587) -- the repository that holds a resource's
+  infrastructure as code. A drafted cloud fix opens its pull request on the one
+  repository whose selectors match the resource's key (:func:`repositories_for`).
+  ``github_enterprise`` is ``true`` for a GitHub Enterprise Server host; any
+  other host but github.com gets a ticket instead.
 
 A Selector is ``cidr:<range>`` (matches ``ip:`` keys) or an Entity Key whose
 type is in ``ENTITY_KEY_TYPES``, normalised as ``normalise_key`` mints it,
@@ -94,6 +111,15 @@ KINDS: Dict[str, Dict[str, bool]] = {
         "grants": False,
     },
     "roles": {"name": True, "selectors": True, "also": False, "description": False},
+    "links": {"from": True, "to": True, "service": True},
+    "repositories": {
+        "name": True,
+        "git_url": True,
+        "selectors": True,
+        "subdirectory": False,
+        "github_enterprise": False,
+    },
+    "subjects": {"name": True, "selectors": True, "not": False, "why": False},
 }
 SELECTOR_LISTS = (
     "selectors",
@@ -101,6 +127,7 @@ SELECTOR_LISTS = (
     "mcp_servers",
     "depends_on",
     "administered_by",
+    "not",
 )
 # Lists of plain text: no selector parsing, no kinds.
 TEXT_LISTS = ("grants", "also")
@@ -115,6 +142,9 @@ SELECTOR_KINDS: Dict[Tuple[str, str], Tuple[str, ...]] = {
     ("agents", "selectors"): ("agent",),
     ("agents", "identities"): ("user",),
     ("agents", "mcp_servers"): ("url", "host"),
+    # A subject's keys are exact (#6581): never an agent, never a range.
+    ("subjects", "selectors"): tuple(k for k in ENTITY_KEY_TYPES if k != "agent"),
+    ("subjects", "not"): tuple(k for k in ENTITY_KEY_TYPES if k != "agent"),
 }
 
 # A telemetry name is a source_system value other code joins on.
@@ -307,6 +337,15 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                             parsed = parse_selector(raw)
                         except ValueError as exc:
                             raise SiteRejected(name, sel_at, str(exc)) from None
+                        if kind == "subjects" and (
+                            "*" in parsed or parsed.startswith(("cidr:", "agent:"))
+                        ):
+                            raise SiteRejected(
+                                name,
+                                sel_at,
+                                f"subjects.{field}: {raw!r} is not an exact Entity "
+                                "Key (no *, cidr: or agent:)",
+                            )
                         if allowed and parsed.partition(":")[0] not in allowed:
                             raise SiteRejected(
                                 name,
@@ -316,6 +355,21 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                             )
                         selectors.append(parsed)
                     item[field] = list(dict.fromkeys(selectors))
+                elif field == "github_enterprise":
+                    if not isinstance(value, bool):
+                        raise SiteRejected(
+                            name,
+                            where,
+                            f"{kind}.{field}: {value!r} is not true or false",
+                        )
+                    item[field] = value
+                elif kind == "links":
+                    try:
+                        item[field] = _link_value(field, value)
+                    except ValueError as exc:
+                        raise SiteRejected(
+                            name, where, f"links.{field}: {exc}"
+                        ) from None
                 elif field in TEXT_LISTS:
                     if not isinstance(value, list):
                         raise SiteRejected(
@@ -346,8 +400,114 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                 )
             if kind == "telemetry":
                 _check_telemetry(name, at, item["name"])
+            if kind == "repositories":
+                _check_repository(name, at, item)
+            if kind == "subjects":
+                if len(item["selectors"]) < 2:
+                    raise SiteRejected(
+                        name, at, "subjects.selectors needs two or more keys to link"
+                    )
+                if both := set(item["selectors"]) & set(item.get("not") or []):
+                    raise SiteRejected(
+                        name,
+                        at,
+                        f"subjects: {sorted(both)[0]} is in both selectors and not",
+                    )
             items[kind].append({**item, "file": name, "line": at})
     return items
+
+
+LINK_ENDS = ("zone", "crown_jewel", "administrators")
+
+
+def _link_value(field: str, value: Any) -> Any:
+    """A link's end as ``<kind>:<name>`` or ``internet``; its service as a port,
+    an admin-type name, or ``any``. Names are resolved in :func:`parse_site`."""
+    if field == "service":
+        from core.site_traffic import ADMIN_PORTS
+
+        if isinstance(value, str) and value.strip().isdigit():
+            value = int(value.strip())
+        if isinstance(value, int) and not isinstance(value, bool):
+            if 0 < value < 65536:
+                return value
+            raise ValueError(f"port {value} is not 1 to 65535")
+        names = sorted(set(ADMIN_PORTS.values()))
+        if isinstance(value, str) and value.strip().lower() in (*names, "any"):
+            return value.strip().lower()
+        raise ValueError(f"{value!r} is not a port, any, or one of {', '.join(names)}")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{value!r} is not text")
+    raw = value.strip()
+    if raw.lower() == "internet":
+        return "internet"
+    kind, sep, end = raw.partition(":")
+    kind = kind.strip().lower()
+    if not sep or kind not in LINK_ENDS or not end.strip():
+        raise ValueError(
+            f"{raw!r} is not internet, zone:<name>, crown_jewel:<name> or "
+            "administrators:<crown jewel>"
+        )
+    return f"{kind}:{end.strip()}"
+
+
+def _where_at(item: Dict[str, Any]) -> str:
+    return f"{item['file']}:{item['line']}"
+
+
+def _check_links(items: Dict[str, List[Dict[str, Any]]]) -> None:
+    """Each link end names exactly one declared item; an end to itself is refused."""
+    zones = {z["name"] for z in items["zones"]}
+    jewels: Dict[str, List[Dict[str, Any]]] = {}
+    for j in items["crown_jewels"]:
+        jewels.setdefault(j["name"], []).append(j)
+    for link in items["links"]:
+        for field in ("from", "to"):
+            kind, _, end = link[field].partition(":")
+            if kind == "zone" and end not in zones:
+                problem = f"zone {end!r}, which no file declares"
+            elif kind in ("crown_jewel", "administrators") and end not in jewels:
+                problem = f"crown jewel {end!r}, which no file declares"
+            elif kind in ("crown_jewel", "administrators") and len(jewels[end]) > 1:
+                where = " and ".join(_where_at(j) for j in jewels[end][:2])
+                problem = f"{end!r}, which fits two crown jewels, at {where}"
+            else:
+                continue
+            raise SiteRejected(
+                link["file"], link["line"], f"links.{field} names {problem}"
+            )
+        # The read counts administrators only toward their own crown jewel.
+        admins = [f for f in ("from", "to") if link[f].startswith("administrators:")]
+        jewel = link["from"].partition(":")[2]
+        if admins and (admins != ["from"] or link["to"] != f"crown_jewel:{jewel}"):
+            raise SiteRejected(
+                link["file"],
+                link["line"],
+                "links: administrators:<crown jewel> is only a from end, with "
+                "crown_jewel:<that crown jewel> as the to end",
+            )
+        if link["from"] == link["to"]:
+            raise SiteRejected(
+                link["file"],
+                link["line"],
+                f"links: {link['from']} to itself is not a link",
+            )
+
+
+def _check_repository(file: str, at: int, item: Dict[str, Any]) -> None:
+    """A repository names one repo, and a subdirectory that stays inside it."""
+    from core.detections.detection_rules_service import (
+        _repo_key,
+        deploy_subdirectory_refused,
+    )
+
+    if _repo_key(item["git_url"]).count("/") < 2:
+        raise SiteRejected(
+            file, at, f"repositories: {item['git_url']!r} names no owner/repo"
+        )
+    why = deploy_subdirectory_refused(item)
+    if why:
+        raise SiteRejected(file, at, f"repositories: {why}")
 
 
 def _check_telemetry(file: str, at: int, telemetry: str) -> None:
@@ -395,12 +555,14 @@ def parse_site(files: Sequence[Tuple[str, str]]) -> Dict[str, List[Dict[str, Any
         raise SiteRejected(
             SITE_DIR_NAME, 1, f"{count} items is over the ceiling of {MAX_SITE_ITEMS}"
         )
-    # A zone, telemetry name or agent is declared once.
+    # A zone, telemetry name, agent or subject is declared once.
     named: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for kind, word in (
         ("zones", "zone"),
         ("telemetry", "telemetry"),
         ("agents", "agent"),
+        ("repositories", "repository"),
+        ("subjects", "subject"),
     ):
         seen = named.setdefault(kind, {})
         for entry in items[kind]:
@@ -422,6 +584,7 @@ def parse_site(files: Sequence[Tuple[str, str]]) -> Dict[str, List[Dict[str, Any
                 f"crown jewel {jewel['name']!r} names zone {jewel['zone']!r}, "
                 "which no file declares",
             )
+    _check_links(items)
     return items
 
 
@@ -487,6 +650,8 @@ def match(
         if not key:
             continue
         for kind in KINDS:
+            if kind == "subjects":
+                continue  # read by entity_links.linked alone
             for item in items.get(kind) or []:
                 selector = next(
                     (
@@ -507,6 +672,14 @@ def match(
                         }
                     )
     return found
+
+
+def repositories_for(
+    key: str, row: Optional[Dict[str, Any]] = None
+) -> List[Dict[str, Any]]:
+    """Each declared repository whose selectors match ``key`` (#6587). Fixed
+    code picks from this: none is a ticket, two or more refuse the draft."""
+    return [m for m in match([key], row) if m["kind"] == "repositories"]
 
 
 # --- Crown jewels a value names (#5227) --------------------------------------
@@ -539,8 +712,9 @@ def crown_jewel(
 
     A value is an Entity Key or a bare string, tried as a host, a user and,
     when it parses, an address; a range names a crown jewel whose ``ip:`` or
-    ``cidr:`` selector it overlaps. ``exact`` skips selectors holding ``*``,
-    so a name chosen to fit a pattern does not count (outside calls).
+    ``cidr:`` selector it overlaps; ``matched_by`` is the selector that matched.
+    ``exact`` skips selectors holding ``*``, so a name chosen to fit a pattern
+    does not count (a grant's rating).
     """
     row = applied_site() if row is None else row
     if not declared(row):
@@ -552,15 +726,26 @@ def crown_jewel(
             selectors = [
                 s for s in jewel.get("selectors") or [] if not (exact and "*" in s)
             ]
-            if any(selector_matches(s, k) for s in selectors for k in keys if k) or (
-                cidr
-                and any(
-                    selectors_overlap(s, cidr)
+            selector = next(
+                (s for s in selectors for k in keys if k and selector_matches(s, k)),
+                None,
+            ) or next(
+                (
+                    s
                     for s in selectors
-                    if s.startswith(("cidr:", "ip:"))
-                )
-            ):
-                return {**jewel, "value": value, "revision": row.get("revision")}
+                    if cidr
+                    and s.startswith(("cidr:", "ip:"))
+                    and selectors_overlap(s, cidr)
+                ),
+                None,
+            )
+            if selector:
+                return {
+                    **jewel,
+                    "value": value,
+                    "matched_by": selector,
+                    "revision": row.get("revision"),
+                }
     return None
 
 
@@ -758,6 +943,9 @@ def _site_items_view(row: Dict[str, Any], *, report: bool) -> Dict[str, Any]:
         "telemetry": list(items.get("telemetry") or []),
         "agents": [owned(a) for a in items.get("agents") or []],
         "roles": list(items.get("roles") or []),
+        "links": list(items.get("links") or []),
+        "repositories": list(items.get("repositories") or []),
+        "subjects": list(items.get("subjects") or []),
         "role_names": list(role_names()),
     }
 
@@ -876,6 +1064,34 @@ def _texts(value: Any) -> List[str]:
 
 NO_GRANT_SOURCE = "no source marks grant fields"
 NO_LITERAL_IDENTITY = "no literal user: identity is declared"
+# Per identity, the fact read labels shown beside its grants (#6579), when the
+# source's read declares them; absent from a row, or named not read, is None.
+IDENTITY_DETAILS = ("owners", "last sign-in", "last rotated", "next expiry")
+
+
+def _identity_details(facts: Dict[str, Any], labels: set) -> Dict[str, Any]:
+    refused = {n.lower() for n in _texts(facts.get("not read"))}
+    return {
+        fl: (None if fl in refused else _texts(facts.get(fl)) or None)
+        for fl in IDENTITY_DETAILS
+        if fl in labels
+    }
+
+
+def _shared_identities(agents: List[Dict[str, Any]]) -> None:
+    """Per declared agent, its literal identities another declared agent also
+    lists, and which (#6579), in place; from the declarations alone."""
+    listed: Dict[str, List[str]] = {}
+    for a in agents:
+        for i in dict.fromkeys(a.get("identities") or []):
+            if "*" not in i:
+                listed.setdefault(i, []).append(a["name"])
+    for a in agents:
+        a["shared_identities"] = {
+            i: [n for n in listed[i] if n != a["name"]]
+            for i in dict.fromkeys(a.get("identities") or [])
+            if "*" not in i and len(listed[i]) > 1
+        }
 
 
 def _grant_reach(agents: List[Dict[str, Any]]) -> None:
@@ -885,7 +1101,8 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
     identities (one query for every agent), the fields each source's fact read
     marks as ``grants``. ``reach`` lists, per source, the grants with
     ``fetched_at``, ``held_by`` (per grant, its field and the identities
-    holding it), the ``not read`` parts, the identities with no read, and
+    holding it), the ``not read`` parts, the identities with no read,
+    ``identity_details`` (per identity read, :data:`IDENTITY_DETAILS`) and
     :func:`grant_differences`; or ``unobserved`` with the reason: the source's
     latest failure on the trail
     (``entity_facts.read_trail``, as ``held`` reads it), else not read. With no
@@ -981,6 +1198,7 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
                 for c in calls
                 for fl in c["fields"]
             }
+            details = {i: _identity_details(f, labels) for i, f, _ in found}
             diff = grant_differences(
                 agent.get("grants"),
                 {
@@ -1001,6 +1219,7 @@ def _grant_reach(agents: List[Dict[str, Any]]) -> None:
                 grants=grants,
                 held_by=held,
                 not_read=not_read,
+                identity_details={i: d for i, d in details.items() if d},
                 **diff,
             )
             agent["reach"].append(entry)
@@ -1069,9 +1288,11 @@ def agents_read(
         key=lambda k: (sighted[k][1], k),
         reverse=True,
     )
+    declared = [a for a in out if a["state"] != UNDECLARED]
+    _shared_identities(declared)
     grants_unread = None
     try:
-        _grant_reach([a for a in out if a["state"] != UNDECLARED])
+        _grant_reach(declared)
     except Exception as exc:  # noqa: BLE001 - the agents read still stands
         logger.error("agent grants not read: %s", type(exc).__name__)
         for a in out:

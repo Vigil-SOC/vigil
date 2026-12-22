@@ -6,6 +6,7 @@ import { isEntityType } from '../../shared/sharedFacts.generated'
  *  the verdict matters here (the server mints the key), so there is no case-fold.
  *  No imports beyond the generated shared facts, so that check can load it under Node. */
 const HASH_LENGTHS = [32, 40, 56, 64, 96, 128]
+const CASE_KEPT = new Set(['arn', 'aws_key', 'gcp_resource'])
 // JS `trim` plus U+001C-U+001F and U+0085, the edge the other two halves trim.
 const EXTRA_EDGE = '\x1c\x1d\x1e\x1f\x85'
 const isEdge = (ch: string) => ch.trim() === '' || EXTRA_EDGE.includes(ch)
@@ -15,6 +16,12 @@ function trim(text: string): string {
   while (start < end && isEdge(text[start])) start += 1
   while (end > start && isEdge(text[end - 1])) end -= 1
   return text.slice(start, end)
+}
+
+function trimSlash(text: string): string {
+  let end = text.length
+  while (end > 0 && text[end - 1] === '/') end -= 1
+  return text.slice(0, end)
 }
 
 const defang = (text: string) =>
@@ -32,9 +39,11 @@ export function subjectRefusal(raw: string): string | undefined {
   if (kind === '') return 'not a type:value key'
   if (!isEntityType(kind)) return `unknown type ${kind}`
 
-  // An ARN and an AWS key id keep their case in the key, so `NULL` is a value there.
+  // An ARN, an AWS key id and a Google Cloud resource name keep their case in the key,
+  // so `NULL` is a value there (KEY_CASE_SENSITIVE_TYPES in services/agent/contracts/memory.ts).
   const kept = trim(defang(raw.slice(at + 1)))
-  const value = kind === 'arn' || kind === 'aws_key' ? kept : kept.toLowerCase()
+  // An Azure resource ID drops a trailing `/` in the key (_fold in core/memory/entity_keys.py).
+  const value = CASE_KEPT.has(kind) ? kept : (kind === 'azure_resource' ? trimSlash(kept) : kept).toLowerCase()
   if (value === '') return `${kind} has no value`
   if (value === '-' || value === 'null') return `${kind} value ${value} is a placeholder`
   if (kind === 'ip' && !isIp(value)) return 'not an IP address (no wildcards)'

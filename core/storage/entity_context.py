@@ -25,6 +25,8 @@ CONTEXT_LISTS: Tuple[Tuple[str, Tuple[str, ...], Optional[str]], ...] = (
     ("email", ("emails",), None),
     ("agent", ("agents",), None),
     ("arn", ("arns",), None),
+    ("gcp_resource", ("gcp_resources",), None),
+    ("azure_resource", ("azure_resources",), None),
 )
 
 CONTEXT_SCALARS: Tuple[Tuple[str, str, Optional[str]], ...] = (

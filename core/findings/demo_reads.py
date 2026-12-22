@@ -553,6 +553,13 @@ def case_queue(
                     sla_seconds_left=None,
                     health_status=None,
                     needs_you=case_id in needs,
+                    needs_you_reason=(
+                        description
+                        if case_id in needs
+                        and isinstance(description, str)
+                        and description
+                        else None
+                    ),
                     description=description if isinstance(description, str) else None,
                     sla_paused=False,
                     # No database in demo mode, so no stored owner is current.

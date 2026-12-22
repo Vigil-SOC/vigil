@@ -727,6 +727,15 @@ async def _startup(app: FastAPI):
     except Exception as e:
         logger.error(f"Error during storage initialization: {e}")
 
+    # Once after 0177: keep on the bundled servers this install already set up.
+    # A failure leaves the marker, so the next start tries again.
+    try:
+        from core.integrations.mcp.carryover import carry_over
+
+        carry_over()
+    except Exception as e:
+        logger.error("Could not keep set-up bundled MCP servers on: %s", e)
+
     # Background, both: a failed query retries until the schema exists (Helm
     # applies it after the pods start); startup does not wait. The first start
     # adopts the key ring (one replica does, under a lock); the setup code is
@@ -762,6 +771,10 @@ async def _startup(app: FastAPI):
         from services.api.metrics_facts import run as metrics_facts
 
         app.state.metrics_facts_task = asyncio.create_task(metrics_facts())
+
+        from services.api.rss_facts import run as rss_facts
+
+        app.state.rss_facts_task = asyncio.create_task(rss_facts())
 
         from services.api.skill_sweep import run as skill_sweeper
 
@@ -825,6 +838,7 @@ async def _stop_setup_code(app) -> None:
         "opencti_facts_task",
         "kev_task",
         "metrics_facts_task",
+        "rss_facts_task",
         "skill_sweep_task",
         "token_sweep_task",
         "sources_task",

@@ -7,7 +7,7 @@ import {
   prettyServerName,
   serverForIntegration,
 } from './integrationsData'
-import type { ServerRow } from './integrationHealth'
+import { OAUTH_CONNECT, type ServerRow } from './integrationHealth'
 
 /** One card of Add integration. `integration` is set when Connect opens the
  *  setup drawer; a server with no integration descriptor is only switched on. */
@@ -22,6 +22,10 @@ export interface CatalogEntry {
    *  computed: clearing it would show Available and Connect and count the card
    *  as available to add. The chip reads Not running instead. */
   notRunning: boolean
+  /** switched on, but the server waits on an OAuth sign-in: the chip must not read Connected */
+  awaitsSignIn?: boolean
+  /** the server signs in with OAuth (known even while off): its first action opens the drawer, not the switch */
+  signsIn?: boolean
   /** vendor logo; absent shows the category icon */
   logo?: string
   integration?: IntegrationMetadata
@@ -46,15 +50,17 @@ const categoryOf = (server: string) => MCP_CATEGORIES.find((c) => c.servers.incl
 export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], connectedIds: Set<string>): CatalogEntry[] {
   const fromCatalog = catalog.map((i): CatalogEntry => {
     const server = serverForIntegration(i.id)
+    const row = rows.find((r) => r.name === server)
     return {
       key: `i:${i.id}`,
       server,
       name: SERVER_DISPLAY_NAMES.get(server) ?? i.name,
       category: categoryOf(server),
       description: SERVER_DESCRIPTIONS.get(server) ?? i.description,
-      connected: connectedIds.has(i.id) || !!rows.find((r) => r.name === server)?.connected,
+      connected: connectedIds.has(i.id) || !!row?.connected,
       notRunning: savedCustomWithoutServer(i, rows),
       logo: i.logo,
+      signsIn: row?.signsIn,
       integration: i.fields?.length ? i : undefined,
     }
   })
@@ -69,6 +75,8 @@ export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], 
       description: SERVER_DESCRIPTIONS.get(r.name) ?? 'Custom MCP integration.',
       connected: r.connected,
       notRunning: false,
+      awaitsSignIn: r.setupAction === OAUTH_CONNECT,
+      signsIn: r.signsIn,
       logo: logoForServer(r.name),
     }))
   const rank = (e: CatalogEntry) => {
@@ -81,8 +89,8 @@ export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], 
     .sort((a, b) => rank(a) - rank(b))
 }
 
-/** Chips: every category that has a card, in display order. */
-export function categoryLabels(entries: CatalogEntry[]): string[] {
+/** Every category that has an entry, in display order. */
+export function categoryLabels(entries: { category: string }[]): string[] {
   const labels = [...MCP_CATEGORIES.map((c) => c.label), OTHER_CATEGORY]
   return labels.filter((l) => entries.some((e) => e.category === l))
 }

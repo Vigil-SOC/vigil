@@ -33,9 +33,9 @@ fields:
 Free text for people.
 ```
 
-- `fields` holds the map, the cap (`max_per_hour`, default 60) and the
-  severity floor (`min_severity`). When present it replaces the source's saved
-  settings.
+- `fields` holds the map, the cap (`max_per_hour`, default 60), the
+  severity floor (`min_severity`), `severity_bands` and `sender_retries`
+  (below). When present it replaces the source's saved settings.
 - The secret never goes in the file. Set it in Settings → Integrations →
   HTTP Push → Configure, on that instance. A source with no secret, or
   switched off, accepts nothing.
@@ -86,6 +86,9 @@ segments; at most 256 characters.
 | `users_path` | `entity_context.users` | `user` keys. |
 | `src_ips_path` | `entity_context.src_ips` | |
 | `hostnames_path` | `entity_context.hostnames` | |
+| `arns_path` | `entity_context.arns` | AWS ARNs. Findings that share one are linked. |
+| `gcp_resources_path` | `entity_context.gcp_resources` | Google Cloud full resource names (`//storage.googleapis.com/...`), case kept. Findings that share one are linked. |
+| `azure_resources_path` | `entity_context.azure_resources` | Azure resource IDs (`/subscriptions/<guid>/resourceGroups/...`), compared without case. Findings that share one are linked. |
 
 - **No `id_path`:** the id is the SHA-256 of the whole post. A retried post is
   stored once; two posts that differ anywhere are two findings.
@@ -93,10 +96,21 @@ segments; at most 256 characters.
 - A mapped path that does not resolve, a time that does not parse, or a value
   that is neither text nor a number (an object, where the text sits one key
   deeper) drops the post as `unmapped`.
-- A severity outside the four is stored as none, not dropped.
+- A severity outside the four is stored as none, not dropped, unless
+  `severity_bands` maps it (below).
 - On the list fields a single value becomes a one-item list.
 - Vigil sets `data_source` to the source id, and builds the finding id as
   `push-<label>-<id>`, hashed when it would not fit.
+
+### Numeric severity
+
+`severity_bands` is three strictly rising numbers, comma-separated: where
+medium, high and critical begin. Below the first is low. With it set, a
+numeric severity, or text that reads as a number, maps through the bands; a
+severity word still maps as itself. Unset, only the four words are kept.
+GuardDuty scores 1 to 10 (low 1–3.9, medium 4–6.9, high 7–8.9, critical
+9–10), so its bands are `4,7,9`. A sender that scores 0 to 1 needs bands such
+as `0.4,0.7,0.9`. Settings refuses bands that are not three rising numbers.
 
 **Nothing the map does not name is stored.** Not the rest of the post, not the
 raw body. A decoy's value stays out of Vigil unless you map it in.
@@ -105,22 +119,45 @@ raw body. A decoy's value stays out of Vigil unless you map it in.
 
 | Status | When |
 |---|---|
-| 200 `{"accepted": true, "stored": n, "duplicate": n, "dropped": n}` | The post was read. Each item is stored, a duplicate of one already held, or dropped and counted. |
-| 202 `{"accepted": false}` | Every item is over the source's hourly cap. |
-| 400 | The body is not JSON. |
-| 401 | Wrong secret. |
-| 404 | No saved push source by that id. |
-| 503 | The source is switched off or has no secret, or Vigil could not store the finding (`"not stored; retry"`). |
+Two modes, set per source by `sender_retries` (default off).
 
-**Why the cap answer is a 2xx.** Webhook senders switch a webhook off, or
-retry it, on a 4xx or 5xx: Canarytokens disables a token's webhook after a run
+| Status | Off (default) | On |
+|---|---|---|
+| 200 `{"accepted": true, "stored": n, "duplicate": n, "dropped": n}` | The post was read. Each item is stored, a duplicate of one already held, or dropped and counted. | The same, but `dropped` counts only items below the severity floor. |
+| 202 `{"accepted": false}` | Every item is over the source's hourly cap. | Never. |
+| 429, with `Retry-After` | Never. | Any item is over the cap. The whole body is refused and takes none of the cap. |
+| 400 | The body is not JSON. | The body is not JSON, or the map cannot read an item. Nothing from that body is stored. |
+| 401 | Wrong secret. | Wrong secret. |
+| 404 | No saved push source by that id. | The same. |
+| 503 | The source is switched off or has no secret, or the finding is not stored (`"not stored; retry"`). | The same. |
+
+**Every post is answered within 4 seconds of arrival.** One deadline covers
+reading the source, queueing the findings and waiting for them to be stored.
+When it passes, the answer is 503 `"not stored; retry"`: the cap the post took
+is given back, and findings stored by then are kept and marked. A finding
+stored after the answer is found by the retry and reported as stored, not
+stored twice.
+
+**A database that cannot be read is a 503, not a 404.** Only an id with no
+saved source gets 404, so a sender that does not retry a 404 does not lose
+posts while the database is down.
+
+**Sender retries on.** For a sender that retries and keeps a dead-letter
+queue, such as an EventBridge API destination: it reads a 2xx as delivered,
+retries a 429 or 5xx, and sends a 400 to its dead-letter queue. The cap is
+counted per hour, in memory, so a sustained burst gets 429 until the hour
+turns; EventBridge keeps retrying for up to 24 hours. A post below the
+severity floor is still a 200 drop, because the floor is a filter you chose.
+
+**Why the default cap answer is a 2xx.** Webhook senders switch a webhook off,
+or retry it, on a 4xx or 5xx: Canarytokens disables a token's webhook after a run
 of failures. An attacker controls how often a decoy is read, so reads over
 the cap must not cost you the webhook. The 202 tells the tool nothing more than
 "not accepted", and the drop is counted on Integration Health.
 
-A post the map drops is still a 200, so the tool reports success. After
-pointing a tool at a source, trigger it once and check that source's
-Integration Health for `unmapped`.
+With sender retries off, a post the map drops is still a 200, so the tool
+reports success. After pointing a tool at a source, trigger it once and check
+that source's Integration Health for `unmapped`.
 
 ## Integration Health
 
@@ -137,6 +174,10 @@ counted, and its reason shown with when it was last seen:
 | `disabled` | The source is switched off. |
 | `no_secret` | No secret is set. |
 | `unreadable` | The body is not JSON. |
+
+A post that is not stored (the 503 `"not stored; retry"`: the queue refused
+it, the store was not confirmed, or the deadline passed) records a failure on
+the source's row. The next stored post clears it.
 
 Counts are written at most once a minute, on the source's next post. A
 post to an id that is not a saved push source is recorded as a webhook

@@ -23,6 +23,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -32,6 +33,11 @@ from core.integrations._base.config import resolve
 from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.cape_sandbox.descriptor import CAPE_SANDBOX
 from core.integrations.cape_sandbox.report import extract_iocs
+from core.platform.url_safety import refuse_destination
+
+# Both go into a URL path, so only their real shapes are accepted.
+_TASK_ID = re.compile(r"\d{1,12}")
+_HASH = re.compile(r"[0-9A-Fa-f]{32}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64}")
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +187,7 @@ async def handle_call_tool(name: str, arguments: Optional[dict]):
     headers = _headers(api_key)
 
     try:
+        await asyncio.to_thread(refuse_destination, base)
         if name == "cape_submit_file":
             file_b64 = args.get("file_b64")
             filename = args.get("filename")
@@ -223,9 +230,9 @@ async def handle_call_tool(name: str, arguments: Optional[dict]):
             return result(resp.json())
 
         if name == "cape_get_report":
-            tid = args.get("task_id")
-            if not tid:
-                return result({"error": "task_id required"})
+            tid = str(args.get("task_id") or "")
+            if not _TASK_ID.fullmatch(tid):
+                return result({"error": "task_id must be a CAPE task number"})
             resp = httpx.get(
                 f"{base}/apiv2/tasks/get/report/{tid}/",
                 headers=headers,
@@ -235,9 +242,9 @@ async def handle_call_tool(name: str, arguments: Optional[dict]):
             return result(resp.json())
 
         if name == "cape_get_iocs":
-            tid = args.get("task_id")
-            if not tid:
-                return result({"error": "task_id required"})
+            tid = str(args.get("task_id") or "")
+            if not _TASK_ID.fullmatch(tid):
+                return result({"error": "task_id must be a CAPE task number"})
             resp = httpx.get(
                 f"{base}/apiv2/tasks/get/report/{tid}/",
                 headers=headers,
@@ -250,9 +257,9 @@ async def handle_call_tool(name: str, arguments: Optional[dict]):
             return result({"task_id": tid, "iocs": extract_iocs(analysis)})
 
         if name == "cape_get_pcap":
-            tid = args.get("task_id")
-            if not tid:
-                return result({"error": "task_id required"})
+            tid = str(args.get("task_id") or "")
+            if not _TASK_ID.fullmatch(tid):
+                return result({"error": "task_id must be a CAPE task number"})
             return result(
                 {
                     "task_id": tid,
@@ -273,9 +280,11 @@ async def handle_call_tool(name: str, arguments: Optional[dict]):
             return result(resp.json())
 
         if name == "cape_search_hash":
-            h = args.get("hash")
-            if not h:
-                return result({"error": "hash required"})
+            h = str(args.get("hash") or "")
+            if not _HASH.fullmatch(h):
+                return result(
+                    {"error": "hash must be an MD5, SHA-1 or SHA-256 hex digest"}
+                )
             # CAPE search endpoint accepts md5/sha1/sha256 paths.
             # Probe sha256 first, then md5 as fallback.
             for hash_type in ("sha256", "md5"):
@@ -299,9 +308,9 @@ async def handle_call_tool(name: str, arguments: Optional[dict]):
             return result({"hash": h, "found": False, "tasks": []})
 
         if name == "cape_task_status":
-            tid = args.get("task_id")
-            if not tid:
-                return result({"error": "task_id required"})
+            tid = str(args.get("task_id") or "")
+            if not _TASK_ID.fullmatch(tid):
+                return result({"error": "task_id must be a CAPE task number"})
             resp = httpx.get(
                 f"{base}/apiv2/tasks/status/{tid}/",
                 headers=headers,

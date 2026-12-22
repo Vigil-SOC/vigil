@@ -321,6 +321,13 @@ class ConfigService:
                         type(e).__name__,
                     )
 
+            # An RSS feed pointed somewhere else starts with an empty cache. Only
+            # RSS writes these rows, so for any other integration this is a no-op.
+            if old_config and (old_config or {}).get("url") != config.get("url"):
+                from core.storage.models import RssEntry
+
+                session.query(RssEntry).filter_by(feed_id=integration_id).delete()
+
             new_value = {**config, "enabled": bool(enabled)}
             if credential_changed:
                 # Secrets live outside ``config``; say one was replaced, never its value.

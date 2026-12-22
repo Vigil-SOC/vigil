@@ -2371,7 +2371,8 @@ def _unknown(reason: str) -> Dict[str, Any]:
 
 
 def _wazuh_rule_id(record: Any) -> Optional[str]:
-    """The Wazuh rule id an alert document names, nested or flat-dotted.
+    """The Wazuh rule id an alert (4.x ``rule``) or finding (5.x ``wazuh.rule``)
+    document names, nested or flat-dotted.
 
     A Wazuh alert's rule always has a level; an ECS rule.id alone is not Wazuh's.
     """
@@ -2379,6 +2380,9 @@ def _wazuh_rule_id(record: Any) -> Optional[str]:
     for value, level in (
         (_dig(source, "rule", "id"), _dig(source, "rule", "level")),
         (_dig(source, "rule.id"), _dig(source, "rule.level")),
+        (_dig(source, "wazuh", "rule", "id"), _dig(source, "wazuh", "rule", "level")),
+        (_dig(source, "wazuh.rule.id"), _dig(source, "wazuh.rule.level")),
+        (_dig(source, "wazuh", "rule.id"), _dig(source, "wazuh", "rule.level")),
     ):
         if (
             value not in (None, "")

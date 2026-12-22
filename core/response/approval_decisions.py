@@ -15,11 +15,18 @@ logger = logging.getLogger(__name__)
 
 
 # The decision on each case the approval is on. Best effort: it is decided either way.
+# An accepted row is a recorded acceptance: it is never described as approved or run.
 def record_decision(
-    action: PendingAction, decided_by: str, reason: Optional[str] = None
+    action: PendingAction,
+    decided_by: str,
+    reason: Optional[str] = None,
+    via: Optional[str] = None,
 ) -> None:
     rejected = action.status == "rejected"
-    verb = "rejected" if rejected else "approved"
+    accepted = action.status == "accepted"
+    verb = "rejected" if rejected else "accepted" if accepted else "approved"
+    through = f" through {via}" if via else ""
+    ended = ", not carried out by Vigil" if accepted else ""
     try:
         from core.workflows.run_bridge_router import _add_activity
 
@@ -32,12 +39,13 @@ def record_decision(
             _add_activity(
                 case_id,
                 f"approval_{verb}",
-                f"{action.title} {verb} by {decided_by}"
+                f"{action.title} {verb} by {decided_by}{through}{ended}"
                 + (f": {reason}" if rejected and reason else ""),
                 {
                     "action_id": action.action_id,
                     "decided_by": decided_by,
                     "status": action.status,
+                    **({"via": via} if via else {}),
                     **({"reason": reason} if rejected and reason else {}),
                 },
             )
@@ -104,16 +112,30 @@ async def rollout_decided(
         logger.exception("rollout answer on %s not carried out", action.action_id)
 
 
+# A drafted cloud fix (#6587): approving opens its PR or ticket, as the approver.
+# The approval stands if that fails: the row reads failed and may be approved again.
+async def fix_decided(action: PendingAction, decided_by: str) -> PendingAction:
+    from core.response import open_fix
+
+    try:
+        return await asyncio.to_thread(open_fix.on_decided, action, decided_by)
+    except Exception:  # noqa: BLE001
+        logger.exception("fix %s not carried out", action.action_id)
+        return action
+
+
 # The whole of a rejection, for the route and the chat/MCP tool alike: the row,
 # the case trail, a rollout's answer, and the paused run it was holding.
 # ActionNotFound for no such action, or one on a case the caller can't read; AlreadyDecided passes through; None when the
-# row would not update. Returns (action, resume_result).
+# row would not update. Returns (action, resume_result). ``via`` is the channel a
+# door sets for itself (chat); never a value from a model's arguments.
 async def decide_reject(
     service: ApprovalService,
     action_id: str,
     reason: str,
     rejected_by: str,
     principal_id: Optional[str],
+    via: Optional[str] = None,
 ) -> Optional[Tuple[PendingAction, Optional[Dict[str, Any]]]]:
     from core.workflows.run_resume import resume_run
 
@@ -124,10 +146,11 @@ async def decide_reject(
         reason=reason,
         rejected_by=rejected_by,
         approved_by_principal_id=principal_id,
+        via=via,
     )
     if updated is None:
         return None
-    record_decision(updated, rejected_by, reason)
+    record_decision(updated, rejected_by, reason, via)
     await rollout_decided(updated, rejected_by, reason)
     resume_result = None
     if updated.workflow_run_id:

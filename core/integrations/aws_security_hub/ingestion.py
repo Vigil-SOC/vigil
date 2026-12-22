@@ -55,25 +55,13 @@ class AWSSecurityHubIngestion(SIEMIngestionService):
             List of raw finding dictionaries
         """
         try:
-            import boto3
             from botocore.exceptions import ClientError
 
-            # Get config
-            region = self.config.get("region") or "us-east-1"
-            access_key = self.config.get("access_key_id")
-            secret_key = self.config.get("secret_access_key")
+            from core.integrations.aws_security_hub import client as hub
 
-            # Create client
-            if access_key and secret_key:
-                client = boto3.client(
-                    "securityhub",
-                    region_name=region,
-                    aws_access_key_id=access_key,
-                    aws_secret_access_key=secret_key,
-                )
-            else:
-                # Use default credentials
-                client = boto3.client("securityhub", region_name=region)
+            client = hub.session(self.config, self.integration_id).client(
+                "securityhub", region_name=hub.region(self.config)
+            )
 
             # Set time range
             if not start_time:

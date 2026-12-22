@@ -14,7 +14,7 @@
 #   answer_tools:      tool_choice_none | tools_offered
 #   output_cap:        max_tokens | max_completion_tokens
 #   effort:            none | reasoning | output_config
-#   cache_marker:      false | true    (Anthropic's cache_control on the system block)
+#   cache_marker:      false | true    (cache_control on the system prompt and the conversation so far)
 #   thinking_flag:     false | true    (Ollama's reasoning_effort, medium or none
 #                                       from the caller's thinking choice)
 # A provider may not declare both the thinking flag and an effort placement:
@@ -22,7 +22,7 @@
 #
 # Only today's provider facts ship here; their evidence is the code they
 # replaced (wire.ts effortFields/takesCacheMarker, defaults.effort_kwargs and
-# router.py's Ollama switch).
+# router.py's Ollama switch) or the provider documentation a claim names.
 
 - provider: anthropic
   model: "*"
@@ -35,19 +35,19 @@
   shapes:
     cache_marker:
       value: true
-      claim: Claude caches a prompt whose system block carries cache_control.
+      claim: Claude caches the system prompt and the conversation so far when they carry cache_control.
 - provider: vertex
   model: "*claude*"
   shapes:
     cache_marker:
       value: true
-      claim: Claude on Vertex caches a prompt whose system block carries cache_control.
+      claim: Claude on Vertex caches the system prompt and the conversation so far when they carry cache_control.
 - provider: bedrock
   model: "*claude*"
   shapes:
     cache_marker:
       value: true
-      claim: Claude on Bedrock caches a prompt whose system block carries cache_control.
+      claim: Claude on Bedrock caches the system prompt and the conversation so far when they carry cache_control.
 - provider: openrouter
   model: "*"
   shapes:
@@ -59,7 +59,7 @@
   shapes:
     cache_marker:
       value: true
-      claim: OpenRouter passes cache_control through to Anthropic's Claude models.
+      claim: OpenRouter passes cache_control through to Anthropic's Claude models, on the system prompt and the conversation so far.
 - provider: ollama
   model: "*"
   shapes:
@@ -68,3 +68,11 @@
       claim: >-
         Ollama's OpenAI API reads reasoning_effort; omitted, a reasoning model may
         think implicitly and spend the reply's budget before answering.
+- provider: lemonade
+  model: "*"
+  shapes:
+    forced_tool:
+      value: only_tool
+      claim: >-
+        Lemonade's OpenAI API documentation says llama.cpp-backed models treat a
+        named-function tool_choice as auto, so offer only the required tool.

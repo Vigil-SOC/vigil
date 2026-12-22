@@ -1,11 +1,22 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { getAllIntegrations } from '../../config/integrations'
 import { CATALOG_TO_SOURCE } from '../../config/sourceBadges'
+import { CopyButton } from '../../shared/CopyButton'
+import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
 import { LevelBadge } from '../../shared/LevelBadge'
 import { EmptyState, Select, TextInput, Toggle } from '../../shared/ui'
-import type { FederationSourceView, IntegrationHealthSource } from '../../services/api'
+import { UtcTime } from '../../shared/UtcTime'
+import { utcClock, utcWhen } from '../../shared/utc'
+import {
+  federationApi,
+  type FederationSourceView,
+  type IntakeCheckHour,
+  type IntakeCheckReason,
+  type IntakeCheckSummary,
+  type IntegrationHealthSource,
+} from '../../services/api'
 import { healthId, healthLevel, healthPhrase, loglmRefused, loglmSeen, windowCounts } from './integrationHealth'
 import { useIntegrationsState } from './IntegrationsState'
 import { useFederation } from './useSettings'
@@ -145,6 +156,189 @@ function LastPoll({
   )
 }
 
+// The same words as docs/intake-check.md.
+const REASON_WORDS: Record<IntakeCheckReason, string> = {
+  auth_failed: 'the source refused Vigil’s credentials',
+  rate_limited: 'the source rate-limited the check',
+  listing_incomplete: 'the source’s alert list was incomplete',
+  upstream_error: 'the source answered with an error',
+}
+
+const STATE_PILL = {
+  verified: { level: 'good', label: 'Verified' },
+  recovered: { level: 'good', label: 'Recovered' },
+  missed: { level: 'poor', label: 'Missed' },
+  could_not_check: { level: 'fair', label: 'Could not check' },
+} as const
+
+const HOURS_SHOWN = 24
+const HOUR_MS = 3600_000
+const RECHECK_MS = 24 * HOUR_MS
+// An hour is first checked 15 min after it closes; checked_at is stamped as each hour
+// finishes, up to the run's 15 min budget plus an ack wait after the run started.
+const RUN_SLACK_MS = (15 + 15 + 5) * 60_000
+
+/** False when an hour the last run surely checked is not verified. */
+function verifiedToLatest(ic: IntakeCheckSummary): boolean {
+  if (!ic.verified_through || !ic.checked_at) return false
+  const latestEnd = Math.floor((new Date(ic.checked_at).getTime() - RUN_SLACK_MS) / HOUR_MS) * HOUR_MS
+  return new Date(ic.verified_through).getTime() >= latestEnd
+}
+
+/** "13:00–14:00 UTC", with the day when it is not today. */
+function hourRange(h: { window_start: string; window_end: string }): string {
+  return `${utcWhen(h.window_start)}–${utcClock(h.window_end)} UTC`
+}
+
+const count = (n: number | null) => (n == null ? '—' : n)
+
+/** The intake line: what the intake check verified, never the poll's health. */
+function IntakeLine({ ic, name, open, onToggle }: {
+  ic: IntakeCheckSummary | null | undefined
+  name: string
+  open: boolean
+  onToggle: () => void
+}) {
+  if (!ic) return <span className="fed-intake-off">Intake check: not checked for this source</span>
+  if (!ic.checked_at) return <span className="fed-intake-off">Intake check: not checked yet</span>
+  const lu = ic.latest_unverified
+  const at = ic.verified_through
+  const through = at ? <>Verified through <UtcTime at={at} utc /></> : 'Nothing verified yet'
+  const checked = <UtcTime at={ic.checked_at} utc />
+  // pill and a short line side by side, the rest muted beneath
+  let pill: { level: 'good' | 'fair' | 'poor'; label: string }
+  let line: ReactNode
+  let sub: ReactNode
+  if (ic.overdue) {
+    // the last verified time is history here, so the line is never green
+    pill = { level: 'fair', label: 'Check overdue' }
+    line = <>last checked {checked}</>
+    // a missed hour stays on the line while the check is late
+    sub = <>{through} as of then{lu?.state === 'missed' && ` · ${count(lu.missed)} missed ${hourRange(lu)}`}</>
+  } else if (lu?.state === 'missed') {
+    pill = { level: 'poor', label: `${count(lu.missed)} missed` }
+    line = hourRange(lu)
+    sub = through
+  } else if (lu?.state === 'could_not_check') {
+    pill = { level: 'fair', label: 'Could not check' }
+    line = hourRange(lu)
+    sub = <>{lu.reason ? `Because ${REASON_WORDS[lu.reason]}. ` : ''}{through}</>
+  } else if (!verifiedToLatest(ic)) {
+    // an older hour is missed, unchecked or absent: the newest bad one is not in the summary
+    pill = { level: 'fair', label: 'Not verified' }
+    line = <>checked {checked}</>
+    sub = <>{through}; a later hour is missed or was not checked</>
+  } else {
+    pill = { level: 'good', label: 'Verified' }
+    line = <>through <UtcTime at={at} utc /></>
+    sub = <>Checked {checked}{lu?.state === 'recovered' && ` · ${count(lu.recovered)} recovered ${hourRange(lu)}`}</>
+  }
+  return (
+    <button
+      type="button"
+      className="data-history-toggle fed-intake"
+      aria-expanded={open}
+      title={`${open ? 'Hide' : 'Show'} the ${name} intake check hours`}
+      onClick={onToggle}
+    >
+      <Icon name={open ? 'chevD' : 'chevR'} size={13} />
+      <span className="flex flex-col gap-0.5">
+        <span className="inline-flex items-center gap-2 flex-wrap">
+          <span className="text-xs text-tx-3">Intake check</span>
+          <LevelBadge variant="pill" level={pill.level} label={pill.label} />
+        </span>
+        <span>{line}</span>
+        <span className="text-xs text-tx-3">{sub}</span>
+      </span>
+    </button>
+  )
+}
+
+function IdList({ ids, total, label }: { ids: string[]; total: number | null; label: string }) {
+  if (ids.length === 0) return null
+  return (
+    <div className="fed-ids">
+      <span className="text-xs text-tx-3">
+        {label}
+        {total != null && total > ids.length && ` (first ${ids.length} of ${total})`}
+        <CopyButton text={ids.join('\n')} label={`${label.toLowerCase()} IDs`} />
+      </span>
+      <ul>{ids.map((id) => <li key={id} className="mono">{id}</li>)}</ul>
+    </div>
+  )
+}
+
+function IntakeHour({ h }: { h: IntakeCheckHour }) {
+  const pill = STATE_PILL[h.state]
+  const retryUntil = new Date(h.window_end).getTime() + RECHECK_MS
+  const retrying = retryUntil > Date.now()
+  const retry = retrying
+    ? <>Vigil checks this hour again every hour until <UtcTime at={new Date(retryUntil).toISOString()} utc />.</>
+    : 'Vigil no longer rechecks this hour: it closed more than 24 hours ago.'
+  return (
+    <li className="fed-hour">
+      <div className="fed-hour-head">
+        <span className="mono fed-hour-range">{hourRange(h)}</span>
+        <LevelBadge variant="pill" level={pill.level} label={pill.label} />
+        <span className="muted">
+          {count(h.upstream)} listed · {count(h.stored)} stored · {count(h.filtered)} filtered ·{' '}
+          {count(h.recovered)} recovered · {count(h.missed)} missed
+          {h.min_severity && ` · floor ${h.min_severity}`} · checked <UtcTime at={h.checked_at} utc />
+        </span>
+      </div>
+      {h.state === 'could_not_check' && (
+        <p className="fed-hour-note">
+          Could not check: {h.reason ? REASON_WORDS[h.reason] : 'no reason recorded'}. {retry}
+        </p>
+      )}
+      {h.state === 'missed' && (
+        <p className="fed-hour-note">
+          Vigil has not stored these alerts. Look for them in the Falcon console’s endpoint alerts
+          created {hourRange(h)}, by the composite IDs below. {retry}
+        </p>
+      )}
+      {h.state === 'recovered' && (
+        <p className="fed-hour-note">Vigil found these alerts missing and stored them.</p>
+      )}
+      <IdList ids={h.missed_ids ?? []} total={h.missed} label="Missed" />
+      <IdList ids={h.recovered_ids ?? []} total={h.recovered} label="Recovered" />
+    </li>
+  )
+}
+
+/** The kept hours, newest first; read only while open. */
+function IntakeDetail({ sourceId }: { sourceId: string }) {
+  const [checks, setChecks] = useState<IntakeCheckHour[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [all, setAll] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    federationApi
+      .intakeChecks(sourceId)
+      .then((res) => !cancelled && setChecks(res.data.checks))
+      .catch(() => !cancelled && setFailed(true))
+    return () => {
+      cancelled = true
+    }
+  }, [sourceId])
+  if (failed) return <p className="fed-hour-note">Couldn’t read the intake check hours.</p>
+  if (!checks) return <p className="fed-hour-note">Loading intake check hours…</p>
+  if (checks.length === 0) return <p className="fed-hour-note">No hour has been checked yet.</p>
+  const shown = all ? checks : checks.slice(0, HOURS_SHOWN)
+  return (
+    <div className="fed-intake-detail">
+      <p className="fed-hour-note">
+        Each whole UTC hour is checked 15 minutes after it closes and again every hour for 24 hours;
+        hours are kept 7 days.
+      </p>
+      <ul className="fed-hours">{shown.map((h) => <IntakeHour key={h.window_start} h={h} />)}</ul>
+      {checks.length > shown.length && (
+        <button className="btn ghost" onClick={() => setAll(true)}>Show all {checks.length} hours</button>
+      )}
+    </div>
+  )
+}
+
 const INTEGRATIONS_TO = '/settings?section=integrations'
 
 export default function FederationSection({ notify }: SectionProps) {
@@ -152,6 +346,7 @@ export default function FederationSection({ notify }: SectionProps) {
     useFederation()
   const { health, int, loglm, setLoglm } = useIntegrationsState()
   const [loglmBusy, setLoglmBusy] = useState(false)
+  const [intakeOpen, setIntakeOpen] = useState<string | null>(null)
   const healthById = useMemo(() => {
     const byId = new Map<string, IntegrationHealthSource>()
     for (const source of health.sources ?? []) byId.set(source.source_id, source)
@@ -260,7 +455,17 @@ export default function FederationSection({ notify }: SectionProps) {
                       />
                     </span>
                   </th>
-                  <th>Last poll</th>
+                  <th>
+                    <span>
+                      Last poll and intake check{' '}
+                      <InfoTip
+                        label="What the intake check verifies"
+                        source="The hourly intake check: every alert ID the source lists for each whole UTC hour, against the findings Vigil stored for that source."
+                        calculation="Verified through is the end of the unbroken run of verified or recovered hours from the oldest kept hour. Vigil stores an alert it finds missing and records it as recovered; one it still cannot store is missed, by ID."
+                        limit="Overdue when no check has run for 2 hours while the source is collecting. A healthy poll does not make the intake check green."
+                      />
+                    </span>
+                  </th>
                   <th className="col-low">Errors</th>
                   <th className="col-act"><span className="sr-only">Poll now</span></th>
                 </tr>
@@ -283,8 +488,10 @@ export default function FederationSection({ notify }: SectionProps) {
                   const name = nameOf(s.source_id)
                   // saved but its own switch is off: Integrations' word, not "never added"
                   const off = !s.is_configured && Boolean(int.config.integrations[healthId(s.source_id)])
+                  const open = intakeOpen === s.source_id && Boolean(s.intake_check?.checked_at)
                   return (
-                    <tr key={s.source_id}>
+                    <Fragment key={s.source_id}>
+                    <tr className={open ? 'open' : undefined}>
                       <td>
                         <div className="flex flex-col">
                           <span className="font-semibold">{name}</span>
@@ -321,7 +528,15 @@ export default function FederationSection({ notify }: SectionProps) {
                           />
                         </div>
                       </td>
-                      <td><LastPoll s={s} name={name} source={healthById.get(healthId(s.source_id))} failed={health.failed} /></td>
+                      <td>
+                        <LastPoll s={s} name={name} source={healthById.get(healthId(s.source_id))} failed={health.failed} />
+                        <IntakeLine
+                          ic={s.intake_check}
+                          name={name}
+                          open={open}
+                          onToggle={() => setIntakeOpen(open ? null : s.source_id)}
+                        />
+                      </td>
                       <td className="col-low">
                         {(s.consecutive_errors || 0) > 0 ? (
                           <span style={{ color: 'var(--fair)' }} title={s.last_error || ''}>
@@ -342,6 +557,12 @@ export default function FederationSection({ notify }: SectionProps) {
                         </button>
                       </td>
                     </tr>
+                    {open && (
+                      <tr className="fed-expand">
+                        <td colSpan={7}><IntakeDetail sourceId={s.source_id} /></td>
+                      </tr>
+                    )}
+                    </Fragment>
                   )
                 })}
               </tbody>

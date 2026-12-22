@@ -88,11 +88,16 @@ updates:
     labels:
       - "area:infrastructure"
 
+  # The Dockerfile.* base images, pinned by digest. Python stays on the minor
+  # in .python-version: a version change is a hand edit made with that file.
   - package-ecosystem: docker
     directory: /infra/docker
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     labels:
       - "area:infrastructure"
 

@@ -319,6 +319,75 @@
         "title": "ApprovalListResponse",
         "type": "object"
       },
+      "ApprovalReview": {
+        "description": "How the calls behind a pending request were reviewed, read with the approval.",
+        "properties": {
+          "asked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The word a held filer asked for.",
+            "title": "Asked"
+          },
+          "because": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why a held filer was held.",
+            "title": "Because"
+          },
+          "contradicted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True when the held reason begins with the review overturning the call.",
+            "title": "Contradicted"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The upheld run that stands behind this request: the filer if it is upheld, otherwise one joining run.",
+            "title": "Run Id"
+          },
+          "state": {
+            "enum": [
+              "held",
+              "upheld",
+              "none",
+              "running",
+              "unreadable"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "ApprovalReview",
+        "type": "object"
+      },
       "ApproveRequest": {
         "properties": {
           "approved_by": {
@@ -344,6 +413,12 @@
             ],
             "description": "An isolation or account disable: the id of the stored candidate (parameters.containment.candidates) to act on. May be omitted when there is one.",
             "title": "Candidate"
+          },
+          "record_only": {
+            "default": false,
+            "description": "False (the default) expects Vigil to carry the step out: a step with no carrier is refused with 409, as before. True records an acceptance only, for a step with no carrier: it is set to accepted, nothing runs, and four-eyes and holds do not apply. 409 naming the current carrier state when it does not match what was expected; the row stays pending.",
+            "title": "Record Only",
+            "type": "boolean"
           }
         },
         "title": "ApproveRequest",
@@ -1468,6 +1543,16 @@
             "title": "Finding Ids",
             "type": "array"
           },
+          "handoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseHandoffView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "investigations": {
             "default": [],
             "items": {
@@ -1976,6 +2061,71 @@
           "field"
         ],
         "title": "CaseFieldConflict",
+        "type": "object"
+      },
+      "CaseHandoffView": {
+        "description": "A handoff waiting on the owner's acknowledgment (#6750). Read only.\n\nPresent only while its recipient owns the open case. ``overdue`` once\n``due_at`` has passed; ``outcome`` is what the overdue notice to the hander\ndid, null until it runs.",
+        "properties": {
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "handed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handed At"
+          },
+          "hander": {
+            "title": "Hander",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "notified",
+                  "no_recipient"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "recipient": {
+            "title": "Recipient",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "overdue"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipient",
+          "hander",
+          "state"
+        ],
+        "title": "CaseHandoffView",
         "type": "object"
       },
       "CaseIOCBulkResponse": {
@@ -2694,6 +2844,16 @@
             "title": "Findings Count",
             "type": "integer"
           },
+          "handoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseHandoffView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "health_status": {
             "anyOf": [
               {
@@ -2742,6 +2902,33 @@
             "default": false,
             "title": "Needs You",
             "type": "boolean"
+          },
+          "needs_you_group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "alarm",
+                  "not_settled",
+                  "held_dismissal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Needs You Group"
+          },
+          "needs_you_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Needs You Reason"
           },
           "owner_cannot_read": {
             "anyOf": [
@@ -2882,6 +3069,11 @@
             "title": "Closed Today",
             "type": "integer"
           },
+          "idle": {
+            "default": 0,
+            "title": "Idle",
+            "type": "integer"
+          },
           "needs_you": {
             "title": "Needs You",
             "type": "integer"
@@ -2892,6 +3084,11 @@
           },
           "waiting": {
             "title": "Waiting",
+            "type": "integer"
+          },
+          "working": {
+            "default": 0,
+            "title": "Working",
             "type": "integer"
           }
         },
@@ -4290,6 +4487,11 @@
               }
             ]
           },
+          "links": {
+            "default": 0,
+            "title": "Links",
+            "type": "integer"
+          },
           "newest_fetched_at": {
             "anyOf": [
               {
@@ -4301,6 +4503,18 @@
               }
             ],
             "title": "Newest Fetched At"
+          },
+          "newest_link_stated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newest Link Stated At"
           },
           "oldest_fetched_at": {
             "anyOf": [
@@ -5277,6 +5491,18 @@
             "description": "That call's arguments, verbatim: approving releases exactly these.",
             "title": "Args"
           },
+          "can_carry_out": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An approval or checkpoint: whether Vigil can carry the step out. False is a recommendation: Accept records it as accepted, not carried out.",
+            "title": "Can Carry Out"
+          },
           "case_id": {
             "anyOf": [
               {
@@ -5338,6 +5564,18 @@
             "title": "Created At",
             "type": "string"
           },
+          "disposition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An approval or checkpoint: always proposed here. None for parked and open_case.",
+            "title": "Disposition"
+          },
           "finding_id": {
             "anyOf": [
               {
@@ -5350,6 +5588,23 @@
             "description": "The first stored alert the approval's evidence names, so an item with no case can open it.",
             "title": "Finding Id"
           },
+          "group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "alarm",
+                  "not_settled",
+                  "held_dismissal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which wait an open_case run ending is: an alarm, a run that did not settle, or a held dismissal. Absent on an ask and on a demo case.",
+            "title": "Group"
+          },
           "hypotheses": {
             "description": "A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.",
             "items": {
@@ -5359,7 +5614,7 @@
             "type": "array"
           },
           "kind": {
-            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a demo-mode case that is not closed, answered by opening the case; its source_id is the case id.",
+            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.",
             "enum": [
               "approval",
               "checkpoint",
@@ -5387,6 +5642,17 @@
             ],
             "title": "Reversibility",
             "type": "string"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An approval or checkpoint: how the calls behind it were reviewed. Absent on parked, open_case, and a restricted placeholder."
           },
           "run_id": {
             "anyOf": [
@@ -5523,6 +5789,18 @@
             ],
             "title": "Approved By"
           },
+          "can_carry_out": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether Vigil can carry the step out: a carrier is bound for it, or its run or rollout acts on the answer.",
+            "title": "Can Carry Out"
+          },
           "confidence": {
             "anyOf": [
               {
@@ -5567,6 +5845,25 @@
               }
             ],
             "title": "Description"
+          },
+          "disposition": {
+            "anyOf": [
+              {
+                "enum": [
+                  "proposed",
+                  "accepted",
+                  "rejected",
+                  "not_taken",
+                  "ended"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What became of the step, read from status and who ended it: proposed (pending); accepted (approved, executed, failed or accepted: an accepted status was recorded and nothing ran); rejected (a person or an agent's reject tool decided it); not_taken (left unanswered at a close or expiry); ended (a run withdrew it or the reason is not stored: read rejection_reason).",
+            "title": "Disposition"
           },
           "evidence": {
             "anyOf": [
@@ -5672,6 +5969,17 @@
               }
             ],
             "title": "Reversibility"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the calls behind this request were reviewed: held, upheld, none, running, or unreadable. Absent on a restricted placeholder."
           },
           "status": {
             "anyOf": [
@@ -6006,6 +6314,8 @@
           },
           "limit": {
             "default": 100,
+            "maximum": 1000.0,
+            "minimum": 1.0,
             "title": "Limit",
             "type": "integer"
           },
@@ -6025,6 +6335,7 @@
           },
           "offset": {
             "default": 0,
+            "minimum": 0.0,
             "title": "Offset",
             "type": "integer"
           },
@@ -7298,7 +7609,7 @@
         "operationId": "get_api_v1_approvals",
         "parameters": [
           {
-            "description": "Filter by status: pending | approved | rejected | executed | failed.",
+            "description": "Filter by stored status: pending | approved | rejected | executed | failed | accepted | not_taken. accepted is a recorded acceptance nothing ran; not_taken was left unanswered at a close. Each row's disposition reads them together with legacy rejected rows.",
             "in": "query",
             "name": "status",
             "required": false,
@@ -7311,7 +7622,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Filter by status: pending | approved | rejected | executed | failed.",
+              "description": "Filter by stored status: pending | approved | rejected | executed | failed | accepted | not_taken. accepted is a recorded acceptance nothing ran; not_taken was left unanswered at a close. Each row's disposition reads them together with legacy rejected rows.",
               "title": "Status"
             }
           },
@@ -9196,6 +9507,16 @@
             "schema": {
               "default": false,
               "title": "Working",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "idle",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Idle",
               "type": "boolean"
             }
           },

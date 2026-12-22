@@ -59,6 +59,8 @@ def _is_run_id(run_id: str) -> bool:
 # and gets its terminal at seq 0; one with neither gets nothing. Given ``unheld_s``, the
 # terminal is written only if nobody has held the run for that long, on the database
 # clock that stamped the run and its lease, in the same statement as the write.
+# Given ``actor``, the terminal names who asked for the stop (``stopped_by``), as the
+# directive recorded it; absent where no one was asked (containment).
 def force_terminal(
     run_id: str,
     reason: str,
@@ -66,6 +68,7 @@ def force_terminal(
     cause: str = OPERATOR_STOP,
     outcome: str = "aborted",
     unheld_s: Optional[float] = None,
+    actor: Optional[str] = None,
 ) -> bool:
     if not _is_run_id(run_id):
         return False
@@ -86,7 +89,9 @@ def force_terminal(
                     "                      WHERE run_id = CAST(:run_id AS uuid) "
                     "                        AND owner IS NULL) "
                     "         THEN CAST(:parked AS text) "
-                    "         ELSE CAST(:reason AS text) END), "
+                    "         ELSE CAST(:reason AS text) END) "
+                    "  || CASE WHEN CAST(:actor AS text) IS NULL THEN '{}'::jsonb "
+                    "          ELSE jsonb_build_object('stopped_by', CAST(:actor AS text)) END, "
                     "  :version "
                     "FROM (SELECT coalesce("
                     "  (SELECT run_kind FROM agent_events "
@@ -115,6 +120,7 @@ def force_terminal(
                     "outcome": outcome,
                     "unheld": unheld_s,
                     "parked": parked_reason,
+                    "actor": actor or None,
                     "version": EVENT_SCHEMA_VERSION,
                 },
             ).one_or_none()
@@ -151,7 +157,7 @@ def stop_run(run_id: str, reason: str, actor: str) -> Dict[str, Any]:
         except RunAlreadyEnded:
             ended = recorded = True
         except UnknownRun:
-            recorded = ended_now = force_terminal(run_id, reason)
+            recorded = ended_now = force_terminal(run_id, reason, actor=actor)
     return {
         "abort_queued": queued,
         "already_ended": ended,
@@ -190,7 +196,7 @@ def escalate_overdue() -> int:
     forced = 0
     for run_id, actor, said in due:
         reason, parked = _reasons(said or "", actor)
-        forced += force_terminal(run_id, reason, parked)
+        forced += force_terminal(run_id, reason, parked, actor=actor)
     return forced
 
 

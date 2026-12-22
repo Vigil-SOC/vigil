@@ -40,16 +40,20 @@ from core.cases.assignee import (
     require_current_owner,
     require_owner_reads,
     resolve_assignee,
+    with_handoff,
     with_owner_state,
 )
 from core.cases.case_evidence_service import CaseEvidenceService
 from core.cases.case_handoff import (
+    acknowledge_case,
     assignee_needs_assign,
     claim_case,
+    handoff_handed_back,
 )
 from core.cases.case_handoff import move_case as move_case_row
 from core.cases.case_handoff import (
     newly_set_owner,
+    note_hand_back,
     note_owner,
     require_case_owner_on_team,
     require_owner_can_write,
@@ -64,6 +68,7 @@ from core.cases.case_status import (
     status_change,
 )
 from core.cases.closure import PERSON_CHANNELS, ClosureCategory, FalsePositiveCause
+from core.cases.closure_block import preview_closure_block
 from core.cases.combined_state import queue_item
 from core.cases.linked_entities import finding_entities
 from core.deps import provide_workflows
@@ -74,7 +79,7 @@ from core.findings.source_link import resolve_source_link
 from core.integrations.elastic.ingestion import ElasticIngestion, elastic_alert_status
 from core.memory.entity_keys import finding_entity_keys
 from core.reporting.recheck_review import case_recheck
-from core.response.approval_service import needs_you_case_ids
+from core.response.approval_service import needs_you
 from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
 from core.storage.case_repository import PAGE_LIMIT, CaseRepository, first_finding_id
 from core.storage.database_data_service import DatabaseDataService
@@ -102,6 +107,7 @@ from core.storage.schemas.case_api import (
     CaseSearchResponse,
     CaseSuccessResponse,
     CaseSummaryResponse,
+    ClosureDispositionsResponse,
 )
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -478,6 +484,26 @@ def _blank(value: Optional[str]) -> Optional[str]:
     return value or None
 
 
+def _needs_you_rows(
+    items: list,
+) -> tuple[list[str], dict[str, tuple[str, Optional[str]]]]:
+    """Case ids in list order, and each case's most urgent item.
+
+    The list is already oldest-within-kind. The first item that names a case
+    is the one the row shows.
+    """
+    order: list[str] = []
+    detail: dict[str, tuple[str, Optional[str]]] = {}
+    for item in items:
+        ids = [one for one in item.get("case_ids") or [] if one]
+        for case_id in ids:
+            if case_id in detail:
+                continue
+            detail[case_id] = (item.get("reason") or "", item.get("group"))
+            order.append(case_id)
+    return order, detail
+
+
 def _empty_queue(limit: int, offset: int) -> dict:
     """A database that is not connected has nothing to page."""
     return {
@@ -527,9 +553,11 @@ def get_cases(
     """One page of the case queue, plus the strip.
 
     Default is cases that are not closed. One ``needs_you()`` read supplies
-    the case ids that sort first; then resolution time left ascending, rows
-    with no SLA last, then last activity descending. The same set marks
-    ``needs_you`` on each row. Page size defaults to the repository limit.
+    the case ids, in that list's order, which sort first; then resolution time
+    left ascending, rows with no SLA last, then last activity descending. The
+    same read marks ``needs_you`` on each row and, from its most urgent item,
+    ``needs_you_reason`` and ``needs_you_group``. Page size defaults to the
+    repository limit.
     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
     latest investigation ran a workflow of that ``run_kind`` (none when no
     workflow has it); both compose with the other filters. ``working=true``
@@ -584,7 +612,9 @@ def get_cases(
         return _empty_queue(limit, offset)
 
     now = utcnow()
-    needs_you_ids = needs_you_case_ids()
+    # One read: the queue order, the id set, and each row's reason and group.
+    needs_you_order, needs_you_detail = _needs_you_rows(needs_you()["items"])
+    needs_you_ids = set(needs_you_order)
     kind = _blank(kind)
     workflow_ids = (
         {w["id"] for w in workflows.list_workflows() if w.get("run_kind") == kind}
@@ -615,6 +645,7 @@ def get_cases(
             closed=closed,
             now=now,
             needs_you_ids=needs_you_ids,
+            needs_you_order=needs_you_order,
             needs_you_only=needs_you_only,
             workflow_ids=workflow_ids,
             working=working,
@@ -632,18 +663,23 @@ def get_cases(
             counted_span=counted_span,
             team_ids=team_ids,
         )
-        cases = [
-            asdict(
-                queue_item(
-                    row,
-                    now,
-                    needs_you=row.case_id in needs_you_ids,
+        cases = []
+        for row in rows:
+            reason, group = needs_you_detail.get(row.case_id, (None, None))
+            cases.append(
+                asdict(
+                    queue_item(
+                        row,
+                        now,
+                        needs_you=row.case_id in needs_you_ids,
+                        needs_you_reason=reason,
+                        needs_you_group=group,
+                    )
                 )
             )
-            for row in rows
-        ]
         # owner_state and owner_on_team, from one membership lookup.
         with_owner_state(session, cases)
+        with_handoff(session, cases, now)
     return {
         "cases": cases,
         "total": total,
@@ -767,6 +803,7 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
         detail_fields(case.get("status"), investigations, closure, runs, steps, facts)
     )
     with_owner_state(session, [case])
+    with_handoff(session, [case], utcnow())
     if session is not None:
         case["alerts_since_last_run"] = case_records_service.alerts_since_last_run(
             session, case_id
@@ -1050,6 +1087,14 @@ def update_case(
     )
 
     change = status_change(case.get("status"), case_data.status)
+    # Read before the write: a hand back while a handoff waits tells its hander.
+    handed_back = (
+        handoff_handed_back(
+            session, case_id, updates["assignee"], current_user.username
+        )
+        if "assignee" in updates and not data_service.is_demo_mode()
+        else None
+    )
 
     # The write and a close share this session: a refused trail append raises
     # (500, nothing written); Paused is a 503.
@@ -1063,6 +1108,7 @@ def update_case(
             previous=case.get("assignee"),
             new=updates["assignee"],
         )
+        note_hand_back(session, case_id, handed_back)
 
     if change:
         record_status_change(
@@ -1133,6 +1179,26 @@ def claim_case_route(
     stored owner is not a current account.
     """
     case = claim_case(session, case_id, current_user)
+    return CaseSchema.dump(case)
+
+
+@router.post(
+    "/{case_id}/acknowledge",
+    dependencies=_CASES_WRITE,
+    response_model=CaseSchema,
+    openapi_extra=_BETA["openapi_extra"],
+)
+def acknowledge_case_route(
+    case_id: str,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
+    """Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
+
+    Only the owner may, while the handoff that gave it to them is waiting; a
+    case with nothing waiting is a 409.
+    """
+    case = acknowledge_case(session, case_id, current_user.username)
     return CaseSchema.dump(case)
 
 
@@ -1377,6 +1443,32 @@ def export_iocs(case_id: str, format: str = "json"):
         return {"format": "json", "content": content}
 
 
+@router.get(
+    "/{case_id}/closure-dispositions",
+    response_model=ClosureDispositionsResponse,
+    openapi_extra=_BETA["openapi_extra"],
+)
+def closure_dispositions(
+    case_id: str,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
+    """The disposition block a close now would append, or empty when it would not.
+
+    The same text ``close_case`` appends, including Not taken for an ask this
+    close would settle. Empty when that text is already the latest block.
+    Read-only: the record of who accepted what is not a field the closer edits.
+    A caller who cannot read the case gets no text. A recommendation on a case
+    the caller cannot read is left out; the close itself stores the full list.
+    """
+    case = session.get(Case, case_id)
+    if case is None or not may_read_case(case):
+        raise HTTPException(status_code=404, detail="Case not found")
+    return {
+        "text": preview_closure_block(session, case_id, closer=current_user.username)
+    }
+
+
 @router.post(
     "/{case_id}/close",
     dependencies=_CASES_WRITE,
@@ -1394,12 +1486,13 @@ def close_case(
 
     from core.cases.case_workflow_service import CaseWorkflowService
 
-    if data.expected:
-        case = _case_to_edit(session, case_id)
-        if not case:
-            raise HTTPException(status_code=404, detail="Case not found")
-        if conflicts := _stale_fields(case, data.expected):
-            return _conflict_response(conflicts)
+    # Always through the read check: without it, omitting expected would close
+    # a restricted case the caller may not read (#6602).
+    case = _case_to_edit(session, case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+    if data.expected and (conflicts := _stale_fields(case, data.expected)):
+        return _conflict_response(conflicts)
 
     closure = CaseWorkflowService().close_case(
         session,

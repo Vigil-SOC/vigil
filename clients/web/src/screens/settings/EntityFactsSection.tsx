@@ -83,6 +83,8 @@ export default function EntityFactsSection() {
                   <th className="num">Rows</th>
                   <th>Oldest</th>
                   <th>Newest</th>
+                  <th className="num" title="Entity Links this source's reads stated, ended ones included">Links</th>
+                  <th>Newest link</th>
                   <th className="num">Hit rate</th>
                   <th>Last failure</th>
                 </tr>
@@ -96,6 +98,8 @@ export default function EntityFactsSection() {
                       <td className="num mono">{s.rows.toLocaleString()}</td>
                       <td className="mono">{ago(s.oldest_fetched_at)}</td>
                       <td className="mono">{ago(s.newest_fetched_at)}</td>
+                      <td className="num mono">{s.links.toLocaleString()}</td>
+                      <td className="mono">{ago(s.newest_link_stated_at)}</td>
                       <td className="num mono" title={`${s.served} served, ${s.fetched} fetched, ${s.unavailable} unanswered`}>
                         {s.hit_rate == null ? '—' : `${Math.round(s.hit_rate * 100)}%`}
                         {asked > 0 && <span className="text-tx-3"> · {s.served}/{asked}</span>}
@@ -112,7 +116,7 @@ export default function EntityFactsSection() {
             </table>
           </div>
           <p className="lim-foot">
-            Hit rate and last failure cover the {window}. Hit rate: lookups served from a held row, out of every lookup triage made. A failure shows its kind only; the source’s error text is not kept.
+            Links: Entity Links the source’s reads stated between the key read and another key naming the same subject. Hit rate and last failure cover the {window}. Hit rate: lookups served from a held row, out of every lookup triage made. A failure shows its kind only; the source’s error text is not kept.
           </p>
 
           <div>

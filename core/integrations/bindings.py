@@ -53,6 +53,8 @@ CAPABILITY_NAMES: Tuple[str, ...] = (
     "host_record",
     # Vigil's entity lookup (#6473): declared context, facts, an address at a time.
     "entity_facts",
+    # Which controls fail on a cloud resource, from a posture tool (#6709).
+    "failing_controls",
     "sandbox_hash_lookup",
     "sandbox_report",
     "topology_graph",
@@ -369,12 +371,8 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
         rows = raw.get("rows")
         if rows is not None and not _name(rows):
             raise InvalidBinding("rows must name the list the lookup answers in")
-        address_arg = raw.get("address_arg")
-        if address_arg is not None and not _name(address_arg):
-            raise InvalidBinding("address_arg must be an argument name")
         out.update(
             lookup_arg=need("lookup_arg"),
-            address_arg=address_arg,
             rows=rows,
             id=need("id"),
             name=need("name"),
@@ -394,7 +392,6 @@ def carrier(raw: Any, server: str, tool: str) -> Dict[str, Any]:
             )
         out.update(
             lookup_arg=None,
-            address_arg=None,
             rows=None,
             id=None,
             name=None,
@@ -484,14 +481,10 @@ def refusal(found: Dict[str, Any], target: str) -> Optional[str]:
 
 
 def lookup_args(found: Dict[str, Any], target: str) -> Dict[str, str]:
-    """The lookup's arguments: the address argument for an address, when named;
-    else the lookup argument, filled into the lookup's template when it has one."""
-    from core.response.proposal_targets import _is_ip
-
-    address = _is_ip(target)
-    if found["address_arg"] and address:
-        return {found["address_arg"]: target}
-    template = found.get("address_template" if address else "template")
+    """The lookup argument, filled into the lookup's template when it has one.
+    Never called with an address: a vendor knows only the last machine to hold
+    one, so containment refuses it before any lookup."""
+    template = found.get("template")
     if template:
         return {found["lookup_arg"]: template.format(target=_quoted(target))}
     return {found["lookup_arg"]: target}
@@ -538,7 +531,7 @@ def state_reads() -> Tuple[Dict[str, Any], ...]:
             if rows is not None and not _name(rows):
                 raise InvalidBinding(f"{where}: rows must name the list it answers in")
             templates = {}
-            for part in ("template", "address_template"):
+            for part in ("template",):
                 value = raw.get(part)
                 if value is not None and (
                     not isinstance(value, str) or "{target}" not in value
@@ -558,7 +551,6 @@ def state_reads() -> Tuple[Dict[str, Any], ...]:
                     "act": raw["reads"],
                     "lookup": tool,
                     "lookup_arg": raw["lookup_arg"],
-                    "address_arg": None,
                     **templates,
                     "rows": rows,
                     "name": raw["name"],
@@ -729,17 +721,30 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         return None
     if not isinstance(raw, dict):
         raise InvalidBinding("a fact read is an object: label and kinds")
-    unknown = set(raw) - {"label", "kinds", "list", "grants", "at"}
+    unknown = set(raw) - {
+        "label",
+        "kinds",
+        "list",
+        "grants",
+        "links",
+        "at",
+        "traffic",
+        "controls",
+    }
     if unknown:
         raise InvalidBinding(
-            f"the fact read has {sorted(unknown)[0]!r}; label, kinds, list, grants or at"
+            f"the fact read has {sorted(unknown)[0]!r}; "
+            "label, kinds, list, grants, links, at, traffic or controls"
         )
     label = raw.get("label")
     if not isinstance(label, str) or not label.strip():
         raise InvalidBinding("the fact read needs a label, how the prompt names it")
     kinds = raw.get("kinds")
-    # A fact read with an at part (#6473) may answer addresses at a time alone.
-    if kinds in (None, {}) and raw.get("at") is not None:
+    # A fact read with an at (#6473), traffic (#6516) or controls (#6709) part
+    # needs no kinds.
+    if kinds in (None, {}) and any(
+        raw.get(p) is not None for p in ("at", "traffic", "controls")
+    ):
         kinds = {}
     elif not isinstance(kinds, dict) or not kinds:
         raise InvalidBinding("the fact read needs kinds: Entity Key kind to calls")
@@ -757,6 +762,10 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
         read["list"] = _fact_list(raw["list"])
     if raw.get("at") is not None:
         read["at"] = _fact_at(raw["at"])
+    if raw.get("traffic") is not None:
+        read["traffic"] = _fact_traffic(raw["traffic"])
+    if raw.get("controls") is not None:
+        read["controls"] = _fact_controls(raw["controls"])
     grants = raw.get("grants")
     if grants is not None:
         # The fields that are grants (#5806): labels some call already declares.
@@ -771,6 +780,28 @@ def fact_read(raw: Any) -> Optional[Dict[str, Any]]:
                     f"grants names {g!r}, a field label no call of the fact read declares"
                 )
         read["grants"] = list(dict.fromkeys(g.strip() for g in grants))
+    links = raw.get("links")
+    if links is not None:
+        # The fields that state an Entity Link (#6581): label -> the key kind its
+        # values mint. Never agent: an agent is not the identity it acts as.
+        if not isinstance(links, dict) or not links:
+            raise InvalidBinding("links maps field labels to Entity Key kinds")
+        labels = {f for calls in out.values() for c in calls for f in c["fields"]}
+        kinds_ok = [k for k in ENTITY_KEY_TYPES if k != "agent"]
+        marked: Dict[str, str] = {}
+        for name, kind in links.items():
+            name = str(name).strip()
+            if name not in labels:
+                raise InvalidBinding(
+                    f"links names {name!r}, a field label no call of the fact read declares"
+                )
+            if kind not in kinds_ok:
+                raise InvalidBinding(
+                    f"links.{name}: {kind!r} is not an Entity Key kind a link may "
+                    f"mint; one of {', '.join(kinds_ok)}"
+                )
+            marked[name] = kind
+        read["links"] = marked
     return read
 
 
@@ -912,6 +943,220 @@ def _fact_at(raw: Any) -> Dict[str, Any]:
     return out
 
 
+# Vigil's five severity words, worst first (#6709); a controls part maps onto them.
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL")
+# What a controls answer may say about the read as a whole, by path into it.
+CONTROLS_SAID = ("set_up", "covers", "more", "paged", "remediation", "alerts")
+
+
+def _fact_controls(raw: Any) -> Dict[str, Any]:
+    """The failing-controls part (#6709): which controls fail on a resource.
+    {kinds, list, one, rows, id, severity?, title?, remediation_url?,
+    resource?, alert_id?, severity_map?, scope?, prefix?, said?, unverified?}. list is one
+    call filling {value}; one reads a single control, filling {value} and
+    {control}. rows is a dotted path to the records; id, severity, title,
+    remediation_url, resource (which resource a row is on: required with
+    prefix) and alert_id (the stored alert's external_id) are paths into each
+    record. severity_map maps the tool's words onto Vigil's five; scope is
+    {arg, config, default?}, as at.target, for an argument from the
+    integration's settings. prefix: the tool takes a value whose only * is
+    last. said maps set_up (false: not a source), covers, more, paged,
+    remediation and alerts (the text every alert ID of the tool starts with)
+    to paths into the answer itself. unverified is the line every
+    row of the tool carries until a run against the real tool passes."""
+    from core.memory.recall_contract import ENTITY_KEY_TYPES
+
+    where = "controls"
+    if not isinstance(raw, dict):
+        raise InvalidBinding("controls is an object: kinds, list, one, rows, id")
+    allowed = {
+        "kinds",
+        "list",
+        "one",
+        "rows",
+        "id",
+        "severity",
+        "title",
+        "remediation_url",
+        "resource",
+        "alert_id",
+        "severity_map",
+        "scope",
+        "prefix",
+        "said",
+        "unverified",
+    }
+    unknown = set(raw) - allowed
+    if unknown:
+        raise InvalidBinding(f"controls has {sorted(unknown)[0]!r}")
+    kinds = raw.get("kinds")
+    if (
+        not isinstance(kinds, list)
+        or not kinds
+        or any(k not in ENTITY_KEY_TYPES or k == "agent" for k in kinds)
+    ):
+        raise InvalidBinding(
+            f"{where}.kinds lists the Entity Key kinds it reads, of "
+            f"{', '.join(k for k in ENTITY_KEY_TYPES if k != 'agent')}"
+        )
+    out: Dict[str, Any] = {"kinds": list(dict.fromkeys(kinds))}
+    for part, names in (("list", ("value",)), ("one", ("value", "control"))):
+        call = raw.get(part)
+        here = f"{where}.{part}"
+        if not isinstance(call, dict) or set(call) - {"tool", "args"}:
+            raise InvalidBinding(f"{here} is {{tool?, args}}")
+        tool = call.get("tool")
+        if tool is not None and not _name(tool):
+            raise InvalidBinding(f"{here}: tool must be a bare tool name of the server")
+        args = call.get("args") or {}
+        if not isinstance(args, dict):
+            raise InvalidBinding(f"{here}: args must map argument names to values")
+        _template(args, f"{here}.args", names)
+        for name in names:
+            if f"{{{name}}}" not in json.dumps(args):
+                raise InvalidBinding(f"{here}.args must fill {{{name}}}")
+        out[part] = {"tool": tool, "args": args}
+    if not _name(raw.get("rows")):
+        raise InvalidBinding(f"{where}.rows must be a dotted path to the records")
+    out["rows"] = raw["rows"]
+    prefix = raw.get("prefix", False)
+    if not isinstance(prefix, bool):
+        raise InvalidBinding(f"{where}.prefix is true or false")
+    out["prefix"] = prefix
+    for part in (
+        "id",
+        "severity",
+        "title",
+        "remediation_url",
+        "resource",
+        "alert_id",
+    ):
+        if raw.get(part) is None:
+            if part == "id" or (part == "resource" and prefix):
+                why = "with prefix true, " if part == "resource" else ""
+                raise InvalidBinding(f"{where}.{part}: {why}a path is needed")
+            out[part] = []
+            continue
+        out[part] = _paths(raw[part], f"{where}.{part}")
+    mapped = raw.get("severity_map")
+    if mapped is not None:
+        if not isinstance(mapped, dict) or not mapped:
+            raise InvalidBinding(f"{where}.severity_map maps the tool's words")
+        out_map = {}
+        for value, word in mapped.items():
+            if _key(value) is None or word not in SEVERITIES:
+                raise InvalidBinding(
+                    f"{where}.severity_map maps {value!r} to none of "
+                    f"{', '.join(SEVERITIES)}"
+                )
+            out_map[_key(value)] = word
+        mapped = out_map
+    out["severity_map"] = mapped
+    scope = raw.get("scope")
+    if scope is not None:
+        if (
+            not isinstance(scope, dict)
+            or not _name(scope.get("arg"))
+            or set(scope) - {"arg", "config", "default"}
+            or not all(v is None or _name(v) for v in scope.values())
+        ):
+            raise InvalidBinding(f"{where}.scope is {{arg, config?, default?}}")
+        scope = {k: scope.get(k) for k in ("arg", "config", "default")}
+    out["scope"] = scope
+    said = raw.get("said") or {}
+    if not isinstance(said, dict) or set(said) - set(CONTROLS_SAID):
+        raise InvalidBinding(
+            f"{where}.said maps {', '.join(CONTROLS_SAID)} to paths into the answer"
+        )
+    if not all(_name(v) for v in said.values()):
+        raise InvalidBinding(f"{where}.said: each is one dotted path")
+    out["said"] = dict(said)
+    unverified = raw.get("unverified")
+    if unverified is not None and (
+        not isinstance(unverified, str) or not unverified.strip()
+    ):
+        raise InvalidBinding(f"{where}.unverified is the line its rows carry")
+    out["unverified"] = unverified.strip() if unverified else None
+    paths = [out["rows"], *said.values()]
+    paths += [p for k in ("id", "severity", "title", "resource") for p in out[k]]
+    for text in paths:
+        if word := never_stored(text):
+            raise InvalidBinding(
+                f"{where} names {text!r}, and entity facts never stores {word}"
+            )
+    return out
+
+
+def controls_args(
+    call: Dict[str, Any], value: str, control: Optional[str] = None
+) -> Dict[str, Any]:
+    """A controls call's arguments with {value} and {control} filled in."""
+    filled = {"value": value, "control": control or ""}
+
+    def fill(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: fill(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [fill(x) for x in v]
+        if isinstance(v, str):
+            whole = v[1:-1] if v.startswith("{") and v.endswith("}") else None
+            if whole in filled:
+                return filled[whole]
+            return v.format(**{k: _quoted(x) for k, x in filled.items()})
+        return v
+
+    return fill(call["args"])
+
+
+def controls_records(part: Dict[str, Any], rows: Any) -> List[Dict[str, str]]:
+    """Each record of a controls answer as {id, severity, title,
+    remediation_url, resource, alert_id}; a record with no id is left out.
+    A severity the map does not name reads as the tool wrote it, upper-cased."""
+    head = rows[0] if isinstance(rows, list) and rows else rows
+    records = _at(head, part["rows"]) if isinstance(head, dict) else None
+
+    def first(record: Any, paths: List[str]) -> str:
+        for path in paths:
+            v = _kept(_at(record, path))
+            if v not in (None, "", []) and not isinstance(v, list):
+                return str(v)
+        return ""
+
+    out = []
+    for record in records if isinstance(records, list) else []:
+        row = {
+            k: first(record, part[k])
+            for k in ("id", "severity", "title", "remediation_url", "resource")
+        }
+        row["alert_id"] = first(record, part["alert_id"])
+        if not row["id"]:
+            continue
+        mapped = part["severity_map"] or {}
+        row["severity"] = str(mapped.get(row["severity"], row["severity"])).upper()
+        out.append(row)
+    return out
+
+
+def controls_said(part: Dict[str, Any], rows: Any) -> Dict[str, Any]:
+    """What the answer says about the read as a whole, by the part's said paths."""
+    head = rows[0] if isinstance(rows, list) and rows else rows
+    if not isinstance(head, dict):
+        return {}
+    return {k: _kept(_at(head, p)) for k, p in part["said"].items()}
+
+
+def severity_rank(word: str) -> int:
+    """Where a severity word sorts, worst first; any other word last."""
+    return SEVERITIES.index(word) if word in SEVERITIES else len(SEVERITIES)
+
+
+def controls_tools(facts: Dict[str, Any], tool: str) -> List[str]:
+    """Every bare tool the controls part calls."""
+    part = facts.get("controls") or {}
+    calls = [part[c] for c in ("list", "one") if part.get(c)]
+    return list(dict.fromkeys(c["tool"] or tool for c in calls))
+
+
 def at_args(call: Dict[str, Any], value: str, start: str, end: str) -> Dict[str, Any]:
     """An at call's arguments with the address and window filled in, as
     ``fact_args`` fills ``{value}``."""
@@ -959,11 +1204,225 @@ def at_records(at: Dict[str, Any], rows: Any) -> List[Dict[str, Any]]:
     return out
 
 
+# A traffic part's placeholders (#6516). The first pass reads crown jewels and
+# admin-type access, so only it may name the addresses and ports.
+TRAFFIC_FIRST = ("from", "to", "limit", "addresses", "ports")
+TRAFFIC_SECOND = ("from", "to", "limit")
+
+
+def _stored_path(text: str) -> Optional[str]:
+    """``never_stored`` for a path into an aggregation bucket: a leading ``key``
+    (the bucket's value, or a composite bucket's object) and ``doc_count`` pass."""
+    if text in ("key", "doc_count"):
+        return None
+    return never_stored(text[4:] if text.startswith("key.") else text)
+
+
+def _fact_traffic(raw: Any) -> Dict[str, Any]:
+    """The daily traffic part (#6516): totals between declared ends.
+    {first, second, rows, source, destination, port, count?, outcome?, blocked?,
+    first_seen?, last_seen?, direction?, limit?, target?}. first and second are
+    call lists; each call's args fill {from}, {to} (the day, ISO 8601 UTC) and
+    {limit} (the row limit plus one), and the first pass's {addresses} (the
+    crown jewels' cidr:/ip: selectors) and {ports} (the admin-type ports). rows
+    is a dotted path to the records; the rest are paths into each record, read
+    in memory and never stored. target is {arg, config}: the integration field
+    that names what is searched, with no default."""
+    where = "traffic"
+    parts = {"first", "second", "rows", "source", "destination", "port"}
+    if not isinstance(raw, dict):
+        raise InvalidBinding(f"traffic is an object: {', '.join(sorted(parts))}")
+    optional = {"count", "outcome", "blocked", "first_seen", "last_seen"}
+    unknown = set(raw) - parts - optional - {"direction", "limit", "target"}
+    if unknown:
+        raise InvalidBinding(f"traffic has {sorted(unknown)[0]!r}")
+    out: Dict[str, Any] = {}
+    for part, names in (("first", TRAFFIC_FIRST), ("second", TRAFFIC_SECOND)):
+        calls = raw.get(part)
+        if not isinstance(calls, list) or not calls:
+            raise InvalidBinding(f"traffic needs {part}: the calls of that pass")
+        out[part] = []
+        for i, call in enumerate(calls):
+            here = f"traffic.{part}[{i}]"
+            if not isinstance(call, dict) or set(call) - {"tool", "args"}:
+                raise InvalidBinding(f"{here} is {{tool?, args}}")
+            tool = call.get("tool")
+            if tool is not None and not _name(tool):
+                raise InvalidBinding(
+                    f"{here}: tool must be a bare tool name of the server"
+                )
+            args = call.get("args") or {}
+            if not isinstance(args, dict):
+                raise InvalidBinding(f"{here}: args must map argument names to values")
+            text = json.dumps(args)
+            if part == "second" and ("{addresses}" in text or "{ports}" in text):
+                raise InvalidBinding(
+                    f"{here}: the second pass reads all traffic; "
+                    "{addresses} and {ports} are the first pass's"
+                )
+            _template(args, f"{here}.args", names)
+            out[part].append({"tool": tool, "args": args})
+    if not _name(raw.get("rows")):
+        raise InvalidBinding(f"{where}.rows must be a dotted path to the records")
+    out["rows"] = raw["rows"]
+    for part in ("source", "destination", "port"):
+        out[part] = _paths(raw.get(part), f"{where}.{part}")
+    for part in ("count", "outcome", "first_seen", "last_seen"):
+        v = raw.get(part)
+        out[part] = None if v is None else _paths(v, f"{where}.{part}")
+    blocked = raw.get("blocked")
+    if blocked is not None and (
+        out["outcome"] is None
+        or not isinstance(blocked, list)
+        or not blocked
+        or any(_key(b) is None for b in blocked)
+    ):
+        raise InvalidBinding(
+            f"{where}.blocked lists the outcome values that mean blocked"
+        )
+    out["blocked"] = [_key(b) for b in blocked or []]
+    direction = raw.get("direction")
+    if direction is not None:
+        if (
+            not isinstance(direction, dict)
+            or set(direction) - {"path", "opened", "replies"}
+            or not _name(direction.get("path"))
+            or not all(
+                isinstance(direction.get(k, []), list)
+                and all(_key(v) is not None for v in direction.get(k, []))
+                for k in ("opened", "replies")
+            )
+        ):
+            raise InvalidBinding(
+                f"{where}.direction is {{path, opened?, replies?}}: a path and the "
+                "values meaning the source side opened it, or the row is a reply"
+            )
+        direction = {
+            "path": [direction["path"]],
+            **{
+                k: [_key(v) for v in direction.get(k, [])]
+                for k in ("opened", "replies")
+            },
+        }
+    out["direction"] = direction
+    paths = [out["rows"]]
+    for part in (
+        "source",
+        "destination",
+        "port",
+        "count",
+        "outcome",
+        "first_seen",
+        "last_seen",
+    ):
+        paths += out[part] or []
+    paths += direction["path"] if direction else []
+    for text in paths:
+        if word := _stored_path(text):
+            raise InvalidBinding(
+                f"{where} names {text!r}, and entity facts never stores {word}"
+            )
+    limit = raw.get("limit", 10_000)
+    if (
+        not isinstance(limit, int)
+        or isinstance(limit, bool)
+        or not 1 <= limit <= 60_000
+    ):
+        raise InvalidBinding(f"{where}.limit is a whole number from 1 to 60000")
+    out["limit"] = limit
+    target = raw.get("target")
+    if target is not None:
+        if (
+            not isinstance(target, dict)
+            or set(target) != {"arg", "config"}
+            or not all(_name(v) for v in target.values())
+        ):
+            raise InvalidBinding(f"{where}.target is {{arg, config}}, with no default")
+        target = dict(target)
+    out["target"] = target
+    return out
+
+
+def traffic_args(call: Dict[str, Any], filled: Dict[str, Any]) -> Dict[str, Any]:
+    """A traffic call's arguments filled: an argument that is one placeholder
+    alone takes the value itself (a list stays a list); inside a longer string a
+    list or number is written as JSON and text as ``at_args`` writes it."""
+
+    def text(x: Any) -> str:
+        return _quoted(x) if isinstance(x, str) else json.dumps(x)
+
+    def fill(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: fill(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [fill(x) for x in v]
+        if isinstance(v, str):
+            whole = v[1:-1] if v.startswith("{") and v.endswith("}") else None
+            if whole in filled:
+                return filled[whole]
+            return v.format(**{k: text(x) for k, x in filled.items()})
+        return v
+
+    return fill(call["args"])
+
+
+def traffic_records(traffic: Dict[str, Any], rows: Any) -> List[Dict[str, Any]]:
+    """Each record a traffic answer holds, read in memory: source, destination,
+    port, count, blocked (None when no outcome is read), first and last seen,
+    and direction ("opened", "reply" or None for not known). Nothing is kept."""
+    head = rows[0] if isinstance(rows, list) and rows else rows
+    records = _at(head, traffic["rows"]) if isinstance(head, dict) else None
+
+    def first(record: Any, paths: Optional[List[str]]) -> Any:
+        for path in paths or []:
+            v = _kept(_at(record, path))
+            if v not in (None, "", []) and not isinstance(v, list):
+                return v
+        return None
+
+    out = []
+    for record in records if isinstance(records, list) else []:
+        count = first(record, traffic["count"])
+        outcome = first(record, traffic["outcome"])
+        direction = None
+        if traffic["direction"]:
+            said = _key(first(record, traffic["direction"]["path"]))
+            direction = (
+                "reply"
+                if said in traffic["direction"]["replies"]
+                else "opened" if said in traffic["direction"]["opened"] else None
+            )
+        out.append(
+            {
+                "source": first(record, traffic["source"]),
+                "destination": first(record, traffic["destination"]),
+                "port": first(record, traffic["port"]),
+                # A row with no count stands for one connection; SQL and SPL
+                # answers carry counts as text.
+                "count": int(count) if str(count).isdigit() else 1,
+                "blocked": (
+                    None
+                    if traffic["outcome"] is None
+                    else _key(outcome) in traffic["blocked"]
+                ),
+                "first_seen": first(record, traffic["first_seen"]),
+                "last_seen": first(record, traffic["last_seen"]),
+                # Without a direction path the source side is the one that opened it.
+                "direction": direction if traffic["direction"] else "opened",
+            }
+        )
+    return out
+
+
 def fact_tools(facts: Dict[str, Any], tool: str) -> List[str]:
     """Every bare tool ``facts`` calls, the bound ``tool`` for a call naming none."""
     calls = [c for cs in facts["kinds"].values() for c in cs]
     calls += (facts.get("list") or {}).get("calls", [])
     calls += (facts.get("at") or {}).get("calls", [])
+    traffic = facts.get("traffic") or {}
+    calls += traffic.get("first", []) + traffic.get("second", [])
+    controls = facts.get("controls") or {}
+    calls += [controls[c] for c in ("list", "one") if controls.get(c)]
     return list(dict.fromkeys(c["tool"] or tool for c in calls))
 
 
@@ -1108,6 +1567,8 @@ class BindingBody(BaseModel):
     scope_arg: Optional[str] = None
     lookup: Optional[str] = None
     lookup_arg: Optional[str] = None
+    # Accepted so a carrier declared with it still loads, and ignored: an
+    # address names no one machine, so no lookup is ever made by one.
     address_arg: Optional[str] = None
     rows: Optional[str] = None
     id: Optional[str] = None

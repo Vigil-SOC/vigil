@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { approvalsApi, type ApprovalAction } from '../../services/api'
 import { HoldButton } from '../../shared/HoldButton'
-import { ContainmentState } from '../../shared/containment'
-import { containmentOf, undoable, useOwnAccount, vendorName } from '../../shared/containmentRead'
+import { ContainmentState, ContainmentTargets } from '../../shared/containment'
+import { canApprove, chosenCandidate, containmentOf, undoable, useOwnAccount, vendorName, type ContainmentCandidate } from '../../shared/containmentRead'
+import { CallArgs } from '../../shared/CallArgs'
+import { StepScore } from '../../shared/StepScore'
+import { DispositionMark, RECORD_ACCEPT_BODY, recordAcceptTitle } from '../../shared/disposition'
+import { visibleText } from '../../shared/visibleText'
+import { reviewWords } from '../../shared/review'
+import { UtcTime } from '../../shared/UtcTime'
 import { utcWhen } from '../../shared/utc'
+import { responseStatus } from '../../shared/errorText'
+import { ConfirmDialog } from '../../shared/ui'
+import { useToast } from '../../shell/toast'
+import { useFusedDecision } from '../../shell/useFusedDecision'
+import { isCaseAskAction, narrativeOf } from './caseAsks'
 import { errorDetail } from './caseFormat'
 
-/** A row the backend carried out through a vendor: it was resolved to candidates (#5234). */
-const carried = (a: ApprovalAction) => Boolean((a.parameters as { containment?: unknown } | null)?.containment)
 /** Each kind's undo verb and the state it undoes; a kind with none (a session revoke) has no undo. */
 const UNDO: Record<string, { verb: string; done: string }> = {
   isolate_host: { verb: 'Release', done: 'contained' },
@@ -17,43 +26,74 @@ const UNDO: Record<string, { verb: string; done: string }> = {
   block_agent: { verb: 'Unblock', done: 'blocked' },
   slow_agent: { verb: 'Unblock', done: 'slowed' },
   block_tool: { verb: 'Unblock', done: 'blocked' },
+  revoke_grant: { verb: 'Restore', done: 'revoked' },
 }
 const pastOf = (verb: string) => (verb.endsWith('e') ? `${verb}d` : `${verb}ed`)
 /** Read again on the needs block's interval, so a requested act shows its vendor's answer. */
 const POLL_MS = 20_000
 
+type Params = {
+  containment?: unknown
+  undoes?: string
+  tool?: string
+  args?: string
+  until?: string
+  ended?: string
+  step_score?: unknown
+}
 type Result = { state?: string; error?: string; vendor?: string; vendor_id?: string | number; run_by?: string; undone_by?: string }
+const paramsOf = (a: ApprovalAction) => (a.parameters ?? {}) as Params
 const resultOf = (a: ApprovalAction) => (a.execution_result ?? {}) as Result
-const undoesOf = (a: ApprovalAction) => ((a.parameters ?? {}) as { undoes?: string }).undoes
-/** An act's end time and, once its case closed, why it is ending (#6359). */
-const endOf = (a: ApprovalAction) => (a.parameters ?? {}) as { until?: string; ended?: string }
+const undoesOf = (a: ApprovalAction) => paramsOf(a).undoes
 
 /** An approved containment's state: held by a stop, running, or what the vendor answered. */
 function stateOf(a: ApprovalAction): string {
-  if (a.status === 'approved') return (a as { held?: boolean }).held ? 'held' : 'running'
+  if (a.status === 'approved') return a.held ? 'held' : 'running'
   if (a.status === 'failed') return 'failed'
   return resultOf(a).state ?? 'requested'
 }
 
+/** Statuses of a row the backend ran. `accepted` was recorded and nothing ran. */
+const RAN = new Set(['approved', 'executed', 'failed'])
 const OPEN = new Set(['held', 'running', 'requested'])
 
-/** The containments approved on this case, with their undo (Release, Enable, Unblock) and Run again (#5060, #5234). */
-export function CaseContainments({ caseId, canDecide, refreshKey }: { caseId: string; canDecide: boolean; refreshKey: number }) {
+const FAIL = 'Could not update that decision'
+
+/**
+ * The case's asks, one list, each by its disposition. Execution, undo and run-again
+ * sit on the accepted row; an undo is a lift on that act, not a row of its own.
+ */
+export function CaseRecommendations({ caseId, canDecide, refreshKey }: { caseId: string; canDecide: boolean; refreshKey: number }) {
   const [rows, setRows] = useState<ApprovalAction[]>([])
+  const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  // The optional reason typed before each act's undo hold.
+  const [notice, setNotice] = useState<{ id: string; text: string } | null>(null)
+  const [confirming, setConfirming] = useState<ApprovalAction | null>(null)
+  const [rejecting, setRejecting] = useState<string | null>(null)
+  const [reason, setReason] = useState('')
+  const [picked, setPicked] = useState<Record<string, string | null>>({})
   const [why, setWhy] = useState<Record<string, string>>({})
   const own = useOwnAccount()
   const ticket = useRef(0)
+  const { pending, settled } = useToast()
+  const seenSettled = useRef(settled)
 
   const load = useCallback(async () => {
     const mine = ++ticket.current
     try {
       const res = await approvalsApi.list({ case_id: caseId, limit: 500 })
-      if (mine === ticket.current) setRows(res.data.actions.filter((a) => carried(a) && a.status !== 'pending' && a.status !== 'rejected'))
+      if (mine !== ticket.current) return
+      const actions = res.data.actions
+      setRows(actions)
+      setFailed(false)
+      setNotice((held) => {
+        if (!held) return held
+        const row = actions.find((action) => action.action_id === held.id)
+        return row?.disposition === 'proposed' ? held : null
+      })
     } catch {
-      // a failed read keeps what is shown
+      if (mine === ticket.current) setFailed(true)
     }
   }, [caseId])
 
@@ -63,113 +103,342 @@ export function CaseContainments({ caseId, canDecide, refreshKey }: { caseId: st
     return () => window.clearInterval(timer)
   }, [load, refreshKey])
 
-  const act = async (id: string, call: () => Promise<unknown>) => {
+  useEffect(() => {
+    if (seenSettled.current === settled) return
+    seenSettled.current = settled
+    void load()
+  }, [settled, load])
+
+  const onRefuse = useCallback((err: unknown, sourceId: string) => {
+    const text = errorDetail(err, FAIL)
+    if (responseStatus(err) === 409) setNotice({ id: sourceId, text })
+    return text
+  }, [])
+  const fused = useFusedDecision(onRefuse)
+
+  const act = async (id: string, call: () => Promise<unknown>, propose = false) => {
     if (busy) return
     setBusy(id)
     setError(null)
     try {
       await call()
     } catch (e) {
-      setError(errorDetail(e, 'Could not carry that out'))
+      const text = errorDetail(e, FAIL)
+      // A carrier mismatch on a proposal is shown on that step. Undo and run-again
+      // stay the section alert: the row is no longer proposed, so a step notice would be cleared.
+      if (propose && responseStatus(e) === 409) setNotice({ id, text })
+      else setError(text)
     } finally {
       setBusy(null)
       await load()
     }
   }
 
-  const acts = rows.filter((a) => !undoesOf(a))
-  if (acts.length === 0) return null
-  // Each act's newest lift: shown on the act, not as a row of its own.
+  const clearNotice = (id: string) => setNotice((held) => (held?.id === id ? null : held))
+
+  const accept = (a: ApprovalAction) => {
+    const id = a.action_id ?? ''
+    if (!id || busy || pending.includes(id)) return
+    if (a.can_carry_out === false) {
+      setConfirming(a)
+      return
+    }
+    const candidate = chosenCandidate(containmentOf(paramsOf(a).containment), picked[id] ?? null)
+    clearNotice(id)
+    if (a.reversibility === 'reversible') fused.approve({ source_id: id, title: a.title || 'this step' }, candidate)
+    else void act(id, () => approvalsApi.approve(id, candidate), true)
+  }
+
+  const commitRecord = (a: ApprovalAction) => {
+    const id = a.action_id ?? ''
+    setConfirming(null)
+    if (!id) return
+    clearNotice(id)
+    void act(id, () => approvalsApi.approve(id, undefined, true), true)
+  }
+
+  const reject = (a: ApprovalAction) => {
+    const text = reason.trim()
+    if (!text || a.disposition !== 'proposed') return
+    const id = a.action_id ?? ''
+    clearNotice(id)
+    setRejecting(null)
+    setReason('')
+    fused.reject({ source_id: id, title: a.title || 'this step' }, text)
+  }
+
+  const asks = rows.filter((a) => isCaseAskAction(a) && !undoesOf(a))
   const lifts = new Map<string, ApprovalAction>()
   for (const a of rows) {
     const of = undoesOf(a)
-    if (of && !lifts.has(of)) lifts.set(of, a) // newest first
+    if (of && !lifts.has(of)) lifts.set(of, a)
+  }
+  if (asks.length === 0) {
+    return failed ? (
+      <section className="case-needs case-recs" aria-label="Recommendations">
+        <p role="alert" className="needs-error">Could not load recommendations</p>
+      </section>
+    ) : null
   }
 
+  const title = confirming ? visibleText(confirming.title || 'this step') : ''
+
   return (
-    <section className="case-needs case-contain" aria-label="Containment">
+    <section className="case-needs case-recs" aria-label="Recommendations">
       <div className="needs-more">
-        <h3>Containment · {acts.length}</h3>
+        <h3>Recommendations · {asks.length}</h3>
         {error && <p role="alert" className="needs-error">{error}</p>}
-        <ul aria-label="Containment actions">
-          {acts.map((a) => {
-            const result = resultOf(a)
-            const state = stateOf(a)
-            const lift = lifts.get(a.action_id ?? '')
-            const liftState = lift ? stateOf(lift) : null
-            const undo = UNDO[a.action_type ?? '']
-            const verb = undo?.verb ?? ''
-            const candidate = containmentOf((a.parameters as { containment?: unknown } | null)?.containment)?.candidates.find(
-              (c) => c.vendor === result.vendor && String(c.vendor_id) === String(result.vendor_id),
-            )
-            const liftable = canDecide && !!undo && state === undo.done && (!candidate || undoable(candidate)) && !(liftState && OPEN.has(liftState))
+        <ul aria-label="Recommendations">
+          {asks.map((a) => {
             const id = a.action_id ?? ''
+            const proposed = a.disposition === 'proposed'
+            const containment = containmentOf(paramsOf(a).containment)
+            const recording = a.can_carry_out === false
+            const noTarget = !recording && !!containment && containment.candidates.length === 0
+            const ready = recording || canApprove(containment, picked[id] ?? null)
+            const locked = busy !== null || pending.includes(id)
+            const params = paramsOf(a)
+            const ran = RAN.has(a.status ?? '')
+            const narrative = narrativeOf(a.reason)
             return (
-              <li key={id}>
+              <li key={id || a.title}>
                 <div className="needs-row">
-                  <span className="needs-row-title">{a.title}</span>
-                  <ContainmentState state={state} />
-                  {(liftable || (canDecide && state === 'failed')) && (
+                  <DispositionMark disposition={a.disposition} />
+                  <span className="needs-row-title">{visibleText(a.title || 'Recommendation')}</span>
+                  {proposed && (
                     <div className="needs-actions">
-                      {liftable && <HoldButton label={`Hold to ${verb.toLowerCase()}`} name={`Hold to ${verb.toLowerCase()} ${a.target}`} disabled={busy !== null} onConfirm={() => void act(id, () => approvalsApi.undo(id, why[id]?.trim() || undefined))} />}
-                      {canDecide && state === 'failed' && (
+                      {noTarget ? null : a.reversibility !== 'reversible' && !recording ? (
+                        <HoldButton
+                          label="Accept"
+                          name={`Accept ${a.title || 'this step'}`}
+                          disabled={locked || !ready}
+                          onConfirm={() => accept(a)}
+                        />
+                      ) : (
                         <button
                           type="button"
-                          className="btn neutral"
-                          disabled={busy !== null}
-                          onClick={() => void act(id, () => approvalsApi.approve(id, result.vendor && result.vendor_id !== undefined ? `${result.vendor}:${result.vendor_id}` : undefined))}
+                          className="btn primary"
+                          aria-label={`Accept ${a.title || 'this step'}`}
+                          disabled={locked || !ready}
+                          onClick={() => accept(a)}
                         >
-                          Run again
+                          Accept
                         </button>
                       )}
+                      <button
+                        type="button"
+                        className="btn neutral"
+                        aria-label={`Reject ${a.title || 'this step'}`}
+                        aria-expanded={rejecting === id}
+                        disabled={locked}
+                        onClick={() => {
+                          setRejecting((open) => (open === id ? null : id))
+                          setReason('')
+                        }}
+                      >
+                        Reject
+                      </button>
                     </div>
                   )}
                 </div>
-                {result.vendor && (
-                  <p className="needs-row-reason">
-                    {candidate?.carrier ?? vendorName(result.vendor)}
-                    {String(result.vendor_id ?? '') !== a.target && <> · <code>{String(result.vendor_id ?? '')}</code></>}
-                    {candidate && candidate.name !== a.target && ` · ${candidate.name}`}
-                    {a.approved_by && ` · approved by ${a.approved_by}`}
-                  </p>
+                {proposed && <CallArgs tool={params.tool} args={params.args} />}
+                {proposed && containment && (
+                  <ContainmentTargets
+                    containment={containment}
+                    picked={picked[id] ?? null}
+                    onPick={(candidate) => setPicked((all) => ({ ...all, [id]: candidate }))}
+                    group={id}
+                  />
                 )}
-                {endOf(a).until && (
-                  <p className="needs-row-reason">
-                    Ends {utcWhen(endOf(a).until) ?? endOf(a).until} UTC
-                    {endOf(a).ended && !lift && ` · ending now: ${endOf(a).ended}`}
-                  </p>
-                )}
-                {candidate && own(candidate) && <p className="contain-own">This is your own account.</p>}
-                {liftable && (
-                  <div className="contain-why">
-                    <label htmlFor={`undo-why-${id}`}>Why? Optional; the next run reads it. For 7 days only a person may redo this act here.</label>
-                    <textarea
-                      id={`undo-why-${id}`}
-                      className="feedback-box"
-                      rows={2}
-                      maxLength={2000}
-                      value={why[id] ?? ''}
-                      onChange={(event) => setWhy((all) => ({ ...all, [id]: event.target.value }))}
-                      placeholder={`Why is ${a.target} being ${pastOf(verb).toLowerCase()}?`}
-                      disabled={busy !== null}
-                    />
+                {proposed && params.step_score != null && (
+                  <div className="needs-row-score">
+                    <span className="needs-row-score-label">Step score</span>
+                    <StepScore score={params.step_score} />
                   </div>
                 )}
-                {state === 'failed' && result.error && <p className="needs-error">{result.vendor ? vendorName(result.vendor) : 'The vendor'} answered: {result.error}</p>}
-                {state === 'held' && <p className="needs-row-reason">Held by the stop. Releasing it from the stop runs it.</p>}
-                {lift && <LiftLine lift={lift} state={liftState!} verb={verb} of={id} />}
+                {proposed && !a.restricted && reviewWords(a.review) && (
+                  <p className="needs-row-reason">{reviewWords(a.review)}</p>
+                )}
+                {a.disposition === 'accepted' && <AcceptedLine action={a} />}
+                {a.disposition === 'rejected' && <DecidedLine who={a.approved_by} reason={a.rejection_reason} />}
+                {a.disposition === 'not_taken' && (
+                  <DecidedLine who={a.approved_by} at={a.approved_at} reason={a.rejection_reason} />
+                )}
+                {a.disposition === 'ended' && a.rejection_reason && <p className="needs-row-reason">{a.rejection_reason}</p>}
+                {notice?.id === id && <p role="alert" className="needs-error">{notice.text}</p>}
+                {a.disposition === 'accepted' && ran && (
+                  <Execution
+                    action={a}
+                    lift={lifts.get(id)}
+                    canDecide={canDecide}
+                    busy={locked}
+                    why={why[id] ?? ''}
+                    own={own}
+                    onWhy={(text) => setWhy((all) => ({ ...all, [id]: text }))}
+                    onUndo={(undoWhy) => void act(id, () => approvalsApi.undo(id, undoWhy))}
+                    onAgain={() => {
+                      const result = resultOf(a)
+                      void act(id, () => approvalsApi.approve(id, result.vendor && result.vendor_id !== undefined ? `${result.vendor}:${result.vendor_id}` : undefined))
+                    }}
+                  />
+                )}
+                {proposed && narrative && <p className="needs-row-reason">{narrative}</p>}
+                {proposed && rejecting === id && (
+                  <form
+                    className="needs-reject"
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      reject(a)
+                    }}
+                  >
+                    <label htmlFor={`reject-${id}`}>Why? The reason goes back to the agents.</label>
+                    <textarea
+                      id={`reject-${id}`}
+                      className="feedback-box"
+                      aria-label="Rejection reason"
+                      value={reason}
+                      onChange={(event) => setReason(event.target.value)}
+                      placeholder="Why is this being rejected?"
+                      autoFocus
+                    />
+                    <button type="submit" className="btn neutral" disabled={locked || !reason.trim()}>
+                      Confirm reject
+                    </button>
+                  </form>
+                )}
               </li>
             )
           })}
         </ul>
       </div>
+      <ConfirmDialog
+        open={confirming !== null}
+        title={recordAcceptTitle(title)}
+        body={RECORD_ACCEPT_BODY}
+        confirmLabel="Accept"
+        danger={false}
+        busy={busy !== null}
+        onConfirm={() => confirming && commitRecord(confirming)}
+        onClose={() => setConfirming(null)}
+      />
     </section>
+  )
+}
+
+function DecidedLine({ who, at, reason }: { who?: string | null; at?: string | null; reason?: string | null }) {
+  if (!who && !at && !reason) return null
+  return (
+    <p className="needs-row-reason">
+      {who && <>by {who}</>}
+      {at && <>{who ? ' · ' : ''}<UtcTime at={at} utc /></>}
+      {reason && <span className="rec-reason">{reason}</span>}
+    </p>
+  )
+}
+
+function AcceptedLine({ action }: { action: ApprovalAction }) {
+  const ran = RAN.has(action.status ?? '')
+  return (
+    <p className="needs-row-reason">
+      {action.approved_by && <>by {action.approved_by}</>}
+      {action.approved_at && <>{action.approved_by ? ' · ' : ''}<UtcTime at={action.approved_at} utc /></>}
+      {!ran && <span className="rec-reason">not carried out by Vigil</span>}
+    </p>
+  )
+}
+
+function Execution({
+  action,
+  lift,
+  canDecide,
+  busy,
+  why,
+  own,
+  onWhy,
+  onUndo,
+  onAgain,
+}: {
+  action: ApprovalAction
+  lift: ApprovalAction | undefined
+  canDecide: boolean
+  busy: boolean
+  why: string
+  own: (candidate: ContainmentCandidate) => boolean
+  onWhy: (text: string) => void
+  onUndo: (why?: string) => void
+  onAgain: () => void
+}) {
+  const result = resultOf(action)
+  const state = stateOf(action)
+  const liftState = lift ? stateOf(lift) : null
+  const undo = UNDO[action.action_type ?? '']
+  const verb = undo?.verb ?? ''
+  const candidate = containmentOf(paramsOf(action).containment)?.candidates.find(
+    (c) => c.vendor === result.vendor && String(c.vendor_id) === String(result.vendor_id),
+  )
+  const liftable = canDecide && !!undo && state === undo.done && (!candidate || undoable(candidate)) && !(liftState && OPEN.has(liftState))
+  const id = action.action_id ?? ''
+  const end = paramsOf(action)
+  return (
+    <>
+      <div className="needs-row">
+        <ContainmentState state={state} />
+        {(liftable || (canDecide && state === 'failed')) && (
+          <div className="needs-actions">
+            {liftable && (
+              <HoldButton
+                label={`Hold to ${verb.toLowerCase()}`}
+                name={`Hold to ${verb.toLowerCase()} ${action.target}`}
+                disabled={busy}
+                onConfirm={() => onUndo(why.trim() || undefined)}
+              />
+            )}
+            {canDecide && state === 'failed' && (
+              <button type="button" className="btn neutral" disabled={busy} onClick={onAgain}>
+                Run again
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {result.vendor && (
+        <p className="needs-row-reason">
+          {candidate?.carrier ?? vendorName(result.vendor)}
+          {String(result.vendor_id ?? '') !== action.target && <> · <code>{String(result.vendor_id ?? '')}</code></>}
+          {candidate && candidate.name !== action.target && ` · ${candidate.name}`}
+        </p>
+      )}
+      {end.until && (
+        <p className="needs-row-reason">
+          Ends {utcWhen(end.until) ?? end.until} UTC
+          {end.ended && !lift && ` · ending now: ${end.ended}`}
+        </p>
+      )}
+      {candidate && own(candidate) && <p className="contain-own">This is your own account.</p>}
+      {liftable && (
+        <div className="contain-why">
+          <label htmlFor={`undo-why-${id}`}>Why? Optional; the next run reads it. For 7 days only a person may redo this act here.</label>
+          <textarea
+            id={`undo-why-${id}`}
+            className="feedback-box"
+            rows={2}
+            maxLength={2000}
+            value={why}
+            onChange={(event) => onWhy(event.target.value)}
+            placeholder={`Why is ${action.target} being ${pastOf(verb).toLowerCase()}?`}
+            disabled={busy}
+          />
+        </div>
+      )}
+      {state === 'failed' && result.error && <p className="needs-error">{result.vendor ? vendorName(result.vendor) : 'The vendor'} answered: {result.error}</p>}
+      {state === 'held' && <p className="needs-row-reason">Held by the stop. Releasing it from the stop runs it.</p>}
+      {lift && <LiftLine lift={lift} state={liftState!} verb={verb} of={id} />}
+    </>
   )
 }
 
 /** The newest Release or Enable on an act: who did it and where it stands. */
 function LiftLine({ lift, state, verb, of }: { lift: ApprovalAction; state: string; verb: string; of: string }) {
-  // The system's undo says why: its end time, or its case closed (#6359).
   const said = lift.approved_by === 'system' ? lift.reason?.split(`undid ${of}: `)[1] : undefined
   const by = lift.approved_by ? ` by ${lift.approved_by}${said ? ` (${said})` : ''}` : ''
   if (state === 'failed') return <p className="needs-error">{verb}{by} failed: {resultOf(lift).error ?? 'the vendor refused it'}</p>

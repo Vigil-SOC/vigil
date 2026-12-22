@@ -1,4 +1,4 @@
-"""Wazuh 4.8+'s vulnerability state, read off the indexer (#5915).
+"""Wazuh 4.8+ and 5.x's vulnerability state, read off the indexer (#5915).
 
 One plain function, ``read``, for the KEV refresh: the rows for the copy's CVE
 IDs, or why the source is not checked. Never the manager API for
@@ -11,7 +11,6 @@ or credential goes into a reason or a log.
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from typing import Iterator, Optional
 
@@ -28,7 +27,7 @@ from core.integrations.kev_rows import (
     fold,
     retry_after,
 )
-from core.integrations.wazuh.client import WazuhError, WazuhService
+from core.integrations.wazuh.client import WazuhError, WazuhService, major_version
 from core.integrations.wazuh.descriptor import WAZUH, WAZUH_INDEXER, WAZUH_REQUIRED
 
 INDEX = "wazuh-states-vulnerabilities-*"
@@ -41,7 +40,6 @@ NO_INDEXER = (
     "the Wazuh integration"
 )
 CANT_READ = "the Wazuh indexer user can't read the vulnerability index"
-_VERSION = re.compile(r"v?(\d+)\.(\d+)")
 
 
 class _Stop(Exception):
@@ -116,9 +114,9 @@ def uncovered(config: dict, covered: set[str]) -> Optional[int]:
 
 
 def unread_version(version: str) -> Optional[str]:
-    """Why this version isn't read, or None for 4.8 and every later 4.x."""
-    found = _VERSION.search(version or "")
-    if found and int(found.group(1)) == 4 and int(found.group(2)) >= 8:
+    """Why this version isn't read, or None for 4.8 and later 4.x, and 5.x."""
+    parsed = major_version(version)
+    if parsed and (4, 8) <= parsed < (6, 0):
         return None
     return f"Wazuh {version.lstrip('v') or 'of an unknown version'} isn't read"
 
@@ -221,6 +219,8 @@ def read(cves: list[str]) -> Rows | NotRead:
     unread = unread_version(version)
     if unread:
         return NotRead(unread)
+    # Wazuh 5 nests the agent under wazuh.agent in the state index.
+    agent = "wazuh.agent" if major_version(version)[0] >= 5 else "agent"
     deadline = time.monotonic() + BUDGET_S
     covered: set[str] = set()
     rows: set[tuple[str, Optional[str], str, str]] = set()
@@ -230,7 +230,7 @@ def read(cves: list[str]) -> Rows | NotRead:
             for bucket in _buckets(
                 client,
                 {"match_all": {}},
-                [{"host": {"terms": {"field": "agent.name"}}}],
+                [{"host": {"terms": {"field": f"{agent}.name"}}}],
                 deadline,
             ):
                 covered.add(fold(str(bucket["key"]["host"]))[0])
@@ -239,10 +239,13 @@ def read(cves: list[str]) -> Rows | NotRead:
                     client,
                     {"bool": {"filter": [{"terms": {"vulnerability.id": cves}}]}},
                     [
-                        {"host": {"terms": {"field": "agent.name"}}},
+                        {"host": {"terms": {"field": f"{agent}.name"}}},
                         {
                             "device": {
-                                "terms": {"field": "agent.id", "missing_bucket": True}
+                                "terms": {
+                                    "field": f"{agent}.id",
+                                    "missing_bucket": True,
+                                }
                             }
                         },
                         {"cve": {"terms": {"field": "vulnerability.id"}}},

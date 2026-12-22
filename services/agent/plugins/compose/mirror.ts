@@ -48,6 +48,10 @@ export interface TerminalResult {
   unserved_tools?: string[];
   guide_questions?: number;
   guide_answered?: number;
+  asked?: string;
+  held_because?: string;
+  review?: string;
+  stopped_by?: string;
 }
 
 // Where a run stands while it is still open. paused is a run waiting on someone

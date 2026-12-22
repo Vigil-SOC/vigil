@@ -84,6 +84,7 @@ from core.storage.models.directory import (
     DirectoryPending,
 )
 from core.storage.models.entity_fact import EntityFact
+from core.storage.models.entity_link import EntityLink
 from core.storage.models.episodic import (
     EpisodicCoverageEntry,
     EpisodicDistilFailure,
@@ -97,6 +98,7 @@ from core.storage.models.episodic import (
 from core.storage.models.exclusion import IpExclusion
 from core.storage.models.finding import Finding, FindingMitrePrediction
 from core.storage.models.history import HistoryAlert, HistoryImport, HistoryTicket
+from core.storage.models.intake_check import IntakeCheck
 from core.storage.models.medic import (
     MedicIncidentNotice,
     MedicLastSeen,
@@ -110,6 +112,8 @@ from core.storage.models.parallel_run import (
 )
 from core.storage.models.recheck_review import RecheckReview
 from core.storage.models.report import ReportRecord, ReportRun
+from core.storage.models.rss import RssEntry
+from core.storage.models.site_traffic import SiteTrafficRead, SiteTrafficTotal
 from core.storage.models.skill import SkillInstall, SkillRead, SkillScan
 from core.storage.models.supervisory import (
     SupervisoryHistory,
@@ -184,6 +188,10 @@ __all__ = [
     "DetectionRuleStage",
     "DetectionRuleVersion",
     "EntityFact",
+    "EntityLink",
+    "RssEntry",
+    "SiteTrafficRead",
+    "SiteTrafficTotal",
     "EpisodicCoverageEntry",
     "EpisodicDistilFailure",
     "EpisodicDistilMarker",
@@ -199,6 +207,7 @@ __all__ = [
     "Finding",
     "FindingMitrePrediction",
     "FINISHED_INVESTIGATION_STATUSES",
+    "IntakeCheck",
     "IntakeTrigger",
     "IN_FLIGHT_INVESTIGATION_STATUSES",
     "IntegrationConfig",

@@ -33,10 +33,14 @@ button.aim-model-chip:hover { border-color: var(--ac); color: var(--tx0); }
   background: var(--bg1);
   min-width: 0;
 }
-.aim-card.default { border-color: var(--ac); background: var(--ac-bg); }
-.aim-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.aim-card-name { font-size: 14px; font-weight: 700; color: var(--tx0); overflow-wrap: anywhere; }
-.aim-card-name small { font-size: 14px; font-weight: 500; color: var(--tx2); }
+.aim-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+/* line-height matches the gear, so a name stays level with its neighbours when its Default chip wraps below */
+.aim-card-name { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; font-size: 14px; line-height: 33px; font-weight: 700; color: var(--tx0); overflow-wrap: anywhere; }
+.aim-card-actions { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; min-height: 33px; }
+/* the provider-scoped key list the card's gear opens: names only, never a credential */
+.aim-key-list { display: flex; flex-direction: column; }
+.aim-key-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--ln0); }
+.aim-key-row > span { min-width: 0; font-size: 13px; color: var(--tx0); overflow-wrap: anywhere; }
 .aim-card-keys { font-size: 12px; line-height: 1.45; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .aim-card-where { font-size: 12px; font-weight: 600; color: var(--tx1); }
 .aim-card-where.your_cloud { color: var(--good); }
@@ -54,6 +58,8 @@ button.aim-model-chip:hover { border-color: var(--ac); color: var(--tx0); }
 .aim-model > * { min-width: 0; }
 .aim-model > :first-child { flex: 0 0 116px; }
 .aim-model > :last-child { flex: 1 1 116px; }
+/* tighter than a stock field, so a provider name fits the fixed 116px beside its chevron */
+.aim-model .field-select { padding-right: 7px; gap: 4px; }
 /* fixed width, so a long model id wraps instead of widening the table */
 .aim-fallback { width: 160px; }
 .aim-fallback .field-select { padding: 7px 7px 7px 9px; gap: 4px; font-size: 12px; }
@@ -207,11 +213,24 @@ button.aim-model-chip:hover { border-color: var(--ac); color: var(--tx0); }
   padding: 14px; border-radius: 14px; border: 1px solid var(--ln0); background: var(--bg1);
 }
 .rp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+/* closed card content; .rp's display would otherwise beat [hidden] */
+.rp[hidden] { display: none; }
+/* a served route is a native disclosure: its summary is one line, its tables open below it */
+details.rp-route { display: block; }
+details.rp-route > summary { cursor: pointer; list-style: none; border-radius: 8px; }
+details.rp-route > summary::-webkit-details-marker { display: none; }
+details.rp-route > summary:focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
+details.rp-route[open] > summary { margin-bottom: 10px; }
+details.rp-route > .table-wrap + .table-wrap { margin-top: 10px; }
+.rp-chev { flex: 0 0 auto; color: var(--tx2); transition: transform 0.12s; }
+details.rp-route[open] > summary .rp-chev { transform: rotate(90deg); }
 .rp-name { font-size: 14px; font-weight: 700; color: var(--tx0); overflow-wrap: anywhere; }
 .rp-down {
   display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px;
   background: var(--bg3); color: var(--fair); font-size: 11px; font-weight: 700;
 }
+/* narrow screens scroll the table inside its wrap rather than crushing the value selects */
+.rp-table { min-width: 600px; }
 .rp-table tbody td { white-space: normal; vertical-align: top; }
 .rp-table :is(th, td) { padding-left: 10px; padding-right: 10px; }
 .rp-what { width: 34%; }

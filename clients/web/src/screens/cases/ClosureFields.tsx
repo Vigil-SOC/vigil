@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { casesApi } from '../../services/api'
 import { FALSE_POSITIVE_CAUSES, type FalsePositiveCause } from '../../shared/falsePositiveCause'
 import { Popup, Select } from '../../shared/ui'
@@ -38,6 +39,54 @@ export function closurePayload(category: ClosureCategory, reason: string, cause:
       ? { false_positive_reason: said, false_positive_cause: stated }
       : { closure_notes: said }),
   }
+}
+
+const RUN_LINK = /\/workflows\?run=(\S+)/g
+
+/** The server's block, with each run path as a link. The text itself is not edited here. */
+function DispositionText({ text }: { text: string }) {
+  const parts: ReactNode[] = []
+  let last = 0
+  for (const match of text.matchAll(RUN_LINK)) {
+    const start = match.index ?? 0
+    if (start > last) parts.push(text.slice(last, start))
+    const href = match[0]
+    parts.push(
+      <Link key={start} to={href} onClick={(e) => e.stopPropagation()}>{href}</Link>,
+    )
+    last = start + href.length
+  }
+  if (last < text.length) parts.push(text.slice(last))
+  return <div className="closure-dispositions">{parts}</div>
+}
+
+/** What closing now would record, above the buttons. Empty when there is nothing to record.
+ *  Not a value of the reason field. */
+export function ClosureDispositionNote({ caseId, active }: { caseId: string; active: boolean }) {
+  const [text, setText] = useState('')
+
+  useEffect(() => {
+    if (!active || !caseId) {
+      setText('')
+      return
+    }
+    let cancelled = false
+    casesApi.closureDispositions(caseId)
+      .then((res) => { if (!cancelled) setText(res.data.text || '') })
+      .catch(() => { if (!cancelled) setText('') })
+    return () => { cancelled = true }
+  }, [caseId, active])
+
+  if (!text) return null
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <span className="text-xs font-semibold uppercase tracking-wide text-tx-3">Recommendations</span>
+      <DispositionText text={text} />
+      <span className="text-[11.5px] font-normal normal-case tracking-normal text-tx-3 leading-[1.45]">
+        Recorded with the closure. Not editable.
+      </span>
+    </div>
+  )
 }
 
 /** The category and reason a Case is closed with; shared by Edit and Close so the rule has one home. */
@@ -146,6 +195,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
       <div className="flex flex-col gap-3.5">
         <ClosureFields category={category} reason={reason} cause={cause} onCategory={setCategory} onReason={setReason} onCause={setCause} />
         {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
+        <ClosureDispositionNote caseId={id} active={open} />
         <div className="flex justify-end gap-2.5">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
           <button className="btn primary" onClick={submit} disabled={busy || !category}>{busy ? 'Closing…' : 'Close case'}</button>

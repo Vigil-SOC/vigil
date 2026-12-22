@@ -135,8 +135,14 @@ def _describe(e: BaseException, server_name: Optional[str] = None) -> str:
     """A connect failure as Settings shows it: the runner's own words, else the
     first error inside a task group (the HTTP transports raise one), by type,
     with the HTTP status a remote server refused it with."""
+    from core.integrations.mcp.oauth_client import GrantHeld
+
     while isinstance(e, BaseExceptionGroup) and e.exceptions:
         e = e.exceptions[0]
+    if isinstance(e, GrantHeld):
+        if server_name:
+            _remote_refusals.pop(server_name, None)
+        return str(e)
     msg = str(e) if isinstance(e, RunnerError) else f"{type(e).__name__}: {e}"
     status = _remote_refusals.pop(server_name, None) if server_name else None
     return f"{msg} (HTTP {status})" if status else msg
@@ -166,20 +172,27 @@ class RemoteParams:
     name: str
     url: str
     headers: Dict[str, str]
+    # The entry's oauth marker: reads then carry its stored grant (#6678).
+    oauth: Optional[Dict[str, str]] = None
 
 
 def _remote_http_client(params: RemoteParams, on_response=()):
-    """An HTTP client carrying only the entry's headers.
+    """An HTTP client carrying only the entry's headers, and for an ``oauth``
+    entry its stored grant (``oauth_client.provider``).
 
     ``trust_env`` off, so TLS trust and the proxy come only from what a spawned
     server would get (``ca_bundle_env`` / ``proxy_env``), never from anything
-    else in this process's environment (``.netrc``, stray SSL variables).
+    else in this process's environment (``.netrc``, stray SSL variables). The
+    grant's discovery and token requests go out through the same trust, proxy
+    and destination guard.
     """
     import httpx2
     from mcp.shared._httpx_utils import (
         MCP_DEFAULT_SSE_READ_TIMEOUT,
         MCP_DEFAULT_TIMEOUT,
     )
+
+    from core.platform.url_safety import guard_request_async
 
     parts = urlsplit(params.url)
     if parts.scheme != "https" or not parts.hostname:
@@ -213,9 +226,18 @@ def _remote_http_client(params: RemoteParams, on_response=()):
             _remote_refusals[params.name] = response.status_code
 
     _remote_refusals.pop(params.name, None)
+    auth = None
+    if params.oauth is not None:
+        from core.integrations.mcp.oauth_client import provider
+
+        auth = provider(params.name, params.url)
     return httpx2.AsyncClient(
         headers=params.headers,
-        event_hooks={"response": [note_refusal, *on_response]},
+        auth=auth,
+        event_hooks={
+            "request": [guard_request_async],
+            "response": [note_refusal, *on_response],
+        },
         timeout=httpx2.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT),
         verify=verify,
         proxy=proxy,
@@ -623,6 +645,12 @@ class MCPClient:
         needs = self.setup_required(server_name)
         if needs:
             self.last_setup_required[server_name] = needs
+            if (
+                getattr(self.mcp_service.servers[server_name], "oauth", None)
+                is not None
+            ):
+                # A read that was not made, with its reason (source health too).
+                self.last_errors[server_name] = needs
             logger.info("MCP server %s not set up: %s", server_name, needs)
             return False
 
@@ -661,7 +689,7 @@ class MCPClient:
                 url, headers = await asyncio.to_thread(
                     self.mcp_service.remote_target, server
                 )
-                server_params = RemoteParams(server_name, url, headers)
+                server_params = RemoteParams(server_name, url, headers, server.oauth)
             elif runner is None:
                 env = await asyncio.to_thread(
                     stdio_env, server, str(self.mcp_service.project_root)
@@ -738,6 +766,7 @@ class MCPClient:
             logger.info(
                 f"Connected to {server_name}, found {len(self.tools_cache[server_name])} tools"
             )
+            self._warn_unmatched_bindings(server_name)
             return True
 
         except Exception as e:
@@ -748,6 +777,31 @@ class MCPClient:
             self.last_errors[server_name] = _describe(e, server_name)
             logger.error(f"Failed to connect to {server_name}: {e}")
             return False
+
+    def _warn_unmatched_bindings(self, server_name: str) -> None:
+        """Warn when this server has bindings and reports none of their tools
+        (#6500); a server with no bindings stays quiet."""
+        from core.integrations import bindings
+
+        if server_name == bindings.VIGIL:
+            return
+        try:
+            bound = [b for b in bindings.merged().values() if b.server == server_name]
+        except Exception as exc:  # noqa: BLE001 - never fail a connect over this
+            logger.debug("bindings not read for %s: %s", server_name, exc)
+            return
+        if not bound:
+            return
+        tools = self.tools_cache.get(server_name, [])
+        reported = {bindings.catalogue_name(server_name, t["name"]) for t in tools}
+        if not any(b.tool in reported for b in bound):
+            logger.warning(
+                "%s reported %d tools and none of its %d bindings matches one; "
+                "bind its tools in Settings → Limits & autonomy",
+                server_name,
+                len(tools),
+                len(bound),
+            )
 
     def _runner_for(self, server_name: str) -> Optional[RunnerServer]:
         """The runner serving ``server_name``, or None for a stdio child or a
@@ -973,6 +1027,27 @@ class MCPClient:
                 "observed": "unavailable",
             }
 
+        # A grant that is gone or refused: no request goes out, and an open
+        # session is dropped so its reconnect does not try one either.
+        if getattr(self.mcp_service.servers[server_name], "oauth", None) is not None:
+            held = await asyncio.to_thread(self.setup_required, server_name)
+            if held:
+                self.last_setup_required[server_name] = held
+                self.last_errors[server_name] = held
+                if getattr(self.mcp_service.servers[server_name], "source", False):
+                    await asyncio.to_thread(
+                        note_source_health, server_name, False, held
+                    )
+                session = self.persistent_sessions.pop(server_name, None)
+                self.tools_cache.pop(server_name, None)
+                if session is not None:
+                    await session.disconnect()
+                return {
+                    "error": True,
+                    "content": [{"type": "text", "text": f"{server_name}: {held}"}],
+                    "observed": "unavailable",
+                }
+
         # OTEL span for transport-level MCP call
         _mcp_span = None
         _mcp_t0 = _time.monotonic()
@@ -1014,9 +1089,17 @@ class MCPClient:
                         {
                             "type": "text",
                             "text": (
-                                f"{server_name} is not set up: {needs}"
+                                f"{server_name}: {needs}"
                                 if needs
-                                else f"Failed to connect to server: {server_name}"
+                                and getattr(
+                                    self.mcp_service.servers[server_name], "oauth", None
+                                )
+                                is not None
+                                else (
+                                    f"{server_name} is not set up: {needs}"
+                                    if needs
+                                    else f"Failed to connect to server: {server_name}"
+                                )
                             ),
                         }
                     ],

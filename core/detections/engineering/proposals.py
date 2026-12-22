@@ -13,7 +13,9 @@ Ported from 1.x's core/detections/engineering/proposals.py (#4157). On main:
   the SIEM reads run outside the proposal's row lock, and the result is kept only when the
   rule's text is still the one replayed;
 - convert attaches the native copies a person pastes (Splunk YAML, Elastic TOML, Wazuh XML),
-  parsed and linted as the overlay will save them, in place of pySigma conversion;
+  parsed and linted as the overlay will save them, in place of pySigma conversion; against a
+  Wazuh 5 manager a Wazuh XML copy is refused (``wazuh.V5_XML``) and the Sigma form stays,
+  and a Wazuh 5 (YAML) copy is checked as a save checks it (``overlay.wazuh5_refusal``);
 - each step names who took it: a signed-in person, an agent run, or Vigil itself;
 - shadow and live come in a later change (#4157 step 4), and drafting with the model is
   not here;
@@ -44,6 +46,7 @@ from core.auth.permissions import case_read_clause, may_read_case
 from core.detections import gap_run, gaps
 from core.detections.engineering import lint as lint_mod
 from core.detections.engineering import siem_replay, sigma_text
+from core.detections.inventory import wazuh
 from core.detections.inventory.readers import OVERLAY_SOURCE
 from core.detections.overlay import Refused
 from core.storage.models import (
@@ -757,11 +760,16 @@ def _current_replay(
     return event.evidence
 
 
-def _copy_row(language: str, text: str, actor: str) -> Dict[str, Any]:
-    """One pasted copy as the overlay will read and lint it, without writing a file."""
+def _copy_row(
+    language: str, text: str, actor: str, wazuh_why: Optional[str] = None
+) -> Dict[str, Any]:
+    """One pasted copy as the overlay will read and lint it, without writing a file.
+    ``wazuh_why``: why a pasted Wazuh copy doesn't suit the manager (``_wazuh_why``)."""
     from core.detections import overlay
 
     row: Dict[str, Any] = {"target": language, "pasted_by": actor}
+    if language == "wazuh" and wazuh_why:
+        return {**row, "status": "refused", "reason": wazuh_why}
     try:
         ((_, prepared, record),) = overlay._prepare({language: text})
     except Refused as exc:
@@ -775,6 +783,21 @@ def _copy_row(language: str, text: str, actor: str) -> Dict[str, Any]:
         "native_key": record.native_key,
         "name": record.name,
     }
+
+
+def _wazuh_why(text: str) -> Optional[str]:
+    """Why a pasted Wazuh copy doesn't suit the manager, or None. Wazuh 5 runs
+    Sigma-shaped rules, not XML: a pasted XML copy is refused there and the
+    proposal keeps its Sigma form; a Wazuh 5 copy is checked as a save checks it."""
+    from core.detections import overlay
+    from core.detections.inventory import wazuh_shadow
+
+    if not text.strip():
+        return None
+    v5 = wazuh.is_v5()
+    if wazuh_shadow.is_sigma(text):
+        return overlay.wazuh5_refusal(text, v5)
+    return wazuh.V5_XML if v5 else None
 
 
 def convert(
@@ -791,6 +814,8 @@ def convert(
     still counts the rule unproven.
     """
     kind = _kind(kind)
+    # Asked before the row is locked: it may call the manager and the indexer.
+    wazuh_why = _wazuh_why((pasted or {}).get("wazuh", ""))
     with unit_of_work() as session:
         proposal = _locked(session, proposal_id)
         if proposal.state not in (ProposalState.REPLAYED, ProposalState.CONVERTED):
@@ -809,7 +834,7 @@ def convert(
             if language not in COPY_LANGUAGES:
                 raise Refused(f"A {language!r} copy cannot be pasted here.")
             if query.strip():
-                rows.append(_copy_row(language, query, actor))
+                rows.append(_copy_row(language, query, actor, wazuh_why))
         if not rows:
             raise Refused("Paste a Splunk, Elastic or Wazuh copy of the rule.")
         usable = {r["target"]: r["text"] for r in rows if r["status"] == "pasted"}

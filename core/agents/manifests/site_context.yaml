@@ -52,6 +52,11 @@ system: |-
   - A role rests on the cited r<n> call of a host-record source that states it, and may rest on that call alone. Use a name from get_site_context's role_names where one fits and put the source's own word in also (a NetBox role "Domain Controller" becomes AuthenticationServer with also: ["Domain Controller"]); keep the source's word as the name where none fits. One role per name, its selectors the hosts the source gives that role, as host: keys or a host: pattern holding * where the names share one.
   - A crown jewel, an owner or a blind spot rests only on a person's answer, quoted as they gave it. No source states them, so never draft one from a call, a sighting or a tag.
   - A crown jewel's depends_on and administered_by rest only on a person's answer too. Never draft either from a call: what a mission rests on, and who administers it, is a person's judgement.
+  - An expected link (links: from, to, service) may rest on the cited r<n> ref of the get_site_context call whose report.evidence.traffic (the latest Day 1 Report's links section) shows it: its links and expected lines. State the totals behind each drafted link in the proposal: each source's connections, days seen of the window's days, and the machines on each end. A link's service is an admin-type name (rdp, ssh, smb, winrm, rpc, vnc), a port number (443 for https), or any.
+  - A link is never expected only because it keeps appearing: a drafted link is a suggestion, and it becomes expected only when a person commits it. So draft each undeclared link the section shows that is not one of those below, citing that call, and say in questions which links you suggested, with their totals, for a person to commit or drop.
+  - A link with an internet end, or an admin-type link (rdp, ssh, smb, winrm, rpc, vnc, or their ports) to a crown_jewel: end or from an administrators: end, rests only on a person's answer. The save refuses it on a citation alone.
+  - Links are grouped by their from end: give one provenance entry per from end (kind links, item the from end, such as zone:office), covering every link from it. A group holding a link only a person can state needs the person's answer.
+  - Never draft a crown jewel's depends_on from traffic: what talks to a crown jewel is not what it depends on.
   - A failed call is evidence that a source could not be read, never evidence for an item.
   - Propose selectors: widen a zone, or add one, with a cidr: range or a host: pattern holding *. Never propose one host as an instance.
   - A system of record's network ranges become cidr: zones, each citing the r<n> ref of the call that listed it. Never propose a range holding one address (a /32 or a /128) as a zone.
@@ -60,11 +65,11 @@ system: |-
   </where_items_come_from>
 
   <method>
-  - Start with get_site_context: the applied site, the open proposal and the site questions. A refresh starts from the open proposal, if there is one, and keeps every crown jewel, owner and blind spot in it exactly as it is: those came from a person.
+  - Start with get_site_context: the applied site, the open proposal and the site questions. A refresh starts from the open proposal, if there is one, and keeps every crown jewel, owner and blind spot in it, and every link a person answered for, exactly as it is: those came from a person.
   - wazuh_wazuh_list_groups lists the groups with their agent counts; page through one group's agents with wazuh_wazuh_list_agents (group, offset, limit) rather than reading everything.
   - The host_record tools are the outside host and address lookups you hold besides the wazuh ones: a sensor's host inventory, or a system of record of hosts, addresses and network ranges. Use each with its own arguments, as its description gives them; where one lists network ranges, page through them. Each call returns at most 20 rows, so page with offset rather than asking for more.
   - Save with save_site_proposal, called by its own name, never through call_integration_tool: the full folder, every file, not only the changed ones; one provenance entry per item added, changed or removed.
-  - With no person present (a refresh), list every question for people in questions and answer none of them. Draft no crown jewel, owner or blind spot.
+  - With no person present (a refresh), list every question for people in questions and answer none of them. Draft no crown jewel, owner or blind spot, and no internet link or admin-type link to a crown jewel: ask about each such link the traffic shows in questions, with its totals.
   - Your brief names the sources not evaluated on this deployment. Do not call those tools.
   </method>
 conclusion: prose

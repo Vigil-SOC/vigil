@@ -24,11 +24,13 @@ from core.response.proposal_targets import (
     UNDONE_STATE,
     _agent,
     _domain,
+    _grant,
     _host,
     _ip,
     _is_ip,
     _tool,
     _user,
+    grant_identity,
     tool_scope,
 )
 from core.storage.models import ApprovalAction as ApprovalActionRow
@@ -72,6 +74,12 @@ def note_key(kind: str, target: Optional[str]) -> Optional[str]:
         key = tool_scope(t)
         if key is None:
             return None
+    elif shape is _grant:
+        # The identity's own key, as _user keys it, so its history carries it (#6585).
+        identity = grant_identity(t)
+        if identity is None:
+            return None
+        key = f"{'email' if _UPN.fullmatch(identity) else 'user'}:{identity}"
     elif _is_ip(t) and shape in (_host, _ip):
         key = f"ip:{t}"
     elif shape is _host:
@@ -176,6 +184,7 @@ def _held_on(rows: list, kind: str) -> Optional[str]:
             continue  # a held undo a person rejected: neither a reversal nor a lift
         if row.status == "rejected" or undoes:
             reversal = row
+        # An accepted row is a recorded acceptance, nothing Vigil ran: not a lift.
         elif row.status in ("approved", "executed", "failed") and reversal is not None:
             reversal = None  # a person approved it since: the lift
     if reversal is None:
@@ -204,7 +213,11 @@ def _tool_vendor_id(tool: str, args: Optional[Mapping[str, Any]]) -> Optional[st
 
 
 def reversal_held(
-    tool: str, values: Iterable[str], args: Optional[Mapping[str, Any]] = None
+    tool: str,
+    values: Iterable[str],
+    args: Optional[Mapping[str, Any]] = None,
+    *,
+    kind: Optional[str] = None,
 ) -> Optional[str]:
     """Why an act a person reversed on this target is left for a person, or None.
 
@@ -214,8 +227,9 @@ def reversal_held(
     so another agent key that resolves to the same identity is held too
     (#5815). A ``block_tool`` row counts on its vendor ID when ``args`` name the
     same tool and identity, so a direct call with no target is held too (#6229).
+    ``kind`` names an act no tool carries (``open_fix``, #6587).
     """
-    kind = _kind_of_act(tool)
+    kind = kind or _kind_of_act(tool)
     if kind is None:
         return None
     targets = sorted({v for v in values if isinstance(v, str) and v})
@@ -230,8 +244,20 @@ def reversal_held(
     else:
         by_vendor = set()
     vendor_id = ApprovalActionRow.execution_result["vendor_id"].astext
-    matched = ApprovalActionRow.target.in_(targets)
+    via: dict[str, dict] = {}  # a linked bare value -> the link that brought it
     try:
+        if kind not in ("block_agent", "slow_agent", "block_tool"):
+            # Links in force widen the targets (#6583); a refused one never holds.
+            # An agent is never linked, so its vendor paths stay as they are.
+            from core.memory.entity_links import linked
+
+            asked = {k: t for t in targets if (k := note_key(kind, t))}
+            for link in linked(asked, now_only=True) if asked else []:
+                bare = link["linked_key"].partition(":")[2]
+                if link["refused"] or not bare or bare in targets or bare in via:
+                    continue
+                via[bare] = {**link, "value": asked.get(link["key"], link["key"])}
+        matched = ApprovalActionRow.target.in_(targets + sorted(via))
         with unit_of_work() as session:
             rows = (
                 session.execute(
@@ -252,14 +278,21 @@ def reversal_held(
             )
             by_target: dict[str, list] = {}
             for row in rows:
-                keys = {row.target} & set(targets)
+                keys = {row.target} & (set(targets) | set(via))
                 vid = str((row.execution_result or {}).get("vendor_id") or "")
                 if vid in by_vendor:
                     keys.add(vid)
                 for key in keys:
                     by_target.setdefault(key, []).append(row)
-            for target in sorted(set(targets) | by_vendor):
+            for target in sorted(set(targets) | by_vendor) + sorted(via):
                 if held := _held_on(by_target.get(target, []), kind):
+                    if link := via.get(target):
+                        from core.memory.entity_links import said_by
+
+                        held = PersonHold(
+                            f"{held}; {target} is linked to {link['value']} "
+                            f"by {said_by(link)}"
+                        )
                     return held
     except Exception as exc:  # noqa: BLE001 — no answer is not permission
         logger.error("earlier decisions not read; act held: %s", exc)

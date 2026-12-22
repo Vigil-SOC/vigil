@@ -1,5 +1,6 @@
-import { IntegrationMetadata } from './integrationSchema'
+import { IntegrationField, IntegrationMetadata } from './integrationSchema'
 import { basePath } from './basePath'
+import awsLogo from '../assets/vendors/aws.svg'
 import cloudflareLogo from '../assets/vendors/cloudflare.svg'
 import deeptempoShieldLogo from '../assets/vendors/deeptempo-shield.svg'
 import elasticLogo from '../assets/vendors/elastic.svg'
@@ -38,6 +39,96 @@ function jiraResolutionMapRefusal(value: string): string | null {
     seen.add(key)
   }
   return null
+}
+
+/** The server's severity_bands rule (core/integrations/http_push/fields.py), shown before saving. */
+function severityBandsRefusal(value: string): string | null {
+  const parts = value.split(',').map((p) => p.trim())
+  const bands = parts.map(Number)
+  const ok = bands.length === 3 && parts.every(Boolean) && bands.every(Number.isFinite) && bands[0] < bands[1] && bands[1] < bands[2]
+  return ok ? null : 'Must be three strictly rising numbers where medium, high and critical begin, comma-separated (e.g. 4,7,9).'
+}
+
+// The server's ARN and PEM rules (core/integrations/_base/aws.py field_refusal), shown before
+// saving. That a key matches its certificate is checked on save only.
+const ROLE_ARN = /^arn:aws(?:-cn|-us-gov)?:iam::\d{12}:role\/(?:[\w+=,.@-]+\/)*[\w+=,.@-]{1,64}$/
+const EXTERNAL_ID = /^[\w+=,.@:/-]{2,1224}$/
+const raArn = (kind: string) =>
+  new RegExp(`^arn:aws(?:-cn|-us-gov)?:rolesanywhere:[a-z]{2}(?:-[a-z]+)+-\\d:\\d{12}:${kind}/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+const pemBlocks = (value: string, label: string) =>
+  value.match(new RegExp(`-----BEGIN ${label}-----[A-Za-z0-9+/=\\s]+-----END ${label}-----`, 'g')) ?? []
+
+/** The Authentication select and each mode's fields, for an AWS card: `select` its own modes
+ *  (Roles Anywhere is added), help and default (`iam_role` unless given); `role` the Role ARN's
+ *  placeholder and help. */
+function awsAuthFields(
+  select: Pick<IntegrationField, 'helpText' | 'defaultIfSaved' | 'default'> & { options: Array<{ value: string; label: string }> },
+  role: { placeholder: string; helpText: string },
+): IntegrationField[] {
+  const ra = { field: 'auth_mode', values: ['roles_anywhere'] }
+  const pem = (name: string, label: string, required: boolean, helpText: string, refusal: (v: string) => string | null): IntegrationField => ({
+    name, label, type: 'password', multiline: true, required, helpText, refusal, showWhen: ra,
+    placeholder: `-----BEGIN ${name === 'private_key' ? 'PRIVATE KEY' : 'CERTIFICATE'}-----\n...`,
+  })
+  return [
+    {
+      name: 'auth_mode',
+      label: 'Authentication',
+      type: 'select',
+      default: 'iam_role',
+      ...select,
+      options: [...select.options, { value: 'roles_anywhere', label: 'IAM Roles Anywhere' }],
+    },
+    {
+      name: 'trust_anchor_arn',
+      label: 'Trust Anchor ARN',
+      type: 'text',
+      required: true,
+      placeholder: 'arn:aws:rolesanywhere:us-east-1:123456789012:trust-anchor/…',
+      helpText: 'The trust anchor holding the CA that issued the certificate below. Its region is where Vigil asks for credentials.',
+      refusal: (v) => (raArn('trust-anchor').test(v.trim()) ? null : 'Must be an IAM Roles Anywhere trust anchor ARN, arn:aws:rolesanywhere:<region>:<account id>:trust-anchor/<id>.'),
+      showWhen: ra,
+    },
+    {
+      name: 'profile_arn',
+      label: 'Profile ARN',
+      type: 'text',
+      required: true,
+      placeholder: 'arn:aws:rolesanywhere:us-east-1:123456789012:profile/…',
+      helpText: 'The Roles Anywhere profile that lists the role below, in the trust anchor\'s region.',
+      refusal: (v) => (raArn('profile').test(v.trim()) ? null : 'Must be an IAM Roles Anywhere profile ARN, arn:aws:rolesanywhere:<region>:<account id>:profile/<id>.'),
+      showWhen: ra,
+    },
+    {
+      name: 'role_arn',
+      label: 'Role ARN',
+      type: 'text',
+      required: false,
+      placeholder: role.placeholder,
+      helpText: `${role.helpText} Required for IAM Roles Anywhere: the role the certificate signs in as, one the profile lists.`,
+      refusal: (v) => (ROLE_ARN.test(v.trim()) ? null : 'Must be an IAM role ARN, arn:aws:iam::<account id>:role/<name>.'),
+      showWhen: { field: 'auth_mode', values: ['iam_role', 'roles_anywhere'] },
+    },
+    {
+      name: 'external_id',
+      label: 'External ID',
+      type: 'text',
+      required: false,
+      helpText: 'Optional. Sent when assuming the role above, if its trust policy requires one.',
+      refusal: (v) => (EXTERNAL_ID.test(v) ? null : 'Must be 2 to 1224 letters, digits or +=,.@:/-_.'),
+      showWhen: { field: 'auth_mode', values: ['iam_role'] },
+    },
+    pem('certificate', 'Certificate (PEM)', true, 'The X.509 end-entity certificate, issued by the trust anchor\'s CA.', (v) =>
+      pemBlocks(v, 'CERTIFICATE').length === 1 ? null : 'Must be one X.509 certificate in PEM, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----.'),
+    pem('private_key', 'Private Key (PEM)', true, 'The certificate\'s RSA or EC private key, unencrypted: there is no passphrase field.', (v) =>
+      /-----BEGIN ENCRYPTED PRIVATE KEY-----|Proc-Type: 4,ENCRYPTED/.test(v)
+        ? 'The key is encrypted. Paste it unencrypted: there is no passphrase field.'
+        : ['PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY'].some((l) => pemBlocks(v, l).length === 1)
+          ? null
+          : 'Must be an RSA or EC private key in PEM, from -----BEGIN PRIVATE KEY----- to -----END PRIVATE KEY-----.'),
+    pem('certificate_chain', 'Certificate Chain (PEM)', false, 'Optional. Intermediate CA certificates between the certificate and the trust anchor.', (v) =>
+      pemBlocks(v, 'CERTIFICATE').length > 0 ? null : 'Must be one or more X.509 certificates in PEM.'),
+  ]
 }
 
 const INTEGRATIONS: IntegrationMetadata[] = [
@@ -668,7 +759,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'url',
         required: true,
         placeholder: 'https://elasticsearch.example.com:9200',
-        helpText: 'For a Wazuh indexer use https://<indexer>:9200 with basic auth for a user holding a read role on wazuh-alerts-*.',
+        helpText: 'For a Wazuh indexer use https://<indexer>:9200 with basic auth for a user holding a read role on wazuh-alerts-* (Wazuh 4.x) or wazuh-findings-v5-* (Wazuh 5).',
       },
       {
         name: 'api_key',
@@ -705,7 +796,15 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'text',
         required: false,
         default: '.alerts-security.alerts-default',
-        helpText: 'Dot-prefixed Elastic alert indices must start with .alerts-, .internal.alerts-, or .siem-signals-. For a Wazuh indexer use wazuh-alerts-4.x-* and leave Kibana URL blank.',
+        helpText: 'Dot-prefixed Elastic alert indices must start with .alerts-, .internal.alerts-, or .siem-signals-. For a Wazuh indexer leave Kibana URL blank and use wazuh-alerts-4.x-* (4.x), wazuh-findings-v5-* (5.x), or both comma-separated.',
+      },
+      {
+        name: 'network_index',
+        label: 'Network Index',
+        type: 'text',
+        required: false,
+        placeholder: 'logs-network_traffic-*',
+        helpText: 'The index (or pattern) of ECS network records: source.ip, destination.ip, destination.port and event.outcome. Vigil reads it once a day for site traffic totals between declared zones and crown jewels. Leave blank to read no traffic.',
       },
       {
         name: 'min_rule_level',
@@ -714,7 +813,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         required: false,
         default: 7,
         placeholder: '7',
-        helpText: 'Wazuh indexer only: ingest alerts at or above this rule level (1-16). Applies when Kibana URL is blank.',
+        helpText: 'Wazuh indexer only, when Kibana URL is blank: ingest alerts at or above this rule level (1-16). Wazuh 5 rates findings low to critical instead: 1-6 ingests low and up, 7-11 medium and up, 12-14 high and up, 15-16 critical only.',
       },
       {
         name: 'verify_ssl',
@@ -804,12 +903,38 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         placeholder: 'https://opensearch.example.com:9200',
         helpText: 'The OpenSearch REST endpoint. Security Analytics findings are read from the findings indices on this cluster.',
       },
+      ...awsAuthFields(
+        {
+          // every card saved before this choice is Basic (or no auth)
+          default: 'basic',
+          options: [
+            { value: 'basic', label: 'Basic / no auth (self-hosted)' },
+            { value: 'iam_role', label: 'IAM Role' },
+          ],
+          helpText: 'Basic / no auth: a user of the security plugin, or none. IAM Role and IAM Roles Anywhere sign each request with SigV4 for an Amazon OpenSearch Service domain: the default AWS credentials of the hosts Vigil runs on, optionally assuming a role, or a certificate and key saved here. See docs/aws-credentials.md.',
+        },
+        {
+          placeholder: 'arn:aws:iam::123456789012:role/vigil-opensearch-read',
+          helpText: 'IAM Role: optional, a role to assume from the host\'s credentials. The domain\'s access policy and its fine-grained access control role mapping must allow it.',
+        },
+      ),
+      {
+        name: 'region',
+        label: 'Region',
+        type: 'text',
+        required: true,
+        placeholder: 'us-east-1',
+        helpText: 'The domain\'s AWS Region, which requests are signed for.',
+        refusal: (v) => (/^[a-z]{2}(?:-[a-z]+)+-\d$/.test(v.trim()) ? null : 'Must be an AWS Region code, such as us-east-1.'),
+        showWhen: { field: 'auth_mode', values: ['iam_role', 'roles_anywhere'] },
+      },
       {
         name: 'username',
         label: 'Username',
         type: 'text',
         required: false,
-        helpText: 'Basic auth user holding a read role on the findings indices',
+        helpText: 'Basic auth user holding a read role on the findings indices, or on a Wazuh indexer\'s wazuh-alerts-* or wazuh-findings-v5-*',
+        showWhen: { field: 'auth_mode', values: ['basic'] },
       },
       {
         name: 'password',
@@ -817,6 +942,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'password',
         required: false,
         helpText: 'Required if using username auth',
+        showWhen: { field: 'auth_mode', values: ['basic'] },
       },
       {
         name: 'dashboards_url',
@@ -824,7 +950,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'url',
         required: false,
         placeholder: 'https://dashboards.example.com:5601',
-        helpText: 'Optional. Used only to include the Dashboards version in the connection test.',
+        helpText: 'Optional. Used only to include the Dashboards version in the connection test, with Basic / no auth only: a domain\'s AWS credentials are never sent to Dashboards.',
       },
       {
         name: 'index_pattern',
@@ -832,13 +958,15 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'text',
         required: false,
         default: '.opensearch-sap-*-findings-*',
-        helpText: 'For hidden Security Analytics findings indices, use .opensearch-sap-<log-type>-findings-<suffix>. Use * for all log types or all suffixes.',
+        helpText: 'For hidden Security Analytics findings indices, use .opensearch-sap-<log-type>-findings-<suffix>. Use * for all log types or all suffixes. For a Wazuh indexer use wazuh-alerts-4.x-* (4.x), wazuh-findings-v5-* (5.x), or both comma-separated; Wazuh alerts at rule level 7 or above, or Wazuh 5 findings rated medium or above, are ingested.',
       },
       {
         name: 'verify_ssl',
         label: 'Verify SSL Certificate',
         type: 'boolean',
         default: true,
+        // always verified when signing with AWS credentials
+        showWhen: { field: 'auth_mode', values: ['basic'] },
       },
       {
         name: 'ca_cert_path',
@@ -858,21 +986,16 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     description: 'Search the OCSF sources Amazon Security Lake keeps in each region with read-only Athena SQL, where the data sits. Regions, sources and OCSF versions are discovered from the Glue catalogue shared to the query access.',
     functionality_type: 'Log Analysis & SIEM',
     fields: [
-      {
-        name: 'role_arn',
-        label: 'Role ARN',
-        type: 'text',
-        required: false,
-        placeholder: 'arn:aws:iam::123456789012:role/vigil-security-lake-query',
-        helpText: 'Optional. A role to assume for querying, from the default AWS credentials of the host the server runs on (instance role, IRSA or Pod Identity, or a mounted shared config). There is no access-key field. The Vigil backend and the MCP runner must share that credential source: the connection test runs on the backend, queries run in the runner.',
-      },
-      {
-        name: 'external_id',
-        label: 'External ID',
-        type: 'text',
-        required: false,
-        helpText: 'Optional. Sent when assuming the role above, if its trust policy requires one.',
-      },
+      ...awsAuthFields(
+        {
+          options: [{ value: 'iam_role', label: 'IAM Role' }],
+          helpText: 'IAM Role: the default AWS credentials of the hosts the server runs on (instance role, IRSA or Pod Identity, or a mounted shared config), optionally assuming a role. IAM Roles Anywhere: a certificate and key saved here, exchanged for the role\'s credentials. There is no access-key field. See docs/aws-credentials.md.',
+        },
+        {
+          placeholder: 'arn:aws:iam::123456789012:role/vigil-security-lake-query',
+          helpText: 'IAM Role: optional, a role to assume for querying from the host\'s credentials. The Vigil backend and the MCP runner must share that credential source: the connection test runs on the backend, queries run in the runner.',
+        },
+      ),
       {
         name: 'workgroup',
         label: 'Athena Workgroup',
@@ -896,7 +1019,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     id: 'wazuh',
     name: 'Wazuh',
     category: 'SIEM',
-    description: 'Read-only access to the Wazuh manager API: loaded rules, each agent\'s log collection, and testing a rule against a sample event. With the optional indexer credential, the vulnerability state the Day 1 Report matches against Vigil\'s KEV copy. Alerts are ingested by pointing the Elastic Security or OpenSearch integration at the Wazuh indexer (wazuh-alerts-4.x-*).',
+    description: 'Read-only access to the Wazuh manager API: loaded rules, each agent\'s log collection, and testing a rule against a sample event. With the optional indexer credential, the vulnerability state the Day 1 Report matches against Vigil\'s KEV copy. Alerts are ingested by pointing the Elastic Security or OpenSearch integration at the Wazuh indexer (wazuh-alerts-4.x-* on 4.x, wazuh-findings-v5-* on 5.x).',
     functionality_type: 'Log Analysis & SIEM',
     proxy_supported: true,
     fields: [
@@ -942,7 +1065,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'url',
         required: false,
         placeholder: 'https://wazuh-indexer.example.com:9200',
-        helpText: 'Optional. The Wazuh indexer, port 9200 by default, read only for the Day 1 Report\'s Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x. Leave blank and that module reads not checked.',
+        helpText: 'Optional. The Wazuh indexer, port 9200 by default, read only for the Day 1 Report\'s Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x, or Wazuh 5.x. Leave blank and that module reads not checked.',
       },
       {
         name: 'indexer_username',
@@ -1060,18 +1183,34 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     description: 'Integrate with AWS Security Hub for centralized security findings across AWS accounts.',
     functionality_type: 'Cloud Security Posture',
     fields: [
+      ...awsAuthFields(
+        {
+          // a card saved before this choice existed keeps its keys
+          defaultIfSaved: { fields: ['access_key_id', 'secret_access_key'], value: 'access_keys' },
+          options: [
+            { value: 'iam_role', label: 'IAM Role' },
+            { value: 'access_keys', label: 'IAM Access Keys' },
+          ],
+          helpText: 'IAM Role: the AWS credentials of the hosts Vigil runs on (instance or pod role, a mounted shared config), optionally assuming a role; saved access keys are never used. IAM Access Keys: a key pair saved here. IAM Roles Anywhere: a certificate and key saved here, exchanged for the role\'s credentials. See docs/aws-credentials.md.',
+        },
+        {
+          placeholder: 'arn:aws:iam::123456789012:role/vigil-security-hub',
+          helpText: 'IAM Role: optional, a role to assume from the host\'s AWS credentials; unset, those credentials read Security Hub themselves. The backend, the daemon and the MCP runner each need that credential source.',
+        },
+      ),
       {
         name: 'access_key_id',
         label: 'AWS Access Key ID',
         type: 'text',
         required: true,
-        helpText: 'Besides reading findings, the Day 1 Report reads which accounts and Regions this reaches, with ListFindingAggregators, GetFindingAggregator and ListMembers (or the AWS-managed read-only policy). Use the delegated administrator\'s keys and its home Region and the existing poll brings in every member account\'s findings as alerts. The shipped aws-security tool server uses the same keys, then reads the whole Organization; it stays off by default and is switched on by an audited act.',
+        showWhen: { field: 'auth_mode', values: ['access_keys'] },
       },
       {
         name: 'secret_access_key',
         label: 'AWS Secret Access Key',
         type: 'password',
         required: true,
+        showWhen: { field: 'auth_mode', values: ['access_keys'] },
       },
       {
         name: 'region',
@@ -1080,9 +1219,56 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         required: true,
         default: 'us-east-1',
         placeholder: 'e.g., us-east-1',
+        helpText: 'Use the aggregation Region (the delegated administrator\'s home Region) and the existing poll brings in every member account\'s findings as alerts. Besides reading findings, the Day 1 Report reads which accounts and Regions this reaches, with ListFindingAggregators, GetFindingAggregator and ListMembers (or the AWS-managed read-only policy). The shipped aws-security tool server signs in the same way, then reads the whole Organization; it stays off by default and is switched on by an audited act.',
       },
     ],
     docs_url: 'https://docs.aws.amazon.com/securityhub/',
+  },
+  {
+    id: 'aws-mcp',
+    name: 'AWS MCP',
+    logo: awsLogo,
+    category: 'Cloud Security',
+    description: 'Give agents the AWS-managed MCP Server (Agent Toolkit for AWS): AWS documentation, skills and Region availability, and run_script for AWS API calls made as the IAM identity below, with whatever its policy allows. Test checks that this identity signs in and that Vigil connects and discovers the tools, not what the identity may do in AWS.',
+    functionality_type: 'Agent tools',
+    fields: [
+      ...awsAuthFields(
+        {
+          options: [
+            { value: 'iam_role', label: 'IAM Role' },
+            { value: 'access_keys', label: 'IAM Access Keys' },
+          ],
+          helpText: 'IAM Role: the AWS credentials of the hosts Vigil runs on (instance or pod role, a mounted shared config), optionally assuming a role; saved access keys are never used. IAM Access Keys: a key pair saved here; prefer a role where you can. IAM Roles Anywhere: a certificate and key saved here, exchanged for the role\'s credentials. The tools can do whatever this identity\'s IAM policy allows; a passing Test does not check its permissions. See docs/aws-mcp.md.',
+        },
+        {
+          placeholder: 'arn:aws:iam::123456789012:role/vigil-aws-mcp',
+          helpText: 'IAM Role: optional, a role to assume from the host\'s AWS credentials; unset, those credentials are used as they are. The backend and the MCP runner each need that credential source.',
+        },
+      ),
+      {
+        name: 'access_key_id',
+        label: 'AWS Access Key ID',
+        type: 'text',
+        required: true,
+        showWhen: { field: 'auth_mode', values: ['access_keys'] },
+      },
+      {
+        name: 'secret_access_key',
+        label: 'AWS Secret Access Key',
+        type: 'password',
+        required: true,
+        showWhen: { field: 'auth_mode', values: ['access_keys'] },
+      },
+      {
+        name: 'region',
+        label: 'AWS Region',
+        type: 'text',
+        required: false,
+        placeholder: 'e.g., us-east-1',
+        helpText: 'Optional. The Region the tools operate in; blank uses the host\'s, else us-east-1. The server itself is always reached at aws-mcp.us-east-1.api.aws.',
+      },
+    ],
+    docs_url: 'https://docs.aws.amazon.com/agent-toolkit/latest/userguide/understanding-mcp-server-tools.html',
   },
   {
     id: 'gcp-scc',
@@ -1100,6 +1286,14 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         required: false,
         placeholder: '{\n  "type": "service_account",\n  ...\n}',
         helpText: 'Optional. Paste the key file of a service account with read access to Security Command Center and Cloud Asset Inventory. The server reads it as a file only it can read. Leave blank to use the Application Default Credentials where the server runs (metadata server, workload identity).',
+      },
+      {
+        name: 'organization_id',
+        label: 'Organization ID',
+        type: 'text',
+        required: false,
+        placeholder: 'e.g., 123456789',
+        helpText: 'Optional. The Google Cloud organization whose Security Command Center findings Vigil reads for failing controls on a Google Cloud resource; those reads are scoped by it. Left blank, those controls read as not checked.',
       },
     ],
     docs_url: 'https://cloud.google.com/security-command-center/docs/how-to-programmatic-access',
@@ -1375,7 +1569,15 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'number',
         required: false,
         default: 60,
-        helpText: 'Posts over the cap are answered 202 {"accepted": false}, stored nowhere, and counted on Integration Health.',
+        helpText: 'Posts over the cap are stored nowhere and counted on Integration Health. They are answered 202 {"accepted": false}, or 429 with Sender Retries on.',
+      },
+      {
+        name: 'sender_retries',
+        label: 'Sender Retries',
+        type: 'boolean',
+        required: false,
+        default: false,
+        helpText: 'For a sender that retries and keeps a dead-letter queue, such as an EventBridge API destination. On: a post over the cap is answered 429 (retry) and takes none of the cap, and a post any item of which the map cannot read is answered 400 with nothing stored. Off: 202 and 200, which a decoy sender reads as delivered.',
       },
       {
         name: 'min_severity',
@@ -1391,6 +1593,15 @@ const INTEGRATIONS: IntegrationMetadata[] = [
           { value: 'critical', label: 'Critical' },
         ],
         helpText: 'Findings below it, or with no severity, are dropped and counted.',
+      },
+      {
+        name: 'severity_bands',
+        label: 'Severity Bands',
+        type: 'text',
+        required: false,
+        placeholder: '4,7,9',
+        refusal: severityBandsRefusal,
+        helpText: "Three rising numbers where medium, high and critical begin, e.g. 4,7,9 (GuardDuty's bands). Set: a numeric severity, or text that reads as a number, maps through them; below the first is low. Unset: only low, medium, high or critical are kept.",
       },
       {
         name: 'id_path',
@@ -1430,7 +1641,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'text',
         required: false,
         section: 'Field map',
-        helpText: 'A path, as for ID Path. A value other than low, medium, high or critical is stored as no severity.',
+        helpText: 'A path, as for ID Path. A value other than low, medium, high or critical, or a number Severity Bands does not map, is stored as no severity.',
       },
       {
         name: 'agents_path',
@@ -1464,8 +1675,189 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         section: 'Field map',
         helpText: 'A path, as for ID Path. A single value becomes a one-item list.',
       },
+      {
+        name: 'arns_path',
+        label: 'ARNs Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for ID Path, to AWS ARNs (EventBridge resources, a GuardDuty finding\'s detail.arn). Findings that share an ARN are linked. A single value becomes a one-item list.',
+      },
+      {
+        name: 'gcp_resources_path',
+        label: 'Google Cloud Resources Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for ID Path, to Google Cloud full resource names (//storage.googleapis.com/projects/_/buckets/b). Findings that share one are linked. A single value becomes a one-item list.',
+      },
+      {
+        name: 'azure_resources_path',
+        label: 'Azure Resources Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for ID Path, to Azure resource IDs (/subscriptions/<id>/resourceGroups/rg/providers/...), compared without case. Findings that share one are linked. A single value becomes a one-item list.',
+      },
     ],
     docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/http-push.md',
+  },
+  {
+    id: 'sqs-relay',
+    name: 'SQS Webhook Relay',
+    category: 'SIEM',
+    description:
+      'Webhooks a relay in your AWS account writes to an SQS Standard queue. The daemon long-polls the queue over an outbound connection, so Vigil needs no public endpoint; a field map turns each payload into a finding, and a message is deleted only once its finding is stored. Add another instance for each further queue.',
+    functionality_type: 'Detection Feed',
+    fields: [
+      {
+        name: 'queue_url',
+        label: 'Queue URL',
+        type: 'text',
+        required: true,
+        placeholder: 'https://sqs.us-east-1.amazonaws.com/123456789012/vigil-webhooks',
+        helpText:
+          'An SQS Standard queue (not FIFO) that carries the relay envelope (docs/sqs-relay.md). Vigil does not create the queue: give it a dead-letter queue (redrive policy) and a visibility timeout well above processing time. Authentication is per queue, below.',
+      },
+      ...awsAuthFields(
+        {
+          options: [{ value: 'iam_role', label: 'IAM Role' }],
+          helpText: 'IAM Role: the default AWS credential chain (instance or pod role, a mounted shared config, environment), optionally assuming a queue-specific role. IAM Roles Anywhere: a certificate and key saved here, exchanged for the role\'s credentials. There are no access keys. See docs/aws-credentials.md.',
+        },
+        {
+          placeholder: 'arn:aws:iam::123456789012:role/vigil-sqs-relay',
+          helpText: 'IAM Role: optional, a role to assume for this queue from the default AWS credentials; unset, those credentials read the queue themselves. The daemon and the Vigil backend must share that credential source: the daemon polls, the backend runs Test, which reads only the queue\'s attributes.',
+        },
+      ),
+      {
+        name: 'region',
+        label: 'AWS Region',
+        type: 'text',
+        required: false,
+        placeholder: 'us-east-1',
+        helpText: 'Unset: the region in the queue URL.',
+      },
+      {
+        name: 'endpoint_url',
+        label: 'Endpoint Override',
+        type: 'text',
+        required: false,
+        helpText: 'Only for an SQS VPC endpoint or an SQS-compatible emulator; unset, the regional SQS endpoint.',
+      },
+      {
+        name: 'min_severity',
+        label: 'Severity Floor',
+        type: 'select',
+        required: false,
+        default: '',
+        options: [
+          { value: '', label: 'None' },
+          { value: 'low', label: 'Low' },
+          { value: 'medium', label: 'Medium' },
+          { value: 'high', label: 'High' },
+          { value: 'critical', label: 'Critical' },
+        ],
+        helpText: 'Findings below it, or with no severity, are deleted from the queue unstored and counted.',
+      },
+      {
+        name: 'severity_bands',
+        label: 'Severity Bands',
+        type: 'text',
+        required: false,
+        placeholder: '4,7,9',
+        refusal: severityBandsRefusal,
+        helpText: "Three rising numbers where medium, high and critical begin, e.g. 4,7,9 (GuardDuty's bands). Set: a numeric severity, or text that reads as a number, maps through them; below the first is low. Unset: only low, medium, high or critical are kept.",
+      },
+      {
+        name: 'time_path',
+        label: 'Time Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path into the envelope\'s payload, to an ISO-8601 time: dot-separated keys, a digit indexing a list (additional_data.src_ip, metadata.agents.0). Unset: the envelope\'s received_at. A time that does not parse leaves the message on the queue for its dead-letter queue.',
+      },
+      {
+        name: 'title_path',
+        label: 'Title Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for Time Path.',
+      },
+      {
+        name: 'description_path',
+        label: 'Description Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for Time Path.',
+      },
+      {
+        name: 'severity_path',
+        label: 'Severity Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for Time Path. A value other than low, medium, high or critical, or a number Severity Bands does not map, is stored as no severity.',
+      },
+      {
+        name: 'agents_path',
+        label: 'Agents Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for Time Path. Agent keys a hunt can take. A single value becomes a one-item list.',
+      },
+      {
+        name: 'users_path',
+        label: 'Users Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for Time Path. Account keys. A single value becomes a one-item list.',
+      },
+      {
+        name: 'src_ips_path',
+        label: 'Source IPs Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for Time Path. A single value becomes a one-item list.',
+      },
+      {
+        name: 'hostnames_path',
+        label: 'Hostnames Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for Time Path. A single value becomes a one-item list.',
+      },
+      {
+        name: 'arns_path',
+        label: 'ARNs Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for Time Path, to AWS ARNs (EventBridge resources, a GuardDuty finding\'s detail.arn). Findings that share an ARN are linked. A single value becomes a one-item list.',
+      },
+      {
+        name: 'gcp_resources_path',
+        label: 'Google Cloud Resources Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for Time Path, to Google Cloud full resource names (//storage.googleapis.com/projects/_/buckets/b). Findings that share one are linked. A single value becomes a one-item list.',
+      },
+      {
+        name: 'azure_resources_path',
+        label: 'Azure Resources Path',
+        type: 'text',
+        required: false,
+        section: 'Field map',
+        helpText: 'A path, as for Time Path, to Azure resource IDs (/subscriptions/<id>/resourceGroups/rg/providers/...), compared without case. Findings that share one are linked. A single value becomes a one-item list.',
+      },
+    ],
+    docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/sqs-relay.md',
   },
   {
     id: 'cloudforce_one',
@@ -1557,6 +1949,34 @@ const INTEGRATIONS: IntegrationMetadata[] = [
       },
     ],
     docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/metrics-endpoint.md',
+  },
+  {
+    id: 'rss',
+    name: 'RSS',
+    category: 'Threat Intelligence',
+    description:
+      'Reads a public RSS or Atom feed (vendor advisories, CERT bulletins, research) so agents can cite recent entries. Add another instance for each feed.',
+    functionality_type: 'Threat Intelligence',
+    fields: [
+      {
+        name: 'url',
+        label: 'Feed URL',
+        type: 'url',
+        required: true,
+        placeholder: 'https://www.cisa.gov/cybersecurity-advisories/all.xml',
+        helpText:
+          'A public https RSS 2.0 or Atom feed that needs no sign-in. Private and loopback addresses are refused, and a redirect is not followed: save the URL the feed lives at.',
+      },
+      {
+        name: 'interval_seconds',
+        label: 'Poll Interval (seconds)',
+        type: 'number',
+        required: false,
+        default: 900,
+        helpText: 'How often Vigil reads the feed. Default 900 (15 min); minimum 300.',
+      },
+    ],
+    docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/rss.md',
   },
   {
     id: 'jira',

@@ -15,6 +15,34 @@ vigil:
   get_finding: get_finding
   # Rules declaring a technique and what tested it: where to look, never evidence.
   analyze_coverage: detection_coverage
+  # Failing AWS Security Hub controls on a resource (#6709), read live by the
+  # integration's own credential. The answer carries the alert IDs and its own
+  # words; set_up false while the integration is not set up or switched on.
+  read_failing_controls:
+    capability: failing_controls
+    facts:
+      label: AWS Security Hub
+      controls:
+        kinds: [arn]
+        list: {args: {value: "{value}"}}
+        one: {args: {value: "{value}", control: "{control}"}}
+        prefix: true
+        rows: controls
+        id: id
+        severity: severity
+        title: title
+        remediation_url: remediation_url
+        resource: resource
+        alert_id: alert_id
+        said:
+          set_up: set_up
+          covers: covers
+          more: more
+          paged: paged
+          remediation: remediation
+          alerts: alerts
+        # Until a run against a real AWS account: one line to remove then.
+        unverified: "unverified: not yet run against a real AWS account"
 
 # Telemetry. splunk_execute takes earliest, which splunk_nl_search cannot express.
 splunk-selfhosted:
@@ -46,19 +74,93 @@ elastic:
         last_seen: [last.value_as_string, last.value]
         window_minutes: 60
         target: {arg: index, config: index_pattern, default: .alerts-security.alerts-default}
+      # The day's connections between declared ends (#6516), as ECS records them:
+      # source.* opened the connection, so no direction path. One composite bucket
+      # per source, destination, port and outcome; read in memory, never stored.
+      # The first pass is crown jewels and admin-type ports, with first/last seen.
+      # The index is the integration's network_index only: unset reads "not read".
+      traffic:
+        first:
+          - args:
+              query: '{{"bool": {{"should": [{{"terms": {{"source.ip": {addresses}}}}}, {{"terms": {{"destination.ip": {addresses}}}}}, {{"terms": {{"destination.port": {ports}}}}}], "minimum_should_match": 1}}}}'
+              time_gte: "{from}"
+              time_lte: "{to}"
+              max_results: 0
+              aggs:
+                flows:
+                  composite:
+                    size: "{limit}"
+                    sources: &flow_sources
+                      - src: {terms: {field: source.ip}}
+                      - dst: {terms: {field: destination.ip}}
+                      - port: {terms: {field: destination.port, missing_bucket: true}}
+                      - outcome: {terms: {field: event.outcome, missing_bucket: true}}
+                  aggs:
+                    first: {min: {field: "@timestamp"}}
+                    last: {max: {field: "@timestamp"}}
+        second:
+          - args:
+              query: '{{"exists": {{"field": "destination.ip"}}}}'
+              time_gte: "{from}"
+              time_lte: "{to}"
+              max_results: 0
+              aggs:
+                flows:
+                  composite:
+                    size: "{limit}"
+                    sources: *flow_sources
+        rows: aggregations.flows.buckets
+        source: key.src
+        destination: key.dst
+        port: key.port
+        count: doc_count
+        outcome: key.outcome
+        blocked: [failure]
+        first_seen: [first.value_as_string, first.value]
+        last_seen: [last.value_as_string, last.value]
+        limit: 10000
+        target: {arg: index, config: network_index}
 # One region per call; a region not allowed answers a pointer, never rows.
 amazon-security-lake:
   security_lake_query: telemetry_search
+# Failing controls on a Google Cloud resource (#6710): active misconfiguration
+# findings on it, as scc-mcp at the mcp-config.json pin answers them. A
+# gcp_resource name names no project, so reads are scoped by the card's
+# organization_id; unset, the server answers an error, read as "not checked".
+# set_finding_mute is never bound (0182 classes it reversible).
+gcp-scc:
+  search_findings:
+    capability: failing_controls
+    facts:
+      label: Google Security Command Center
+      controls:
+        kinds: [gcp_resource]
+        list:
+          args: {resource_name: "{value}", finding_class: MISCONFIGURATION, state: ACTIVE}
+        one:
+          args: {resource_name: "{value}", finding_class: MISCONFIGURATION, state: ACTIVE, category: "{control}"}
+        rows: findings
+        id: category
+        severity: severity
+        title: [description, category]
+        remediation_url: externalUri
+        severity_map:
+          CRITICAL: CRITICAL
+          HIGH: HIGH
+          MEDIUM: MEDIUM
+          LOW: LOW
+          SEVERITY_UNSPECIFIED: INFORMATIONAL
+        scope: {arg: organization_id, config: organization_id}
+        said:
+          paged: more_findings_may_exist
+        # Until a run against a real organization: one line to remove then.
+        unverified: "unverified: not yet run against a real Google Cloud organization"
+# The official Splunk MCP server; the name is one it reports (its tools are all
+# splunk_ or es_ prefixed, #6500).
+splunk:
+  splunk_run_query: telemetry_search
 # Third-party servers this repo cannot list: each name is a guess, bound only
 # when the server reports it.
-splunk:
-  run_splunk_search: telemetry_search
-  search: telemetry_search
-  oneshot_search: telemetry_search
-azure-sentinel:
-  query: telemetry_search
-  run_query: telemetry_search
-  search: telemetry_search
 gcp-secops:
   search_security_events: telemetry_search
   search: telemetry_search
@@ -101,7 +203,8 @@ opencti:
   opencti_search_entities: intel_entities
   opencti_get_related: intel_relationships
 
-# One account read; aad_disable_user carries disable_user and answers nothing.
+# Account reads; aad_disable_user carries disable_user and answers nothing;
+# aad_revoke_grant carries revoke_grant.
 # A fact read (docs/entity-facts.md) is how entity facts reads a bound tool, and
 # its fields are the allowlist of what is stored.
 azure-ad:
@@ -142,26 +245,50 @@ azure-ad:
               directory roles: directoryRoles
               created: created
               last rotated: lastRotated
+              next expiry: nextExpiry
+              last sign-in: lastSignIn
               not read: unread
         email: *entra
       # The fields that are an identity's reach (#5806).
       grants: [app permissions, delegated grants, directory roles]
+      # The fields that state an Entity Link (#6581): the key read and the
+      # key each value mints name one subject.
+      links: {user principal name: email}
   aad_get_service_principal:
+    capability: identity_lookup
+  # The carrier's lookup: a user, else a service principal, with one name field.
+  aad_get_account:
+    capability: identity_lookup
+  aad_get_sign_ins:
     capability: identity_lookup
   aad_disable_user:
     act: disable_user
     id_arg: user_id
     note_arg: reason
-    lookup: aad_get_user
-    lookup_arg: user
+    lookup: aad_get_account
+    lookup_arg: account
     id: id
-    name: userPrincipalName
+    name: name
     state:
       read: [{field: accountEnabled, map: {true: enabled}}]
       default: disabled
     # No state read: the lookup's accountEnabled says when it holds.
     act_state: {default: requested}
     undo: aad_enable_user
+  # Keyless (#6585): the target grant:<principal>/<grant> is the key. Graph
+  # answers the removal at once, so no state read; the grant's Graph ids ride in
+  # the answer's restore, which the Restore is called with.
+  aad_revoke_grant:
+    act: revoke_grant
+    carrier: Entra
+    takes: [grant]
+    id_arg: grant
+    note_arg: reason
+    act_state:
+      read: [{field: state, map: {revoked: revoked, restored: restored}}]
+      default: failed
+    undo: aad_restore_grant
+    undo_from: restore
 # fctr-id/okta-mcp-server's names at the tag mcp-config.json pins.
 okta:
   get_okta_user:
@@ -235,6 +362,9 @@ netbox:
             fields:
               device: [assigned_object.device.name, assigned_object.virtual_machine.name]
               tenant: tenant.name
+      # The fields that state an Entity Link (#6581); an address is read
+      # without its mask.
+      links: {primary ipv4: ip, primary ipv6: ip, device: host}
       # What the Day 1 site module counts (#5426): every device and VM, 100 a
       # page (the server's most), read as Entity Keys and never stored.
       list:
@@ -284,7 +414,6 @@ microsoft-defender:
     note_arg: comment
     lookup: mde_find_machine
     lookup_arg: hostname
-    address_arg: ip
     rows: machines
     id: machine_id
     name: name
@@ -317,6 +446,27 @@ microsoft-defender:
         last_seen: last_seen
         window_minutes: 60
         keeps_days: 30
+      # The day's connections between declared ends (#6518), from
+      # DeviceNetworkEvents through mde_network_traffic: onboarded devices'
+      # connections only, oriented opener to answerer by the tool. Defender
+      # documents no blocked ActionType there, so none reads blocked.
+      traffic:
+        first:
+          - tool: mde_network_traffic
+            args: {from: "{from}", to: "{to}", limit: "{limit}", addresses: "{addresses}", ports: "{ports}"}
+        second:
+          - tool: mde_network_traffic
+            args: {from: "{from}", to: "{to}", limit: "{limit}"}
+        rows: connections
+        source: source
+        destination: destination
+        port: port
+        count: count
+        outcome: action
+        first_seen: first_seen
+        last_seen: last_seen
+        direction: {path: direction, opened: [opened]}
+        limit: 10000
 carbon-black:
   cb_quarantine:
     act: isolate_host
@@ -324,7 +474,6 @@ carbon-black:
     note_arg: reason
     lookup: cb_search_device
     lookup_arg: hostname
-    address_arg: ip
     rows: devices
     id: device_id
     name: name

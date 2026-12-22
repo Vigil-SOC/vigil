@@ -74,6 +74,9 @@ subject(
     "every other known type: accepted",
     "user:Alice@CORP", "arn:NULL", "aws_key:Null", "user:NULL", "process:/usr/bin/python3", "process:C:\\Windows\\cmd.exe", "agent:Svc/Hunt",
     "arn:arn:aws:iam::123456789012:role/Admin", "aws_key:AKIAIOSFODNN7EXAMPLE", "url:hxxp://evil[.]com/a",
+    "gcp_resource://storage.googleapis.com/projects/_/buckets/Payroll", "gcp_resource:NULL", "GCP_RESOURCE:Null",
+    "azure_resource:/subscriptions/0000AAAA-1111-2222-3333-444455556666/resourceGroups/RG/", "AZURE_RESOURCE:NULL",
+    "azure_resource:Null/", "azure_resource:/", "azure_resource:-//",
 )
 subject(
     "edge trim and defang before the rule",

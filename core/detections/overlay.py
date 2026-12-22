@@ -3,7 +3,10 @@
 The overlay is a plain directory under the State Directory, read like any
 local source in format 'auto': one file per copy, ``splunk/<id>.yml`` (ESCU
 YAML), ``elastic/<id>.toml`` (detection-rules TOML), ``sigma/<id>.yml``,
-``wazuh/<id>.xml`` (one Wazuh rule, its id in Wazuh's custom range). Every
+``wazuh/<id>.xml`` (one Wazuh 4.x rule, its id in Wazuh's custom range) or, on a
+Wazuh 5 manager, ``wazuh/<id>.yml`` (one Wazuh 5 Sigma rule, a uuid id, its
+product an integration the install has and every detection field one of
+``wazuh-events-v5*``'s, checked on the indexer before anything is written). Every
 copy is parsed with the inventory readers, and the Sigma form and each Splunk
 and Elastic query linted, before any file is written; one bad part writes nothing. A copy keeps the id it
 carries, so a change to a rule lands on that rule as a new version; a copy
@@ -51,7 +54,8 @@ from core.detections import exceptions as excepts
 from core.detections import save_proof
 from core.detections import wazuh_xml as wxml
 from core.detections.detection_rules_service import DetectionRulesService
-from core.detections.inventory import readers, rollout, sync
+from core.detections.engineering import sigma_text
+from core.detections.inventory import readers, rollout, sync, wazuh, wazuh_shadow
 from core.detections.inventory.record import RuleRecord, fingerprint
 from core.detections.lint import lint_record, lint_sigma
 from core.detections.replay import replay_sigma
@@ -170,6 +174,8 @@ def _with_id(language: str, text: str) -> str:
             return text
         # No TOML writer in the stdlib: the id goes on the line under [rule].
         return _RULE_TABLE.sub(lambda m: f'{m.group(0)}\nrule_id = "{fresh}"', text, 1)
+    if unsafe := sigma_text.unsafe_because(text):
+        raise Refused(f"{language} copy is refused: {unsafe}")
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError as exc:
@@ -242,13 +248,71 @@ def _wazuh_with_id(text: str) -> str:
     return text
 
 
+def _layout(language: str, text: str) -> Tuple[str, str]:
+    """(folder, suffix) of a copy: a Wazuh 5 copy is YAML, a 4.x one XML."""
+    if language == "wazuh" and wazuh_shadow.is_sigma(text):
+        return "wazuh", ".yml"
+    return LAYOUT[language]
+
+
+def wazuh5_refusal(text: str, v5: bool) -> Optional[str]:
+    """Why a Wazuh 5 (YAML) copy can't be kept, or None: it needs a 5.x manager,
+    the form, a product that is an integration of the install, and only fields
+    ``wazuh-events-v5*`` maps. The indexer reads are metadata, no search."""
+    import asyncio
+
+    from core.detections.inventory import kibana, wazuh_sees
+
+    if not v5:
+        return wazuh_shadow.V4_SIGMA
+    try:
+        doc = wazuh_shadow.rule_v5(text)
+    except ValueError as exc:
+        return f"wazuh copy is not a Wazuh 5 rule: {exc}"
+    if why := wazuh_shadow.form_problem(doc):
+        return f"wazuh copy: {why}"
+    product = wazuh_shadow.product(doc)
+    try:
+        titles = wazuh.integration_titles()
+    except (wazuh.NotRead, ValueError) as exc:
+        return f"wazuh copy's product {product!r} can't be checked: {exc}"
+    if product not in titles:
+        return (
+            f"wazuh copy's product {product!r} is not an integration of this "
+            "Wazuh 5 install: use the title of the integration whose events it reads"
+        )
+    fields = wazuh_shadow.detection_fields(doc)
+    why, config = wazuh_sees.indexer()
+    if why:
+        return f"wazuh copy's fields can't be checked: {why}"
+
+    async def _types() -> Dict[str, List[str]]:
+        service = kibana.service_of(config)
+        try:
+            return await service.field_types(wazuh.EVENTS, fields)
+        finally:
+            await service.close()
+
+    try:
+        types = asyncio.run(_types()) if fields else {}
+    except Exception as exc:  # noqa: BLE001 -- the save is refused with why
+        first = (str(exc).splitlines() or [""])[0]
+        return f"wazuh copy's fields can't be checked on {wazuh.EVENTS}: {first}"
+    unknown = [f for f in fields if not set(types.get(f) or []) - {"object", "nested"}]
+    if unknown:
+        return (
+            f"wazuh copy names {', '.join(unknown)}, not a field of "
+            f"{wazuh.EVENTS}: Wazuh 5 rules use Wazuh Common Schema fields only"
+        )
+    return None
+
+
 def _parse(language: str, text: str) -> RuleRecord:
     """The copy as the overlay's own reader will see it; Refused unless it reads as ``language``."""
-    _, suffix = LAYOUT[language]
+    folder, suffix = _layout(language, text)
+    rel = f"{folder}/draft{suffix}"
     try:
-        records = readers.parse_file(
-            "auto", Path(f"draft{suffix}"), f"draft{suffix}", text
-        )
+        records = readers.parse_file("auto", Path(rel), rel, text)
     except Exception as exc:  # noqa: BLE001 -- whatever the reader rejects
         raise Refused(f"{language} copy does not parse: {exc}") from exc
     if len(records) > 1:
@@ -259,7 +323,7 @@ def _parse(language: str, text: str) -> RuleRecord:
         raise Refused(f"{language} copy reads as {found}")
     if language != "sigma" and not record.query.strip():
         raise Refused(f"{language} copy has no query")
-    if record.native_key == f"draft{suffix}":
+    if record.native_key == rel:
         raise Refused(f"{language} copy's id could not be read or set")
     return record
 
@@ -386,7 +450,15 @@ def _prepare(copies: Dict[str, str]) -> List[Tuple[str, str, RuleRecord]]:
         raise Refused("a rule needs a splunk, an elastic or a wazuh copy")
     prepared = []
     for language, text in copies.items():
-        text = _wazuh_with_id(text) if language == "wazuh" else _with_id(language, text)
+        if language == "wazuh" and wazuh_shadow.is_sigma(text):
+            # A Wazuh 5 copy keeps a uuid: the custom numeric range is 4.x's.
+            text = _with_id(language, text)
+            if why := wazuh_shadow.form_problem(wazuh_shadow.rule_v5(text)):
+                raise Refused(f"wazuh copy: {why}")
+        elif language == "wazuh":
+            text = _wazuh_with_id(text)
+        else:
+            text = _with_id(language, text)
         if language == "elastic":
             # Vigil runs the copy itself (rollout): only languages it can run.
             why = rollout.runnable(tomllib.loads(text).get("rule") or {})
@@ -438,10 +510,14 @@ def _targets(
     targets = []
     for language, text, record in prepared:
         held, path = stored.get(record.native_key, (language, None))
+        folder, suffix = _layout(language, text)
         if held != language:
             raise Refused(f"id {record.native_key} already names a {held} copy")
+        if path and Path(path).suffix != suffix:
+            raise Refused(
+                f"id {record.native_key} already names a {held} copy as {path}"
+            )
         if not path:
-            folder, suffix = LAYOUT[language]
             name = _UNSAFE.sub("_", record.native_key).lstrip(".") or "rule"
             path = f"{folder}/{name}{suffix}"
             if Path(root, path).exists():
@@ -631,7 +707,12 @@ def save_rule(
         )
         if text and text.strip()
     }
+    v5 = "wazuh" in copies and wazuh.is_v5()
     try:
+        if "wazuh" in copies and wazuh_shadow.is_sigma(copies["wazuh"]):
+            # Asked of the manager and indexer before anything is written.
+            if why := wazuh5_refusal(copies["wazuh"], v5):
+                raise Refused(why)
         prepared = _prepare(copies)
         wanted = _wanted(exceptions, copies)
         sigma_key = next(
@@ -707,6 +788,9 @@ def save_rule(
         answered = _answer_gaps(author, prepared, saved)
         if answered:
             result["gap_proposals"] = answered
+    if v5 and not wazuh_shadow.is_sigma(copies["wazuh"]):
+        # Saved for the repo, but shadow, the sandbox and rollout won't check it.
+        result["wazuh"] = wazuh.V5_XML
     if report.error:
         result["error"] = f"written, but the overlay sync failed: {report.error}"
     return result

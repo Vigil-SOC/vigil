@@ -74,6 +74,7 @@ from core.reporting.enablement import (
     RECURRING_KEY,
     disabled_module_ids,
     parse_recurring,
+    recurring_days,
 )
 from core.reporting.estate import produce as produce_estate
 from core.reporting.forecast import failed as forecast_failed
@@ -87,6 +88,7 @@ from core.reporting.kev_hosts import produce as produce_kev
 from core.reporting.security_hub import produce as produce_security_hub
 from core.reporting.selection import SelectionError, SelectionView, read_view
 from core.reporting.site_report import CHECK_IDS as SITE_CHECKS
+from core.reporting.site_report import WINDOW_DAYS as SITE_WINDOW_DAYS
 from core.reporting.site_report import produce as produce_site
 from core.reporting.site_report import read_listings as _read_listings
 from core.storage.models import ReportRecord, ReportRun, SystemConfig, User
@@ -130,7 +132,7 @@ RECURRING_MESSAGE = (
     "A setting checked by the Day 1 Report got worse since the last run."
 )
 
-_ALERT_KINDS = frozenset({"pulled", "kafka", "receiver"})
+_ALERT_KINDS = frozenset({"pulled", "kafka", "receiver", "queue"})
 _INTEGRATION_KINDS = frozenset({"integration", "pulled"})
 
 _guard = threading.Lock()
@@ -209,7 +211,7 @@ def finish(
     :func:`read_listings`', both read on the event loop.
     """
     try:
-        built = build(state, gateway, listings)
+        built = build(state, gateway, listings, _site_window(trigger))
         return _insert_record(run_id, trigger, actor_id, built)
     finally:
         _clear(run_id)
@@ -295,8 +297,23 @@ async def read_listings() -> Optional[list]:
         return None
 
 
+def _site_window(trigger: str) -> int:
+    """Days of kept site traffic the site module reads: the recurring interval,
+    or 7 for a run a person starts or an interval that cannot be read."""
+    if trigger != RECURRING:
+        return SITE_WINDOW_DAYS
+    try:
+        return recurring_days() or SITE_WINDOW_DAYS
+    except Exception as exc:  # noqa: BLE001 - the default stands
+        logger.error("Day 1 Report could not read the interval: %s", type(exc).__name__)
+        return SITE_WINDOW_DAYS
+
+
 def build(
-    state: dict, gateway: Optional[tuple] = None, listings: Optional[list] = None
+    state: dict,
+    gateway: Optional[tuple] = None,
+    listings: Optional[list] = None,
+    site_window: int = SITE_WINDOW_DAYS,
 ) -> dict[str, Any]:
     """Each module that is switched on.
 
@@ -363,7 +380,7 @@ def build(
         checks.extend(produce_identity(sources, health_failed, view))
     if SITE.id not in disabled:
         modules.append(SITE.id)
-        checks.extend(_site(sources, health_failed, evidence, listings))
+        checks.extend(_site(sources, health_failed, evidence, listings, site_window))
     if DEPLOYMENT.id not in disabled:
         modules.append(DEPLOYMENT.id)
         checks.extend(_deployment_checks(state, view, evidence))
@@ -680,11 +697,15 @@ def _site(
     health_failed: bool,
     evidence: dict[str, Any],
     listings: Optional[list] = None,
+    window: int = SITE_WINDOW_DAYS,
 ) -> list[dict[str, Any]]:
     """The declared site against what Wazuh, CrowdStrike and Defender list,
-    and what each bound system of record lists. A failure is not checked."""
+    what each bound system of record lists, and the kept site traffic over
+    ``window`` days. A failure is not checked."""
     try:
-        checks, evidence[SITE.id] = produce_site(sources, health_failed, listings)
+        checks, evidence[SITE.id] = produce_site(
+            sources, health_failed, listings, window
+        )
         return checks
     except Exception as exc:  # noqa: BLE001 - the report still completes
         logger.error("Day 1 Report could not read the site: %s", type(exc).__name__)

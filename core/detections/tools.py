@@ -140,7 +140,10 @@ class SecurityDetectionsTools:
         counts mixed into the same rows. ``engagement_id`` reads that engagement's
         result (``engagements.result``); compare_to then names another engagement.
         ``crown_jewel`` (a declared name) implies the by-layer map and adds its
-        administrator paths, names included: the agents already read crown jewels.
+        administrator paths, names included: the agents already read crown jewels,
+        and its weak_points in a fixed order, flaw and failing cloud control items
+        included (agents read an alert's hosts' KEV entries and resources' AWS
+        Security Hub controls at triage already).
         """
         if engagement_id:
             from core.detections import engagements
@@ -557,6 +560,11 @@ class SecurityDetectionsTools:
     ) -> Dict:
         """Save one rule's copies into Vigil's overlay; each Splunk and Elastic
         copy enters shadow (a Wazuh copy too: Vigil searches wazuh-archives-* for it in shadow).
+
+        ``wazuh_xml`` is the one Wazuh copy, in the form the manager runs: XML
+        for 4.x; for 5.x a Wazuh 5 Sigma rule in YAML (``metadata.title``,
+        ``status``, ``level`` as a word, ``logsource.product`` an integration
+        title, WCS fields only), searched over wazuh-events-v5* in shadow.
 
         With events, the Sigma form is replayed on them first and the save is
         refused unless a proven event matches and no ruled-out one does (a

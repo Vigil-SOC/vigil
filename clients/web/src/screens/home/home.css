@@ -316,6 +316,14 @@
   overflow-wrap: anywhere;
 }
 
+/* An open case's reason is the sentence. Two lines here; the case page has the rest. */
+.home-screen .home-card h3.home-card-reason {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
 .home-screen .home-card-meta {
   margin: 0;
   color: var(--tx1);
@@ -330,6 +338,13 @@
 /* a card without a case opens nowhere: tabbing to its buttons shows the rest (DESIGN.md §7) */
 .home-screen .home-card:focus-within .home-card-meta {
   -webkit-line-clamp: unset;
+}
+
+.home-screen .home-card-note {
+  margin: 0;
+  color: var(--tx1);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 .home-screen .home-actions {

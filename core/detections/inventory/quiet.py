@@ -27,7 +27,8 @@ when it cannot search the scheduler log (or it holds no events), every search
 _audit and notables didn't count, a scheduled report aside, reads ``unknown``.
 
 Wazuh shares Wazuh Sees' gate: when elastic-siem is off, has no
-``elasticsearch_url``, or the indexer lists no ``wazuh-alerts-*`` index, every
+``elasticsearch_url``, or the indexer lists no ``wazuh-alerts-*`` index (on
+Wazuh 5, ``wazuh-findings-v5-*``, counted by ``wazuh.rule.id``), every
 active Wazuh rule reads ``unknown`` with that reason (its Noisy and Silent too),
 and nothing is spent. A Wazuh rule below the manager's alert level is counted
 like any other: with no alerts it reads ``pass``.
@@ -448,7 +449,8 @@ def _cannot_alert(
 
 def sweep_wazuh() -> QuietReport:
     """Count every active Wazuh rule's alerts in one indexer search, if Wazuh
-    Sees' gate passes and the budget allows, and write Quiet, Noisy and Silent."""
+    Sees' gate passes and the budget allows, and write Quiet, Noisy and Silent.
+    On Wazuh 5 the alerts are its findings, counted by ``wazuh.rule.id``."""
     report = QuietReport(source="wazuh:quiet")
     try:
         rules = _active_rules(wazuh.SOURCE)
@@ -467,24 +469,24 @@ def sweep_wazuh() -> QuietReport:
             )
             cfg = {k: _int(config.get(k), v) for k, v in DEFAULTS.items()}
             service = kibana.service_of(config)
+            index, field = (
+                (wazuh.FINDINGS, "wazuh.rule.id")
+                if wazuh.is_v5()
+                else (wazuh_sees.ALERTS, wazuh_sees.RULE)
+            )
 
             async def _run() -> Tuple[Optional[str], Optional[Mapping[str, Any]]]:
                 """(why not read, or None; the aggregation, or None when skipped)."""
                 try:
-                    err, exists = await wazuh_sees.indices(
-                        service, (wazuh_sees.ALERTS,)
-                    )
-                    if err or not exists[wazuh_sees.ALERTS]:
-                        return (
-                            err or f"no {wazuh_sees.ALERTS} index on the indexer",
-                            None,
-                        )
+                    err, exists = await wazuh_sees.indices(service, (index,))
+                    if err or not exists[index]:
+                        return err or f"no {index} index on the indexer", None
                     if not search_budget.spend(INTEGRATION, per_hour):
                         return None, None
                     report.searched = 1
                     # Few of the thousands of rules a manager loads alert: no include list.
                     return None, await service.alerts_per_rule_id_per_day(
-                        wazuh_sees.ALERTS, DAYS, min(len(rules), MAX_RULES)
+                        index, DAYS, min(len(rules), MAX_RULES), field
                     )
                 finally:
                     await service.close()

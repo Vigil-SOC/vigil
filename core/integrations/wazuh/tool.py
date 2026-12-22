@@ -2,6 +2,10 @@
 
 Read-only tools over the Wazuh manager's server API: loaded rules, agents, their
 groups and log collection, and logtest of a sample event against the ruleset.
+
+Wazuh 5's manager API has no rules, logtest or agent configuration: there,
+``wazuh_list_rules`` reads the indexer's rule documents with the integration's
+indexer credential, and the other two say the API no longer has them.
 """
 
 import sys
@@ -21,11 +25,20 @@ import mcp.types as types
 
 from core.integrations._base.config import missing, resolve
 from core.integrations._base.stdio import serve_stdio, tool_server
-from core.integrations.wazuh.client import WazuhError, WazuhService
+from core.integrations.wazuh.client import WazuhError, WazuhService, major_version
 from core.integrations.wazuh.descriptor import WAZUH, WAZUH_REQUIRED
 
 logger = logging.getLogger(__name__)
 _wazuh_service = None
+_major = None  # the manager's major version, asked once per server
+
+# What each 4.x-only tool read, as Wazuh 5's manager API no longer has it.
+V5_GONE = {
+    "wazuh_test_event": "logtest (PUT /logtest)",
+    "wazuh_agent_log_collection": (
+        "an agent's log collection (GET /agents/{id}/config/logcollector/localfile)"
+    ),
+}
 
 
 # A full page of agents (long names, OS strings, groups) measured ~360 chars each
@@ -84,6 +97,63 @@ def _sids(value):
     return [s.strip() for s in str(value).replace(" ", ",").split(",") if s.strip()]
 
 
+async def _manager_major(svc) -> int:
+    global _major
+    if _major is None:
+        parsed = major_version(await svc.api_version())
+        _major = parsed[0] if parsed else 0
+    return _major
+
+
+def _rules_v5(args: dict) -> dict:
+    """``wazuh_list_rules`` on Wazuh 5: the rules its engine runs, from the indexer,
+    filtered here as the manager filters them on 4.x."""
+    from core.detections.inventory.wazuh import NotRead, mitre_ids, read_rules_v5
+
+    try:
+        docs = read_rules_v5(resolve(WAZUH))
+    except (NotRead, ValueError) as exc:
+        return {"error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 -- an answer the read couldn't take apart
+        return {"error": f"Wazuh 5 rules could not be read ({type(exc).__name__})"}
+    # Wazuh 5 rule ids are UUIDs: a list, one id, or a comma-separated string.
+    raw = args.get("rule_ids")
+    raw = raw if isinstance(raw, list) else str(raw or "").split(",")
+    ids = {str(r).strip() for r in raw if str(r).strip()}
+    search = str(args.get("search") or "").casefold()
+    status = args.get("status") or "enabled"
+    rules = []
+    for doc in docs:
+        rule = doc.get("document") or {}
+        mitre = rule.get("mitre") or rule.get("threat") or {}
+        enabled = rule.get("enabled") is not False
+        title = (rule.get("metadata") or {}).get("title")
+        if ids and str(rule.get("id")) not in ids:
+            continue
+        if args.get("level") and rule.get("level") != args["level"]:
+            continue
+        if search and search not in str(title or "").casefold():
+            continue
+        if status != "all" and enabled != (status == "enabled"):
+            continue
+        rules.append(
+            {
+                "id": rule.get("id"),
+                "level": rule.get("level"),
+                "description": title,
+                "mitre": mitre_ids((mitre.get("technique") or {}).get("id"))
+                + mitre_ids((mitre.get("subtechnique") or {}).get("id")),
+                "logsource": rule.get("logsource"),
+                "space": (doc.get("space") or {}).get("name"),
+                "status": "enabled" if enabled else "disabled",
+            }
+        )
+    out = {"wazuh_version": 5, "total": len(rules), "rules": rules}
+    if args.get("group"):
+        out["note"] = "Wazuh 5 rules have no groups: group was not applied"
+    return out
+
+
 def _rule(r: dict) -> dict:
     details = r.get("details") or {}
     return {
@@ -112,7 +182,9 @@ async def handle_list_tools():
             description=(
                 "List the rules loaded on the Wazuh manager: id, level, description, "
                 "groups, if_sid / if_matched_sid parents, MITRE technique ids, file "
-                "and status. Returns every matching rule, not a page."
+                "and status. Returns every matching rule, not a page. On Wazuh 5 the "
+                "rules come from the indexer: ids are UUIDs, the level a word "
+                "('medium'), and there are no groups or parents."
             ),
             inputSchema={
                 "type": "object",
@@ -124,7 +196,7 @@ async def handle_list_tools():
                     },
                     "level": {
                         "type": "string",
-                        "description": "A level ('10') or range ('7-15')",
+                        "description": "A level ('10') or range ('7-15'); on Wazuh 5 a word ('high')",
                     },
                     "group": {
                         "type": "string",
@@ -237,6 +309,13 @@ async def handle_call_tool(name: str, arguments: dict | None):
         )
     args = arguments or {}
     try:
+        if name in V5_GONE or name == "wazuh_list_rules":
+            if await _manager_major(svc) >= 5:
+                if name == "wazuh_list_rules":
+                    return result(await asyncio.to_thread(_rules_v5, args))
+                return result(
+                    {"error": f"Wazuh 5's manager API no longer has {V5_GONE[name]}"}
+                )
         if name == "wazuh_list_rules":
             rules, total = await svc.list_rules(
                 rule_ids=args.get("rule_ids"),

@@ -410,7 +410,8 @@ LAYER_SOURCE = (
     "(those the connected threat intelligence's newest intrusion sets and reports "
     "name), or an explicit techniques list (any ids, including ones the map has "
     "no row for). With crown_jewel, crown_jewel holds that declared crown "
-    "jewel's paths, read from the same runs and reads (its own source says how). "
+    "jewel's paths, read from the same runs and reads (its own source says how), "
+    "and its weak_points in a fixed order (their own source says how). "
     "Blocks (#6451): an alert a step cites, on its host or its target, may list "
     "what its tool recorded as blocked (Microsoft Defender: each process or file "
     "it marks blocked or prevented, with Defender's own word, the program, the "
@@ -2470,7 +2471,7 @@ def _crown_jewel(
             if ceiling is None:
                 item["needs_person"] = "the autonomy ceiling could not be read"
             elif held := crown_jewel_held(
-                [sources[0], ends[0], r["technique"]], ceiling[0], exact=True
+                [sources[0], ends[0], r["technique"]], ceiling[0]
             ):
                 item["needs_person"] = held
             test_next.append(item)
@@ -2556,6 +2557,7 @@ async def by_layer(
     episodes: Optional[List[Dict[str, Any]]] = None,
     since: Optional[datetime] = None,
     crown_jewel: Optional[str] = None,
+    flaws: bool = True,
 ) -> Dict[str, Any]:
     """The map by layer for ``scope`` or the ``techniques`` given, from
     ``report`` (``coverage()``) and the window's compose emulation runs, plus
@@ -2565,7 +2567,9 @@ async def by_layer(
     replaces the window's read: one engagement's episode is its own result;
     ``since`` (naive UTC) reaches the findings read back further than the window.
     ``crown_jewel`` (a declared name) adds ``crown_jewel``: its declared paths,
-    read from the same runs and reads (#6437); with none, nothing more is read."""
+    read from the same runs and reads (#6437), and its ``weak_points`` (#6525;
+    ``flaws`` False when the reader lacks findings.read); with none, nothing
+    more is read."""
     from core.detections.inventory import caught
     from core.memory.learning_episodes import (
         emulation_as_it_stands,
@@ -2631,6 +2635,17 @@ async def by_layer(
     body = await asyncio.to_thread(
         _by_layer, report, wanted, runs, error, since, crown_jewel, unread
     )
+    jewel = body.get("crown_jewel")
+    if jewel and jewel.get("found"):
+        from core.detections.inventory import weak_points
+
+        try:
+            jewel["weak_points"] = await asyncio.to_thread(
+                weak_points.read, jewel, flaws, asyncio.get_running_loop()
+            )
+        except Exception as exc:  # noqa: BLE001 -- said, the paths still read
+            logger.warning("Crown jewel weak points not read: %s", exc)
+            jewel["weak_points_not_read"] = f"the weak points could not be read: {exc}"
     return {**head, **body, "source": LAYER_SOURCE}
 
 
@@ -2716,11 +2731,13 @@ async def read(
     record_id: Optional[str] = None,
     history: bool = False,
     crown_jewel: Optional[str] = None,
+    flaws: bool = True,
 ) -> Dict[str, Any]:
     """``coverage()``, with ``by_layer`` added only when asked for (``layers``,
     a scope other than all, a techniques list, a crown jewel, or any of the
     three below). ``crown_jewel`` adds ``by_layer.crown_jewel``, its declared
-    paths (#6437); the caller checks who may read names first. A
+    paths (#6437) and its weak_points (#6525); the caller checks who may read
+    names first, and passes ``flaws`` False for a reader without findings.read. A
     bad id raises ValueError before anything is read. ``run_id`` is the calling
     agent's unfinished run, read into ``by_layer``; only the agents' own tool
     passes one.
@@ -2776,6 +2793,7 @@ async def read(
             run_id,
             with_emulated=bool(compare_to or history),
             crown_jewel=crown_jewel,
+            flaws=flaws,
         )
     rows = [r["technique"] for r in body.get("techniques") or []]
     if compare_to:

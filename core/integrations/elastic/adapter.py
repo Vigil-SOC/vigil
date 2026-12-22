@@ -13,6 +13,10 @@ from core.integrations.elastic.ingestion import ElasticIngestion
 # Filebeat (Wazuh indexer) and Kibana's rule executor both write an alert some
 # seconds after its @timestamp; reading only settled time keeps them in view.
 SETTLE_DELAY = timedelta(seconds=60)
+# Some take longer: #6731 measured Wazuh 5.0.0 findings becoming searchable up
+# to ~136s after @timestamp. Each tick also re-reads this far behind its
+# cursor; the runner's dedup drops what was already ingested.
+LATE_WINDOW = timedelta(minutes=10)
 
 
 def _alert_time(alert):
@@ -36,6 +40,7 @@ def _factory(instance: Optional[str] = None) -> FederationAdapter:
         external_id_prefix="elastic",
         alert_time=_alert_time,
         settle_delay=SETTLE_DELAY,
+        late_window=LATE_WINDOW,
     )
 
 

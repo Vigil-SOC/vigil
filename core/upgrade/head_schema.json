@@ -1814,6 +1814,11 @@
   "nullable": true,
   "type": "text"
  },
+ "column cases.handoff": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
  "column cases.indicators_stale_since": {
   "default": null,
   "nullable": true,
@@ -2686,6 +2691,46 @@
   "nullable": false,
   "type": "character varying(64)"
  },
+ "column entity_links.ended_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column entity_links.first_stated_at": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column entity_links.id": {
+  "default": "nextval('entity_links_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column entity_links.key_a": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(512)"
+ },
+ "column entity_links.key_b": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(512)"
+ },
+ "column entity_links.last_stated_at": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column entity_links.source": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(64)"
+ },
+ "column entity_links.stated_by_key": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(512)"
+ },
  "column episodic_coverage_entries.concluded_at": {
   "default": null,
   "nullable": false,
@@ -3513,6 +3558,71 @@
  },
  "column identifier_reservations.reserved_at": {
   "default": "(now() AT TIME ZONE 'utc'::text)",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column intake_checks.checked_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column intake_checks.filtered": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column intake_checks.min_severity": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column intake_checks.missed": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column intake_checks.missed_ids": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
+ "column intake_checks.reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column intake_checks.recovered": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column intake_checks.recovered_ids": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
+ "column intake_checks.source_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column intake_checks.state": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column intake_checks.stored": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column intake_checks.upstream": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column intake_checks.window_start": {
+  "default": null,
   "nullable": false,
   "type": "timestamp without time zone"
  },
@@ -4656,6 +4766,46 @@
   "nullable": false,
   "type": "timestamp without time zone"
  },
+ "column rss_entries.entry_key": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column rss_entries.feed_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(100)"
+ },
+ "column rss_entries.first_seen_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column rss_entries.id": {
+  "default": "nextval('rss_entries_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column rss_entries.link": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column rss_entries.published_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column rss_entries.summary": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column rss_entries.title": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
  "column security_keys.algorithm": {
   "default": null,
   "nullable": false,
@@ -4835,6 +4985,116 @@
   "default": null,
   "nullable": true,
   "type": "text"
+ },
+ "column site_traffic_reads.day": {
+  "default": null,
+  "nullable": false,
+  "type": "date"
+ },
+ "column site_traffic_reads.detail": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column site_traffic_reads.read_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column site_traffic_reads.reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column site_traffic_reads.source": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column site_traffic_reads.state": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column site_traffic_totals.connections": {
+  "default": null,
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column site_traffic_totals.day": {
+  "default": null,
+  "nullable": false,
+  "type": "date"
+ },
+ "column site_traffic_totals.direction_known": {
+  "default": "true",
+  "nullable": false,
+  "type": "boolean"
+ },
+ "column site_traffic_totals.first_seen": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column site_traffic_totals.folded": {
+  "default": "0",
+  "nullable": false,
+  "type": "integer"
+ },
+ "column site_traffic_totals.from_end": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column site_traffic_totals.from_fingerprint": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column site_traffic_totals.from_machines": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
+ },
+ "column site_traffic_totals.id": {
+  "default": "nextval('site_traffic_totals_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column site_traffic_totals.last_seen": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column site_traffic_totals.outcome": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column site_traffic_totals.port": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column site_traffic_totals.source": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column site_traffic_totals.to_end": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column site_traffic_totals.to_fingerprint": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column site_traffic_totals.to_machines": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
  },
  "column sketch_mappings.case_id": {
   "default": null,
@@ -5819,7 +6079,7 @@
  "constraint ai_model_configs.ai_model_configs_provider_id_fkey": "FOREIGN KEY (provider_id) REFERENCES llm_provider_configs(provider_id) ON DELETE RESTRICT",
  "constraint approval_actions.approval_actions_pkey": "PRIMARY KEY (action_id)",
  "constraint approval_actions.approval_actions_reversibility_check": "CHECK (((reversibility)::text = ANY ((ARRAY['reversible'::character varying, 'irreversible'::character varying])::text[])))",
- "constraint approval_actions.approval_actions_status_check": "CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'rejected'::character varying, 'executed'::character varying, 'failed'::character varying])::text[])))",
+ "constraint approval_actions.approval_actions_status_check": "CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'rejected'::character varying, 'executed'::character varying, 'failed'::character varying, 'accepted'::character varying, 'not_taken'::character varying])::text[])))",
  "constraint approval_actions.approval_actions_workflow_run_id_fkey": "FOREIGN KEY (workflow_run_id) REFERENCES workflow_runs(run_id) ON DELETE SET NULL",
  "constraint audit_feed_state.audit_feed_state_id_check": "CHECK ((id = 1))",
  "constraint audit_feed_state.audit_feed_state_pkey": "PRIMARY KEY (id)",
@@ -5930,6 +6190,7 @@
  "constraint directory_pending.directory_pending_pkey": "PRIMARY KEY (pending_id)",
  "constraint entity_facts.entity_facts_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint entity_facts.entity_facts_pkey": "PRIMARY KEY (id)",
+ "constraint entity_links.entity_links_pkey": "PRIMARY KEY (id)",
  "constraint episodic_coverage_entries.episodic_coverage_entries_investigation_kind_check": "CHECK ((investigation_kind = ANY (ARRAY['hunt'::text, 'case'::text, 'analyst'::text])))",
  "constraint episodic_coverage_entries.episodic_coverage_entries_method_check": "CHECK ((method = ANY (ARRAY['hunt'::text, 'case'::text, 'reopen'::text])))",
  "constraint episodic_coverage_entries.episodic_coverage_entries_outcome_check": "CHECK ((outcome = ANY (ARRAY['proven'::text, 'disproven'::text, 'inconclusive'::text, 'handed_off'::text])))",
@@ -5984,6 +6245,9 @@
  "constraint history_tickets.history_tickets_pkey": "PRIMARY KEY (id)",
  "constraint history_tickets.history_tickets_severity_check": "CHECK ((severity = ANY (ARRAY['critical'::text, 'high'::text, 'medium'::text, 'low'::text, 'info'::text, 'unknown'::text])))",
  "constraint identifier_reservations.identifier_reservations_pkey": "PRIMARY KEY (hash)",
+ "constraint intake_checks.intake_checks_pkey": "PRIMARY KEY (source_id, window_start)",
+ "constraint intake_checks.intake_checks_reason_check": "CHECK ((reason = ANY (ARRAY['listing_incomplete'::text, 'rate_limited'::text, 'upstream_error'::text, 'auth_failed'::text])))",
+ "constraint intake_checks.intake_checks_state_check": "CHECK ((state = ANY (ARRAY['verified'::text, 'recovered'::text, 'missed'::text, 'could_not_check'::text])))",
  "constraint intake_triggers.intake_triggers_pkey": "PRIMARY KEY (id)",
  "constraint integration_configs.integration_configs_pkey": "PRIMARY KEY (integration_id)",
  "constraint investigation_logs.investigation_logs_investigation_id_fkey": "FOREIGN KEY (investigation_id) REFERENCES investigations(investigation_id)",
@@ -6028,6 +6292,9 @@
  "constraint principals.principals_pkey": "PRIMARY KEY (principal_id)",
  "constraint roles.roles_name_key": "UNIQUE (name)",
  "constraint roles.roles_pkey": "PRIMARY KEY (role_id)",
+ "constraint rss_entries.rss_entries_feed_id_fkey": "FOREIGN KEY (feed_id) REFERENCES integration_configs(integration_id) ON DELETE CASCADE",
+ "constraint rss_entries.rss_entries_pkey": "PRIMARY KEY (id)",
+ "constraint rss_entries.uq_rss_entries_feed_key": "UNIQUE (feed_id, entry_key)",
  "constraint security_keys.security_keys_pkey": "PRIMARY KEY (key_id)",
  "constraint security_keys.security_keys_principal_id_fkey": "FOREIGN KEY (principal_id) REFERENCES principals(principal_id) ON DELETE RESTRICT",
  "constraint shared_iocs.shared_iocs_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
@@ -6037,6 +6304,11 @@
  "constraint sign_ins.sign_ins_mfa_met_check": "CHECK (((mfa_met)::text = ANY ((ARRAY['provider_mfa'::character varying, 'provider_phr'::character varying, 'vigil_factor'::character varying, 'step_down'::character varying, 'none'::character varying])::text[])))",
  "constraint sign_ins.sign_ins_pkey": "PRIMARY KEY (sign_in_id)",
  "constraint sign_ins.sign_ins_principal_id_fkey": "FOREIGN KEY (principal_id) REFERENCES principals(principal_id) ON DELETE RESTRICT",
+ "constraint site_traffic_reads.site_traffic_reads_pkey": "PRIMARY KEY (day, source)",
+ "constraint site_traffic_reads.site_traffic_reads_reason_check": "CHECK ((reason = ANY (ARRAY['cut_off'::text, 'source_failed'::text, 'no_records'::text, 'no_network_index'::text])))",
+ "constraint site_traffic_reads.site_traffic_reads_state_check": "CHECK ((state = ANY (ARRAY['read'::text, 'first_pass_only'::text, 'not_read'::text])))",
+ "constraint site_traffic_totals.site_traffic_totals_outcome_check": "CHECK ((outcome = ANY (ARRAY['blocked'::text, 'not_blocked'::text])))",
+ "constraint site_traffic_totals.site_traffic_totals_pkey": "PRIMARY KEY (id)",
  "constraint sketch_mappings.sketch_mappings_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint sketch_mappings.sketch_mappings_finding_id_fkey": "FOREIGN KEY (finding_id) REFERENCES findings(finding_id) ON DELETE CASCADE",
  "constraint sketch_mappings.sketch_mappings_pkey": "PRIMARY KEY (id)",
@@ -6262,6 +6534,7 @@
  "index directory_groups_pkey": "CREATE UNIQUE INDEX directory_groups_pkey ON public.directory_groups USING btree (group_id)",
  "index directory_pending_pkey": "CREATE UNIQUE INDEX directory_pending_pkey ON public.directory_pending USING btree (pending_id)",
  "index entity_facts_pkey": "CREATE UNIQUE INDEX entity_facts_pkey ON public.entity_facts USING btree (id)",
+ "index entity_links_pkey": "CREATE UNIQUE INDEX entity_links_pkey ON public.entity_links USING btree (id)",
  "index episodic_coverage_entries_pkey": "CREATE UNIQUE INDEX episodic_coverage_entries_pkey ON public.episodic_coverage_entries USING btree (id)",
  "index episodic_distil_failures_pkey": "CREATE UNIQUE INDEX episodic_distil_failures_pkey ON public.episodic_distil_failures USING btree (investigation_kind, failure_key)",
  "index episodic_distil_markers_pkey": "CREATE UNIQUE INDEX episodic_distil_markers_pkey ON public.episodic_distil_markers USING btree (investigation_kind, investigation_id)",
@@ -6385,6 +6658,8 @@
  "index idx_entity_facts_case": "CREATE INDEX idx_entity_facts_case ON public.entity_facts USING btree (case_id) WHERE (case_id IS NOT NULL)",
  "index idx_entity_facts_expires": "CREATE INDEX idx_entity_facts_expires ON public.entity_facts USING btree (expires_at)",
  "index idx_entity_facts_fetched": "CREATE INDEX idx_entity_facts_fetched ON public.entity_facts USING btree (fetched_at)",
+ "index idx_entity_links_key_b": "CREATE INDEX idx_entity_links_key_b ON public.entity_links USING btree (key_b)",
+ "index idx_entity_links_stated": "CREATE INDEX idx_entity_links_stated ON public.entity_links USING btree (source, stated_by_key) WHERE (ended_at IS NULL)",
  "index idx_episodic_coverage_entries_investigation": "CREATE INDEX idx_episodic_coverage_entries_investigation ON public.episodic_coverage_entries USING btree (investigation_kind, investigation_id)",
  "index idx_episodic_coverage_entries_key": "CREATE INDEX idx_episodic_coverage_entries_key ON public.episodic_coverage_entries USING btree (key, concluded_at DESC)",
  "index idx_episodic_gaps_investigation": "CREATE INDEX idx_episodic_gaps_investigation ON public.episodic_gaps USING btree (investigation_kind, investigation_id)",
@@ -6476,6 +6751,7 @@
  "index idx_workflow_runs_status": "CREATE INDEX idx_workflow_runs_status ON public.workflow_runs USING btree (status) WHERE ((status)::text = ANY ((ARRAY['running'::character varying, 'failed'::character varying])::text[]))",
  "index idx_workflow_runs_triggered_by": "CREATE INDEX idx_workflow_runs_triggered_by ON public.workflow_runs USING btree (triggered_by, started_at)",
  "index idx_workflow_runs_workflow_id": "CREATE INDEX idx_workflow_runs_workflow_id ON public.workflow_runs USING btree (workflow_id, started_at DESC)",
+ "index intake_checks_pkey": "CREATE UNIQUE INDEX intake_checks_pkey ON public.intake_checks USING btree (source_id, window_start)",
  "index intake_triggers_pkey": "CREATE UNIQUE INDEX intake_triggers_pkey ON public.intake_triggers USING btree (id)",
  "index integration_configs_pkey": "CREATE UNIQUE INDEX integration_configs_pkey ON public.integration_configs USING btree (integration_id)",
  "index investigation_logs_pkey": "CREATE UNIQUE INDEX investigation_logs_pkey ON public.investigation_logs USING btree (id)",
@@ -6485,6 +6761,9 @@
  "index investigations_pkey": "CREATE UNIQUE INDEX investigations_pkey ON public.investigations USING btree (investigation_id)",
  "index ip_exclusions_pkey": "CREATE UNIQUE INDEX ip_exclusions_pkey ON public.ip_exclusions USING btree (exclusion_id)",
  "index ix_ai_decision_logs_agent_id": "CREATE INDEX ix_ai_decision_logs_agent_id ON public.ai_decision_logs USING btree (agent_id)",
+ "index ix_rss_entries_feed_seen": "CREATE INDEX ix_rss_entries_feed_seen ON public.rss_entries USING btree (feed_id, first_seen_at, id)",
+ "index ix_rss_entries_seen": "CREATE INDEX ix_rss_entries_seen ON public.rss_entries USING btree (first_seen_at, id)",
+ "index ix_site_traffic_totals_day": "CREATE INDEX ix_site_traffic_totals_day ON public.site_traffic_totals USING btree (day, source)",
  "index llm_interaction_logs_interaction_id_key": "CREATE UNIQUE INDEX llm_interaction_logs_interaction_id_key ON public.llm_interaction_logs USING btree (interaction_id)",
  "index llm_interaction_logs_pkey": "CREATE UNIQUE INDEX llm_interaction_logs_pkey ON public.llm_interaction_logs USING btree (id)",
  "index llm_provider_configs_pkey": "CREATE UNIQUE INDEX llm_provider_configs_pkey ON public.llm_provider_configs USING btree (provider_id)",
@@ -6500,10 +6779,13 @@
  "index principals_pkey": "CREATE UNIQUE INDEX principals_pkey ON public.principals USING btree (principal_id)",
  "index roles_name_key": "CREATE UNIQUE INDEX roles_name_key ON public.roles USING btree (name)",
  "index roles_pkey": "CREATE UNIQUE INDEX roles_pkey ON public.roles USING btree (role_id)",
+ "index rss_entries_pkey": "CREATE UNIQUE INDEX rss_entries_pkey ON public.rss_entries USING btree (id)",
  "index security_keys_pkey": "CREATE UNIQUE INDEX security_keys_pkey ON public.security_keys USING btree (key_id)",
  "index shared_iocs_pkey": "CREATE UNIQUE INDEX shared_iocs_pkey ON public.shared_iocs USING btree (id)",
  "index siem_searches_pkey": "CREATE UNIQUE INDEX siem_searches_pkey ON public.siem_searches USING btree (id)",
  "index sign_ins_pkey": "CREATE UNIQUE INDEX sign_ins_pkey ON public.sign_ins USING btree (sign_in_id)",
+ "index site_traffic_reads_pkey": "CREATE UNIQUE INDEX site_traffic_reads_pkey ON public.site_traffic_reads USING btree (day, source)",
+ "index site_traffic_totals_pkey": "CREATE UNIQUE INDEX site_traffic_totals_pkey ON public.site_traffic_totals USING btree (id)",
  "index sketch_mappings_pkey": "CREATE UNIQUE INDEX sketch_mappings_pkey ON public.sketch_mappings USING btree (id)",
  "index skill_installs_pkey": "CREATE UNIQUE INDEX skill_installs_pkey ON public.skill_installs USING btree (skill_name)",
  "index skill_reads_pkey": "CREATE UNIQUE INDEX skill_reads_pkey ON public.skill_reads USING btree (id)",
@@ -6528,8 +6810,10 @@
  "index uq_directory_groups_external": "CREATE UNIQUE INDEX uq_directory_groups_external ON public.directory_groups USING btree (external_id)",
  "index uq_directory_pending_external": "CREATE UNIQUE INDEX uq_directory_pending_external ON public.directory_pending USING btree (external_id)",
  "index uq_entity_facts_key_source_case": "CREATE UNIQUE INDEX uq_entity_facts_key_source_case ON public.entity_facts USING btree (entity_key, source, COALESCE(case_id, ''::character varying))",
+ "index uq_entity_links_pair_source": "CREATE UNIQUE INDEX uq_entity_links_pair_source ON public.entity_links USING btree (key_a, key_b, source)",
  "index uq_intake_triggers_queued_finding": "CREATE UNIQUE INDEX uq_intake_triggers_queued_finding ON public.intake_triggers USING btree (finding_id) WHERE (((state)::text = 'queued'::text) AND (finding_id IS NOT NULL))",
  "index uq_mcp_credentials_refresh_hash": "CREATE UNIQUE INDEX uq_mcp_credentials_refresh_hash ON public.mcp_credentials USING btree (refresh_hash) WHERE (refresh_hash IS NOT NULL)",
+ "index uq_rss_entries_feed_key": "CREATE UNIQUE INDEX uq_rss_entries_feed_key ON public.rss_entries USING btree (feed_id, entry_key)",
  "index uq_security_keys_credential": "CREATE UNIQUE INDEX uq_security_keys_credential ON public.security_keys USING btree (credential_id)",
  "index uq_shared_ioc_case_key": "CREATE UNIQUE INDEX uq_shared_ioc_case_key ON public.shared_iocs USING btree (case_id, ioc_type, value)",
  "index uq_sso_links_directory": "CREATE UNIQUE INDEX uq_sso_links_directory ON public.sso_links USING btree (issuer, directory_id) WHERE (directory_id IS NOT NULL)",
@@ -8024,6 +8308,44 @@
   ],
   "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
  },
+ "relation entity_links": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation entity_links_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
+ },
  "relation episodic_coverage_entries": {
   "acl": [
    "app:DELETE",
@@ -8482,6 +8804,28 @@
   ],
   "sequence": null
  },
+ "relation intake_checks": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
  "relation intake_triggers": {
   "acl": [
    "app:DELETE",
@@ -8919,6 +9263,44 @@
   ],
   "sequence": null
  },
+ "relation rss_entries": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation rss_entries_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
+ },
  "relation security_keys": {
   "acl": [
    "app:DELETE",
@@ -9037,6 +9419,66 @@
    false
   ],
   "sequence": null
+ },
+ "relation site_traffic_reads": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation site_traffic_totals": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation site_traffic_totals_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
  },
  "relation sketch_mappings": {
   "acl": [

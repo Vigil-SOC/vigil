@@ -306,12 +306,22 @@ def case_flow_summary(
     shown = [_case_pair(pair) for pair in ranked[:CASE_PAIR_LIMIT]]
     all_ports: set = set().union(*(p["port_set"] for p in pairs.values()))
     ports_exact = all(p["ports_exact"] for p in pairs.values())
+    replies = f"{totals['answered']} answered"
+    if totals["answer_unknown"] == totals["flows"] > 0 and not totals["answered"]:
+        replies = "reply unknown for all flows"
+    elif totals["answer_unknown"]:
+        replies += f", reply unknown for {totals['answer_unknown']}"
+    volume = f"{totals['bytes_back']} bytes back"
+    if unknown["bytes_back"] == totals["flows"] > 0 and not totals["bytes_back"]:
+        volume = "missing byte counts for all return traffic"
+    elif unknown["bytes_back"]:
+        volume += f" recorded, missing byte counts for {unknown['bytes_back']}"
     block: Dict[str, Any] = {
         "summary": (
             f"{len(pairs)} pair{'s' if len(pairs) != 1 else ''}, "
             f"{totals['findings']} findings, {totals['flows']} flows, "
             f"{'at least ' if not ports_exact else ''}{len(all_ports)} ports, "
-            f"{totals['answered']} answered, {totals['bytes_back']} bytes back"
+            f"{replies}, {volume}"
             + (f"; {len(missing)} NetFlow findings have no digest" if missing else "")
         ),
         "findings_digested": totals["findings"],

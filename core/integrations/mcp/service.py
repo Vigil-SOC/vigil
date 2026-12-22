@@ -85,6 +85,7 @@ class MCPServer:
         headers: Optional[Dict[str, str]] = None,
         source: bool = False,
         instance_of: Optional[str] = None,
+        oauth: Optional[Dict[str, str]] = None,
     ):
         self.name = name
         self.command = command
@@ -109,13 +110,20 @@ class MCPServer:
         self.source = source
         # An instance (#5353): launched from this catalogue entry's launch.
         self.instance_of = instance_of
+        # A remote entry that signs in with OAuth (#6678): {} or {"scope": ...}.
+        self.oauth = oauth
 
 
 class MCPService:
     """Service for managing MCP servers."""
 
     # The system_config row holding every saved switch: {"enabled": {server: bool}}.
-    _STATE_KEY = "mcp.server_enabled"
+    # Kept separate from core.integrations.mcp.surface.CONFIG_KEY ("mcp.server_enabled"),
+    # which holds the boolean toggle for Vigil's own HTTP /mcp surface.
+    _STATE_KEY = "mcp.client_server_enabled"
+    # Key briefly written by the first DB persistence rollout before the collision
+    # with surface.CONFIG_KEY was split out; only dict values belong to client switches.
+    _COLLIDING_LEGACY_KEY = "mcp.server_enabled"
     # Where the switches lived before; imported into the row once.
     # A filename, not a path: resolving at class-definition time is what
     # crashed the daemon in #695.
@@ -167,10 +175,25 @@ class MCPService:
 
     @classmethod
     def _legacy_enabled_state(cls) -> Optional[Dict[str, Any]]:
-        """The switches mcp_server_enabled.json held, or None with no file."""
+        """Switches saved before _STATE_KEY existed, or None when absent.
+
+        Checks the earlier colliding DB row first (accepting only a dict, never
+        the boolean Vigil's own MCP surface stores there), then falls back to
+        the legacy mcp_server_enabled.json file.
+        """
+        from core.storage.config_service import ConfigService
+
+        prior = ConfigService().read_system_config(cls._COLLIDING_LEGACY_KEY)
+        if isinstance(prior, dict) and isinstance(prior.get("enabled"), dict):
+            return {"enabled": dict(prior["enabled"])}
+
         try:
             with open(vigil_path(cls._LEGACY_FILENAME)) as f:
-                return {"enabled": json.load(f).get("enabled", {})}
+                data = json.load(f)
+            enabled = data.get("enabled", {}) if isinstance(data, dict) else {}
+            if isinstance(enabled, dict):
+                return {"enabled": dict(enabled)}
+            return None
         except FileNotFoundError:
             return None
 
@@ -190,7 +213,15 @@ class MCPService:
             )
         except Exception as exc:
             raise OSError(f"MCP server switches unreadable: {exc}") from exc
-        return dict((row or {}).get("enabled") or {})
+        enabled = (row or {}).get("enabled")
+        if enabled is None:
+            return {}
+        if not isinstance(enabled, dict):
+            raise OSError(
+                f"MCP server switches malformed in {cls._STATE_KEY}: "
+                f"expected mapping, got {type(enabled).__name__}"
+            )
+        return dict(enabled)
 
     def _save_enabled_state(
         self, enabled: Dict[str, bool], session: Optional[Any] = None
@@ -213,21 +244,6 @@ class MCPService:
         ):
             raise OSError("MCP server switches were not saved")
 
-    # Internal/platform servers that should be on by default.
-    #
-    # Vigil's own server is not here: it is not a server Vigil connects to but
-    # functions in this process, registered by core.integrations.mcp.in_process
-    # and reachable whether or not anything is enabled.
-    _DEFAULT_ENABLED = {
-        "security-detections",
-        # The self-hosted SIEM a hunt reads through telemetry_search -- the
-        # customer's own Splunk, the expected telemetry path, not an optional
-        # add-on. Safe to default-on: it declares no env placeholder (its config
-        # comes from Settings via resolve(), #1113), so MCPClient gates it on the
-        # resolved config instead. Dormant until Splunk is saved, then it starts.
-        "splunk-selfhosted",
-    }
-
     # Declared sources merged by this process's last load_catalog. On by
     # default, since a person accepted each; a switch-off is saved as any other.
     _sources_on: frozenset = frozenset()
@@ -244,7 +260,8 @@ class MCPService:
     def is_server_enabled(
         cls, server_name: str, state: Optional[Dict[str, bool]] = None
     ) -> bool:
-        """Check whether a server is enabled. Internal platform servers default to True; all others default to False.
+        """Check whether a server is enabled: its saved switch, else on only for
+        an accepted declared source. Every catalog server defaults to off (#6552).
 
         Read from the DB on every check: other replicas, the other API worker
         and the daemon toggle the same row, and share the runner's one copy of
@@ -253,10 +270,7 @@ class MCPService:
         """
         if state is None:
             state = cls._load_enabled_state()
-        return state.get(
-            server_name,
-            server_name in cls._DEFAULT_ENABLED or server_name in cls._sources_on,
-        )
+        return state.get(server_name, server_name in cls._sources_on)
 
     def set_server_enabled(self, server_name: str, enabled: bool) -> bool:
         """
@@ -276,6 +290,8 @@ class MCPService:
     # first. ``POST /api/detection-rules/update-all`` is that fetch.
     DETECTIONS_SERVER = "security-detections"
     FETCH_RULES = "fetch_detection_rules"
+    # POST /api/mcp/servers/{name}/oauth/connect
+    OAUTH_CONNECT = "oauth_connect"
     _NO_RULES = "No detection rules have been fetched on this install yet."
 
     def setup_required(self, server_name: str) -> Optional[str]:
@@ -286,7 +302,22 @@ class MCPService:
         fetched (#2291). Started anyway it indexes nothing and answers every
         search with nothing. Read fresh on each call, so a fetch made by another
         worker counts here too; the server's env takes the paths it found.
+        A remote entry with ``oauth`` is held until an admin connects it, and
+        again once its grant is refused (core.integrations.mcp.oauth_client).
         """
+        server = self.servers.get(server_name)
+        if server is not None and server.oauth is not None:
+            from core.integrations.mcp.oauth_client import NOT_CONNECTED, hold_reason
+
+            try:
+                url = self.remote_target(server)[0]
+            except ValueError:
+                return None  # the connect reports the entry's own fault
+            try:
+                return hold_reason(server_name, url)
+            except Exception as exc:  # noqa: BLE001 - a status read must not raise
+                logger.warning("OAuth grant of %s not read: %s", server_name, exc)
+                return NOT_CONNECTED
         if server_name != self.DETECTIONS_SERVER:
             return None
         try:
@@ -303,6 +334,9 @@ class MCPService:
 
     def setup_action(self, server_name: str) -> Optional[str]:
         """The one action that sets ``server_name`` up, for a client to offer."""
+        server = self.servers.get(server_name)
+        if server is not None and server.oauth is not None:
+            return self.OAUTH_CONNECT
         return self.FETCH_RULES if server_name == self.DETECTIONS_SERVER else None
 
     def get_all_enabled_states(self) -> Dict[str, bool]:
@@ -446,6 +480,16 @@ class MCPService:
                         str(k): str(v)
                         for k, v in (server_config.get("headers") or {}).items()
                     }
+                    from core.integrations.mcp import oauth_marker
+
+                    try:
+                        oauth = oauth_marker.marker(server_config.get("oauth"))
+                        refused = oauth_marker.header_refusal(oauth, headers)
+                    except ValueError as exc:
+                        refused = str(exc)
+                    if refused:
+                        logger.error("MCP server %s left out: %s", server_name, refused)
+                        continue
                     server_configs.append(
                         {
                             "name": server_name,
@@ -458,6 +502,7 @@ class MCPService:
                             ),
                             "url": url,
                             "headers": headers,
+                            "oauth": oauth,
                         }
                     )
                     continue
@@ -633,6 +678,7 @@ class MCPService:
             refused = (
                 declared.name_refusal(name, reserved)
                 or declared._check_url(source.get("url"))
+                or declared.oauth_refusal(source.get("sign_in"), headers)
                 or next(
                     (
                         r
@@ -658,6 +704,7 @@ class MCPService:
                 url=source["url"],
                 headers=headers,
                 source=True,
+                oauth=source.get("sign_in"),
             )
         self.source_states = states
         MCPService._sources_on = frozenset(merged)

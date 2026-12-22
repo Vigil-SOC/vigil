@@ -37,6 +37,7 @@ the table in ``infra/database/init/27_episodic_read_log.sql``.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import (
     Any,
@@ -46,9 +47,11 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
 )
 
+from sqlalchemy import DateTime, Integer
 from sqlalchemy import Text as SAText
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import ARRAY as PGArray
@@ -57,7 +60,7 @@ from sqlalchemy.orm import Session
 from core import site
 from core.agents.attribution import column_present, current_claims
 from core.agents.mcp_tools import MCPFailure
-from core.memory import parallel_hold
+from core.memory import entity_links, parallel_hold
 from core.memory.entity_keys import normalise_key, normalise_keys
 from core.memory.offered import _OFFERED, _RESTRICTED_CASE  # noqa: F401 - re-exported
 from core.memory.recall_contract import (
@@ -80,8 +83,33 @@ from core.memory.recall_contract import (
 from core.storage.unit_of_work import unit_of_work
 from core.workflows.redecision_hold import redecision_close
 
+logger = logging.getLogger(__name__)
+
 Args = Dict[str, Any]
 Row = Dict[str, Any]
+
+# The keys a read joins on (#6582): the asked keys, then each key linked to one,
+# with the link's address window (D6; null bounds for none) and its index into
+# the result's ``links.entries`` (null for an asked key). A linked key reached
+# through two links is two entries; _page dedupes the rows by id.
+_KEYS = (
+    "unnest(CAST(:keys AS text[]), CAST(:win_from AS timestamptz[]), "
+    "CAST(:win_to AS timestamptz[]), CAST(:via AS integer[])) AS k(key, wfrom, wto, via)"
+)
+_KEY_PARAMS = (
+    bindparam("keys", type_=PGArray(SAText)),
+    bindparam("asked", type_=PGArray(SAText)),
+    bindparam("win_from", type_=PGArray(DateTime(timezone=True))),
+    bindparam("win_to", type_=PGArray(DateTime(timezone=True))),
+    bindparam("via", type_=PGArray(Integer)),
+)
+
+
+def in_window(time: str) -> str:
+    """A row joins a key through an address link only when its time is inside
+    the link's window; every other key has null bounds and no window."""
+    return f"(k.wfrom IS NULL OR {time} BETWEEN k.wfrom AND k.wto)"
+
 
 # The kinds, in the order a result presents them, and the keys of `dropped` and
 # `row_counts` too -- the contract's tuple rather than a second copy of it, so a
@@ -133,26 +161,33 @@ def _statement(
     scoped: bool = True,
     collapse: bool = False,
     hold: str = "",
+    time: str = "{alias}.concluded_at",
 ) -> Any:
     shown = f" AND {_OFFERED}" if scoped else ""
+    # Applied in each key's lateral, so a row outside a link's window never
+    # spends that key's cap.
+    hold = f" AND {in_window(time)}{hold}"
     # A verdict returned through two keys keeps the copy with the larger burst, so
     # the rows _page folds away are accounted for on the row it keeps.
-    copies = " r.burst_count DESC," if collapse else ""
+    # An asked key's copy first, so a direct row keeps its own burst.
+    copies = " k.via IS NOT NULL," + (" r.burst_count DESC," if collapse else "")
     if collapse:
         matched, page = _collapsed_laterals(table, predicate, shown, hold)
     else:
-        # Nothing folds, so every matched row is its own representative.
+        # Nothing folds, so every matched row is its own representative. The
+        # any-key match is the indexed one; EXISTS applies each key's window.
         matched = f"""
             SELECT count(*) AS total, count(*) AS reps
             FROM {table} AS c
-            WHERE {matches_any.format(alias="c")} AND c.concluded_at <= :as_of{shown.format(alias="c")}{hold.format(alias="c")}"""
+            WHERE {matches_any.format(alias="c")} AND c.concluded_at <= :as_of{shown.format(alias="c")}
+              AND EXISTS (SELECT 1 FROM {_KEYS} WHERE {predicate.format(alias="c")}{hold.format(alias="c")})"""
         page = f"""
             SELECT *
             FROM {table} AS p
             WHERE {predicate.format(alias="p")} AND p.concluded_at <= :as_of{shown.format(alias="p")}{hold.format(alias="p")}"""
     return text(f"""
         SELECT m.total AS matched_total, m.reps AS matched_reps, {columns}
-        FROM unnest(CAST(:keys AS text[])) AS k(key)
+        FROM {_KEYS}
         CROSS JOIN LATERAL ({matched}
         ) AS m
         CROSS JOIN LATERAL (
@@ -160,8 +195,8 @@ def _statement(
             ORDER BY {_order_by("p")}
             LIMIT :per_key_cap
         ) AS r
-        ORDER BY {_order_by("r")},{copies} k.key ASC
-        """).bindparams(bindparam("keys", type_=PGArray(SAText)))
+        ORDER BY {_order_by("r")},{copies} k.key ASC, k.via ASC
+        """).bindparams(*_KEY_PARAMS)
 
 
 def _burst_partition(alias: str) -> str:
@@ -188,9 +223,9 @@ def _collapsed_laterals(
                 SELECT c.id, bool_or(c.burst_rank = 1) AS rep
                 FROM (
                     SELECT c.id, row_number() OVER (
-                        PARTITION BY k.key, {_burst_partition("c")}
+                        PARTITION BY k.key, k.via, {_burst_partition("c")}
                         ORDER BY {_order_by("c")}) AS burst_rank
-                    FROM unnest(CAST(:keys AS text[])) AS k(key)
+                    FROM {_KEYS}
                     JOIN {table} AS c ON {predicate.format(alias="c")}
                     WHERE c.concluded_at <= :as_of{shown.format(alias="c")}{hold.format(alias="c")}
                 ) AS c
@@ -244,24 +279,39 @@ _BY_SUBJECT = "{alias}.subject_entities @> ARRAY[k.key]"
 _ANY_KEY = "{alias}.entity_key = ANY(CAST(:keys AS text[]))"
 _ANY_SUBJECT = "{alias}.subject_entities && CAST(:keys AS text[])"
 
+# Which link a copy came through, and whether the row also matches an asked key
+# directly -- which it may do outside that key's capped page.
+_VIA_BY_KEY = (
+    ", k.via AS via_index, r.entity_key = ANY(CAST(:asked AS text[])) AS direct"
+)
+_VIA_BY_SUBJECT = (
+    ", k.via AS via_index, r.subject_entities && CAST(:asked AS text[]) AS direct"
+)
+
 _SIGHTING_COLUMNS = (
     "r.id, r.entity_key, r.investigation_kind, r.investigation_id, "
     "r.source_system, r.hit_count, r.attacker_influenceable, "
-    "r.first_seen, r.last_seen, r.concluded_at"
+    "r.first_seen, r.last_seen, r.concluded_at" + _VIA_BY_KEY
 )
 _VERDICT_COLUMNS = (
     "r.id, r.investigation_kind, r.investigation_id, r.hypothesis_id, "
     "r.statement, r.outcome, r.rationale, r.subject_entities, "
     "r.attacker_influenceable_only, r.trust, r.first_seen, r.last_seen, "
     "r.window_source, r.concluded_at, "
-    "k.key AS burst_key, r.burst_count, r.burst_first, r.burst_last"
+    "k.key AS burst_key, r.burst_count, r.burst_first, r.burst_last" + _VIA_BY_SUBJECT
 )
 _GAP_COLUMNS = (
     "r.id, r.investigation_kind, r.investigation_id, r.hypothesis_id, "
     "r.statement, r.disposition, r.reason, r.subject_entities, r.concluded_at"
+    + _VIA_BY_SUBJECT
 )
 
-_NOTE_COLUMNS = "r.id, r.entity_key, r.statement, r.written_by, r.concluded_at"
+_NOTE_COLUMNS = (
+    "r.id, r.entity_key, r.statement, r.written_by, r.concluded_at" + _VIA_BY_KEY
+)
+
+# A row's time for an address link's window (D6): last_seen where it has one.
+_LAST_SEEN = "{alias}.last_seen"
 
 _QUERIES = {
     "sightings": _statement(
@@ -270,6 +320,7 @@ _QUERIES = {
         _ANY_KEY,
         _SIGHTING_COLUMNS,
         hold=_RUN_HOLD["sightings"],
+        time=_LAST_SEEN,
     ),
     "verdicts": _statement(
         "episodic_verdicts",
@@ -278,6 +329,7 @@ _QUERIES = {
         _VERDICT_COLUMNS,
         collapse=True,
         hold=_IMPORTED_HOLD + _RUN_HOLD["verdicts"],
+        time=_LAST_SEEN,
     ),
     "gaps": _statement(
         "episodic_gaps",
@@ -309,12 +361,13 @@ _HELD_COUNTS = {
         SELECT count(DISTINCT c.id) FROM {table} AS c
         WHERE {matches.format(alias="c")} AND c.concluded_at <= :as_of
           AND {_OFFERED.format(alias="c")}{imported.format(alias="c")}
-          AND {_HELD[kind].format(alias="c")}""").bindparams(
-        bindparam("keys", type_=PGArray(SAText))
-    )
-    for kind, table, matches, imported in (
-        ("verdicts", "episodic_verdicts", _ANY_SUBJECT, _IMPORTED_HOLD),
-        ("sightings", "episodic_sightings", _ANY_KEY, ""),
+          AND {_HELD[kind].format(alias="c")}
+          AND EXISTS (SELECT 1 FROM {_KEYS}
+                      WHERE {one.format(alias="c")} AND {in_window(_LAST_SEEN).format(alias="c")})
+        """).bindparams(*_KEY_PARAMS[:1], *_KEY_PARAMS[2:])
+    for kind, table, matches, one, imported in (
+        ("verdicts", "episodic_verdicts", _ANY_SUBJECT, _BY_SUBJECT, _IMPORTED_HOLD),
+        ("sightings", "episodic_sightings", _ANY_KEY, _BY_KEY, ""),
     )
 }
 
@@ -471,7 +524,10 @@ class _Selected(NamedTuple):
 
 
 def _page(
-    session: Session, kind: str, params: Mapping[str, Any]
+    session: Session,
+    kind: str,
+    params: Mapping[str, Any],
+    vias: Sequence[Row] = (),
 ) -> Tuple[List[_Selected], int, int]:
     """One kind's rows, per-key capped, deduped, and what the cap withheld.
 
@@ -488,6 +544,9 @@ def _page(
     Verdicts fold bursts first (RECALL_COLLAPSE): the cap's count is measured
     against distinct representatives, and the rows folded under every key that
     matched them are returned third, as ``collapsed``. Other kinds fold nothing.
+
+    A row reached only through a link carries ``via`` (``vias`` by the copy's
+    link index); one matching an asked key directly carries none.
     """
     shape = _SHAPES[kind]
     selected: List[_Selected] = []
@@ -503,7 +562,10 @@ def _page(
         if row["id"] in seen:
             continue
         seen.add(row["id"])
-        selected.append(_Selected(row["concluded_at"], int(row["id"]), shape(row)))
+        shaped = shape(row)
+        if not row["direct"] and row["via_index"] is not None:
+            shaped["via"] = dict(vias[row["via_index"]])
+        selected.append(_Selected(row["concluded_at"], int(row["id"]), shaped))
 
     return selected, max(0, reps - len(selected)), max(0, matched - reps)
 
@@ -697,6 +759,77 @@ def _peers(
     return peers
 
 
+class Expansion(NamedTuple):
+    """What the asked keys link to (D6/D7): ``links`` as the result carries it,
+    each followed link's ``via`` by its index in ``links["entries"]``, and the
+    linked keys to join as (key, window from, window to, index)."""
+
+    links: Dict[str, Any]
+    vias: List[Row]
+    joins: List[Tuple[str, Optional[datetime], Optional[datetime], int]]
+
+
+def follow(keys: Sequence[str], now: datetime) -> Expansion:
+    """The asked keys' links, one hop, through ``entity_links.linked``.
+
+    A refused link is reported and not followed. A link with an ``ip:`` key and
+    a first statement holds over [first - ttl, (ended or now) + ttl] (D6); a
+    declared one, or a name or identity link, has no window. Links that cannot
+    be read are reported as such, and the asked keys are read alone.
+    """
+    from core.integrations.entity_facts import read_limits
+
+    try:
+        found = entity_links.linked(keys)
+    except Exception as exc:  # noqa: BLE001 - "unread" is reported, never fatal
+        logger.warning("recall: entity links not read; asked keys only: %s", exc)
+        return Expansion({"condition": "unreadable", "entries": []}, [], [])
+    ttl = timedelta(hours=read_limits().ttl_hours) if found else timedelta(0)
+    asked = set(keys)
+    entries: List[Row] = []
+    vias: List[Row] = []
+    joins: List[Tuple[str, Optional[datetime], Optional[datetime], int]] = []
+    for link in found:
+        # entity_links stores naive UTC; aware here, so bounds and output agree.
+        first, ended = (
+            t.replace(tzinfo=timezone.utc) if t is not None and t.tzinfo is None else t
+            for t in (link["first_stated_at"], link["ended_at"])
+        )
+        address = link["key"].startswith("ip:") or link["linked_key"].startswith("ip:")
+        bounds = (
+            (first - ttl, (ended or now) + ttl)
+            if address and first is not None
+            else (None, None)
+        )
+        entries.append(
+            {
+                "key": link["key"],
+                "linked_key": link["linked_key"],
+                "source": link["source"],
+                "subject": link["subject"],
+                "first_stated_at": iso(first),
+                "ended_at": iso(ended),
+                "window": (
+                    None
+                    if bounds[0] is None
+                    else {"from": iso(bounds[0]), "to": iso(bounds[1])}
+                ),
+                "refused": link["refused"],
+            }
+        )
+        vias.append({k: link[k] for k in ("key", "linked_key", "source")})
+        if link["refused"] is None and link["linked_key"] not in asked:
+            joins.append((link["linked_key"], *bounds, len(vias) - 1))
+    # A key some link joins without a window is one entry, with none: it
+    # already reaches every row the key's windowed links would.
+    unbounded: Dict[str, Tuple[str, None, None, int]] = {}
+    for key, start, _, index in joins:
+        if start is None:
+            unbounded.setdefault(key, (key, None, None, index))
+    joins = [j for j in joins if j[0] not in unbounded] + list(unbounded.values())
+    return Expansion({"condition": "read", "entries": entries}, vias, joins)
+
+
 def _empty_peers(condition: str) -> Dict[str, Any]:
     return {"site": condition, "groups": [], "verdicts": [], "withheld": 0}
 
@@ -727,6 +860,19 @@ def _log(
     dropped = dict(result["dropped"])
     if held is not None:
         dropped["held"] = dict(held)
+    # The expansion (#6582), in the existing payload rather than a column.
+    links = result["links"]
+    dropped["links"] = {
+        "condition": links["condition"],
+        "followed": sorted(
+            {
+                e["linked_key"]
+                for e in links["entries"]
+                if e["refused"] is None and e["linked_key"] not in result["keys"]
+            }
+        ),
+        "refused": sum(1 for e in links["entries"] if e["refused"] is not None),
+    }
     peers = result["peers"]
     # Peers sit outside both caps; their withheld count and groups go under their own key.
     dropped["peers"] = {
@@ -825,13 +971,22 @@ def recall(
         "dropped": empty_dropped(),
         "ranking": recall_ranking(),
         "peers": None,
+        "links": {"condition": "read", "entries": []},
     }
 
     held: Optional[Dict[str, int]] = None
     with unit_of_work(session) as db:
         if normalised:
+            expansion = follow(normalised, moment)
+            result["links"] = expansion.links
+            joins = [(key, None, None, None) for key in normalised] + expansion.joins
             params = {
-                "keys": normalised,
+                # The asked keys first, then each linked key with its window.
+                "keys": [j[0] for j in joins],
+                "win_from": [j[1] for j in joins],
+                "win_to": [j[2] for j in joins],
+                "via": [j[3] for j in joins],
+                "asked": normalised,
                 "as_of": moment,
                 "per_key_cap": RECALL_PER_KEY_CAP,
                 "own_case": own_case,
@@ -842,7 +997,7 @@ def recall(
             }
             pages: Dict[str, List[_Selected]] = {}
             for kind in KINDS:
-                pages[kind], over, folded = _page(db, kind, params)
+                pages[kind], over, folded = _page(db, kind, params, expansion.vias)
                 result["dropped"][kind]["per_key_cap"] = over
                 result["dropped"][kind]["collapsed"] = folded
 
@@ -852,6 +1007,7 @@ def recall(
                 result["dropped"][kind]["overall_cap"] = spent[kind]
 
             attach_sources(db, {s.id: s.row for s in kept["verdicts"]})
+            # Groups are the asked keys'; a linked key's own verdicts are not peers.
             result["peers"] = _peers(db, normalised, params)
             if hold is not None:
                 held = {

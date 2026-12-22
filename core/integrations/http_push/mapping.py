@@ -9,14 +9,28 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional
 
 from core.federation.adapters._base import parse_alert_time
 from core.integrations.http_feed.adapter import feed_finding
-from core.integrations.http_push.fields import PATH_FIELDS, SEVERITIES, resolve_path
+from core.integrations.http_push.fields import (
+    PATH_FIELDS,
+    SEVERITIES,
+    parse_bands,
+    resolve_path,
+)
 
-LIST_KEYS = ("agents", "users", "src_ips", "hostnames")
+LIST_KEYS = (
+    "agents",
+    "users",
+    "src_ips",
+    "hostnames",
+    "arns",
+    "gcp_resources",
+    "azure_resources",
+)
 LIST_MAX = 100
 VALUE_MAX = 512
 
@@ -33,6 +47,22 @@ def _text(value: Any) -> str:
     raise Unmapped("not text or a number")
 
 
+def _severity(value: Any, bands: Any) -> Optional[str]:
+    """One of the four words; a number maps through ``bands`` when they are set."""
+    if isinstance(value, str) and value.lower() in SEVERITIES:
+        return value.lower()
+    starts = parse_bands(bands) if bands else None
+    if starts is None or isinstance(value, bool):
+        return None
+    try:
+        n = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(n):
+        return None
+    return SEVERITIES[sum(n >= s for s in starts)]
+
+
 def _canonical_id(post: Any) -> str:
     raw = json.dumps(post, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -44,8 +74,15 @@ def to_finding(
     instance: Optional[str],
     data_source: str,
     received_at: datetime,
+    *,
+    record_id: Optional[str] = None,
+    prefix: str = "push-",
 ) -> Dict[str, Any]:
-    """The finding for one post, or :class:`Unmapped`."""
+    """The finding for one post, or :class:`Unmapped`.
+
+    ``record_id`` (the SQS relay's delivery id) is the finding's external id in
+    place of the mapped ``id_path``; ``prefix`` leads its finding id.
+    """
     if not isinstance(post, dict):
         raise Unmapped("not a JSON object")
     paths = {to: config.get(f) for f, to in PATH_FIELDS.items() if config.get(f)}
@@ -57,9 +94,10 @@ def to_finding(
             raise Unmapped(f"{key} path does not resolve") from e
 
     # No id mapped: the canonical body's digest, so a retried post dedupes.
-    rec: Dict[str, Any] = {
-        "id": _text(at("id")) if "id" in paths else _canonical_id(post)
-    }
+    if record_id is not None:
+        rec: Dict[str, Any] = {"id": record_id}
+    else:
+        rec = {"id": _text(at("id")) if "id" in paths else _canonical_id(post)}
     if "timestamp" in paths:
         ts = parse_alert_time(at("timestamp"))
         if ts is None:
@@ -72,10 +110,7 @@ def to_finding(
             rec[key] = _text(at(key))
     if "severity" in paths:
         # A vendor's own word (HoneyMCP's "warning") is stored as none, not dropped.
-        sev = at("severity")
-        rec["severity"] = (
-            sev.lower() if isinstance(sev, str) and sev.lower() in SEVERITIES else None
-        )
+        rec["severity"] = _severity(at("severity"), config.get("severity_bands"))
     context: Dict[str, Any] = {}
     for key in LIST_KEYS:
         if key in paths:
@@ -85,7 +120,7 @@ def to_finding(
             if kept := [v for v in kept if v][:LIST_MAX]:
                 context[key] = kept
     rec["entity_context"] = context
-    finding = feed_finding(rec, "push-", instance, data_source)
+    finding = feed_finding(rec, prefix, instance, data_source)
     if finding is None:
         raise Unmapped("breaks the feed contract")
     return finding

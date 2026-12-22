@@ -41,9 +41,11 @@ from core.response.approval_service import (
 from core.response.ceiling import IRREVERSIBLE, REVERSIBLE, STOPPED, tool_classes
 from core.response.proposal_targets import (
     DONE_STATE,
+    REASON_SENTENCES,
     UNDO_VERBS,
     UNDONE_LOOKUP,
     UNDONE_STATE,
+    _is_ip,
     tool_target,
 )
 from core.time import utcnow
@@ -342,6 +344,23 @@ def agent_identities(
     return out, None
 
 
+def _ran_on(action: PendingAction) -> str:
+    """What to look an executed row's machine up by: its target, or for an
+    address the candidate's name, as an address is never looked up."""
+    if not _is_ip(action.target):
+        return action.target
+    result = action.execution_result or {}
+    stored = (action.parameters or {}).get("containment") or {}
+    return next(
+        (
+            c["name"]
+            for c in stored.get("candidates") or []
+            if c.get("vendor_id") == result.get("vendor_id") and c.get("name")
+        ),
+        action.target,
+    )
+
+
 def _note(action: PendingAction) -> str:
     return f"Vigil {action.action_id}: {action.title}"[:500]
 
@@ -399,6 +418,10 @@ async def resolve(action: PendingAction, registry) -> PendingAction:
                 candidates.append(
                     _candidate(entry, action, action.target, action.target, None)
                 )
+            continue
+        if _is_ip(action.target):
+            # A vendor knows only the last machine to hold an address.
+            refusals.append(REASON_SENTENCES["target_is_an_address"])
             continue
         lookup = _flat(entry, "lookup")
         answer, error = await _call(
@@ -513,6 +536,9 @@ async def in_force(action_type: str, target: str, registry) -> Optional[Dict[str
     fields its state is read from."""
     done = DONE_STATE.get(action_type)
     if done is None or action_type not in CONTAINMENT_TYPES:
+        return None
+    # The machine that holds an address now may not be the one that acted.
+    if _is_ip(target):
         return None
     seen: List[Dict[str, Any]] = []
     for entry in _state_lookups(action_type, registry):
@@ -718,7 +744,9 @@ async def read_state(action: PendingAction, registry) -> PendingAction:
         state = _as_state(action, bindings.read(entry["read_state"], answer or {}))
     else:
         answer, error = await _call(
-            registry, _flat(entry, "lookup"), bindings.lookup_args(entry, action.target)
+            registry,
+            _flat(entry, "lookup"),
+            bindings.lookup_args(entry, _ran_on(action)),
         )
         if error:
             logger.info("state of %s not read: %s", action.action_id, error)
@@ -980,35 +1008,38 @@ def unattended(claims) -> Optional[Any]:
 
 
 async def release_under_ceiling(
-    action: PendingAction, claims, registry=None
+    action: PendingAction, claims, registry=None, *, score: Any = ..., join=None
 ) -> PendingAction:
     """Carry out a containment newly proposed by a run no person started, when
     its row resolves to one candidate, four-eyes is off and the ceiling lets that
-    run take the act. Otherwise, or on any failure, the row stays pending."""
+    run take the act. Otherwise, or on any failure, the row stays pending. A
+    drafted fix (``open_fix``, #6587) has no carrier: :func:`_release_fix`.
+    ``score`` is the joining run's step score when that run is judged instead of
+    the row; omitted, the row's own score is read. ``join`` is noted on release."""
+    from core.response.approval_service import OPEN_FIX
+
     if (
         claims is None
         or claims.username
         or action.status != ActionStatus.PENDING.value
-        or action.action_type not in CONTAINMENT_TYPES
+        or action.action_type not in (*CONTAINMENT_TYPES, OPEN_FIX)
     ):
         return action
     try:
-        return await _release(action, claims, registry)
+        if action.action_type == OPEN_FIX:
+            return await _release_fix(action, claims)
+        return await _release(action, claims, registry, score=score, join=join)
     except Exception:  # noqa: BLE001 — the proposal stands for a person
         logger.exception("%s not released under the ceiling", action.action_id)
         return action
 
 
-async def _release(action: PendingAction, claims, registry) -> PendingAction:
+async def _release(
+    action: PendingAction, claims, registry, *, score: Any = ..., join=None
+) -> PendingAction:
     from core.auth.principals import SYSTEM_PRINCIPAL_ID
     from core.auth.tool_principal import bound_claims
-    from core.response.ceiling import (
-        bar_held,
-        cap_held,
-        read_ceiling,
-        unattended_refusal,
-        workflow_of,
-    )
+    from core.response.ceiling import read_ceiling, unattended_refusal
     from core.response.reversals import PersonHold
 
     registry = await live_registry(registry)
@@ -1042,33 +1073,7 @@ async def _release(action: PendingAction, claims, registry) -> PendingAction:
             if isinstance(why, PersonHold):
                 await asyncio.to_thread(_note_held, action, why, claims.run_id)
             return action
-        workflow_id = await asyncio.to_thread(workflow_of, claims.run_id)
-        # The workflow's cap (#5770): the highest priority among the action's
-        # cases; no case, or none rated, is unrated.
-        why = await asyncio.to_thread(
-            cap_held, ceiling, workflow_id, lambda: _highest_case_priority(action)
-        )
-        # Then its bar, after every other reason (#5276). A row filed with no
-        # score (the create_approval_action door) holds as unknown.
-        if not why:
-            score = ((action.parameters or {}).get("step_score") or {}).get("value")
-            why = bar_held(ceiling, workflow_id, score)
-        if why:
-            logger.info("%s waits for a person: %s", action.action_id, why)
-            await asyncio.to_thread(_note_bar_hold, action, why, claims.run_id)
-            return action
-        # Last, so the case names the cap only when nothing else held the act.
-        released = await asyncio.to_thread(released_last_hour)
-        if released >= ceiling.released_per_hour:
-            logger.info(
-                "%s waits for a person: hourly cap: %d of %d released",
-                action.action_id,
-                released,
-                ceiling.released_per_hour,
-            )
-            await asyncio.to_thread(
-                _note_capped, action, released, ceiling.released_per_hour
-            )
+        if await _held_by_limits(action, ceiling, claims.run_id, score=score):
             return action
         approved = await asyncio.to_thread(
             ApprovalService().approve_action,
@@ -1079,8 +1084,109 @@ async def _release(action: PendingAction, claims, registry) -> PendingAction:
         )
     if approved is None:
         return action
-    await asyncio.to_thread(_note_released, approved, claims.run_id)
+    await asyncio.to_thread(_note_released, approved, claims.run_id, join)
     return await carry_out(approved, claims, registry)
+
+
+async def _held_by_limits(
+    action: PendingAction, ceiling, run_id: str, *, score: Any = ...
+) -> bool:
+    """Whether the workflow's cap, its bar or the hourly cap holds the row, said
+    on its case. Asked after the act itself may pass. ``score`` omitted reads
+    the row's own; a joining run passes the score to judge instead."""
+    from core.response.ceiling import bar_held, cap_held, workflow_of
+
+    workflow_id = await asyncio.to_thread(workflow_of, run_id)
+    # The workflow's cap (#5770): the highest priority among the action's
+    # cases; no case, or none rated, is unrated.
+    why = await asyncio.to_thread(
+        cap_held, ceiling, workflow_id, lambda: _highest_case_priority(action)
+    )
+    # Then its bar, after every other reason (#5276). A row filed with no
+    # score (the create_approval_action door) holds as unknown.
+    if not why:
+        judged = (
+            ((action.parameters or {}).get("step_score") or {}).get("value")
+            if score is ...
+            else score
+        )
+        why = bar_held(ceiling, workflow_id, judged)
+    if why:
+        logger.info("%s waits for a person: %s", action.action_id, why)
+        await asyncio.to_thread(_note_bar_hold, action, why, run_id)
+        return True
+    # Last, so the case names the cap only when nothing else held the act.
+    released = await asyncio.to_thread(released_last_hour)
+    if released >= ceiling.released_per_hour:
+        logger.info(
+            "%s waits for a person: hourly cap: %d of %d released",
+            action.action_id,
+            released,
+            ceiling.released_per_hour,
+        )
+        await asyncio.to_thread(
+            _note_capped, action, released, ceiling.released_per_hour
+        )
+        return True
+    return False
+
+
+def _fix_refusal(action: PendingAction, run_id: str):
+    """Why a run no person started may not open this fix itself, or None: the
+    act's own rule for a reversible act, as ``unattended_refusal`` reads it for
+    a tool, with the crown-jewel hold on the ARN and a person's reversal."""
+    from core.response.approval_service import OPEN_FIX
+    from core.response.ceiling import (
+        _workflow_held,
+        crown_jewel_held,
+        effective_act,
+        try_read_stored_ceiling,
+    )
+    from core.response.reversals import reversal_held
+
+    held = try_read_stored_ceiling()
+    if held is None:
+        return "the autonomy ceiling could not be read"
+    stored = held[0]
+    workflow, read = _workflow_held(run_id)
+    if not read:
+        return "the run's workflow could not be read"
+    if not effective_act(stored, REVERSIBLE, workflow):
+        return (
+            f"{OPEN_FIX} is reversible and the autonomy ceiling does not let a "
+            "run no person started take it"
+        )
+    return crown_jewel_held([action.target], stored) or reversal_held(
+        OPEN_FIX, [action.target], kind=OPEN_FIX
+    )
+
+
+async def _release_fix(action: PendingAction, claims) -> PendingAction:
+    """Open a drafted fix a run no person started proposed, when the ceiling
+    lets that run take a reversible act; otherwise it waits for a person."""
+    from core.auth.principals import SYSTEM_PRINCIPAL_ID
+    from core.response import open_fix
+    from core.response.ceiling import read_ceiling
+
+    ceiling = await asyncio.to_thread(read_ceiling)
+    why = "four-eyes is on" if ceiling.four_eyes else None
+    why = why or await asyncio.to_thread(_fix_refusal, action, claims.run_id)
+    if why:
+        logger.info("%s waits for a person: %s", action.action_id, why)
+        await asyncio.to_thread(_note_held, action, why, claims.run_id)
+        return action
+    if await _held_by_limits(action, ceiling, claims.run_id):
+        return action
+    approved = await asyncio.to_thread(
+        ApprovalService().approve_action,
+        action.action_id,
+        CEILING_APPROVER,
+        SYSTEM_PRINCIPAL_ID,
+    )
+    if approved is None:
+        return action
+    await asyncio.to_thread(_note_released, approved, claims.run_id)
+    return await asyncio.to_thread(open_fix.carry_out, approved, CEILING_APPROVER)
 
 
 def _note_held(action: PendingAction, why: str, run_id: str) -> None:
@@ -1136,11 +1242,22 @@ def _note_bar_hold(action: PendingAction, why: str, run_id: str) -> None:
     _note_held(action, why, run_id)
 
 
-def _note_released(action: PendingAction, run_id: str) -> None:
+def _note_released(action: PendingAction, run_id: str, join=None) -> None:
     """Never raises: the row is approved, and carry_out must still run it."""
     from core.response.approval_service import case_ids_for
     from core.workflows.run_bridge_router import _add_activity
 
+    details = {
+        "action_id": action.action_id,
+        "decided_by": CEILING_APPROVER,
+        "run_id": run_id,
+        "status": action.status,
+    }
+    if isinstance(join, dict):
+        details["row_step_score"] = join.get("row_step_score")
+        details["joining_step_score"] = join.get("joining_step_score")
+        if join.get("until"):
+            details["until"] = join["until"]
     try:
         for case_id in case_ids_for(action):
             _add_activity(
@@ -1148,12 +1265,7 @@ def _note_released(action: PendingAction, run_id: str) -> None:
                 "approval_approved",
                 f"{action.title} released by the autonomy ceiling for run {run_id},"
                 " which no person started",
-                {
-                    "action_id": action.action_id,
-                    "decided_by": CEILING_APPROVER,
-                    "run_id": run_id,
-                    "status": action.status,
-                },
+                details,
             )
     except Exception:  # noqa: BLE001 — the act runs either way
         logger.exception("release of %s not noted on its case", action.action_id)

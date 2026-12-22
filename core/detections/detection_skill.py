@@ -44,7 +44,7 @@ from core.auth import signing_key, trail_events
 from core.detections import exceptions as excepts
 from core.detections import overlay, proof_card
 from core.detections.detection_rules_service import DetectionRulesService
-from core.detections.inventory import readers, sync
+from core.detections.inventory import readers, sync, wazuh, wazuh_shadow
 from core.integrations.mcp.surface import acting_as
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion
@@ -419,15 +419,30 @@ def _save(
 ) -> Dict[str, Any]:
     """Save the skill's copies as one new rule, all or nothing; Refused when held
     or refused by the save."""
-    keys = [c["native_key"] for c in skill["copies"]]
-    held = _held(keys)
+    copies = skill["copies"]
+    # Wazuh 5 doesn't run XML rules: an XML Wazuh copy is left out, the rest saved.
+    # A Wazuh 5 (YAML) copy goes to the save, which checks it against the manager.
+    xml = [
+        c
+        for c in copies
+        if c["language"] == "wazuh" and not wazuh_shadow.is_sigma(c["text"])
+    ]
+    dropped = bool(xml) and wazuh.is_v5()
+    if dropped:
+        copies = [c for c in copies if c not in xml]
+        if not any(c["language"] in ("splunk", "elastic") for c in copies):
+            raise Refused(
+                f"Its only SIEM copy is Wazuh XML: {wazuh.V5_XML}, so there is "
+                "nothing to import"
+            )
+    held = _held([c["native_key"] for c in copies])
     if held:
         raise Refused(
             f"This Vigil already holds {', '.join(sorted(held))}: an import adds "
             "a new rule and never changes one here"
         )
-    kwargs = {SAVE_ARG[c["language"]]: c["text"] for c in skill["copies"]}
-    given = {c["language"]: c["exceptions"] for c in skill["copies"] if c["exceptions"]}
+    kwargs = {SAVE_ARG[c["language"]]: c["text"] for c in copies}
+    given = {c["language"]: c["exceptions"] for c in copies if c["exceptions"]}
     with acting_as(username):
         saved = overlay.save_rule(
             proven_event_ids=proven_event_ids,
@@ -438,6 +453,8 @@ def _save(
         )
     if saved.get("error"):
         raise Refused(saved["error"])
+    if dropped:
+        saved["wazuh"] = f"Wazuh copy not imported: {wazuh.V5_XML}"
     return saved
 
 

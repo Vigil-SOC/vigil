@@ -23,7 +23,8 @@ finish_with: tool
 # identity lookup (Entra, Okta). Mirrors INVESTIGATE_CAPABILITIES in core/workflows/playbook_resolver.py.
 # entity_facts is the entity lookup (#6475), held for an address at a time only: its engine
 # eval (eval/REPORT.md) blocked the rest, so the binding says so and the backend refuses it.
-needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup,
+# add_case_ioc is Vigil's own case write (#6686), held to the run's own case by the backend.
+needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup, add_case_ioc,
         intel_observable, intel_indicator, intel_entities, intel_relationships, identity_lookup]
 # Held when OpenCTI or an identity provider is connected; when not, the run goes without and records no gap.
 # Mirrors OPTIONAL_CAPABILITIES.
@@ -71,6 +72,11 @@ system: |
   of them yourself; each waits for an analyst. Send an empty list when the
   activity is benign or you are not sure it is malicious. The one exception is
   a blocked attempt that exposed a credential, below.
+
+  Attach each indicator your answer cites as tied to the activity to the case
+  with add_case_ioc. An address's ioc_type is its role, src_ip or dst_ip, never
+  ip. Set source and context to what you learned of it, such as the reputation
+  answer. Do not attach shared infrastructure the evidence does not implicate.
 
   A malicious answer is held to the same standard from the other side. Before
   you give one, put the most likely benign explanation that fits this activity
@@ -200,8 +206,8 @@ conclusion:
           properties:
             action_type:
               type: string
-              enum: [isolate_host, block_ip, block_domain, quarantine_file, disable_user, revoke_session, block_agent, slow_agent, block_tool, custom]
-            target: { type: string, description: "The host, IP, domain, file or account the action acts on: a bare value, no URL scheme or placeholder. For block_agent and slow_agent, the agent's Entity Key with its prefix (agent:<name>), never a pattern. For block_tool, tool:<server>/<tool> for one MCP tool or tool:<server>/* for every tool on that server, optionally followed by @agent:<name> to deny it to that declared agent only; <server> is the MCP server or gateway target name and <tool> the tool's own name, case kept. Behind a gateway with several targets the agent sees <target>_<tool>: write tool:<target>/<tool>." }
+              enum: [isolate_host, block_ip, block_domain, quarantine_file, disable_user, revoke_session, block_agent, slow_agent, block_tool, revoke_grant, custom]
+            target: { type: string, description: "The host, IP, domain, file or account the action acts on: a bare value, no URL scheme or placeholder. For isolate_host, the host name or device id the evidence names, never an address. For block_agent and slow_agent, the agent's Entity Key with its prefix (agent:<name>), never a pattern. For block_tool, tool:<server>/<tool> for one MCP tool or tool:<server>/* for every tool on that server, optionally followed by @agent:<name> to deny it to that declared agent only; <server> is the MCP server or gateway target name and <tool> the tool's own name, case kept. Behind a gateway with several targets the agent sees <target>_<tool>: write tool:<target>/<tool>. For revoke_grant, grant:<identity>/<grant>: the application identity as the Finding names it, then one grant exactly as its fact read writes it (<resource>: <permission>, <resource>: <scope> (admin|<upn>), or Entra ID: <role>), e.g. grant:payroll-sync/Microsoft Graph: Mail.Read (admin)." }
             reason: { type: string, description: Why the evidence calls for it. }
 
 # Dismissing a case is cheap to say and expensive to say wrongly: a run that
@@ -222,8 +228,9 @@ guard:
   # OpenCTI is uncounted too: its four capabilities could otherwise supply both
   # sources alone, and anyone who can publish to a feed can shape what it says.
   # entity_facts is uncounted as entity_recall is: a fact read is context, not a source.
+  # add_case_ioc is a write, so citing one can't stand in for a source.
   uncounted: [shell, get_finding, entity_recall, entity_facts, intel_observable, intel_indicator,
-              intel_entities, intel_relationships]
+              intel_entities, intel_relationships, add_case_ioc]
   reviewer_prompt: |
     The agent wants to close this case as benign, a false positive, or a
     blocked attempt; the answer under review says which.
@@ -340,5 +347,5 @@ escalation_guard:
 # The lead's grants, as the spec builder and the Python preflight read them.
 roles:
   lead:
-    needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup,
+    needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup, add_case_ioc,
             intel_observable, intel_indicator, intel_entities, intel_relationships, identity_lookup]

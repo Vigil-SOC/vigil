@@ -4,7 +4,7 @@
 numpy>=2.5.5
 pyarrow>=26.0.0
 ijson>=3.6.0
-anthropic>=0.45.0
+anthropic>=2.22.0
 # In-repo servers use the 2.x lowlevel Server(on_list_tools=..., on_call_tool=...)
 # surface. Cap below 3 so a 3.x drop does not repeat the 1.x→2.x break.
 mcp>=2.3.0,<3
@@ -15,8 +15,10 @@ openai>=1.40.0
 httpx>=0.29.0
 # No longer used by any application code — only the scripts/ utilities.
 requests>=2.34.2
-urllib3>=2.8.0
-boto3>=1.44.23
+urllib3>=2.8.1
+boto3>=1.45.3
+# IAM Roles Anywhere: an X.509 certificate exchanged for AWS credentials (core/integrations/_base/aws.py)
+iam-rolesanywhere-session>=3.0.0
 aiohttp>=3.14.5
 
 # Core declared transitive deps
@@ -32,15 +34,15 @@ fastapi>=0.165.0
 # both work without a CDN. Only its static files are used.
 fastapi-offline==1.7.7
 uvicorn[standard]>=0.54.0
-python-multipart>=0.0.34
+python-multipart>=0.0.36
 email-validator>=2.4.0
 
 # Reads an attached PDF, image or Office file on this machine (Apache-2.0,
 # bundled OCR, no network call). Office types also need LibreOffice installed.
-liteparse>=2.19.0
+liteparse>=2.26.0
 
 # Database
-sqlalchemy>=2.1.8
+sqlalchemy>=2.1.10
 psycopg2-binary>=2.9.13
 # Schema revisions (core/upgrade): runs SQL files, no autogenerate.
 alembic>=1.20.1
@@ -97,17 +99,27 @@ aiokafka>=0.15.0
 # TAXII threat-intel feed ingestion for the Cloudforce One integration.
 taxii2-client>=2.3.0
 
+# Microsoft Sentinel: credential check, incident ingestion and analytics-rule
+# inventory all sign in and read through these.
+azure-identity>=1.27.1
+azure-mgmt-securityinsight>=1.0.0
+# Their transitive deps, floored above known advisories: azure-core < 1.38.0
+# (GHSA-jm66-cg57-jjv5), oauthlib < 4.0.1 via msrest (GHSA-3jp2-3mrg-2vxc).
+azure-core>=1.41.0
+msal>=1.40.0
+oauthlib>=4.0.1
+
 # Monitoring & Observability
 sentry-sdk>=3.1.0
 prometheus-client>=0.19.0
 
 # OpenTelemetry
 opentelemetry-api>=1.45.1
-opentelemetry-sdk>=1.45.1
+opentelemetry-sdk>=1.46.2
 opentelemetry-exporter-otlp-proto-grpc>=1.45.2
 opentelemetry-exporter-otlp-proto-http>=1.45.1
-opentelemetry-exporter-prometheus>=0.66b1
-opentelemetry-instrumentation-fastapi>=0.66b1
+opentelemetry-exporter-prometheus>=0.67b2
+opentelemetry-instrumentation-fastapi>=0.67b2
 opentelemetry-instrumentation-sqlalchemy>=0.46b0
 opentelemetry-instrumentation-redis>=0.66b2
 opentelemetry-instrumentation-logging>=0.66b2

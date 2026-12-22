@@ -28,6 +28,9 @@ on:
       - "services/medic/packs/medic-core/**"
   workflow_dispatch:
   workflow_call:
+    secrets:
+      RELEASE_PLEASE_PRIVATE_KEY:
+        required: false
 
 # The Release and tag use GITHUB_TOKEN; the PR uses the App token below.
 permissions:
@@ -51,7 +54,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.11.7"
 
@@ -260,6 +263,8 @@ jobs:
 
       - name: Fail the run when the release did not publish
         if: steps.rel.outcome == 'failure'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          echo "::error::medic-core ${{ steps.version.outputs.version }} was not released (see the build step); merge the rebuilt release PR to release it."
+          echo "::error::medic-core ${VERSION} was not released (see the build step); merge the rebuilt release PR to release it."
           exit 1

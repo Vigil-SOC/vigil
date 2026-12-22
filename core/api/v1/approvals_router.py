@@ -23,6 +23,7 @@ from core.response import containment
 from core.response.approval_decisions import (
     ActionNotFound,
     decide_reject,
+    fix_decided,
     record_decision,
     rollout_decided,
 )
@@ -30,6 +31,7 @@ from core.response.approval_service import (
     CONTAINMENT_TYPES,
     AlreadyDecided,
     ApprovalService,
+    CarrierMismatch,
     FourEyesRefused,
     NotUndoable,
     needs_you,
@@ -76,6 +78,16 @@ class ApproveRequest(BaseModel):
             "there is one."
         ),
     )
+    record_only: bool = Field(
+        default=False,
+        description=(
+            "False (the default) expects Vigil to carry the step out: a step with no "
+            "carrier is refused with 409, as before. True records an acceptance only, "
+            "for a step with no carrier: it is set to accepted, nothing runs, and "
+            "four-eyes and holds do not apply. 409 naming the current carrier state "
+            "when it does not match what was expected; the row stays pending."
+        ),
+    )
 
 
 class RejectRequest(BaseModel):
@@ -91,6 +103,28 @@ class UndoRequest(BaseModel):
         default=None,
         max_length=2000,
         description="Why the containment is being undone; the next run reads it.",
+    )
+
+
+class ApprovalReview(BaseModel):
+    """How the calls behind a pending request were reviewed, read with the approval."""
+
+    state: Literal["held", "upheld", "none", "running", "unreadable"]
+    asked: Optional[str] = Field(
+        default=None,
+        description="The word a held filer asked for.",
+    )
+    because: Optional[str] = Field(
+        default=None,
+        description="Why a held filer was held.",
+    )
+    contradicted: Optional[bool] = Field(
+        default=None,
+        description="True when the held reason begins with the review overturning the call.",
+    )
+    run_id: Optional[str] = Field(
+        default=None,
+        description="The upheld run that stands behind this request: the filer if it is upheld, otherwise one joining run.",
     )
 
 
@@ -141,6 +175,30 @@ class PendingActionResponse(BaseModel):
         default=None,
         description="Why a pending action waits: no reader of its restricted case can approve it.",
     )
+    disposition: Optional[
+        Literal["proposed", "accepted", "rejected", "not_taken", "ended"]
+    ] = Field(
+        default=None,
+        description=(
+            "What became of the step, read from status and who ended it: proposed "
+            "(pending); accepted (approved, executed, failed or accepted: an accepted "
+            "status was recorded and nothing ran); rejected (a person or an agent's "
+            "reject tool decided it); not_taken (left unanswered at a close or "
+            "expiry); ended (a run withdrew it or the reason is not stored: read "
+            "rejection_reason)."
+        ),
+    )
+    can_carry_out: Optional[bool] = Field(
+        default=None,
+        description="Whether Vigil can carry the step out: a carrier is bound for it, or its run or rollout acts on the answer.",
+    )
+    review: Optional[ApprovalReview] = Field(
+        default=None,
+        description=(
+            "How the calls behind this request were reviewed: held, upheld, none, "
+            "running, or unreadable. Absent on a restricted placeholder."
+        ),
+    )
 
 
 class ApprovalListResponse(BaseModel):
@@ -167,8 +225,9 @@ class NeedsYouItem(BaseModel):
                 "acting in your own tools and closing its case. "
                 "parked: a hunt stopped at a limit, answered with Keep going on its case; "
                 "its source_id is the run id. "
-                "open_case: a demo-mode case that is not closed, answered by opening the case; "
-                "its source_id is the case id."
+                "open_case: a case that waits on a person, answered by opening it, or a "
+                "demo-mode case that is not closed. Its source_id is the case id. "
+                "It offers no approve or reject."
             )
         )
     )
@@ -222,6 +281,13 @@ class NeedsYouItem(BaseModel):
             "lowest factor, the line on what would raise it, and the factors."
         ),
     )
+    group: Optional[Literal["alarm", "not_settled", "held_dismissal"]] = Field(
+        default=None,
+        description=(
+            "Which wait an open_case run ending is: an alarm, a run that did not "
+            "settle, or a held dismissal. Absent on an ask and on a demo case."
+        ),
+    )
     restricted: bool = Field(
         default=False,
         description="An item on a restricted case the caller can't read: no case, run or content.",
@@ -229,6 +295,21 @@ class NeedsYouItem(BaseModel):
     waiting: Optional[str] = Field(
         default=None,
         description="Why it waits: no reader of its restricted case can approve it.",
+    )
+    disposition: Optional[str] = Field(
+        default=None,
+        description="An approval or checkpoint: always proposed here. None for parked and open_case.",
+    )
+    can_carry_out: Optional[bool] = Field(
+        default=None,
+        description="An approval or checkpoint: whether Vigil can carry the step out. False is a recommendation: Accept records it as accepted, not carried out.",
+    )
+    review: Optional[ApprovalReview] = Field(
+        default=None,
+        description=(
+            "An approval or checkpoint: how the calls behind it were reviewed. "
+            "Absent on parked, open_case, and a restricted placeholder."
+        ),
     )
 
 
@@ -259,7 +340,10 @@ async def list_approvals(
     status: Optional[str] = Query(
         default=None,
         description=(
-            "Filter by status: pending | approved | rejected | executed | failed."
+            "Filter by stored status: pending | approved | rejected | executed | "
+            "failed | accepted | not_taken. accepted is a recorded acceptance "
+            "nothing ran; not_taken was left unanswered at a close. Each row's "
+            "disposition reads them together with legacy rejected rows."
         ),
     ),
     workflow_run_id: Optional[str] = Query(
@@ -369,6 +453,9 @@ async def approve_action(
     isolation or account disable names a resolved candidate (``candidate``);
     its call runs at once, as the approver, and the action returned says what
     the vendor answered. A failed one may be approved again.
+
+    A step Vigil cannot carry out (``can_carry_out`` false) is refused with 409
+    unless ``record_only`` is set, which records it as accepted: nothing runs.
     """
     from core.workflows.run_resume import resume_run
 
@@ -389,6 +476,7 @@ async def approve_action(
         )
     call = None
     # Pending, failed, or approved with a run claim that outlived its process.
+    # Resolved first even to record: the carrier state is read after it.
     if action.action_type in CONTAINMENT_TYPES and action.status in (
         "pending",
         "failed",
@@ -400,18 +488,21 @@ async def approve_action(
             )
         registry = await containment.live_registry(registry)
         action = await containment.resolve(action, registry)
-        try:
-            call = containment.choose(action, request.candidate)
-        except containment.Unapprovable as e:
-            raise HTTPException(status_code=409, detail=str(e))
+        if not request.record_only:
+            try:
+                call = containment.choose(action, request.candidate)
+            except containment.Unapprovable as e:
+                raise HTTPException(status_code=409, detail=str(e))
+    # Checked again under the row lock: a carrier can be bound or lost between.
     try:
         updated = service.approve_action(
             action_id,
             approved_by=approved_by,
             approved_by_principal_id=principal_id,
             call=call,
+            record_only=request.record_only,
         )
-    except AlreadyDecided as e:
+    except (AlreadyDecided, CarrierMismatch) as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ActionNotFound:
         raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
@@ -421,6 +512,7 @@ async def approve_action(
         raise HTTPException(status_code=500, detail="Failed to approve action")
     record_decision(updated, approved_by)
     await rollout_decided(updated, approved_by)
+    updated = await fix_decided(updated, approved_by)
     if call is not None:
         updated = await containment.carry_out(updated, _person(current_user), registry)
 

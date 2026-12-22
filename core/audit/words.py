@@ -561,6 +561,20 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "source.credential_deleted": lambda p: f"Deleted {p.get('key') or 'a credential'} "
     f"of declared source {p.get('source') or 'unknown'}"
     + (f" ({p['reason']})" if p.get("reason") else ""),
+    # Signing in to a remote MCP server (core/integrations/mcp/oauth_client.py)
+    "mcp.oauth_connected": lambda p: f"Connected {p.get('server') or 'an MCP server'} "
+    "by signing in with OAuth"
+    + (f" (scopes: {p['scopes']})" if p.get("scopes") else ""),
+    "mcp.oauth_renewal_failed": lambda p: "Could not renew the OAuth grant of "
+    f"{p.get('server') or 'an MCP server'}"
+    + (f" (HTTP {p['status']})" if p.get("status") else "")
+    + "; the next read tries again",
+    "mcp.oauth_refused": lambda p: f"{p.get('server') or 'An MCP server'} refused "
+    "its OAuth grant; reads are held until an admin signs in again"
+    + (f" ({p['reason']})" if p.get("reason") else ""),
+    "mcp.oauth_disconnected": lambda p: "Disconnected the OAuth grant of "
+    f"{p.get('server') or 'an MCP server'}"
+    + (" and revoked it at the server" if p.get("revoked") else ""),
     "autonomy.emulation_changed": _emulation,
     "emulation.unlisted_host": lambda p: f"{p.get('tool') or 'An emulator'} reported steps "
     f"on hosts not listed for emulation: {', '.join(p.get('hosts') or []) or 'unknown'}",
@@ -659,6 +673,14 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.assign": _assign,
     "case.move": _move,
     "case.claim": "Claimed the case",
+    "case.acknowledge": lambda p: "Acknowledged the case"
+    + (", after it was overdue" if p.get("overdue") else ""),
+    "case.handoff.overdue": lambda p: "Noted a handoff not acknowledged in time"
+    + (
+        ", and told the person who handed it over"
+        if p.get("outcome") == "notified"
+        else ": the person who handed it over could not be told"
+    ),
     "case.reopen": _reopen_team,
     "case.edit": lambda p: "Edited the case" + _fields(p.get("changed")),
     "case.findings.link": _findings("Linked", "linked"),
@@ -695,11 +717,14 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.sla.pause": "Paused the SLA",
     "case.sla.resume": "Resumed the SLA",
     "approval.approve": _approve,
-    "approval.reject": "Rejected an action",
+    "approval.accept": "Accepted an action; Vigil did not carry it out",
+    "approval.reject": lambda p: "Rejected an action"
+    + (" through chat" if p.get("via") == "chat" else ""),
     "approval.release": "Released an action the stop was holding",
-    "approval.settle": lambda p: "Settled an unanswered "
+    "approval.settle": lambda p: "Marked an unanswered "
     + (p.get("kind") if p.get("kind") in ("recommendation", "approval") else "action")
-    + " when the case closed",
+    + " not taken when the case closed",
+    "approval.not_taken": "Marked an unanswered action not taken",
     "approval.request": lambda p: "Asked for approval"
     + (f" of {_word(p['action_type'])}" if p.get("action_type") else ""),
     trail.ACTION_FINDING_NOISE_MARK: _noise_mark,
