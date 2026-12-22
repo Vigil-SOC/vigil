@@ -6001,7 +6001,7 @@ export interface paths {
         /**
          * Release Rule
          * @description Lifts a person's hold, leaving the rule in its current stage; the normal
-         *     rollout applies again.
+         *     rollout applies again. An off rule is refused with 409: switch it on.
          */
         post: operations["post_api_detection-rules_rules_rule_id_release"];
         delete?: never;
@@ -6065,12 +6065,35 @@ export interface paths {
         put?: never;
         /**
          * Switch Off Rule
-         * @description Switches a shadow rule off and holds it there. It only narrows, so an API
+         * @description Switches a shadow or live rule off and holds it there; a live copy's
+         *     deploy PR is closed by the next rollout sweep. It only narrows, so an API
          *     token or a service account with detections.write may do it too; a later
          *     version still waits in shadow until a person releases the hold. A rule that
-         *     is not in shadow is refused with 409.
+         *     is neither shadow nor live is refused with 409.
          */
         post: operations["post_api_detection-rules_rules_rule_id_switch-off"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/detection-rules/rules/{rule_id}/switch-on": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Switch On Rule
+         * @description Switches an off rule back on: it returns to shadow with no hold, and the
+         *     normal rollout applies. A rule that is not off, whose source was removed, or
+         *     whose latest version fails lint is refused with 409.
+         */
+        post: operations["post_api_detection-rules_rules_rule_id_switch-on"];
         delete?: never;
         options?: never;
         head?: never;
@@ -22756,7 +22779,7 @@ export interface components {
         };
         /**
          * StageChangeRequest
-         * @description Why a person reverts a rule, switches it off, releases its hold, or
+         * @description Why a person reverts a rule, switches it off or on, releases its hold, or
          *     approves it as coverage.
          */
         StageChangeRequest: {
@@ -35097,6 +35120,43 @@ export interface operations {
         };
     };
     "post_api_detection-rules_rules_rule_id_switch-off": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                rule_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StageChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-rules_rules_rule_id_switch-on": {
         parameters: {
             query?: never;
             header?: {

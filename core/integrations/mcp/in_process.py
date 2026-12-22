@@ -52,7 +52,8 @@ _cached_tools: Optional[List[Dict[str, Any]]] = None
 # model page are for outside callers (#5046, #6038, #6050, #6059, #6060, #6061,
 # #6225), and so is importing
 # rule libraries (#5116). Approving a held repo rule is a person's statement about
-# data Vigil cannot see (#5118).
+# data Vigil cannot see (#5118), and switching an off rule back on is a person's
+# call (#6778).
 _MCP_ONLY = frozenset(
     {
         "read_rule_repo",
@@ -76,6 +77,7 @@ _MCP_ONLY = frozenset(
         "get_use_case_check",
         "start_use_case_check",
         "approve_detection_rule",
+        "switch_on_detection_rule",
         "record_engagement",
         "change_engagement",
         "end_engagement",

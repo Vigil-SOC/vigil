@@ -1,13 +1,15 @@
-"""A rule's stage history, and a person's Revert, switch off and release of it.
+"""A rule's stage history, and a person's Revert, switch off, switch on and
+release of it.
 
 The history is the rule's ``detection_rule_stages`` rows, newest first. A
 person's Revert (live -> shadow) is a stage row with the person as actor and
 ``proof['hold']`` true: the rollout sweep does not promote a rule whose latest
-row says so. A person's switch off (shadow -> off) is held the same way, so a
-later version of the rule waits in shadow for a person instead of going live
-on its own. A release is a later shadow row with ``hold`` false (the latest row with a ``hold`` key
-decides, so a new version's row does not lift it), so the normal
-rollout rules apply again, their shadow days counted from the release. Each
+row says so. A person's switch off (shadow or live -> off) is held the same
+way, so a later version of the rule waits in shadow for a person instead of
+going live on its own. A switch on (off -> shadow, whoever turned it off)
+carries no hold. A release is a later shadow row with ``hold`` false (the
+latest row with a ``hold`` key decides, so a new version's row does not lift
+it), so the normal rollout rules apply again, their shadow days counted from the release. Each
 write is audited in the same transaction as the same ``detections.rule_staged``
 entry Vigil's own moves write, the person as actor (the config audit log where
 the trail is not in use).
@@ -29,7 +31,7 @@ from core.detections.inventory import readers
 from core.detections.inventory.sync import staged_entry
 from core.storage.config_service import ConfigService
 from core.storage.connection import get_db_manager
-from core.storage.models import DetectionRule, DetectionRuleStage
+from core.storage.models import DetectionRule, DetectionRuleStage, DetectionRuleVersion
 
 AUDIT_TYPE = "detection_rules"
 
@@ -211,17 +213,19 @@ def revert(rule_id: int, who: Tuple[str, str], reason: str) -> Dict[str, Any]:
 
 
 def switch_off(rule_id: int, who: Tuple[str, str], reason: str) -> Dict[str, Any]:
-    """shadow -> off by a person, held there. ``who`` is (username, principal id).
+    """shadow or live -> off by a person, held there. ``who`` is (username, principal id).
 
     The rollout sweep moves only shadow and live copies, and sync stages an
     unchanged copy again only when it comes back after removal, so the rule
-    stays off. A new version still enters shadow, held: it runs but is not
-    promoted until a person releases it. A promotion of it still waiting for a
-    person is declined in the same transaction."""
+    stays off until a person switches it back on. A new version still enters
+    shadow, held: it runs but is not promoted until a person releases it. A
+    promotion of it still waiting for a person is declined in the same
+    transaction; a live copy's deploy PR is closed by the next sweep, as for
+    any copy that left live."""
     with get_db_manager().session_scope() as session:
         rule, latest = _context(rule_id, session)
-        if latest.stage != "shadow":
-            raise ValueError(f"Rule {rule_id} is {latest.stage}, not shadow")
+        if latest.stage not in ("shadow", "live"):
+            raise ValueError(f"Rule {rule_id} is {latest.stage}, not shadow or live")
         from core.detections.inventory.rollout_approval import withdraw_promotions
 
         result = _write(session, rule, latest, "off", True, who, reason, "switch_off")
@@ -231,11 +235,62 @@ def switch_off(rule_id: int, who: Tuple[str, str], reason: str) -> Dict[str, Any
         return result
 
 
-def release(rule_id: int, who: Tuple[str, str], reason: str) -> Dict[str, Any]:
-    """Lifts a person's hold, leaving the rule in the stage it is in (a held rule
-    that is now off stays off); the rollout rules apply to it again."""
+def switch_on(rule_id: int, who: Tuple[str, str], reason: str) -> Dict[str, Any]:
+    """off -> shadow by a person, with no hold: the rollout rules apply again,
+    its shadow days counted from now. Any off copy, held or not, whoever turned
+    it off. Refused for a removed copy and one whose latest version fails lint
+    (the sweep would switch it off again). A copy turned off for failed runs
+    has its failure count reset, so its next run decides; a promotion of it
+    still waiting, or approved and not carried out, is closed."""
     with get_db_manager().session_scope() as session:
         rule, latest = _context(rule_id, session)
+        if latest.stage != "off":
+            raise ValueError(f"Rule {rule_id} is {latest.stage}, not off")
+        if rule.status != "active":
+            raise ValueError(
+                f"Rule {rule_id}'s source is {rule.status}: nothing to run"
+            )
+        version = session.scalars(
+            select(DetectionRuleVersion)
+            .where(
+                DetectionRuleVersion.rule_id == rule.id,
+                DetectionRuleVersion.version == rule.latest_version,
+            )
+            .with_for_update()
+        ).first()
+        checks = dict((version.checks if version else None) or {})
+        lint = checks.get("lint") or {}
+        if lint.get("result") == "fail":
+            from core.detections.inventory.sync import _lint_off
+
+            raise ValueError(
+                f"Rule {rule_id} v{rule.latest_version} {_lint_off(lint)[0]}: "
+                "the sweep would switch it off again"
+            )
+        runs = checks.get("runs") or {}
+        if version is not None and int(runs.get("failures") or 0):
+            checks["runs"] = {**runs, "failures": 0}
+            version.checks = checks  # a new dict, so the JSON column is written
+        from core.detections.inventory.rollout_approval import withdraw_promotions
+
+        # A promotion left from before it went off must not skip the new stay.
+        # Its rows are locked before the audit write, the order carry_out takes.
+        declined = withdraw_promotions(session, rule.id, who, reason, "switch_on")
+        result = _write(
+            session, rule, latest, "shadow", False, who, reason, "switch_on"
+        )
+        return {**result, "promotions_declined": declined}
+
+
+def release(rule_id: int, who: Tuple[str, str], reason: str) -> Dict[str, Any]:
+    """Lifts a person's hold, leaving the rule in the stage it is in; the rollout
+    rules apply to it again. An off copy is refused: switch it on instead."""
+    with get_db_manager().session_scope() as session:
+        rule, latest = _context(rule_id, session)
+        if latest.stage == "off":
+            raise ValueError(
+                f"Rule {rule_id} is off: switch it on to return it to shadow"
+            )
         if not _held(session, rule.id):
             raise ValueError(f"Rule {rule_id} is not held by a person")
         return _write(

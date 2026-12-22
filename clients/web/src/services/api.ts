@@ -2483,9 +2483,13 @@ export const detectionRulesApi = {
   /** One rule copy: its latest version's query, description and stored checks. */
   rule: (ruleId: number) => api.get<RuleDetail>(`/detection-rules/rules/${ruleId}`),
 
-  /** Switches a shadow rule off and holds it there; a signed-in person only. */
+  /** Switches a shadow or live rule off and holds it there; a signed-in person only. */
   switchOffRule: (ruleId: number, reason: string) =>
     api.post<RuleStageChange>(`/detection-rules/rules/${ruleId}/switch-off`, { reason }),
+
+  /** Returns an off rule to shadow with no hold; 409 when its source was removed or it fails lint. */
+  switchOnRule: (ruleId: number, reason: string) =>
+    api.post<RuleStageChange>(`/detection-rules/rules/${ruleId}/switch-on`, { reason }),
 
   /** Makes a held repo rule's latest version count as coverage; 409 when lint fails or it is not held. */
   approveRule: (ruleId: number, reason: string) =>

@@ -8,18 +8,18 @@ import DeployAgain from './DeployAgain'
 import RuleProposals from './RuleProposals'
 
 /** An overlay rule's rollout moves, newest first, read when the panel opens, with
- * Revert to shadow (live) or Release (held by a person) where Add exception sits on
- * the Exceptions panel. ``row`` is the rule's listing row, refetched after a change. */
+ * Revert to shadow and Switch off (live), Release (held by a person) or Switch back
+ * on (off) where Add exception sits on the Exceptions panel. ``row`` is the rule's listing row, refetched after a change. */
 export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }: {
   ruleId: number
   row: StageFields
   /** Opened from the line's Revert link: ask why straight away. */
   asking: boolean
-  /** A Revert or Release was written: the listing (counts and this row) is read again. */
+  /** A move or Release was written: the listing (counts and this row) is read again. */
   onChanged: () => void
 }) {
   const canWrite = useAuth().hasPermission('detections.write')
-  const [asking, setAsking] = useState(askFirst)
+  const [asking, setAsking] = useState<Action | null>(askFirst ? 'revert' : null)
   const [data, setData] = useState<Stages | null>(null)
   const [error, setError] = useState<string | null>(null)
   const load = () =>
@@ -32,11 +32,9 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
   const line = stageLine(row)
   const waiting = waitingNote(row, canWrite)
   const unproven = line?.held ? null : unprovenNote(row)
-  // The move that switched it off: a later release of an off rule writes another off row.
+  // The move that switched it off: an older release of an off rule wrote another off row.
   const offMove = row.stage === 'off' ? data?.stages.find((r) => r.to_stage === 'off' && r.from_stage !== 'off') : undefined
-  // A person's switch-off is final here; a hold left from an earlier Revert can still be released.
-  const switchedOff = !!offMove && offMove.actor !== 'system'
-  const action = !canWrite || !line ? null : line.live ? 'revert' : line.held && !switchedOff ? 'release' : null
+  const actions: Action[] = !canWrite || !line ? [] : line.live ? ['revert', 'switch-off'] : row.stage === 'off' ? ['switch-on'] : line.held ? ['release'] : []
   const changed = () => { load(); onChanged() }
   if (!data) {
     return (
@@ -51,11 +49,11 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
       <div className="de-x-head">
         <b>Rollout <span>· {plural(rows.length, 'move', 'moves')}</span></b>
         {waiting?.again && canWrite && <DeployAgain ruleId={ruleId} className="de-x-add" onDone={changed} />}
-        {action && !asking && (
-          <button type="button" className={`x1-link ${waiting?.again && canWrite ? 'de-x-also' : 'de-x-add'}`} onClick={() => setAsking(true)}>{action === 'revert' ? 'Revert to shadow' : 'Release'}</button>
-        )}
+        {!(asking && actions.includes(asking)) && actions.map((a, i) => (
+          <button key={a} type="button" className={`x1-link ${i > 0 || (waiting?.again && canWrite) ? 'de-x-also' : 'de-x-add'}`} onClick={() => setAsking(a)}>{ACT[a].label}</button>
+        ))}
       </div>
-      {action && asking && <Ask ruleId={ruleId} action={action} onDone={(done) => { setAsking(false); if (done) changed() }} />}
+      {asking && actions.includes(asking) && <Ask ruleId={ruleId} action={asking} onDone={(done) => { setAsking(null); if (done) changed() }} />}
       {rows.length === 0 ? (
         <p className="de-x-none">No moves yet.</p>
       ) : (
@@ -75,10 +73,10 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
           ? waiting.panel
           : line?.live
           ? canWrite
-            ? 'Revert takes it out of production: analysts stop getting its alerts, and Vigil keeps running it in shadow until a person releases it.'
+            ? 'Revert takes it out of production: analysts stop getting its alerts, and Vigil keeps running it in shadow until a person releases it. Switch off stops it running at all until a person switches it back on.'
             : 'Live: analysts get its alerts. A person who can edit detections can move it back to shadow.'
           : row.stage === 'off'
-            ? offText(offMove)
+            ? offText(offMove, canWrite)
             : line?.held
             ? 'Held in shadow: it runs but alerts nobody, and stays there until a person releases it.'
             : unproven
@@ -90,16 +88,29 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
   )
 }
 
-/** Who switched it off, when and why, read from its newest move. */
-function offText(last: Stages['stages'][number] | undefined): string {
-  if (!last || last.to_stage !== 'off') return 'Switched off: it no longer runs.'
+/** Who switched it off, when and why, read from its newest move, and how it comes back. */
+function offText(last: Stages['stages'][number] | undefined, canWrite: boolean): string {
+  const back = canWrite
+    ? 'Switch it back on to return it to shadow, where it runs but alerts nobody until the rollout moves it live again.'
+    : 'A person who can edit detections can switch it back on.'
+  if (!last || last.to_stage !== 'off') return `Switched off: it does not run. ${back}`
   const by = last.actor === 'system' ? 'Vigil' : who(last.actor)
-  return `Switched off by ${by} on ${utcDayClock(last.at)}${last.reason ? `: ${last.reason}` : ''}. It no longer runs.`
+  return `Switched off by ${by} on ${utcDayClock(last.at)}${last.reason ? `: ${last.reason}` : ''}. It does not run until it is switched back on. ${back}`
+}
+
+type Action = 'revert' | 'switch-off' | 'switch-on' | 'release'
+
+/** Each move's link and button label, reason prompt, call and failure text. */
+const ACT: Record<Action, { label: string; ask: string; call: (id: number, reason: string) => Promise<unknown>; failed: string }> = {
+  revert: { label: 'Revert to shadow', ask: 'Why move it back to shadow (required)', call: detectionRulesApi.revertRule, failed: 'Could not revert it.' },
+  'switch-off': { label: 'Switch off', ask: 'Why switch it off (required)', call: detectionRulesApi.switchOffRule, failed: 'Could not switch it off.' },
+  'switch-on': { label: 'Switch back on', ask: 'Why switch it back on (required)', call: detectionRulesApi.switchOnRule, failed: 'Could not switch it back on.' },
+  release: { label: 'Release', ask: 'Why release it (required)', call: detectionRulesApi.releaseRule, failed: 'Could not release it.' },
 }
 
 const plural = (v: number, one: string, many: string) => `${v.toLocaleString()} ${v === 1 ? one : many}`
 
-function Ask({ ruleId, action, onDone }: { ruleId: number; action: 'revert' | 'release'; onDone: (changed: boolean) => void }) {
+function Ask({ ruleId, action, onDone }: { ruleId: number; action: Action; onDone: (changed: boolean) => void }) {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -107,17 +118,16 @@ function Ask({ ruleId, action, onDone }: { ruleId: number; action: 'revert' | 'r
     e.preventDefault()
     if (!reason.trim()) { setError('Say why.'); return }
     setBusy(true)
-    const call = action === 'revert' ? detectionRulesApi.revertRule : detectionRulesApi.releaseRule
-    call(ruleId, reason.trim())
+    ACT[action].call(ruleId, reason.trim())
       .then(() => onDone(true))
-      .catch((err) => { setError(errorText(err, action === 'revert' ? 'Could not revert it.' : 'Could not release it.')); setBusy(false) })
+      .catch((err) => { setError(errorText(err, ACT[action].failed)); setBusy(false) })
   }
   return (
     <form className="de-x-form de-x-remove" onSubmit={submit}>
-      <input className="de-x-in" aria-label="Reason" placeholder={action === 'revert' ? 'Why move it back to shadow (required)' : 'Why release it (required)'} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
+      <input className="de-x-in" aria-label="Reason" placeholder={ACT[action].ask} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
       {error && <span className="de-x-err" role="alert">{error}</span>}
       <div className="de-x-actions">
-        <button type="submit" className="btn primary de-x-btn" disabled={busy}>{busy ? 'Saving…' : action === 'revert' ? 'Revert to shadow' : 'Release'}</button>
+        <button type="submit" className="btn primary de-x-btn" disabled={busy}>{busy ? 'Saving…' : ACT[action].label}</button>
         <button type="button" className="btn ghost de-x-btn" onClick={() => onDone(false)}>Cancel</button>
       </div>
     </form>

@@ -22,8 +22,8 @@ Approve a rule the import check holds only when the analyst asks: `approve_detec
 
 **Rule libraries.** `read_rule_repo` with the repo (owner/repo, a link or an https URL, `@ref` for a commit or branch) or a library's `source_id` installs nothing: show the commit it read, the files by folder, and each file's `problem`. Let the analyst pick, then `import_rules` with that `commit`, those picks and the same `repo` (a new library) or `source_id` (an update to that library). If Vigil says the repo has moved since, read it again. `remove_rule_library` only when explicitly asked.
 
-**Narrowing.** `dismiss_detection_proposal` and `switch_off_detection_rule` only on request, each with the analyst's reason.
+**Narrowing.** `dismiss_detection_proposal` and `switch_off_detection_rule` only on request, each with the analyst's reason. Switching off takes a shadow or live rule; a live one's deploy PR is closed at the next rollout sweep. Off is not final: `switch_on_detection_rule`, on request with the analyst's reason, returns an off rule to shadow with no hold, whoever turned it off. Vigil refuses it when the rule's source was removed or its latest version fails lint.
 
-**Permissions.** Reading rules and proposals needs `detections.read`. Approving, importing, removing a library, dismissing and switching off need `detections.write`, and so does `read_rule_repo`, although it only reads. A refusal is the answer: report it word for word, with the permission it names.
+**Permissions.** Reading rules and proposals needs `detections.read`. Approving, importing, removing a library, dismissing and switching off or on need `detections.write`, and so does `read_rule_repo`, although it only reads. A refusal is the answer: report it word for word, with the permission it names.
 
 If a tool named here is missing from the `vigil` server, say which one: this Vigil is older than the skill. Point to `/vigil-soc:status` when the `vigil` server answers nothing at all.
