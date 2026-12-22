@@ -3276,6 +3276,11 @@
   "nullable": true,
   "type": "jsonb"
  },
+ "column findings.emulation": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
  "column findings.evidence_links": {
   "default": null,
   "nullable": true,
