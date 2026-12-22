@@ -1641,7 +1641,10 @@ def set_integrations_config(
                 raise HTTPException(
                     status_code=400, detail=f"SQS Webhook Relay: {why}."
                 )
-        for card, label in ((AWS_SECURITY_HUB, "AWS Security Hub"), (AWS_MCP, "AWS MCP")):
+        for card, label in (
+            (AWS_SECURITY_HUB, "AWS Security Hub"),
+            (AWS_MCP, "AWS MCP"),
+        ):
             if card.id not in (integration_id, base_of(integration_id)):
                 continue
             for field, value in (raw_config or {}).items():
