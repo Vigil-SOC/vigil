@@ -27,7 +27,7 @@ Vigil ships a set of built-in specialist agents covering the core SOC roles — 
 
 Every agent can call Vigil's backend tools (findings, cases, approvals, detections, ATT&CK, threat intel, memory, skills) and the tools of whichever MCP integrations you have connected. Each agent's needs and prompt are visible in its manifest; every agent runs on the investigation model assignment.
 
-Response actions are proposed as approval requests. A request from the Response agent always waits for an analyst. The daemon's executor carries out an approved action within about 30 seconds unless Stop holds it, and an AutoOps investigation that proposes containment pages PagerDuty when it is enabled. On approval, the pipeline carries out a containment act through the integration that carries its kind: `isolate_host` (Microsoft Defender isolation or Carbon Black quarantine), `disable_user` (Entra ID), `block_ip` (Cloudflare WAF or Palo Alto), `block_domain` (Cloudflare Gateway) and `revoke_session` (Cloudflare Access), each on the vendor's own ID, with the vendor state recorded and read back, and undo tools where the carrier has one (a Cloudflare Access revoke has no way back). `block_agent` stops one declared AI agent at Vigil's own agentgateway, on the agent's Entity Key, and Unblock undoes it. `slow_agent` is its quiet form at the same gateway: the agent's calls are delayed, some answering the gateway's own timeout, and Unblock undoes it. `block_tool` denies one MCP tool, or every tool on one server, at the same gateway, for every caller or for one declared agent, and Unblock undoes it. `quarantine_file` ships with no carrier, so a proposed quarantine stays a proposal until one is bound; a kind whose carrier is not connected stays a proposal too.
+Response actions are proposed as approval requests. A request from the Response agent always waits for an analyst. The daemon's executor carries out an approved action within about 30 seconds unless Stop holds it, and an AutoOps investigation that proposes containment pages PagerDuty when it is enabled. On approval, the pipeline carries out a containment act through the integration that carries its kind: `isolate_host` (Microsoft Defender isolation or Carbon Black quarantine), `disable_user` (Entra ID), `block_ip` (Cloudflare WAF or Palo Alto), `block_domain` (Cloudflare Gateway) and `revoke_session` (Cloudflare Access), each on the vendor's own ID, with the vendor state recorded and read back, and undo tools where the carrier has one (a Cloudflare Access revoke has no way back). `block_agent` stops one declared AI agent at Vigil's own agentgateway, on the agent's Entity Key, and Unblock undoes it. `slow_agent` is its quiet form at the same gateway: the agent's calls are delayed, some answering the gateway's own timeout, and Unblock undoes it. `block_tool` denies one MCP tool, or every tool on one server, at the same gateway, for every caller or for one declared agent, and Unblock undoes it. `revoke_grant` removes one grant an application identity holds, through Entra ID, and Restore puts the same grant back. `quarantine_file` ships with no carrier, so a proposed quarantine stays a proposal until one is bound; a kind whose carrier is not connected stays a proposal too.
 
 ## Workflows
 
@@ -115,7 +115,7 @@ Enable and configure integrations under **Settings → Integrations**, or genera
 
 **Vigil's own MCP server.** Vigil serves its SOC operations (findings, cases, approvals, hunts) at `/mcp`, the same tools its agents use. The finding, case, and approval tools that mirror frozen `/api/v1` operations are frozen: their names and input schemas are pinned in [`tools/mcp/frozen_tools.snapshot.json`](tools/mcp/frozen_tools.snapshot.json). The rest may change in any minor; [`VERSIONING.md`](VERSIONING.md) lists what is frozen. To work Vigil from a Claude Code session, install [the Claude Code client](clients/claude-code/README.md): `claude plugin marketplace add Vigil-SOC/vigil@v<your Vigil version> --sparse .claude-plugin clients/claude-code`, then `claude plugin install vigil-soc@vigil`.
 
-**Detection rules.** The detection-engineering integration ([security-detections-mcp](https://www.npmjs.com/package/security-detections-mcp)) indexes community rule sets (Sigma, Splunk ESCU, Elastic, KQL) for search, coverage analysis, and gap identification. Vigil does not ship the rules; fetch them with `./scripts/setup_detection_repos.sh` (or `SETUP_DETECTION_REPOS=1 ./setup_dev.sh`).
+**Detection rules.** The detection-engineering integration ([security-detections-mcp](https://www.npmjs.com/package/security-detections-mcp)) indexes community rule sets (Sigma, Splunk ESCU, Elastic, KQL) for search, coverage analysis, and gap identification. Vigil does not ship the rules; fetch them with `./scripts/setup_detection_repos.sh` (or `SETUP_DETECTION_REPOS=1 ./setup_dev.sh`), or add Security Detections under **Settings → Integrations → Add integration** and choose **Fetch rules**. Like every bundled integration it is off until you add it there.
 
 ---
 
@@ -187,7 +187,7 @@ Security keys (WebAuthn) are tied to the hostname the console is reached at: set
 - **Node.js 20+**: runs the agent layer and the frontend. Without Node, neither starts and workflows cannot run.
 - **Git**.
 - **No system Python needed**: `start.sh` provisions the version pinned in `.python-version` with uv, independent of any Python you already have.
-- **An LLM provider** (optional to reach the UI): a local Ollama model (no key), or a remote provider such as Anthropic, OpenAI or Google Vertex. Vigil names none as the default: until you choose one, chat and runs refuse rather than guess. Configure it under **Settings → AI models → Providers & Keys**; see the [Bifrost notes](https://vigilsoc.org/docs/bifrost/). With no provider key, `scripts/local_model.sh` serves a small local model Bifrost can reach and prints the model id to use.
+- **An LLM provider** (optional to reach the UI): a local Ollama model (no key), an AMD Lemonade Server model (the **Lemonade (AMD)** preset under Add provider; a key only if Lemonade is configured with one), or a remote provider such as Anthropic, OpenAI or Google Vertex. Vigil names none as the default: until you choose one, chat and runs refuse rather than guess. Configure it under **Settings → AI models → Providers & Keys**; see the [Bifrost notes](https://vigilsoc.org/docs/bifrost/). With no provider key, `scripts/local_model.sh` serves a small local model Bifrost can reach and prints the model id to use.
 
 ### Windows (WSL2)
 
@@ -319,7 +319,7 @@ On the host, `./start.sh -d` also runs the daemon (`services/daemon/main.py`), o
 
 ### Run released images
 
-Compose can run a release's images with nothing built on the host. Every image comes from one variable, each defaulting to what a checkout builds or pulls today:
+Compose can run a release's images with nothing built on the host. Every image comes from one variable, each defaulting to what a checkout builds or pulls today. For a site with no route out, [docs/air-gapped.md](docs/air-gapped.md) builds a bundle on a connected machine, checks it at the site and loads it, on Compose or Helm, setting these variables for you:
 
 | Variable | Services | Default |
 |---|---|---|
@@ -331,6 +331,7 @@ Compose can run a release's images with nothing built on the host. Every image c
 | `VIGIL_MEDIC_GATEWAY_IMAGE` | `medic-gateway` | `vigil-medic-gateway:local` |
 | `VIGIL_MEDIC_DOCKERPROXY_IMAGE` | `medic-dockerproxy` | `vigil-medic-dockerproxy:local` |
 | `VIGIL_POSTGRES_IMAGE` | `postgres` | `postgres:19-alpine@sha256:…` (pinned; must be a 19 image) |
+| `VIGIL_POSTGRES_PREVIOUS_IMAGE` | `postgres-export` | `postgres:16-alpine@sha256:…` (pinned; must be a 16 image) |
 | `VIGIL_REDIS_IMAGE` | `redis` | `redis:7-alpine@sha256:…` (pinned) |
 | `VIGIL_BIFROST_IMAGE` | `bifrost` | `maximhq/bifrost:${BIFROST_IMAGE_TAG:-v2.2.1@sha256:…}` (pinned) |
 
@@ -353,7 +354,7 @@ Without Medic, leave out its `compose.env`, its Compose file and `--profile medi
 
 **On Compose, an image's integrity holds when it is loaded, not when it runs.** Compose starts whatever the tag points at when the container is created, and anyone with Docker on the host can retag it afterwards. Verify each image when you load it (`cosign verify`, see [SECURITY.md](SECURITY.md)), and name it by digest (`ghcr.io/vigil-soc/vigil-backend@sha256:…`) to make a retag visible.
 
-The optional profiles (`dev`, `observability`, `splunk`, `kafka`, `elastic`, `misp`, `wazuh-sandbox`) are not covered: their images are pinned to exact upstream releases, pulled from their registries, and kept current by Dependabot's `docker-compose` updates. After an upgrade, `docker compose pull` and recreate a profile's containers to move them to the new release.
+The optional profiles (`dev`, `observability`, `splunk`, `kafka`, `elastic`, `misp`, `wazuh-sandbox`) are not covered: their images are pinned to exact upstream releases, pulled from their registries, and kept current by Dependabot's `docker-compose` updates. After an upgrade, `docker compose pull` and recreate a profile's containers to move them to the new release. An existing `misp` install moving to MISP 3.0 also needs its one-time database upgrade first ([docs/upgrading.md](docs/upgrading.md#misp-30-under---profile-misp)).
 
 ### Install on Kubernetes
 
