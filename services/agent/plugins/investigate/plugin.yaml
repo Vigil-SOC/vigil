@@ -294,9 +294,9 @@ guard:
 # proposes, stands only when the record names a fitting benign explanation and a
 # cited result rules it out; a suspicious answer stands only over a cited result
 # that leaves a concern the record does not explain. Otherwise it is held as
-# needs_review for a person and files no proposals; the conclusion and review
-# events keep what was asked and why. A fallback may not be an alarm word: it
-# would be written with no review of its own.
+# needs_review for a person; its proposed actions wait for a person to approve.
+# The conclusion and review events keep what was asked and why. A fallback may
+# not be an alarm word: it would be written with no review of its own.
 escalation_guard:
   field: disposition
   guarded: [malicious, suspicious]
