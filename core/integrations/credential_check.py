@@ -34,6 +34,7 @@ from core.integrations._base.descriptor import TaxiiFeed
 from core.integrations._base.proxy import integration_proxy
 from core.integrations.agentgateway.descriptor import AGENTGATEWAY
 from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LAKE
+from core.integrations.aws_mcp.descriptor import AWS_MCP
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
 from core.integrations.azure_sentinel.descriptor import AZURE_SENTINEL
 from core.integrations.cloudforce_one.descriptor import CLOUDFORCE_ONE
@@ -430,6 +431,59 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
         )
     )
     return True, f"Read AWS Security Hub findings in {region}{source}"
+
+
+async def _aws_mcp(iid: Optional[str] = None) -> Outcome:
+    """The card's identity signs in: AWS's endpoint lists its tools whatever the
+    credentials, so discovery alone proves nothing. GetCallerIdentity needs no
+    IAM permission, and says nothing about what the identity may do."""
+    from core.integrations._base import aws
+
+    config = resolve(AWS_MCP, iid)
+    mode = aws.auth_mode(config)
+    if mode == aws.ACCESS_KEYS:
+        absent = missing(config, "access_key_id", "secret_access_key")
+        if absent:
+            return _absent(absent)
+    elif why := aws.setup_refusal(config):
+        return False, why, "config"
+    from botocore.config import Config
+    from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
+
+    region = config.get("region") or "us-east-1"
+
+    def whoami() -> str:
+        sts = aws.session_for(config, f"vigil-{iid or AWS_MCP.id}").client(
+            "sts",
+            region_name=region,
+            config=Config(
+                connect_timeout=_REQUEST_TIMEOUT,
+                read_timeout=_REQUEST_TIMEOUT,
+                retries={"total_max_attempts": 1},
+            ),
+        )
+        return sts.get_caller_identity()["Arn"]
+
+    try:
+        arn = await asyncio.to_thread(whoami)
+    except NoCredentialsError as exc:
+        return failed("No AWS credentials found on this host", exc=exc)
+    except ClientError as exc:
+        error = exc.response.get("Error") or {}
+        status = (exc.response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+        who = {
+            "AssumeRole": "AWS STS refused to assume role_arn",
+            "CreateSession": "IAM Roles Anywhere refused the certificate or role",
+        }.get(exc.operation_name, "AWS refused the credentials")
+        return failed(
+            f"{who} (HTTP {status}, {error.get('Code') or 'no error code'})",
+            exc=exc,
+        )
+    except BotoCoreError as exc:
+        return failed(f"AWS STS could not be reached ({type(exc).__name__})", exc=exc)
+    except ValueError as exc:  # an auth_mode this build does not know
+        return False, str(exc), "config"
+    return True, f"Signed in to AWS as {arn}; IAM permissions are not checked"
 
 
 def _env_keys() -> bool:
@@ -877,6 +931,7 @@ _CHECKS: Dict[str, Callable[[Optional[str]], Awaitable[Outcome]]] = {
     OPENCTI.id: _opencti,
     AZURE_SENTINEL.id: _sentinel,
     AWS_SECURITY_HUB.id: _security_hub,
+    AWS_MCP.id: _aws_mcp,
     AMAZON_SECURITY_LAKE.id: _security_lake,
     SQS_RELAY.id: _sqs_relay,
     MICROSOFT_DEFENDER.id: _defender,

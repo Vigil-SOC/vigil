@@ -125,10 +125,12 @@ _CLOUD_FILE_VARS = (
 # where it finds credentials (files, profile, web identity, container
 # endpoint), never a key.
 SECURITY_LAKE_SERVER = "amazon-security-lake"
-AWS_SECURITY_SERVER = "aws-security"
+# The servers that sign in only through the bridge profile (_base/aws_profile),
+# each -> the integration whose card holds its AWS fields.
+AWS_PROFILE_SERVERS = {"aws-security": "aws-security-hub", "aws-mcp": "aws-mcp"}
 # OpenSearch signs with it only in auth_mode iam_role.
 OPENSEARCH_SERVER = "opensearch"
-AWS_CHAIN_SERVERS = (SECURITY_LAKE_SERVER, AWS_SECURITY_SERVER, OPENSEARCH_SERVER)
+AWS_CHAIN_SERVERS = (SECURITY_LAKE_SERVER, *AWS_PROFILE_SERVERS, OPENSEARCH_SERVER)
 AWS_POINTER_VARS = (
     "AWS_SHARED_CREDENTIALS_FILE",
     "AWS_CONFIG_FILE",
@@ -146,13 +148,13 @@ AWS_POINTER_VARS = (
 def aws_pointer_env(server_name: str) -> Dict[str, str]:
     """The AWS credential pointers set here, for the servers in AWS_CHAIN_SERVERS.
 
-    aws-security gets each but the Region under ``HOST_PREFIX`` + its name: the
-    server signs in only through its bridge profile, which puts them back."""
+    An AWS_PROFILE_SERVERS server gets each but the Region under ``HOST_PREFIX`` +
+    its name: it signs in only through its bridge profile, which puts them back."""
     from core.integrations._base.aws_profile import HOST_PREFIX
 
     if server_name not in AWS_CHAIN_SERVERS:
         return {}
-    prefix = HOST_PREFIX if server_name == AWS_SECURITY_SERVER else ""
+    prefix = HOST_PREFIX if server_name in AWS_PROFILE_SERVERS else ""
     return {
         (name if "REGION" in name else prefix + name): value
         for name in AWS_POINTER_VARS
@@ -227,7 +229,7 @@ def stdio_env(server, project_root: str) -> Dict[str, str]:
     child needs: ``VIGIL_DIR`` (it shares the backend's state directory), the
     package launchers' settings, for in-repo servers the database and
     secret-store variables, for ``gcp-*`` the credential file locations, for
-    ``amazon-security-lake`` and ``aws-security`` the AWS credential pointers,
+    the AWS_CHAIN_SERVERS the AWS credential pointers,
     and a file field's value (``key_file_vars``) as a 0600 file under
     ``VIGIL_DIR``. Each extra is passed only when set in the backend. Anything
     else in the backend's environment, raw cloud keys included, stays there.

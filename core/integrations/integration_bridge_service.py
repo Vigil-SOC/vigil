@@ -52,6 +52,8 @@ UPSTREAM_ENV: Dict[str, Dict[str, str]] = {
         "secret_access_key": "AWS_SECRET_ACCESS_KEY",
         "region": "AWS_REGION",
     },
+    # The AWS MCP proxy: the Region its calls operate in (it signs for us-east-1).
+    "aws-mcp": {"region": "AWS_REGION"},
     # purple-mcp.
     "sentinelone": {
         "api_url": "PURPLEMCP_CONSOLE_BASE_URL",

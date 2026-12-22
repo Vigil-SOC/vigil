@@ -11,3 +11,4 @@ google-secops-mcp==0.7.1 --with mcp==1.29.1
 gti-mcp==0.1.3 --with mcp==1.29.1
 git+https://github.com/google/mcp-security.git@7bc425808ec1ddcbe4e4863500aaceb2743519ca#subdirectory=server/scc --with mcp==1.29.1
 awslabs.well-architected-security-mcp-server==0.2.0
+mcp-proxy-for-aws-cli==2.0.1

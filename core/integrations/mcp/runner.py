@@ -116,42 +116,51 @@ def runner_env(server) -> Dict[str, str]:
 
 
 def _aws_profile(name: str, base: Optional[str], env: Dict[str, str]) -> Dict[str, str]:
-    """aws-security, or an instance of it, signs in through the bridge profile
-    (``_base/aws_profile``): the card's fields leave ``env`` under every name
-    they arrived by, and only the selected mode's come back, under the bridge's
-    (a certificate or key as a file, by its ``file_env``).
-    awslabs' server always opens a named profile, so keys in env alone go unread."""
+    """An AWS_PROFILE_SERVERS server (aws-security, aws-mcp), or an instance of
+    one, signs in through the bridge profile (``_base/aws_profile``): its card's
+    fields leave ``env`` under every name they arrived by, and only the selected
+    mode's come back, under the bridge's (a certificate or key as a file, by its
+    ``file_env``). Both servers open a named profile, so keys in env alone go unread."""
     import sys
 
     from core.integrations._base import aws, aws_profile
-    from core.integrations.aws_security_hub import client as hub
-    from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
     from core.integrations.integration_bridge_service import instance_keys
     from core.integrations.integration_secrets import env_var_for
-    from core.integrations.mcp.child_env import AWS_SECURITY_SERVER
+    from core.integrations.mcp.child_env import AWS_PROFILE_SERVERS
 
-    if (launched_server(base) if base else name) != AWS_SECURITY_SERVER:
+    launched = launched_server(base) if base else name
+    card = AWS_PROFILE_SERVERS.get(launched or "")
+    if card is None:
         return env
-    hub_id, own = AWS_SECURITY_HUB.id, instance_keys(name) if base else {}
+    upstream, own = UPSTREAM_ENV.get(card, {}), instance_keys(name) if base else {}
     config: Dict[str, str] = {}
     for field in (f for f in aws.SESSION_FIELDS if f != "region"):
-        names = (
-            env_var_for(hub_id, field),
-            UPSTREAM_ENV[hub_id].get(field),
-            own.get(field),
-        )
+        names = (env_var_for(card, field), upstream.get(field), own.get(field))
         values = [env.pop(n, "") for n in names if n]
         if value := next((v for v in values if v), ""):
             config[field] = value
-    config["region"] = env.get(env_var_for(hub_id, "region"), "")
-    env.update(aws_profile.child_env(config, hub.session_name(name if base else None)))
+    config["region"] = env.get(env_var_for(card, "region"), "")
+    env.update(aws_profile.child_env(config, _aws_session_name(card, name, base)))
     if aws.auth_mode(config) == aws.ROLES_ANYWHERE:
         # Back under a name take_key_files reads, which turns each into a 0600 file.
         for field in aws_profile.PEM_FILES:
             if config.get(field):
-                env[env_var_for(hub_id, field)] = config[field]
+                env[env_var_for(card, field)] = config[field]
+    if launched == "aws-mcp":
+        # The proxy's own profile list wins over AWS_PROFILE: only the bridge's.
+        env["AWS_MCP_PROXY_PROFILES"] = env["AWS_PROFILE"]
     env[aws_profile.PYTHON] = sys.executable  # the runner names its own
     return env
+
+
+def _aws_session_name(card: str, name: str, base: Optional[str]) -> str:
+    """The STS RoleSessionName a bridge-profile server's AWS calls carry."""
+    from core.integrations.aws_security_hub import client as hub
+    from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
+
+    if card == AWS_SECURITY_HUB.id:
+        return hub.session_name(name if base else None)
+    return f"vigil-{name}"
 
 
 def _instance_env(name: str, base: str, env: Dict[str, str]) -> None:

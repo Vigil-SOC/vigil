@@ -423,7 +423,7 @@ class Supervisor:
         if self.switch_uid and entry in AWS_CHAIN_SERVERS:
             # Only paths from this runner's own env: root must never read a
             # path the request env names (it may override a pointer, and then
-            # the child reads that path as its own uid). aws-security's arrive
+            # the child reads that path as its own uid). aws-security's and aws-mcp's arrive
             # under HOST_PREFIX names (its own name the bridge profile), and
             # are copied under those.
             for var, src in aws_pointer_env(entry).items():
