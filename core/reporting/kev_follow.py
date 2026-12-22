@@ -326,6 +326,10 @@ def _state(
                 f"cannot run in shadow on this SIEM: {runs['reason']}",
             )
         if main["unproven"]:
+            from core.detections.inventory.rollout import KEPT_HELD
+
+            if main["unproven"].startswith(KEPT_HELD):  # its exceptions drop its proof
+                return KEPT_HELD, main["unproven"]
             n = main["hits"]
             hits = f"{n} shadow {'hit' if n == 1 else 'hits'}"
             # A Wazuh copy is shown to fire by a shadow run's hit; the others by a person.

@@ -33,6 +33,13 @@ its version's ``checks.replay``, with ``source: siem``.
 Exceptions passed per copy (#3794) are stored apart from the files once the
 sync has the copies; the replay counts a ruled-out event that a Sigma exception
 (passed, or already on the Sigma copy) matches as excluded.
+
+A copy proven on named events keeps up to five of them whole (#6769,
+``proof_events``). In the transaction that stores the exceptions, each such copy's
+kept events are replaced and a baseline ``kept`` pass (no exception applied) is
+recorded; then every saved copy with kept events is checked against its
+exceptions (``checks['kept']``), so an exception passed in the same save that
+drops every one opens a flag at once.
 """
 
 from __future__ import annotations
@@ -51,7 +58,7 @@ import yaml
 from sqlalchemy import select, update
 
 from core.detections import exceptions as excepts
-from core.detections import save_proof
+from core.detections import proof_events, save_proof
 from core.detections import wazuh_xml as wxml
 from core.detections.detection_rules_service import DetectionRulesService
 from core.detections.engineering import sigma_text
@@ -566,27 +573,39 @@ def _saved(keys: List[str]) -> List[Dict[str, Any]]:
     return [by_key[key] for key in keys if key in by_key]
 
 
+def _rule_id(session: Any, key: str) -> Optional[int]:
+    return session.scalar(
+        select(DetectionRule.id).where(
+            DetectionRule.source == readers.OVERLAY_SOURCE,
+            DetectionRule.native_key == key,
+        )
+    )
+
+
 def _add_exceptions(
     prepared: List[Tuple[str, str, RuleRecord]],
     wanted: Dict[str, List[Tuple[Dict[str, Any], str, Any]]],
+    kept: Dict[str, save_proof.Kept],
 ) -> List[Dict[str, Any]]:
-    """Store the exceptions given for each saved copy, attributed to the caller."""
-    if not wanted:
-        return []
-    who = excepts._who()
+    """In one transaction, per saved copy: replace its kept events with this
+    save's proof and record a baseline ``kept`` pass, store the exceptions given
+    for it (attributed to the caller), then check its kept events against them."""
+    who = excepts._who() if wanted else None
     added = []
     with get_db_manager().session_scope() as session:
         for language, _, record in prepared:
-            if not wanted.get(language):
+            rid = _rule_id(session, record.native_key)
+            if rid is None:
                 continue
-            rid = session.scalar(
-                select(DetectionRule.id).where(
-                    DetectionRule.source == readers.OVERLAY_SOURCE,
-                    DetectionRule.native_key == record.native_key,
-                )
-            )
-            if rid is not None:
+            if record.native_key in kept:
+                events, too_large = kept[record.native_key]
+                proof_events.replace(session, rid, events)
+                if events:
+                    proof_events.check(session, rid, True, too_large)
+            if wanted.get(language):
                 added += excepts.add_many(session, rid, wanted[language], who)
+            too_large = kept.get(record.native_key, (None, None))[1]
+            proof_events.check(session, rid, too_large=too_large)
     return added
 
 
@@ -725,7 +744,7 @@ def save_rule(
             ruled_out_events,
             sigma_excepted,
         )
-        proof = (
+        proof, kept = (
             save_proof.prove(
                 prepared,
                 copies.get("sigma"),
@@ -735,7 +754,7 @@ def save_rule(
                 sigma_excepted,
             )
             if proven_event_ids is not None
-            else {}
+            else ({}, {})
         )
     except (Refused, save_proof.Refused) as exc:
         return {"error": str(exc), "saved": [], **exc.detail}
@@ -773,7 +792,7 @@ def save_rule(
                     _record_replay(sigma_key, replay)
                 for key, check in proof.items():
                     _record_replay(key, check)
-            added = [] if report.error else _add_exceptions(prepared, wanted)
+            added = [] if report.error else _add_exceptions(prepared, wanted, kept)
         except Exception as exc:
             if not all_or_nothing:
                 raise

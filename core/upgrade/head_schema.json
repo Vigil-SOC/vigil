@@ -2398,6 +2398,36 @@
   "nullable": false,
   "type": "integer"
  },
+ "column detection_rule_proof_events.document": {
+  "default": null,
+  "nullable": false,
+  "type": "jsonb"
+ },
+ "column detection_rule_proof_events.event_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column detection_rule_proof_events.id": {
+  "default": "nextval('detection_rule_proof_events_id_seq'::regclass)",
+  "nullable": false,
+  "type": "bigint"
+ },
+ "column detection_rule_proof_events.kept_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp with time zone"
+ },
+ "column detection_rule_proof_events.rule_id": {
+  "default": null,
+  "nullable": false,
+  "type": "integer"
+ },
+ "column detection_rule_proof_events.siem": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
  "column detection_rule_stages.actor": {
   "default": null,
   "nullable": false,
@@ -6170,6 +6200,8 @@
  "constraint detection_rule_exceptions.detection_rule_exceptions_pkey": "PRIMARY KEY (id)",
  "constraint detection_rule_exceptions.detection_rule_exceptions_removal_check": "CHECK (((removed_at IS NULL) = (removed_by IS NULL)))",
  "constraint detection_rule_exceptions.detection_rule_exceptions_rule_id_fkey": "FOREIGN KEY (rule_id) REFERENCES detection_rules(id)",
+ "constraint detection_rule_proof_events.detection_rule_proof_events_pkey": "PRIMARY KEY (id)",
+ "constraint detection_rule_proof_events.detection_rule_proof_events_rule_id_fkey": "FOREIGN KEY (rule_id) REFERENCES detection_rules(id)",
  "constraint detection_rule_stages.detection_rule_stages_pkey": "PRIMARY KEY (id)",
  "constraint detection_rule_stages.detection_rule_stages_rule_id_fkey": "FOREIGN KEY (rule_id) REFERENCES detection_rules(id)",
  "constraint detection_rule_stages.detection_rule_stages_stage_check": "CHECK ((stage = ANY (ARRAY['shadow'::text, 'live'::text, 'off'::text])))",
@@ -6526,6 +6558,7 @@
  "index detection_proposals_pkey": "CREATE UNIQUE INDEX detection_proposals_pkey ON public.detection_proposals USING btree (proposal_id)",
  "index detection_rule_check_changes_pkey": "CREATE UNIQUE INDEX detection_rule_check_changes_pkey ON public.detection_rule_check_changes USING btree (id)",
  "index detection_rule_exceptions_pkey": "CREATE UNIQUE INDEX detection_rule_exceptions_pkey ON public.detection_rule_exceptions USING btree (id)",
+ "index detection_rule_proof_events_pkey": "CREATE UNIQUE INDEX detection_rule_proof_events_pkey ON public.detection_rule_proof_events USING btree (id)",
  "index detection_rule_stages_pkey": "CREATE UNIQUE INDEX detection_rule_stages_pkey ON public.detection_rule_stages USING btree (id)",
  "index detection_rule_versions_pkey": "CREATE UNIQUE INDEX detection_rule_versions_pkey ON public.detection_rule_versions USING btree (rule_id, version)",
  "index detection_rules_pkey": "CREATE UNIQUE INDEX detection_rules_pkey ON public.detection_rules USING btree (id)",
@@ -6651,6 +6684,7 @@
  "index idx_detection_proposals_state": "CREATE INDEX idx_detection_proposals_state ON public.detection_proposals USING btree (state)",
  "index idx_detection_rule_check_changes_latest": "CREATE INDEX idx_detection_rule_check_changes_latest ON public.detection_rule_check_changes USING btree (rule_id, check_key, changed_at DESC, id DESC)",
  "index idx_detection_rule_exceptions_active": "CREATE INDEX idx_detection_rule_exceptions_active ON public.detection_rule_exceptions USING btree (rule_id) WHERE (removed_at IS NULL)",
+ "index idx_detection_rule_proof_events_rule": "CREATE INDEX idx_detection_rule_proof_events_rule ON public.detection_rule_proof_events USING btree (rule_id)",
  "index idx_detection_rule_stages_rule": "CREATE INDEX idx_detection_rule_stages_rule ON public.detection_rule_stages USING btree (rule_id, id)",
  "index idx_detection_rules_origin_rule_id": "CREATE INDEX idx_detection_rules_origin_rule_id ON public.detection_rules USING btree (origin_rule_id)",
  "index idx_detection_rules_techniques": "CREATE INDEX idx_detection_rules_techniques ON public.detection_rules USING gin (techniques)",
@@ -8073,6 +8107,43 @@
   "sequence": null
  },
  "relation detection_rule_exceptions_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
+ },
+ "relation detection_rule_proof_events": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation detection_rule_proof_events_id_seq": {
   "acl": [
    "app:SELECT",
    "app:USAGE",

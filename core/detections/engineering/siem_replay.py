@@ -805,6 +805,7 @@ async def _replay_one(
     start: datetime,
     end: datetime,
     excepted: Sequence[Mapping[str, Any]] = (),
+    keep: Optional[List[Tuple[str, Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     from core.detections import exceptions as excepts
 
@@ -822,6 +823,7 @@ async def _replay_one(
         out["error"] = str(exc) or type(exc).__name__
         return out
     attack = [event_of(source.siem, d) for d in attack_read.docs]
+    doc_of = {id(e): d for e, d in zip(attack, attack_read.docs)}
     benign_read_events = [event_of(source.siem, d) for d in benign_read.docs]
     everything = list({e.id: e for e in attack + benign_read_events}.values())
     absent = [f for f in fields if not any(f in e.view for e in everything)]
@@ -847,6 +849,9 @@ async def _replay_one(
         benign.append(event)
     holding = [e for e in benign if any(f in e.view for f in fields)]
     hits = [e for e in attack if matcher(e.view)]
+    if keep is not None:
+        # The raw hits, read order, for save_proof to keep; never in the evidence.
+        keep.extend((source.siem, doc_of[id(e)]) for e in hits)
     false = [e for e in holding if matcher(e.view)]
     out.update(
         attack_rows=len(attack),
@@ -992,10 +997,11 @@ async def replay(
     end: datetime,
     skipped: Sequence[str] = (),
     excepted: Sequence[Mapping[str, Any]] = (),
+    keep: Optional[List[Tuple[str, Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     """The replay's evidence, as the step record stores it. A normal event one of
     ``excepted`` (a Sigma exception's match) matches is left out, as the runner
-    drops it."""
+    drops it. ``keep``, when given, collects each attack hit as (siem, raw doc)."""
     evidence: Dict[str, Any] = {
         "step": "replay",
         "tool": "core.detections.engineering.siem_replay.replay",
@@ -1040,6 +1046,7 @@ async def replay(
             start,
             end,
             excepted,
+            keep,
         )
         for source in sources
     ]
