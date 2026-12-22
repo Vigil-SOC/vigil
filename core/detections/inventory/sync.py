@@ -800,7 +800,9 @@ def sync_source(
                 rule.id,
                 rule.latest_version,
                 stored,
-                DROPPED_WHEN_DISABLED,
+                # An overlay copy's kept proof goes with it: its flag closes too.
+                DROPPED_WHEN_DISABLED
+                + (("kept",) if source == readers.OVERLAY_SOURCE else ()),
                 last,
                 f"no longer listed by {source}",
             )
@@ -824,6 +826,10 @@ def sync_source(
                     )
                 rule.status = "removed"
                 report.removed += 1
+                if source == readers.OVERLAY_SOURCE:
+                    from core.detections import proof_events
+
+                    proof_events.drop(session, rule.id)  # its kept proof goes with it
                 stage(
                     rule.id,
                     rule.latest_version,

@@ -4,8 +4,8 @@ The schema is core/upgrade/versions/0026_detection_rules.sql,
 0027_detection_rule_checks.sql, 0028_detection_rule_origin.sql,
 0029_detection_rule_stages.sql, 0031_detection_rule_changes.sql,
 0033_detection_rule_known_name.sql, 0034_siem_searches.sql and
-0035_detection_rule_exceptions.sql and
-0071_exception_citations.sql; these models
+0035_detection_rule_exceptions.sql,
+0071_exception_citations.sql and 0186_detection_rule_proof_events.sql; these models
 mirror it for core/detections/inventory.
 """
 
@@ -238,3 +238,25 @@ class DetectionRuleException(Base):
     )
     removed_by: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     removal_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class DetectionRuleProofEvent(Base):
+    """A whole event read from the SIEM that proved an overlay copy at save (#6769).
+
+    Keyed by rule, not version: a later version is checked against it. A save with
+    new proof replaces the copy's rows; a removed copy's rows are deleted."""
+
+    __tablename__ = "detection_rule_proof_events"
+    __table_args__ = (Index("idx_detection_rule_proof_events_rule", "rule_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    rule_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("detection_rules.id"), nullable=False
+    )
+    siem: Mapped[str] = mapped_column(Text, nullable=False)
+    event_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # The hit as the SIEM returned it: {"_id": ..., "_source": {...}}.
+    document: Mapped[Dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    kept_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )

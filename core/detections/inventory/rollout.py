@@ -44,7 +44,9 @@ holding the numbers) for each move that is due: shadow -> live after a quiet,
 passing week with checks['sees'] pass and checks['lint'] pass, once the
 version was shown to fire (``shown_to_fire``: a save-time run in its SIEM caught
 the named attack events, or checks['caught'] pass, or for a Wazuh copy a hit in
-its archive searches; a quiet week alone may be a rule that matches nothing) (at most
+its archive searches; a quiet week alone may be a rule that matches nothing, and
+its checks['kept'] does not read fail: its own exceptions drop none of the whole
+events kept from its save proof, ``proof_events``, #6769) (at most
 the stored promotion cap a day across all rules (``rollout_limits``;
 its shadow days and hit ceiling are stored there too and read on every sweep); a copy with no lint result yet waits
 for the sync that lints it), live -> shadow when half its findings are judged
@@ -819,14 +821,29 @@ def shown_to_fire(
     return None
 
 
+KEPT_HELD = "held in shadow"
+
+
+def kept_hold(checks: Mapping[str, Any], language: str) -> Optional[str]:
+    """Why a shadow Splunk or Elastic copy is held: every event kept from its save
+    proof is dropped by its exceptions. None when it is not held."""
+    kept = checks.get("kept") or {}
+    if language not in VIGIL_RUNS or kept.get("result") != "fail":
+        return None
+    why = kept.get("reason") or "its kept proof events are all dropped"
+    return f"{KEPT_HELD}: {why}"
+
+
 def unproven(
     language: str, checks: Mapping[str, Any], days: List[str]
 ) -> Optional[str]:
-    """Why a shadow copy is not shown to fire (``shown_to_fire``), for the rule
-    listing, or None when it is: counted on the same shadow hits over ``days``
-    that ``_due`` reads."""
+    """Why a shadow copy is not shown to fire (``shown_to_fire``) or is held by its
+    kept proof (``kept_hold``), for the rule listing, or None when neither: counted
+    on the same shadow hits over ``days`` that ``_due`` reads."""
     if language not in UNPROVEN:
         return None
+    if held := kept_hold(checks, language):
+        return held
     hit_days = (checks.get("shadow") or {}).get("days") or {}
     hits = sum(int(hit_days.get(d) or 0) for d in days)
     return None if shown_to_fire(checks, language, hits) else UNPROVEN[language]
@@ -863,6 +880,8 @@ def _due(
                 {"failures": failures, "last_reason": runs.get("reason")},
             )
         if copy.held:  # a person's Revert stands until a person releases it
+            return None
+        if kept_hold(copy.checks, copy.language):  # its exceptions drop its proof
             return None
         if now - copy.stage_at < timedelta(days=limits.shadow_days):
             return None
