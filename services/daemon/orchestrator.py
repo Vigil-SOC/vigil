@@ -2727,14 +2727,14 @@ class Orchestrator:
                             w_inv_id,
                             "approval_required",
                             f"Approval required: {w_inv_id}",
-                            f"Investigation {w_inv_id} is waiting for human approval of a restricted tool.",
+                            f"Investigation {w_inv_id} is waiting for human approval of a restricted tool. The run is still running.",
                             "ai_decisions.approve",
                             priority="high",
                         )
                         await self._send_chat_for_notification(
                             w_inv_id,
                             f"Approval required: {w_inv_id}",
-                            f"Investigation {w_inv_id} is paused pending human approval.",
+                            f"Investigation {w_inv_id} is paused pending human approval. The run is still running.",
                         )
 
                 # A run whose start job was lost has no lease for the worker's
@@ -3492,7 +3492,7 @@ class Orchestrator:
 
     async def _notify_parked(self, inv_id: str, reason: str) -> None:
         title = f"Run paused: {inv_id}"
-        body = f"Investigation {inv_id} is paused and waiting on a person: {reason}"
+        body = f"Investigation {inv_id} is paused and waiting on a person: {reason}. The run is still running."
         await self._send_notification(
             inv_id, "run_paused", title, body, "ai_decisions.approve", priority="high"
         )

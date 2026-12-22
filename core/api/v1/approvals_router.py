@@ -106,6 +106,28 @@ class UndoRequest(BaseModel):
     )
 
 
+class ApprovalReview(BaseModel):
+    """How the calls behind a pending request were reviewed, read with the approval."""
+
+    state: Literal["held", "upheld", "none", "running", "unreadable"]
+    asked: Optional[str] = Field(
+        default=None,
+        description="The word a held filer asked for.",
+    )
+    because: Optional[str] = Field(
+        default=None,
+        description="Why a held filer was held.",
+    )
+    contradicted: Optional[bool] = Field(
+        default=None,
+        description="True when the held reason begins with the review overturning the call.",
+    )
+    run_id: Optional[str] = Field(
+        default=None,
+        description="The upheld run that stands behind this request: the filer if it is upheld, otherwise one joining run.",
+    )
+
+
 class PendingActionResponse(BaseModel):
     """Frozen shape of an approval action.
 
@@ -169,6 +191,13 @@ class PendingActionResponse(BaseModel):
     can_carry_out: Optional[bool] = Field(
         default=None,
         description="Whether Vigil can carry the step out: a carrier is bound for it, or its run or rollout acts on the answer.",
+    )
+    review: Optional[ApprovalReview] = Field(
+        default=None,
+        description=(
+            "How the calls behind this request were reviewed: held, upheld, none, "
+            "running, or unreadable. Absent on a restricted placeholder."
+        ),
     )
 
 
@@ -274,6 +303,13 @@ class NeedsYouItem(BaseModel):
     can_carry_out: Optional[bool] = Field(
         default=None,
         description="An approval or checkpoint: whether Vigil can carry the step out. False is a recommendation: Accept records it as accepted, not carried out.",
+    )
+    review: Optional[ApprovalReview] = Field(
+        default=None,
+        description=(
+            "An approval or checkpoint: how the calls behind it were reviewed. "
+            "Absent on parked, open_case, and a restricted placeholder."
+        ),
     )
 
 

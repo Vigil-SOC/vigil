@@ -1504,6 +1504,9 @@ _SECURITY_TOOLS = frozenset(
 
 def _decided(action: Any, verb: str) -> Args:
     if action:
+        from core.response.approval_service import attach_reviews
+
+        attach_reviews([action])
         return asdict(action)
     return {"error": f"Action not found or cannot be {verb}"}
 
@@ -1711,16 +1714,21 @@ async def get_approval_action(*, action_id: str) -> Args:
 def approve_action(*, action_id: str) -> Args:
     if refusal := permission_refusal(APPROVE_PERMISSION):
         return refusal
-    from core.response.approval_service import may_decide
+    from core.response.approval_service import may_decide, review_words
 
     action = _approvals().get_action(action_id)
     # One on a case the caller can't read is not found, as on the route (#4359).
     if action is None or not may_decide(action):
         raise missing("approval action", action_id)
+    words = review_words(action.review)
+    message = "Confirm this action in Approvals. Chat cannot approve it."
+    if words:
+        message = f"{message} {words}."
     return {
         "action_id": action.action_id,
         "status": action.status,
-        "message": "Confirm this action in Approvals. Chat cannot approve it.",
+        "review": action.review,
+        "message": message,
     }
 
 

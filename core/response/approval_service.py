@@ -54,6 +54,7 @@ from core.storage.models import (
     case_findings,
 )
 from core.storage.schemas.base import _iso_utc
+from core.storage.schemas.workflow import WorkflowRunSchema
 from core.telemetry import get_meter
 from core.time import utcnow
 from core.workflows.run_status import LIVE_RUN_STATUSES
@@ -341,6 +342,9 @@ class PendingAction:
     # ``disposition_of`` and whether Vigil can carry the step out, set at read.
     disposition: str = PROPOSED
     can_carry_out: bool = True
+    # How the calls behind this request were reviewed, set at read. None on a
+    # placeholder: a restricted case carries none of this.
+    review: Optional[Dict[str, Any]] = None
 
 
 def _proposers(session, row: ApprovalActionRow) -> set[str]:
@@ -714,7 +718,10 @@ class ApprovalService:
             db = get_db_manager()
             with db.session_scope() as session:
                 row = session.get(ApprovalActionRow, action_id)
-                return _row_to_pending(row) if row else None
+                action = _row_to_pending(row) if row else None
+            if action is not None:
+                attach_reviews([action])
+            return action
         except SQLAlchemyError as e:
             logger.error("DB error fetching action %s: %s", action_id, e)
             return None
@@ -767,7 +774,9 @@ class ApprovalService:
                     )
                 stmt = stmt.order_by(ApprovalActionRow.created_at.desc()).limit(limit)
                 rows = session.execute(stmt).scalars().all()
-                return [_row_to_pending(r) for r in rows]
+                actions = [_row_to_pending(r) for r in rows]
+            attach_reviews(actions)
+            return actions
         except SQLAlchemyError as e:
             logger.error("DB error listing actions: %s", e)
             return []
@@ -1792,6 +1801,7 @@ def screen_actions(
     if resolved is None:
         lookups = _case_lookups(actions)
         resolved = {a.action_id: _case_ids_for_action(a, *lookups[:3]) for a in actions}
+    attach_reviews(actions, resolved)
     hidden, readers = _restricted_cases(
         {cid for ids in resolved.values() for cid in ids}
     )
@@ -2121,6 +2131,151 @@ def review_of_run_id(run_id: str) -> str:
     except Exception:  # noqa: BLE001 — unread is never upheld
         logger.exception("could not read the review of run %s", run_id)
         return "unreadable"
+
+
+def _filer_run_id(action: PendingAction) -> Optional[str]:
+    """The run that filed this request: the checkpoint column, else the proposal's run."""
+    params = action.parameters if isinstance(action.parameters, dict) else {}
+    return action.workflow_run_id or _text_id(params.get("run_id"))
+
+
+def _held_fields(row: Any) -> Dict[str, Any]:
+    """asked, because, and contradicted from a held run's stored ending."""
+    ending = (
+        row.get("ending") if isinstance(row, dict) else getattr(row, "ending", None)
+    )
+    ending = ending if isinstance(ending, dict) else {}
+    because = _ending_text(ending.get("held_because"))
+    return {
+        "asked": _ending_text(ending.get("asked")) or None,
+        "because": because or None,
+        "contradicted": because.startswith("the review was overturn"),
+    }
+
+
+def _join_run_ids(
+    action_id: str, case_ids: List[str], activities: Dict[str, List[Any]]
+) -> List[str]:
+    """Runs that joined this request: ``_note_shared`` notes with this action_id."""
+    found: List[str] = []
+    seen: set[str] = set()
+    for case_id in case_ids:
+        for activity in activities.get(case_id) or []:
+            if not isinstance(activity, dict):
+                continue
+            if activity.get("activity_type") != "action_already_requested":
+                continue
+            details = (
+                activity.get("details")
+                if isinstance(activity.get("details"), dict)
+                else {}
+            )
+            if details.get("action_id") != action_id:
+                continue
+            run_id = _text_id(details.get("run_id"))
+            if run_id and run_id not in seen:
+                seen.add(run_id)
+                found.append(run_id)
+    return found
+
+
+def _review_of_action(
+    action: PendingAction,
+    runs: Dict[str, Any],
+    join_ids: List[str],
+) -> Dict[str, Any]:
+    """The review a person reads on this request: filer, then any joining run."""
+    filer_id = _filer_run_id(action)
+    filer = runs.get(filer_id) if filer_id else None
+    filer_state = review_of_run(filer) if filer_id else "none"
+    held = _held_fields(filer) if filer_state == "held" else {}
+    upheld_id = filer_id if filer_state == "upheld" else None
+    if upheld_id is None:
+        for run_id in join_ids:
+            if run_id == filer_id:
+                continue
+            if review_of_run(runs.get(run_id)) == "upheld":
+                upheld_id = run_id
+                break
+    if upheld_id:
+        return {"state": "upheld", "run_id": upheld_id, **held}
+    packed: Dict[str, Any] = {"state": filer_state}
+    packed.update(held)
+    return packed
+
+
+def attach_reviews(
+    actions: List[PendingAction],
+    resolved: Optional[Dict[str, List[str]]] = None,
+) -> None:
+    """Set ``review`` on each action from the filer run and joining notes."""
+    if not actions:
+        return
+    if resolved is None:
+        lookups = _case_lookups(actions)
+        resolved = {
+            action.action_id: _case_ids_for_action(action, *lookups[:3])
+            for action in actions
+        }
+    case_ids = {cid for ids in resolved.values() for cid in ids}
+    activities: Dict[str, List[Any]] = {}
+    if case_ids:
+        with get_db_manager().session_scope() as session:
+            for case_id, rows in session.execute(
+                select(Case.case_id, Case.activities).where(Case.case_id.in_(case_ids))
+            ):
+                activities[case_id] = list(rows or [])
+    join_of = {
+        action.action_id: _join_run_ids(
+            action.action_id, resolved.get(action.action_id, []), activities
+        )
+        for action in actions
+    }
+    run_ids = {
+        run_id
+        for action in actions
+        for run_id in [_filer_run_id(action), *join_of[action.action_id]]
+        if run_id
+    }
+    runs: Dict[str, Any] = {}
+    if run_ids:
+        with get_db_manager().session_scope() as session:
+            for row in session.execute(
+                select(WorkflowRun).where(WorkflowRun.run_id.in_(run_ids))
+            ).scalars():
+                runs[row.run_id] = WorkflowRunSchema.dump(row)
+    for action in actions:
+        action.review = _review_of_action(action, runs, join_of[action.action_id])
+
+
+def review_words(review: Optional[Dict[str, Any]]) -> str:
+    """The same words the console shows for a review object."""
+    if not isinstance(review, dict):
+        return ""
+    state = review.get("state")
+    asked = _ending_text(review.get("asked"))
+    because = _ending_text(review.get("because"))
+    held_bits = []
+    if asked or because or review.get("contradicted"):
+        held_bits.append(f"Held: asked {asked}" if asked else "Held")
+        if because:
+            held_bits.append(because)
+        if review.get("contradicted"):
+            held_bits.append("The review contradicted it")
+    held = ". ".join(held_bits)
+    if state == "held":
+        return held or "Held"
+    if state == "upheld":
+        run_id = _ending_text(review.get("run_id"))
+        named = f"Upheld, run {run_id}" if run_id else "Upheld"
+        return f"{named}. {held}" if held else named
+    if state == "none":
+        return "No review"
+    if state == "running":
+        return "The run is still running"
+    if state == "unreadable":
+        return "Ending unreadable"
+    return ""
 
 
 def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, Any]]:
@@ -2494,6 +2649,7 @@ def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:
             .all()
         )
         tracked = [_row_to_pending(row) for row in rows]
+    attach_reviews(tracked)
     pending = [
         action
         for action in tracked
@@ -2591,6 +2747,7 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
             ),
             "run_id": action.workflow_run_id,
             "waiting": action.waiting,
+            "review": action.review,
             "containment": (action.parameters or {}).get("containment"),
             # The score the person deciding sees (#5278); None when unscored.
             "step_score": _decider_score(action.parameters),

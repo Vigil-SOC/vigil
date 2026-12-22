@@ -319,6 +319,75 @@
         "title": "ApprovalListResponse",
         "type": "object"
       },
+      "ApprovalReview": {
+        "description": "How the calls behind a pending request were reviewed, read with the approval.",
+        "properties": {
+          "asked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The word a held filer asked for.",
+            "title": "Asked"
+          },
+          "because": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why a held filer was held.",
+            "title": "Because"
+          },
+          "contradicted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True when the held reason begins with the review overturning the call.",
+            "title": "Contradicted"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The upheld run that stands behind this request: the filer if it is upheld, otherwise one joining run.",
+            "title": "Run Id"
+          },
+          "state": {
+            "enum": [
+              "held",
+              "upheld",
+              "none",
+              "running",
+              "unreadable"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "ApprovalReview",
+        "type": "object"
+      },
       "ApproveRequest": {
         "properties": {
           "approved_by": {
@@ -2748,6 +2817,33 @@
             "default": false,
             "title": "Needs You",
             "type": "boolean"
+          },
+          "needs_you_group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "alarm",
+                  "not_settled",
+                  "held_dismissal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Needs You Group"
+          },
+          "needs_you_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Needs You Reason"
           },
           "owner_cannot_read": {
             "anyOf": [
@@ -5407,6 +5503,23 @@
             "description": "The first stored alert the approval's evidence names, so an item with no case can open it.",
             "title": "Finding Id"
           },
+          "group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "alarm",
+                  "not_settled",
+                  "held_dismissal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which wait an open_case run ending is: an alarm, a run that did not settle, or a held dismissal. Absent on an ask and on a demo case.",
+            "title": "Group"
+          },
           "hypotheses": {
             "description": "A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.",
             "items": {
@@ -5416,7 +5529,7 @@
             "type": "array"
           },
           "kind": {
-            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a demo-mode case that is not closed, answered by opening the case; its source_id is the case id.",
+            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.",
             "enum": [
               "approval",
               "checkpoint",
@@ -5444,6 +5557,17 @@
             ],
             "title": "Reversibility",
             "type": "string"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An approval or checkpoint: how the calls behind it were reviewed. Absent on parked, open_case, and a restricted placeholder."
           },
           "run_id": {
             "anyOf": [
@@ -5760,6 +5884,17 @@
               }
             ],
             "title": "Reversibility"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the calls behind this request were reviewed: held, upheld, none, running, or unreadable. Absent on a restricted placeholder."
           },
           "status": {
             "anyOf": [

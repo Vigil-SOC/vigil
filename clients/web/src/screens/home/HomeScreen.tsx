@@ -33,6 +33,7 @@ import { stepUpDetailOf } from '../../services/stepUp'
 import { reportStamp } from '../report/stamp'
 import { ConfirmDialog } from '../../shared/ui'
 import { RECORD_ACCEPT_BODY, recordAcceptTitle } from '../../shared/disposition'
+import { reviewWords } from '../../shared/review'
 import './home.css'
 import { caseLabel } from '../../shared/caseLabel'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
@@ -398,6 +399,7 @@ function DecisionCard({
   const candidate = recording ? undefined : chosenCandidate(containment, picked)
   const verb = recording || item.kind !== 'checkpoint' ? 'Accept' : 'Approve'
   const linkClass = answersOnCase(item) ? 'home-btn primary' : 'home-btn ghost'
+  const review = restricted ? '' : reviewWords(item.review)
 
   return (
     <article className="home-card">
@@ -415,6 +417,7 @@ function DecisionCard({
           {meta}
         </p>
       )}
+      {review && <p className="home-card-note">{review}</p>}
       {notice && <p className="home-card-note" role="alert">{notice}</p>}
       <div className="home-actions">
         {/* A hunt stopped at a limit is answered with Keep going on its case, not approved here. */}

@@ -7,6 +7,7 @@ import { CallArgs } from '../../shared/CallArgs'
 import { StepScore } from '../../shared/StepScore'
 import { DispositionMark, RECORD_ACCEPT_BODY, recordAcceptTitle } from '../../shared/disposition'
 import { visibleText } from '../../shared/visibleText'
+import { reviewWords } from '../../shared/review'
 import { UtcTime } from '../../shared/UtcTime'
 import { utcWhen } from '../../shared/utc'
 import { responseStatus } from '../../shared/errorText'
@@ -254,6 +255,9 @@ export function CaseRecommendations({ caseId, canDecide, refreshKey }: { caseId:
                     <span className="needs-row-score-label">Step score</span>
                     <StepScore score={params.step_score} />
                   </div>
+                )}
+                {proposed && !a.restricted && reviewWords(a.review) && (
+                  <p className="needs-row-reason">{reviewWords(a.review)}</p>
                 )}
                 {a.disposition === 'accepted' && <AcceptedLine action={a} />}
                 {a.disposition === 'rejected' && <DecidedLine who={a.approved_by} reason={a.rejection_reason} />}
