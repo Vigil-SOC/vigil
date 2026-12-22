@@ -52,9 +52,12 @@ export default function RuleStages({ ruleId, row, asking: askFirst, onChanged }:
       <div className="de-x-head">
         <b>Rollout <span>· {plural(rows.length, 'move', 'moves')}</span></b>
         {waiting?.again && canWrite && <DeployAgain ruleId={ruleId} className="de-x-add" onDone={changed} />}
-        {!asking && actions.map((a, i) => (
-          <button key={a} type="button" className={`x1-link ${i > 0 || (waiting?.again && canWrite) ? 'de-x-also' : 'de-x-add'}`} onClick={() => setAsking(a)}>{ASK[a].label}</button>
-        ))}
+        {!asking && actions.length > 0 && (
+          // One group, so on a narrow card the links wrap together at the right.
+          <span className={`de-x-acts ${waiting?.again && canWrite ? 'de-x-also' : 'de-x-add'}`}>
+            {actions.map((a) => <button key={a} type="button" className="x1-link" onClick={() => setAsking(a)}>{ASK[a].label}</button>)}
+          </span>
+        )}
       </div>
       {asking && actions.includes(asking) && <Ask ruleId={ruleId} action={asking} onDone={(done) => { setAsking(null); if (done) changed() }} />}
       {rows.length === 0 ? (
