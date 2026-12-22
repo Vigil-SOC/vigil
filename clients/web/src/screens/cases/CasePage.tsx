@@ -28,6 +28,7 @@ import { canApprove, chosenCandidate, containmentOf, undoable, type Containment 
 import { CaseRecommendations } from './CaseContainments'
 import { isCaseAskItem } from './caseAsks'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
+import { reviewWords } from '../../shared/review'
 import { RunModal, type RunSeed } from '../workflows/WorkflowsScreen'
 import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
@@ -510,6 +511,12 @@ function CaseNeed(props: NeedProps) {
             <dd>{item.reason}</dd>
           </>
         )}
+        {reviewWords(item.review) && (
+          <>
+            <dt>Review</dt>
+            <dd>{reviewWords(item.review)}</dd>
+          </>
+        )}
         <dt>Reversibility</dt>
         <dd>{undoFact(containment, picked) ?? (item.reversibility === 'reversible' ? 'Reversible' : 'Cannot be undone')}</dd>
         {item.step_score && (
@@ -764,6 +771,7 @@ function CaseNeedRow(props: NeedProps) {
           <StepScore score={item.step_score} />
         </div>
       )}
+      {reviewWords(item.review) && <p className="needs-row-reason">{reviewWords(item.review)}</p>}
       {rejecting && <RejectForm {...props} />}
     </li>
   )

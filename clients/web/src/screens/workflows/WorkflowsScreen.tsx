@@ -26,6 +26,7 @@ import { ReaderPicker, useReaderNames } from '../cases/RestrictCase'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { Cost, fmtOver } from '../../shared/cost'
 import { endingText, runEnding } from '../../shared/runEnding'
+import { reviewWords, type ApprovalReview } from '../../shared/review'
 import { StopLine } from '../../shared/StopLine'
 import { COMMANDS, LIVE_COMMANDS, useAgentCommands, type LiveCommand } from '../../shell/commandBarModel'
 import { WatchRun } from './WatchRun'
@@ -3662,6 +3663,7 @@ interface GateApproval {
   reason?: string
   restricted?: boolean
   waiting?: string | null
+  review?: ApprovalReview | null
 }
 
 /** Approve / Reject for a phase the playbook marked approval_required. Same calls
@@ -3721,6 +3723,9 @@ function PhaseGate({ runId, onAnswered }: { runId: string; onAnswered: () => voi
             <div className="muted text-[12px] mt-1">{action.description}</div>
           )}
           {action.reason && <div className="text-[12.5px] mt-1">{action.reason}</div>}
+          {!action.restricted && reviewWords(action.review) && (
+            <div className="text-[12.5px] mt-1">{reviewWords(action.review)}</div>
+          )}
           {action.waiting && <div className="muted text-[12px] mt-1">{action.waiting}</div>}
           {!action.restricted && <div className="flex gap-2 items-center flex-wrap mt-2">
             <button className="btn primary" disabled={busy} onClick={() => settle(action.action_id, approvalsApi.approve(action.action_id))}>

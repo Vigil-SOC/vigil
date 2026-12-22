@@ -13257,6 +13257,37 @@ export interface components {
             /** Count */
             count: number;
         };
+        /**
+         * ApprovalReview
+         * @description How the calls behind a pending request were reviewed, read with the approval.
+         */
+        ApprovalReview: {
+            /**
+             * Asked
+             * @description The word a held filer asked for.
+             */
+            asked?: string | null;
+            /**
+             * Because
+             * @description Why a held filer was held.
+             */
+            because?: string | null;
+            /**
+             * Contradicted
+             * @description True when the held reason begins with the review overturning the call.
+             */
+            contradicted?: boolean | null;
+            /**
+             * Run Id
+             * @description The upheld run that stands behind this request: the filer if it is upheld, otherwise one joining run.
+             */
+            run_id?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "held" | "upheld" | "none" | "running" | "unreadable";
+        };
         /** ApproveRequest */
         ApproveRequest: {
             /**
@@ -19323,6 +19354,8 @@ export interface components {
              * @enum {string}
              */
             reversibility: "reversible" | "irreversible";
+            /** @description An approval or checkpoint: how the calls behind it were reviewed. Absent on parked, open_case, and a restricted placeholder. */
+            review?: components["schemas"]["ApprovalReview"] | null;
             /** Run Id */
             run_id?: string | null;
             /** Source Id */
@@ -19787,6 +19820,8 @@ export interface components {
             restricted: boolean;
             /** Reversibility */
             reversibility?: string | null;
+            /** @description How the calls behind this request were reviewed: held, upheld, none, running, or unreadable. Absent on a restricted placeholder. */
+            review?: components["schemas"]["ApprovalReview"] | null;
             /** Status */
             status?: string | null;
             /** Target */

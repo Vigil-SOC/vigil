@@ -1724,7 +1724,8 @@ def list_approval_actions(
     recorded acceptance: nothing ran), not_taken. Each row's ``disposition`` reads them.
     ``confidence`` is the step score's value and ``step_score`` the score an
     investigation filed with its containment (band, lowest factor, what would
-    raise it, factors); both are null on a row without one.
+    raise it, factors); both are null on a row without one. ``review`` is how
+    the calls behind the request were reviewed.
 
     ``control_id`` (a control as its tool names it, such as S3.8) keeps the
     cloud fixes drafted for that control; ``tool`` (the catalogue name of the
@@ -1778,6 +1779,7 @@ def list_approval_actions(
                         "step_score": (a.parameters or {}).get("step_score"),
                         "status": a.status,
                         "created_at": a.created_at,
+                        "review": a.review,
                         **({"fix": fix} if (fix := fix_of(a)) else {}),
                     }
                     for a in actions
