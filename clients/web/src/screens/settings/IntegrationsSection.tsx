@@ -328,7 +328,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   useEffect(() => {
     if (!oauthOutcome || !ready || oauthLanded.current) return
     oauthLanded.current = true
-    if (rows.some((r) => r.connected && r.name === oauthOutcome.server)) setDetailsFor(oauthOutcome.server)
+    // a server still off lands on its drawer too, so its toggle is in reach
+    if (rows.some((r) => r.name === oauthOutcome.server && (r.connected || r.signsIn))) openSetup(oauthOutcome.server)
     else openAdvanced()
   }, [oauthOutcome, ready, rows])
   // with no tab asked for, a ready workspace with nothing configured lands on Catalog, once
@@ -348,9 +349,19 @@ export default function IntegrationsSection({ notify }: SectionProps) {
 
   // the details drawer's row, by server name, so it reads live state after a toggle
   const [detailsFor, setDetailsFor] = useState<string | null>(null)
+  // a server opened for setup (Catalog, OAuth return) has a drawer before it is connected
+  const [setupFor, setSetupFor] = useState<string | null>(null)
+  const openSetup = (name: string) => {
+    setSetupFor(name)
+    setDetailsFor(name)
+  }
   // while a reload has the rows empty (Fetch rules, a toggle), the drawer keeps the row it last read
   const lastDetails = useRef<ServerRow | undefined>(undefined)
-  const detailsRow = detailsFor ? (connected.find((r) => r.name === detailsFor) ?? (ready ? undefined : lastDetails.current)) : undefined
+  const detailsRow = detailsFor
+    ? (connected.find((r) => r.name === detailsFor) ??
+      (setupFor === detailsFor ? rows.find((r) => r.name === detailsFor) : undefined) ??
+      (ready ? undefined : lastDetails.current))
+    : undefined
   lastDetails.current = detailsRow
 
   // management: one filter bar over the configured rows
@@ -592,6 +603,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           busy={busy}
           onConnect={(i) => openWizard(i)}
           onTurnOn={(name) => onToggleMcp(name, true)}
+          onSetUp={openSetup}
           onManage={onManage}
           onBuild={() => setBuilding(true)}
         />
@@ -673,6 +685,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           )}
           onClose={() => {
             setDetailsFor(null)
+            setSetupFor(null)
             setOauthOutcome(null)
           }}
           actions={

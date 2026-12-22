@@ -24,6 +24,8 @@ export interface CatalogEntry {
   notRunning: boolean
   /** switched on, but the server waits on an OAuth sign-in: the chip must not read Connected */
   awaitsSignIn?: boolean
+  /** the server signs in with OAuth, on or off: its first action opens setup, not Turn on */
+  signsIn?: boolean
   /** vendor logo; absent shows the category icon */
   logo?: string
   integration?: IntegrationMetadata
@@ -58,6 +60,7 @@ export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], 
       notRunning: savedCustomWithoutServer(i, rows),
       logo: i.logo,
       integration: i.fields?.length ? i : undefined,
+      signsIn: !!rows.find((r) => r.name === server)?.signsIn,
     }
   })
   const described = new Set(fromCatalog.map((e) => e.server))
@@ -72,6 +75,7 @@ export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], 
       connected: r.connected,
       notRunning: false,
       awaitsSignIn: r.setupAction === OAUTH_CONNECT,
+      signsIn: r.signsIn,
       logo: logoForServer(r.name),
     }))
   const rank = (e: CatalogEntry) => {
