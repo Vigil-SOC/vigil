@@ -399,9 +399,12 @@ export async function* streamAgent(harness: Harness<Kinds>, given: AgentOptions)
   const cited = structured?.citations_field === undefined ? [] : citedRefs(conclusion.value[structured.citations_field]);
   const blind = recordModeOf(options.plugin) === "required" && starved(held, cited, optionalTools(options.plugin, options.spec.tools));
   const why = heldBecause(review);
-  return end(ctx, blind ? "data_starved" : "completed", summaryOf(options.plugin, conclusion, review), {
+  const outcome = blind ? "data_starved" : "completed";
+  return end(ctx, outcome, summaryOf(options.plugin, conclusion, review), {
     proposed: proposalsOf(options.plugin, conclusion, review),
     ...(why === null || review.guarded === undefined ? {} : { asked: review.guarded.asked, held_because: why }),
+    // An upheld review is stored only when the run completed and the guard left the call standing.
+    ...(outcome === "completed" && review.guarded !== undefined && why === null ? { review: "upheld" } : {}),
     disposition: dispositionOf(options.plugin, conclusion, review),
     title: why === null ? titleOf(options.plugin, conclusion) : undefined,
     confidence: confidenceOf(options.plugin, conclusion),
@@ -1860,6 +1863,7 @@ interface EndFields {
   stop_cause?: StopCause | undefined;
   asked?: string | undefined;
   held_because?: string | undefined;
+  review?: string | undefined;
   stopped_by?: string | undefined;
 }
 
@@ -1867,7 +1871,7 @@ async function end(
   ctx: PluginContext,
   outcome: RunOutcome,
   reason: string,
-  { summary, handoffs, proposed = [], disposition, title, confidence, stop_cause, asked, held_because, stopped_by }: EndFields = {},
+  { summary, handoffs, proposed = [], disposition, title, confidence, stop_cause, asked, held_because, review, stopped_by }: EndFields = {},
 ): Promise<AgentReport> {
   // Something outside the run may have ended it while a call was in flight. Its
   // terminal stands; a second would give the run two endings.
@@ -1902,6 +1906,7 @@ async function end(
     ...(confidence === undefined ? {} : { confidence }),
     ...(asked === undefined ? {} : { asked }),
     ...(held_because === undefined ? {} : { held_because }),
+    ...(review === undefined ? {} : { review }),
     ...(stopped_by === undefined || stopped_by === "" ? {} : { stopped_by }),
     ...standing(ctx.options.plugin, events, ctx.options.spec.tools),
   };

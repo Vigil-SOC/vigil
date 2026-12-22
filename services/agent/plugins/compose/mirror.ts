@@ -50,6 +50,7 @@ export interface TerminalResult {
   guide_answered?: number;
   asked?: string;
   held_because?: string;
+  review?: string;
   stopped_by?: string;
 }
 
