@@ -24,6 +24,8 @@ export interface CatalogEntry {
   notRunning: boolean
   /** switched on, but the server waits on an OAuth sign-in: the chip must not read Connected */
   awaitsSignIn?: boolean
+  /** the server signs in with OAuth (known even while off): its first action opens the drawer, not the switch */
+  signsIn?: boolean
   /** vendor logo; absent shows the category icon */
   logo?: string
   integration?: IntegrationMetadata
@@ -48,15 +50,17 @@ const categoryOf = (server: string) => MCP_CATEGORIES.find((c) => c.servers.incl
 export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], connectedIds: Set<string>): CatalogEntry[] {
   const fromCatalog = catalog.map((i): CatalogEntry => {
     const server = serverForIntegration(i.id)
+    const row = rows.find((r) => r.name === server)
     return {
       key: `i:${i.id}`,
       server,
       name: SERVER_DISPLAY_NAMES.get(server) ?? i.name,
       category: categoryOf(server),
       description: SERVER_DESCRIPTIONS.get(server) ?? i.description,
-      connected: connectedIds.has(i.id) || !!rows.find((r) => r.name === server)?.connected,
+      connected: connectedIds.has(i.id) || !!row?.connected,
       notRunning: savedCustomWithoutServer(i, rows),
       logo: i.logo,
+      signsIn: row?.signsIn,
       integration: i.fields?.length ? i : undefined,
     }
   })
@@ -72,6 +76,7 @@ export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], 
       connected: r.connected,
       notRunning: false,
       awaitsSignIn: r.setupAction === OAUTH_CONNECT,
+      signsIn: r.signsIn,
       logo: logoForServer(r.name),
     }))
   const rank = (e: CatalogEntry) => {

@@ -17,13 +17,15 @@ interface Props {
   onConnect: (integration: IntegrationMetadata) => void
   /** a server with no setup fields has nothing to configure: it is only switched on */
   onTurnOn: (server: string) => void
+  /** a server that signs in with OAuth: open its details drawer (sign-in + switch), changing nothing */
+  onSetUp: (server: string) => void
   /** an entry already connected: open it where it is managed */
   onManage: (entry: CatalogEntry) => void
   onBuild: () => void
 }
 
 /** Catalog: one filter bar over a card grid of what the console offers. No health summary: that is management's. */
-export default function AddIntegrationTab({ entries, busy, onConnect, onTurnOn, onManage, onBuild }: Props) {
+export default function AddIntegrationTab({ entries, busy, onConnect, onTurnOn, onSetUp, onManage, onBuild }: Props) {
   const [filters, setFilters] = useState(NO_FILTERS)
   const labels = useMemo(() => categoryLabels(entries), [entries])
   // a category that vanished (its integrations were all removed) reads as All
@@ -63,7 +65,9 @@ export default function AddIntegrationTab({ entries, busy, onConnect, onTurnOn, 
             // credentials still have a drawer; the label is not Connect
             const offerSetup = e.notRunning && !e.connected && !!e.integration
             const offerConnect = !e.notRunning && !e.connected
-            const action = offerSetup ? 'Set up' : offerConnect ? (e.integration ? 'Connect' : 'Turn on') : 'Manage'
+            // an OAuth server is set up in its drawer first, not switched on blind (#6741)
+            const offerSignIn = offerConnect && !e.integration && !!e.signsIn
+            const action = offerSetup || offerSignIn ? 'Set up' : offerConnect ? (e.integration ? 'Connect' : 'Turn on') : 'Manage'
             return (
               <div key={e.key} className="int-card">
                 <div className="int-card-head">
@@ -82,7 +86,10 @@ export default function AddIntegrationTab({ entries, busy, onConnect, onTurnOn, 
                     disabled={busy === e.server}
                     aria-label={`${action} ${e.name}`}
                     onClick={() =>
-                      action === 'Manage' ? onManage(e) : e.integration ? onConnect(e.integration) : onTurnOn(e.server)
+                      action === 'Manage' ? onManage(e)
+                        : e.integration ? onConnect(e.integration)
+                        : offerSignIn ? onSetUp(e.server)
+                        : onTurnOn(e.server)
                     }
                   >
                     {action}
