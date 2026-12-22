@@ -1,6 +1,7 @@
 """Detection Rules API endpoints for managing detection rule sources."""
 
 import asyncio
+import functools
 import json
 import logging
 from dataclasses import asdict
@@ -739,7 +740,8 @@ def get_rule(rule_id: int):
 def get_rule_stages(rule_id: int):
     """A rule's stage rows, newest first: version, from and to stage, actor,
     reason, the earlier copies that version was saved to replace, and time;
-    ``held``, whether a person's Revert holds it in shadow; and ``replaced_by``,
+    ``hold`` per row, as the row wrote it (null when it set none); ``held``,
+    whether a person's Revert or switch off holds it; and ``replaced_by``,
     the rules saved to replace it. Read-only."""
     try:
         return {"rule_id": rule_id, **stages.history(rule_id)}
@@ -794,13 +796,21 @@ def revert_rule(
 def switch_off_rule(
     rule_id: int,
     body: StageChangeRequest,
+    request: Request,
     current_user: User = Depends(get_current_active_user),
 ):
-    """Switches a shadow rule off and holds it there. It only narrows, so an API
-    token or a service account with detections.write may do it too; a later
-    version still waits in shadow until a person releases the hold. A rule that
-    is not in shadow is refused with 409."""
-    return _stage_change(stages.switch_off, rule_id, body, current_user)
+    """Switches a shadow or live rule off and holds it there; a later version
+    waits in shadow until a person releases the hold. Switching a live rule off
+    takes it out of production, so a person confirms it's them as for Revert
+    (agents and service accounts are not asked); the next rollout sweep closes
+    its open deploy PR. A shadow rule needs no confirmation. A rule that is
+    neither is refused with 409."""
+    live = stages.stage_of(rule_id) == "live"
+    if live:
+        step_up.check(request, current_user.user_id, "switch off a live detection")
+    # Read in shadow: a copy promoted since is refused, not switched off unconfirmed.
+    change = functools.partial(stages.switch_off, live=live)
+    return _stage_change(change, rule_id, body, current_user)
 
 
 @router.post("/rules/{rule_id}/release", dependencies=_SETTINGS_WRITE)
@@ -809,8 +819,10 @@ def release_rule(
     body: StageChangeRequest,
     current_user: User = Depends(get_current_active_user),
 ):
-    """Lifts a person's hold, leaving the rule in its current stage; the normal
-    rollout applies again."""
+    """Lifts a person's hold; the normal rollout applies again. A rule a person
+    switched off is switched back on into shadow, its shadow days counted from
+    now (409 when its latest version fails lint or the rule was removed); any
+    other held rule stays in its current stage."""
     return _stage_change(stages.release, rule_id, body, current_user)
 
 

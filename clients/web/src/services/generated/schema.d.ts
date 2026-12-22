@@ -6004,8 +6004,10 @@ export interface paths {
         put?: never;
         /**
          * Release Rule
-         * @description Lifts a person's hold, leaving the rule in its current stage; the normal
-         *     rollout applies again.
+         * @description Lifts a person's hold; the normal rollout applies again. A rule a person
+         *     switched off is switched back on into shadow, its shadow days counted from
+         *     now (409 when its latest version fails lint or the rule was removed); any
+         *     other held rule stays in its current stage.
          */
         post: operations["post_api_detection-rules_rules_rule_id_release"];
         delete?: never;
@@ -6046,7 +6048,8 @@ export interface paths {
          * Get Rule Stages
          * @description A rule's stage rows, newest first: version, from and to stage, actor,
          *     reason, the earlier copies that version was saved to replace, and time;
-         *     ``held``, whether a person's Revert holds it in shadow; and ``replaced_by``,
+         *     ``hold`` per row, as the row wrote it (null when it set none); ``held``,
+         *     whether a person's Revert or switch off holds it; and ``replaced_by``,
          *     the rules saved to replace it. Read-only.
          */
         get: operations["get_api_detection-rules_rules_rule_id_stages"];
@@ -6069,10 +6072,12 @@ export interface paths {
         put?: never;
         /**
          * Switch Off Rule
-         * @description Switches a shadow rule off and holds it there. It only narrows, so an API
-         *     token or a service account with detections.write may do it too; a later
-         *     version still waits in shadow until a person releases the hold. A rule that
-         *     is not in shadow is refused with 409.
+         * @description Switches a shadow or live rule off and holds it there; a later version
+         *     waits in shadow until a person releases the hold. Switching a live rule off
+         *     takes it out of production, so a person confirms it's them as for Revert
+         *     (agents and service accounts are not asked); the next rollout sweep closes
+         *     its open deploy PR. A shadow rule needs no confirmation. A rule that is
+         *     neither is refused with 409.
          */
         post: operations["post_api_detection-rules_rules_rule_id_switch-off"];
         delete?: never;

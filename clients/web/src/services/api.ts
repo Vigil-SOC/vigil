@@ -2264,6 +2264,8 @@ export interface RuleStageRow {
   /** 'system' for Vigil's own moves, else the person's username. */
   actor: string
   reason: string
+  /** What the row did to a person's hold: true a Revert or switch off set it, false a release lifted it; null otherwise. */
+  hold?: boolean | null
   at: string
 }
 
@@ -2271,7 +2273,7 @@ export interface RuleStages {
   rule_id: number
   /** Newest first. */
   stages: RuleStageRow[]
-  /** A person's Revert holds it in shadow until a person releases it. */
+  /** A person's Revert (in shadow) or switch off (off) holds it until a person releases it. */
   held: boolean
 }
 
@@ -2522,7 +2524,7 @@ export const detectionRulesApi = {
   /** One rule copy: its latest version's query, description and stored checks. */
   rule: (ruleId: number) => api.get<RuleDetail>(`/detection-rules/rules/${ruleId}`),
 
-  /** Switches a shadow rule off and holds it there; a signed-in person only. */
+  /** Switches a shadow or live rule off and holds it there; a live one asks the person to confirm it's them. */
   switchOffRule: (ruleId: number, reason: string) =>
     api.post<RuleStageChange>(`/detection-rules/rules/${ruleId}/switch-off`, { reason }),
 
@@ -2530,7 +2532,7 @@ export const detectionRulesApi = {
   approveRule: (ruleId: number, reason: string) =>
     api.post<{ success: boolean; rule_id: number; version: number; import: ImportCheck }>(`/detection-rules/rules/${ruleId}/approve`, { reason }),
 
-  /** Lifts a person's hold: the normal rollout applies to the rule again. */
+  /** Lifts a person's hold: the normal rollout applies again. A rule a person switched off goes back to shadow (Switch on). */
   releaseRule: (ruleId: number, reason: string) =>
     api.post<RuleStageChange>(`/detection-rules/rules/${ruleId}/release`, { reason }),
 
