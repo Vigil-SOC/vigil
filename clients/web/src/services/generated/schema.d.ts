@@ -6349,6 +6349,26 @@ export interface paths {
         patch: operations["patch_api_federation_sources_source_id"];
         trace?: never;
     };
+    "/api/federation/sources/{source_id}/intake-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Intake Checks
+         * @description The source's kept intake-check hours, newest first, with their IDs (#6748).
+         */
+        get: operations["get_api_federation_sources_source_id_intake-checks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/federation/sources/{source_id}/poll-now": {
         parameters: {
             query?: never;
@@ -35495,6 +35515,41 @@ export interface operations {
                 "application/json": components["schemas"]["FederationSourcePatch"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_federation_sources_source_id_intake-checks": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

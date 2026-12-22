@@ -98,6 +98,7 @@ from core.storage.models.episodic import (
 from core.storage.models.exclusion import IpExclusion
 from core.storage.models.finding import Finding, FindingMitrePrediction
 from core.storage.models.history import HistoryAlert, HistoryImport, HistoryTicket
+from core.storage.models.intake_check import IntakeCheck
 from core.storage.models.medic import (
     MedicIncidentNotice,
     MedicLastSeen,
@@ -206,6 +207,7 @@ __all__ = [
     "Finding",
     "FindingMitrePrediction",
     "FINISHED_INVESTIGATION_STATUSES",
+    "IntakeCheck",
     "IntakeTrigger",
     "IN_FLIGHT_INVESTIGATION_STATUSES",
     "IntegrationConfig",

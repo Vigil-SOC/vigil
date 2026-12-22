@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -17,6 +17,8 @@ DEFAULT_TIMEOUT = 30.0
 # Falcon caps: IDs per alerts-query page, and composite IDs per entities request.
 _ID_PAGE_MAX = 10000
 _ALERTS_MAX = 1000
+# Pages one complete listing may read (the vendor's offset paging ends sooner).
+_LIST_PAGES_MAX = 20
 # Device ids per scroll page, and per POST to the device entities endpoint.
 DEVICE_PAGE = 5000
 _HOST_FIELDS = ("hostname", "local_ip", "last_seen")
@@ -120,7 +122,24 @@ class CrowdStrikeService:
         Returns ``None`` on error (see ``last_error``). An empty ``resources``
         list with HTTP 200 is an empty window, not an error.
         """
+        listed = self._page_alert_ids(filter_query, limit, sort)
+        return None if listed is None else listed[0]
+
+    def _page_alert_ids(
+        self,
+        filter_query: Optional[str],
+        limit: Optional[int],
+        sort: Optional[str] = None,
+        short_page_ends: bool = True,
+    ) -> Optional[Tuple[List[str], Optional[int]]]:
+        """The IDs and the last page's ``meta.pagination.total`` (None when absent).
+
+        ``short_page_ends=False`` keeps paging past a short page, until an empty
+        page or ``total`` IDs, so a complete listing never rests on page size.
+        """
         ids: List[str] = []
+        total: Optional[int] = None
+        pages = 0
         while limit is None or len(ids) < limit:
             page = (
                 _ID_PAGE_MAX if limit is None else min(limit - len(ids), _ID_PAGE_MAX)
@@ -145,12 +164,64 @@ class CrowdStrikeService:
             data = response.json()
             resources = data.get("resources", [])
             ids.extend(resources)
-            total = ((data.get("meta") or {}).get("pagination") or {}).get("total")
-            if not resources or len(resources) < page or (total and len(ids) >= total):
+            pages += 1
+            raw = ((data.get("meta") or {}).get("pagination") or {}).get("total")
+            total = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+            if not resources or (total and len(ids) >= total):
                 break
+            if short_page_ends:
+                if len(resources) < page:
+                    break
+            elif pages >= _LIST_PAGES_MAX:
+                break  # the caller sees fewer IDs than total
         if limit is not None and len(ids) > limit:
-            return ids[:limit]
-        return ids
+            return ids[:limit], total
+        return ids, total
+
+    def list_alert_ids(
+        self, filter_query: str
+    ) -> Optional[Tuple[List[str], Optional[int]]]:
+        """Every alert ID the filter matches, with the vendor's ``total``.
+
+        The caller judges completeness: complete only when the distinct IDs
+        number exactly ``total``. ``None`` on error (``last_status`` is set
+        when the response had a status).
+        """
+        self.last_error = None
+        self.last_status = None
+        try:
+            if not self._ensure_authenticated():
+                return None
+            return self._page_alert_ids(filter_query, None, short_page_ends=False)
+        except Exception as e:
+            logger.error(f"Error listing alert IDs: {type(e).__name__}")
+            self.last_error = "alerts query failed"
+            return None
+
+    def get_alert_details(self, ids: List[str]) -> Optional[List[Dict[str, Any]]]:
+        """Alert resources for ``ids`` (the entities POST); ``None`` on error."""
+        self.last_error = None
+        self.last_status = None
+        try:
+            if not self._ensure_authenticated():
+                return None
+            details: List[Dict[str, Any]] = []
+            for i in range(0, len(ids), _ALERTS_MAX):
+                response = self.session.post(
+                    f"{self.base_url}/alerts/entities/alerts/v2",
+                    json={"composite_ids": ids[i : i + _ALERTS_MAX]},
+                    timeout=self.timeout,
+                )
+                if response.status_code != 200:
+                    self.last_error = f"alert details: HTTP {response.status_code}"
+                    self.last_status = response.status_code
+                    return None
+                details.extend(response.json().get("resources", []))
+            return details
+        except Exception as e:
+            logger.error(f"Error getting alert details: {type(e).__name__}")
+            self.last_error = "alert details failed"
+            return None
 
     def get_alerts(
         self,

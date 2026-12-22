@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from core.auth.permissions import permission_gate
+from core.federation import intake_check
 from core.federation import registry as fed_registry
 from core.federation import store as fed_store
 from core.federation.contract import FederationAdapter
@@ -23,6 +24,7 @@ from core.federation.runner import request_poll_now
 from core.integrations import health as source_health
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
+from core.time import utcnow
 from services.api.middleware.auth import get_current_active_user
 
 router = APIRouter()
@@ -138,8 +140,10 @@ async def list_sources() -> Dict[str, Any]:
         lag_rows = source_collection_lag()
         global_settings = fed_store.read_global_settings()
         records = source_health.read_all()
+        checks = intake_check.read_checks()
     except Exception as exc:
         raise _read_failed(exc) from exc
+    now = utcnow()
     rows_by_id = {row["source_id"]: row for row in rows}
     lag_by_id = {r["source_id"]: r for r in lag_rows}
 
@@ -168,11 +172,40 @@ async def list_sources() -> Dict[str, Any]:
         # Rows the lag read doesn't cover (unseeded) have never collected.
         lag = lag_by_id.get(adapter.name, {})
         row = dict(
-            row, lag_seconds=lag.get("lag_seconds"), quiet=lag.get("quiet", True)
+            row,
+            lag_seconds=lag.get("lag_seconds"),
+            quiet=lag.get("quiet", True),
+            # Null where the check does not cover the source (#6748).
+            intake_check=(
+                intake_check.summary(
+                    checks.get(adapter.name, []),
+                    now,
+                    active=bool(
+                        global_settings.get("enabled", True) and row.get("enabled")
+                    ),
+                )
+                if hasattr(adapter, "list_alert_ids")
+                else None
+            ),
         )
         out.append(_enrich_with_adapter(row, adapter))
 
     return {"sources": out, "global": global_settings}
+
+
+@router.get("/sources/{source_id}/intake-checks")
+async def list_intake_checks(source_id: str) -> Dict[str, Any]:
+    """The source's kept intake-check hours, newest first, with their IDs (#6748)."""
+    adapter = fed_registry.get_adapter(source_id)
+    if adapter is None:
+        raise HTTPException(status_code=404, detail=f"Unknown source: {source_id}")
+    if not hasattr(adapter, "list_alert_ids"):
+        return {"source_id": source_id, "covered": False, "checks": []}
+    try:
+        checks = intake_check.read_checks(source_id).get(source_id, [])
+    except Exception as exc:
+        raise _read_failed(exc) from exc
+    return {"source_id": source_id, "covered": True, "checks": checks}
 
 
 @router.patch("/sources/{source_id}", dependencies=_INTEGRATIONS_WRITE)

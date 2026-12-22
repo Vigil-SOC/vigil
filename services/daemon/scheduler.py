@@ -95,6 +95,8 @@ class TaskScheduler:
         self._data_service = None
         # The site traffic read in progress, if any (#6516).
         self._site_traffic: Optional[asyncio.Task] = None
+        # The intake check in progress, if any (#6748).
+        self._intake_check: Optional[asyncio.Task] = None
 
         # Stats
         self.stats = {
@@ -195,6 +197,16 @@ class TaskScheduler:
             ScheduledTask(
                 name="site_traffic",
                 func=self._run_site_traffic,
+                interval=3600,
+            )
+        )
+
+        # Hourly tick; each source's settled hours are checked inside (#6748),
+        # under an advisory lock across replicas.
+        self._tasks.append(
+            ScheduledTask(
+                name="intake_check",
+                func=self._run_intake_check,
                 interval=3600,
             )
         )
@@ -590,6 +602,23 @@ class TaskScheduler:
                 logger.error("Site traffic read failed: %s", type(exc).__name__)
 
         self._site_traffic = asyncio.create_task(read())
+
+    async def _run_intake_check(self):
+        """Each settled hour's upstream alert IDs against stored findings (#6748).
+        Started in the background: listing and recovery can take minutes."""
+        from core.federation.intake_check import run
+
+        if self._intake_check is not None and not self._intake_check.done():
+            return
+
+        async def check():
+            try:
+                if done := await run(self._processor_queue):
+                    logger.info("Intake check: %s", done)
+            except Exception as exc:  # noqa: BLE001 - the next tick asks again
+                logger.error("Intake check failed: %s", type(exc).__name__)
+
+        self._intake_check = asyncio.create_task(check())
 
     async def _run_jira_readback(self):
         """Read back the Jira issues exported cases have (#6223)."""
