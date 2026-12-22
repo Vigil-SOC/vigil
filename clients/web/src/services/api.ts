@@ -970,13 +970,6 @@ export const configApi = {
   setOperatorInstructions: (text: string) =>
     api.post<OperatorInstructions>('/config/operator-instructions', { text }),
 
-  getAIOperations: () => api.get('/config/ai-operations'),
-  setAIOperations: (data: {
-    local_ollama_recovery_enabled: boolean
-    local_ollama_recovery_retry_limit: number
-    local_ollama_recovery_restart_gateway: boolean
-  }) => api.post('/config/ai-operations', data),
-
   getDarktrace: () => api.get('/config/darktrace'),
   setDarktrace: (data: {
     enabled: boolean

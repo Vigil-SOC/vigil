@@ -957,53 +957,6 @@ export function useSplunk() {
   return { status, busy, reload, start, stop, restart }
 }
 
-export interface AIOperationsSettings {
-  local_ollama_recovery_enabled: boolean
-  local_ollama_recovery_retry_limit: number
-  local_ollama_recovery_restart_gateway: boolean
-}
-
-export const AI_OPS_DEFAULTS: AIOperationsSettings = {
-  local_ollama_recovery_enabled: true,
-  local_ollama_recovery_retry_limit: 1,
-  local_ollama_recovery_restart_gateway: true,
-}
-
-export function useAiOperations() {
-  const [settings, setSettings] = useState<AIOperationsSettings>(AI_OPS_DEFAULTS)
-  // null until the server answers: the bound has no client-side default
-  const [retryBounds, setRetryBounds] = useState<OrchestratorBound | null>(null)
-  const [phase, setPhase] = useState<Phase>('loading')
-  const [reloadKey, setReloadKey] = useState(0)
-  const reload = useCallback(() => setReloadKey((k) => k + 1), [])
-
-  useEffect(() => {
-    let cancelled = false
-    setPhase('loading')
-    configApi
-      .getAIOperations()
-      .then((res) => {
-        if (cancelled) return
-        const { bounds, ...rest } = res.data as Partial<AIOperationsSettings> & {
-          bounds?: Partial<Record<keyof AIOperationsSettings, OrchestratorBound>>
-        }
-        setSettings({ ...AI_OPS_DEFAULTS, ...rest })
-        setRetryBounds(bounds?.local_ollama_recovery_retry_limit ?? null)
-        setPhase('ready')
-      })
-      .catch(() => {
-        if (!cancelled) setPhase('error')
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [reloadKey])
-
-  const save = useCallback((next: AIOperationsSettings) => configApi.setAIOperations(next), [])
-
-  return { settings, setSettings, retryBounds, phase, reload, save }
-}
-
 export function useModelAssignment() {
   const [components, setComponents] = useState<string[]>([])
   const [assignments, setAssignments] = useState<Record<string, ComponentAssignment>>({})
