@@ -1,4 +1,5 @@
-"""Move a case between teams, and claim one that nobody current holds.
+"""Move a case between teams, claim one that nobody current holds, and
+acknowledge one a person handed you (#6750).
 
 Hand back is a ``PATCH`` with an empty assignee. A ``PATCH``, an agent or MCP
 ``update_case``, or ``create_case`` that sets an owner also refuses a person
@@ -8,12 +9,14 @@ who is not a current member of the case's team.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Optional
 from urllib.parse import quote
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from core.audit import trail
 from core.auth.deactivation import when_committed
 from core.auth.permissions import (
     case_restricted,
@@ -31,6 +34,8 @@ from core.cases.agent_closure import (
 )
 from core.cases.assignee import (
     CURRENT,
+    handoff_due,
+    live_handoff,
     owner_states,
     principal_reads_case,
     require_owner_reads,
@@ -40,7 +45,7 @@ from core.cases.case_status import CLOSED
 from core.cases.closure import CHANNEL_COOKIE
 from core.exceptions import NotFoundError, SOCError, TeamRefused
 from core.integrations.mcp.surface import current_caller
-from core.platform.notices import notify
+from core.platform.notices import notify, send_notices
 from core.storage.models import Case, Principal, Team, TeamMembership, User
 from core.teams import clean_name, default_team
 from core.time import utcnow
@@ -52,9 +57,13 @@ ESCALATE_REPLACED = (
     "POST /api/v1/cases/{case_id}/move, and the move_case tool."
 )
 
+# How long a new owner has to acknowledge a handoff before its hander is told.
+HANDOFF_WINDOW = timedelta(minutes=30)
+OUTCOME_NOTIFIED, OUTCOME_NO_RECIPIENT = "notified", "no_recipient"
+
 
 class MoveRefused(SOCError):
-    """A move or a claim the caller can correct."""
+    """A move, a claim or an acknowledge the caller can correct."""
 
     def __init__(
         self, message: str, status_code: int = 409, code: str = "MOVE_REFUSED"
@@ -301,22 +310,76 @@ def note_owner(
     user = session.scalar(select(User).where(User.username == owner))
     if user is None:
         return
-    principal_id = user.principal_id
-    title = f"Case {case_id}"
-    message = f"{caller} handed you this case."
-    link = f"/cases?case={quote(case_id, safe='')}"
+    _start_handoff(session, case_id, recipient=owner, hander=caller)
+    _notice_after_commit(
+        session, user.principal_id, case_id, f"{caller} handed you this case."
+    )
+
+
+def _link(case_id: str) -> str:
+    return f"/cases?case={quote(case_id, safe='')}"
+
+
+def _notice_after_commit(
+    session: Session, principal_id: str, case_id: str, message: str
+) -> None:
+    """One bell notice about the case once the save commits; never its title."""
 
     def send() -> None:
         notify(
             principal_id,
             "case_handoff",
-            title,
+            f"Case {case_id}",
             message,
-            link=link,
+            link=_link(case_id),
             about_case=case_id,
         )
 
     when_committed(session, send)
+
+
+def _start_handoff(
+    session: Session, case_id: str, *, recipient: str, hander: str
+) -> None:
+    """Record, in the owner change's transaction, that ``recipient`` owes an acknowledgment."""
+    session.flush()  # a case created on this session is found only once flushed
+    case = session.get(Case, case_id)
+    if case is None or case.status == CLOSED:
+        return
+    now = utcnow()
+    case.handoff = {
+        "recipient": recipient,
+        "hander": hander,
+        "handed_at": now.isoformat(),
+        "due_at": (now + HANDOFF_WINDOW).isoformat(),
+        "outcome": None,
+    }
+    session.flush()
+
+
+def handoff_handed_back(
+    session: Session, case_id: str, new_owner: Optional[str], caller: str
+) -> Optional[dict]:
+    """Before a save: the live handoff its recipient is clearing themselves off."""
+    if new_owner is not None:
+        return None
+    case = session.get(Case, case_id)
+    live = live_handoff(case.handoff, case.assignee, case.status) if case else None
+    return live if live and live.get("recipient") == _blank(caller) else None
+
+
+def note_hand_back(session: Session, case_id: str, handoff: Optional[dict]) -> None:
+    """After commit, tell the hander their recipient handed the case back."""
+    if handoff is None:
+        return
+    principal_id = session.scalar(
+        select(User.principal_id).where(User.username == handoff.get("hander"))
+    )
+    if principal_id is None:
+        return
+    _notice_after_commit(
+        session, principal_id, case_id, f"{handoff['recipient']} handed back this case."
+    )
 
 
 def move_case(
@@ -451,6 +514,127 @@ def claim_case(session: Session, case_id: str, user: User):
     )
     logger.info("Claimed case %s", case_id)
     return case
+
+
+def acknowledge_case(session: Session, case_id: str, username: str) -> Case:
+    """The owner acknowledges the handoff that gave them this case.
+
+    Locks the row, clears the live handoff, and records one ``case.acknowledge``.
+    Someone other than the owner is refused; nothing pending is a 409.
+    """
+    case = session.get(Case, case_id, with_for_update=True)
+    # A restricted case the caller can't read is not there (#4354).
+    if case is None or not may_read_case(case):
+        raise NotFoundError(f"Case {case_id} not found")
+    owner = _blank(case.assignee)
+    if owner != username:
+        held = f"{owner} holds this case" if owner else "Nobody holds this case"
+        raise MoveRefused(
+            f"{held}: only its owner can acknowledge it.", 403, "NOT_CASE_OWNER"
+        )
+    handoff = live_handoff(case.handoff, case.assignee, case.status)
+    if handoff is None:
+        raise MoveRefused(
+            "Nothing is waiting for your acknowledgment on this case.",
+            409,
+            "NOTHING_TO_ACKNOWLEDGE",
+        )
+    due = handoff_due(handoff)
+    case.handoff = None
+    session.flush()
+    _append(
+        session,
+        case_trail.ACKNOWLEDGE,
+        case_id,
+        operator_text=f"handed over by {handoff.get('hander')}",
+        overdue=due is not None and utcnow() >= due,
+    )
+    logger.info("Acknowledged case %s", case_id)
+    return case
+
+
+def overdue_handoffs(session: Session) -> list[str]:
+    """Open cases whose live handoff is past due and its hander not yet told."""
+    rows = session.execute(
+        select(Case.case_id, Case.handoff, Case.assignee, Case.status).where(
+            Case.handoff.is_not(None), Case.status != CLOSED
+        )
+    )
+    return [case_id for case_id, *rest in rows if _due_untold(*rest)]
+
+
+def _due_untold(handoff, assignee, status) -> bool:
+    live = live_handoff(handoff, assignee, status)
+    if live is None or live.get("outcome"):
+        return False
+    due = handoff_due(live)
+    return due is not None and utcnow() >= due
+
+
+def escalate_overdue_handoff(
+    session: Session, case_id: str
+) -> tuple[Optional[str], Optional[int]]:
+    """Claim one overdue handoff and tell its hander, in this transaction.
+
+    The outcome and the notice row commit together, so a second tick or a
+    restarted daemon finds it told. Returns the outcome written (None when
+    another tick holds or settled it) and the notice id to mail after commit.
+    """
+    case = session.get(
+        Case, case_id, with_for_update={"skip_locked": True}, populate_existing=True
+    )
+    if case is None or not _due_untold(case.handoff, case.assignee, case.status):
+        return None, None
+    handoff = dict(case.handoff)
+    hander = handoff.get("hander")
+    user = session.scalar(select(User).where(User.username == hander))
+    notice_id = None
+    if user is not None and owner_states(session, [hander]).get(hander) == CURRENT:
+        notice_id = notify(
+            user.principal_id,
+            "case_handoff",
+            f"Case {case_id}",
+            f"{handoff['recipient']} has not acknowledged this case within "
+            f"{int(HANDOFF_WINDOW.total_seconds() // 60)} minutes of your handing it over.",
+            link=_link(case_id),
+            session=session,
+            about_case=case_id,
+        )
+    outcome = OUTCOME_NOTIFIED if notice_id is not None else OUTCOME_NO_RECIPIENT
+    case.handoff = {**handoff, "outcome": outcome}
+    session.flush()
+    if trail.in_use(session):
+        trail.append(
+            session,
+            {
+                trail.ACTION: case_trail.HANDOFF_OVERDUE,
+                trail.ACTOR: trail.SYSTEM,
+                "case_id": case_id,
+                "outcome": outcome,
+            },
+            operator_text=f"{hander} handed it to {handoff['recipient']}",
+        )
+    return outcome, notice_id
+
+
+def escalate_overdue_handoffs() -> int:
+    """One daemon tick: each overdue handoff in its own transaction. Returns how many."""
+    from core.storage.unit_of_work import unit_of_work
+
+    with unit_of_work() as session:
+        due = overdue_handoffs(session)
+    told = 0
+    for case_id in due:
+        try:
+            with unit_of_work() as session:
+                outcome, notice_id = escalate_overdue_handoff(session, case_id)
+        except Exception:  # noqa: BLE001 - one case never stops the rest
+            logger.exception("overdue handoff on case %s not recorded", case_id)
+            continue
+        told += outcome is not None
+        if notice_id is not None:
+            send_notices([notice_id])
+    return told
 
 
 def move_reopened_archived_team(session: Session, case_id: str) -> None:
