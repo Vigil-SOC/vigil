@@ -401,7 +401,7 @@ export async function* streamAgent(harness: Harness<Kinds>, given: AgentOptions)
   const why = heldBecause(review);
   const outcome = blind ? "data_starved" : "completed";
   return end(ctx, outcome, summaryOf(options.plugin, conclusion, review), {
-    proposed: proposalsOf(options.plugin, conclusion, review),
+    proposed: proposalsOf(options.plugin, conclusion),
     ...(why === null || review.guarded === undefined ? {} : { asked: review.guarded.asked, held_because: why }),
     // An upheld review is stored only when the run completed and the guard left the call standing.
     ...(outcome === "completed" && review.guarded !== undefined && why === null ? { review: "upheld" } : {}),
@@ -1714,7 +1714,7 @@ export function dispositionOf(plugin: PluginManifest, conclusion: ConclusionPayl
 }
 
 // The short case title the answer gave, when its plugin names a field for one. Blank is none.
-// The caller sends it only for an answer the review upheld, as for proposals.
+// The caller sends it only for an answer the review upheld.
 export function titleOf(plugin: PluginManifest, conclusion: Pick<ConclusionPayload, "value">): string | undefined {
   const field = isStructured(plugin.conclusion) ? plugin.conclusion.title_field : undefined;
   const given = field === undefined ? undefined : conclusion.value[field];
@@ -1732,10 +1732,9 @@ export function guardFor(plugin: PluginManifest, value: Record<string, unknown>)
 }
 
 // The actions the answer asks a person to approve, when its plugin names a field for
-// them. The backend checks each one on its own and files the valid ones. An answer a
-// guard held files none: the conclusion and review events keep what was asked and why.
-export function proposalsOf(plugin: PluginManifest, conclusion: ConclusionPayload, review?: ReviewPayload): ProposedAction[] {
-  if (review !== undefined && heldBecause(review) !== null) return [];
+// them. The backend checks each one on its own and files the valid ones. A held
+// answer files the same proposals; they wait for a person and do not run on the ceiling.
+export function proposalsOf(plugin: PluginManifest, conclusion: ConclusionPayload): ProposedAction[] {
   const field = isStructured(plugin.conclusion) ? plugin.conclusion.proposals_field : undefined;
   const listed = field === undefined ? undefined : conclusion.value[field];
   return Array.isArray(listed) ? (listed.filter((one) => typeof one === "object" && one !== null) as ProposedAction[]) : [];
