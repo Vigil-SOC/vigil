@@ -63,6 +63,9 @@ its own search answered no hit on the host. And on the daily pass,
 ``overlaps``: the other rules of its SIEM (not its own copies) cited on every
 step it was cited on, when those are at least OVERLAP_MIN_STEPS steps from
 OVERLAP_MIN_RUNS runs; the list is replaced each day.
+
+Each sync also marks the findings a finished compose run's caught steps explain
+(``emulated.mark_episodes``, #6773). The mark changes nothing Caught credits.
 """
 
 from __future__ import annotations
@@ -181,6 +184,8 @@ class CaughtReport:
     overlaps: int = 0
     # Verdicts were not read this sync (HOLD_SECONDS); emulation runs always are.
     held: bool = False
+    # Findings an emulated step explains, marked this sync (#6773).
+    marked: int = 0
     # Defender's WMI blocks without an alert (#6452): runs, hosts read, stopped.
     event_blocks: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
@@ -350,6 +355,34 @@ def _day(at: datetime) -> str:
     return f", {at:%Y-%m-%d}" if at.year > 1 else ""
 
 
+def declared_versions(
+    session: Any, keys: Set[Tuple[int, int]]
+) -> Dict[Tuple[int, int], Tuple[str, Set[str], Any]]:
+    """Each (rule id, version) of a judged source: its source, its rule's
+    techniques at parent level and its stored Caught result."""
+    if not keys:
+        return {}
+    return {
+        (rid, ver): (source, {_parent(t) for t in techniques or []}, caught)
+        for rid, ver, source, techniques, caught in session.execute(
+            select(
+                DetectionRuleVersion.rule_id,
+                DetectionRuleVersion.version,
+                DetectionRule.source,
+                DetectionRule.techniques,
+                DetectionRuleVersion.checks[CHECK],
+            )
+            .join(DetectionRule, DetectionRule.id == DetectionRuleVersion.rule_id)
+            .where(
+                tuple_(DetectionRuleVersion.rule_id, DetectionRuleVersion.version).in_(
+                    keys
+                ),
+                _JUDGED,
+            )
+        )
+    }
+
+
 def judge(
     session: Any, evidence: List[Evidence], misses: Iterable[Miss] = ()
 ) -> Dict[Tuple[int, int], Tuple[str, Dict[str, Any]]]:
@@ -369,29 +402,7 @@ def judge(
         ).items()
         if r["resolved"]
     }
-    versions = (
-        {
-            (rid, ver): (source, {_parent(t) for t in techniques or []}, caught)
-            for rid, ver, source, techniques, caught in session.execute(
-                select(
-                    DetectionRuleVersion.rule_id,
-                    DetectionRuleVersion.version,
-                    DetectionRule.source,
-                    DetectionRule.techniques,
-                    DetectionRuleVersion.checks[CHECK],
-                )
-                .join(DetectionRule, DetectionRule.id == DetectionRuleVersion.rule_id)
-                .where(
-                    tuple_(
-                        DetectionRuleVersion.rule_id, DetectionRuleVersion.version
-                    ).in_(set(resolved.values())),
-                    _JUDGED,
-                )
-            )
-        }
-        if resolved
-        else {}
-    )
+    versions = declared_versions(session, set(resolved.values()))
     out: Dict[Tuple[int, int], Tuple[str, Dict[str, Any]]] = {}
     # The newest catch per version, whether or not it is written.
     newest: Dict[Tuple[int, int], datetime] = {}
@@ -891,6 +902,12 @@ def sweep() -> CaughtReport:
         report.findings = len({fid for e in evidence for fid in e.finding_ids})
         with get_db_manager().session_scope() as session:
             caught = judge(session, evidence, misses)
+        try:  # the join made again as a run ends (#6773); credit is unchanged
+            from core.detections.inventory import emulated
+
+            report.marked = emulated.mark_episodes(episodes)
+        except Exception as exc:  # noqa: BLE001 -- tried again on the next pass
+            logger.warning("detection rules: emulation marks not written: %s", exc)
         # judge()'s result for a version wins over a shadow search's.
         answered: Dict[Tuple[int, int], Optional[Step]] = {}
         try:

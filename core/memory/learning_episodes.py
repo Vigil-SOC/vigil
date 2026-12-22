@@ -61,7 +61,7 @@ from core.storage.models.episodic import (
     EpisodicVerdict,
 )
 from core.storage.unit_of_work import unit_of_work
-from core.workflows.run_status import FINISHED_RUN_STATUSES
+from core.workflows.run_status import FINISHED_RUN_STATUSES, LIVE_RUN_STATUSES
 from core.workflows.workflow_run_service import LIST_RUNS_MAX, WorkflowRunService
 
 logger = logging.getLogger(__name__)
@@ -236,17 +236,22 @@ def _distil_page(
 
 
 def _compose_runs(
-    start: datetime, end: datetime, unread: Optional[List[str]] = None
+    start: datetime,
+    end: datetime,
+    unread: Optional[List[str]] = None,
+    live: bool = False,
 ) -> List[Dict[str, Any]]:
+    """Compose runs finished in [start, end]; with ``live``, those still going too."""
     service = WorkflowRunService()
     runs: List[Dict[str, Any]] = []
     seen = set()
-    for status in _COMPOSE_STATUSES:
+    for status in (*(LIVE_RUN_STATUSES if live else ()), *_COMPOSE_STATUSES):
+        finished = status not in LIVE_RUN_STATUSES
         page = service.list_runs(
             run_kind="compose",
             status=status,
-            finished_after=start,
-            finished_at=end,
+            finished_after=start if finished else None,
+            finished_at=end if finished else None,
             limit=LIST_RUNS_MAX,
         )
         if unread is not None and len(page) >= LIST_RUNS_MAX:
@@ -303,12 +308,23 @@ async def emulation_traces(
     return [(run, read.steps) for run, read in await _emulated_runs(start, end)]
 
 
+async def live_emulated_runs(
+    since: datetime,
+) -> List[Tuple[Dict[str, Any], EmulatedSteps]]:
+    """(run, emulated steps) of each compose run going now or finished since
+    ``since``: what intake reads before a Case opens (#6773)."""
+    return await _emulated_runs(since, datetime.now(timezone.utc), live=True)
+
+
 async def _emulated_runs(
-    start: datetime, end: datetime, unread: Optional[List[str]] = None
+    start: datetime,
+    end: datetime,
+    unread: Optional[List[str]] = None,
+    live: bool = False,
 ) -> List[Tuple[Dict[str, Any], EmulatedSteps]]:
     """``unread``, when given, collects what could not be read: a capped list
     of runs, or a projection that failed (rather than one that is absent)."""
-    runs = _compose_runs(start, end, unread)
+    runs = await asyncio.to_thread(_compose_runs, start, end, unread, live)
     projections = await asyncio.gather(
         *(read_projection(r["run_id"], strict=unread is not None) for r in runs),
         return_exceptions=unread is not None,

@@ -121,6 +121,11 @@ class Finding(Base):
     rescued_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     rescued_by: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     rescue_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # The emulated step that explains this alert (#6773): {run_id, step, technique,
+    # hostname, marked_at}. Written once (core/detections/inventory/emulated.py).
+    emulation: Mapped[Optional[dict]] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
 
     # AI-generated enrichment (cached analysis)
     ai_enrichment: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
