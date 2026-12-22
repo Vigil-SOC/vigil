@@ -1,5 +1,6 @@
 import type { TerminalState } from '../shared/findingState'
 import type { IconName } from '../shared/icons'
+import type { Schema } from '../services/apiTypes'
 
 export type ConsoleScreenKey =
   | 'overview'
@@ -105,6 +106,8 @@ export interface CaseRow {
   ownerState?: 'current' | 'not_current' | null
   /** False when the owner is not on the case's team. Null when unowned or unknown. */
   ownerOnTeam?: boolean | null
+  /** A handover the owner hasn't acknowledged; the server decides pending/overdue. Null when none. */
+  handoff?: Schema<'CaseHandoffView'> | null
   /** True when the case is restricted and its owner isn't a reader. */
   ownerCannotRead?: boolean | null
   /** Restricted: only ``readers`` (principal ids) and members of ``readerTeams`` (team ids) open it. */

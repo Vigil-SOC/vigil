@@ -416,6 +416,9 @@ export const casesApi = {
   /** Assign to me. The case is unowned, or its owner is not a current account. */
   claim: (id: string) => api.post<Schema<'CaseSchema'>>(`/cases/${id}/claim`),
 
+  /** The new owner acknowledges a handover. 403 when not the owner, 409 when nothing is pending. */
+  acknowledge: (id: string) => api.post<Schema<'CaseSchema'>>(`/cases/${id}/acknowledge`),
+
   /** Move the case onto another team. A person sends a reason. */
   move: (id: string, data: Schema<'CaseMove'>) =>
     api.post<Schema<'CaseSchema'>>(`/cases/${id}/move`, data),

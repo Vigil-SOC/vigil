@@ -131,6 +131,12 @@
 .case-page .case-sla.fair { color: var(--fair); }
 .case-page .case-sla.poor { color: var(--poor); }
 
+/* A handover awaiting the new owner's acknowledgment (#6751) */
+.case-page .case-handoff { margin: 0; font-size: 12px; color: var(--tx1); overflow-wrap: anywhere; }
+.case-page .case-handoff strong { font-weight: 650; color: var(--tx0); }
+.case-page .case-handoff .overdue { color: var(--poor); }
+.case-page .case-handoff .err { color: var(--poor); }
+
 .case-page .tab-strip {
   margin-top: 4px;
 }
@@ -1786,6 +1792,8 @@
 .cg-owner-name { color: var(--tx0); }
 /* a stored owner that is not a current account: meta type, wraps under the name */
 .owner-note { font-size: 12px; color: var(--tx2); overflow-wrap: anywhere; }
+/* The 120px owner column is narrower than "acknowledgment": hyphenate it rather than cut it anywhere */
+.cg-owner .owner-note { hyphens: auto; }
 .cg-avatar {
   flex-shrink: 0;
   display: inline-flex;
