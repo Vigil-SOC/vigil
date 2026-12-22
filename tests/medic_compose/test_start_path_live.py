@@ -43,6 +43,7 @@ from tests.medic_compose.compose import (
     REPO,
     clean_env,
     compose_project,
+    refuse_checkout_db_passwords,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -99,6 +100,7 @@ print(json.dumps(out))
 class Stack:
     def __init__(self, home: Path) -> None:
         # Before any docker or enable-compose.sh call this suite makes.
+        refuse_checkout_db_passwords()
         self.project = compose_project(PROJECT_ENV, "medic-s11")
         self.secrets_dir = home / "medic-secrets"
         self.env = clean_env(

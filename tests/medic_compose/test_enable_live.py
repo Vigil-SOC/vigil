@@ -37,6 +37,7 @@ from tests.medic_compose.compose import (
     clean_env,
     compose_cmd,
     compose_project,
+    refuse_checkout_db_passwords,
     require_compose_project,
 )
 
@@ -115,6 +116,7 @@ class Stack:
     ) -> None:
         # Before any docker or enable-compose.sh call. An explicit name (S9
         # passes its own) is held to the same rule as this suite's variable.
+        refuse_checkout_db_passwords()
         project = (
             compose_project(PROJECT_ENV, "medic-v1")
             if project is None

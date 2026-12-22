@@ -749,6 +749,161 @@ note_exported_postgres_passwords() {
     [ -z "$names" ] || echo "Ignoring the exported $names: the password files in $dir are used. ./start.sh moves an exported value into its file and sets the database to match." >&2
 }
 
+# Stashed export for KEY, or empty. Call after stash_exported_postgres_passwords.
+_pg_exported() {
+    eval "printf '%s' \"\${_PG_EXPORTED_$1:-}\""
+}
+
+# enable-compose.sh's full run: files win, an export is never saved, and a
+# missing password is never minted here. A usable repo .env value still moves
+# into its file. $1 is VIGIL_MEDIC_DOTENV when that is not the repo .env.
+# Returns 1 when the run must stop before changing anything.
+prepare_compose_enable_postgres_passwords() {
+    local dotenv="${1:-}" env="$REPO_ROOT/.env" dir pair key file n raw cur fv
+    local missing="" unread="" names="" generate=0 moved=""
+    dir="$(vigil_state_dir)" || return 1
+    # Inspect first: a refuse path must not move .env or write a file.
+    for pair in $_PG_SECRETS; do
+        key="${pair%%:*}" file="$dir/${pair#*:}" cur=""
+        fv="$(cat "$file" 2>/dev/null || true)"
+        if [ -f "$env" ]; then
+            n="$(grep -cE "${_ENV_LINE_RE}${key}=" "$env" || true)"
+            raw="$(sed -nE "s/${_ENV_LINE_RE}${key}=//p" "$env" | tail -1)"
+            if [ "$n" -gt 1 ]; then
+                [ -n "$fv" ] || unread="${unread:+$unread }$key:dup:$n"
+            elif case "$raw" in *'$'*|*'`'*) true ;; *) false ;; esac; then
+                [ -n "$fv" ] || unread="${unread:+$unread }$key:exp"
+            else
+                cur="$(env_file_value "$key" "$env")"
+            fi
+        fi
+        [ -n "$fv" ] || [ -n "$cur" ] || missing="${missing:+$missing }$key"
+    done
+
+    # Name an export this run will not use, before anything else changes.
+    # A missing file is covered by the refusal; only a set file that differs.
+    for pair in $_PG_SECRETS; do
+        key="${pair%%:*}"
+        cur="$(_pg_exported "$key")"
+        [ -n "$cur" ] || continue
+        fv="$(cat "$dir/${pair#*:}" 2>/dev/null || true)"
+        [ -n "$fv" ] || continue
+        [ "$cur" = "$fv" ] && continue
+        names="${names:+$names, }$key"
+    done
+
+    if [ -n "$missing" ] || [ -n "$unread" ]; then
+        # An unread .env line may hold the value: say that, not "file missing".
+        if [ -n "$unread" ]; then
+            [ -z "$names" ] || _note_compose_enable_exported_postgres_passwords "$dir" "$names" files
+            for pair in $unread; do
+                key="${pair%%:*}"
+                file=""
+                for n in $_PG_SECRETS; do
+                    [ "${n%%:*}" = "$key" ] && file="$dir/${n#*:}"
+                done
+                case "$pair" in
+                    *:dup:*)
+                        echo "error: $env sets $key ${pair##*:} times, so it is not moved to $file; put the value in the file and delete the line." >&2
+                        ;;
+                    *:exp)
+                        echo "error: $env's $key uses an expansion, so it is not moved to $file; put the value in the file and delete the line." >&2
+                        ;;
+                esac
+            done
+            return 1
+        fi
+        if [ -n "$dotenv" ] && [ "$dotenv" != "$env" ] && [ -f "$dotenv" ]; then
+            for pair in $_PG_SECRETS; do
+                key="${pair%%:*}"
+                case " $missing " in *" $key "*) ;; *) continue ;; esac
+                if [ -n "$(env_file_value "$key" "$dotenv")" ]; then
+                    [ -z "$names" ] || _note_compose_enable_exported_postgres_passwords "$dir" "$names" files
+                    echo "error: database passwords aren't read from $dotenv." >&2
+                    return 1
+                fi
+            done
+        fi
+        if ! docker info >/dev/null 2>&1; then
+            [ -z "$names" ] || _note_compose_enable_exported_postgres_passwords "$dir" "$names" files
+            echo "error: Docker can't be reached, so this script can't tell whether a database already exists. Start Docker and run this script again." >&2
+            return 1
+        fi
+        if docker inspect deeptempo-postgres >/dev/null 2>&1 \
+            || docker volume inspect "${COMPOSE_PROJECT_NAME:-docker}_postgres_db" >/dev/null 2>&1 \
+            || docker volume inspect "${COMPOSE_PROJECT_NAME:-docker}_postgres_data" >/dev/null 2>&1; then
+            [ -z "$names" ] || _note_compose_enable_exported_postgres_passwords "$dir" "$names" files
+            echo "error: a database already exists, and a database password file is missing." >&2
+            echo "The files may belong to another user or folder: run this script as the user, and with the VIGIL_DIR, that Vigil was set up with (sudo uses root's home)." >&2
+            echo "An exported database password isn't used. Missing:" >&2
+            for pair in $_PG_SECRETS; do
+                key="${pair%%:*}"
+                case " $missing " in *" $key "*) echo "  $dir/${pair#*:}" >&2 ;; esac
+            done
+            echo "Make all three files hold the passwords the running stack was started with, readable by the owner only, and run this script again. Check the files that already exist too: Vigil may have generated them." >&2
+            echo "If you no longer have the passwords, follow Change a database password in the README, which sets new ones in the database and recreates the services that use them, then run this script again." >&2
+            return 1
+        fi
+        generate=1
+        names=""
+        for pair in $_PG_SECRETS; do
+            key="${pair%%:*}"
+            cur="$(_pg_exported "$key")"
+            [ -n "$cur" ] || continue
+            fv="$(cat "$dir/${pair#*:}" 2>/dev/null || true)"
+            [ "$cur" = "$fv" ] && continue
+            names="${names:+$names, }$key"
+        done
+    fi
+    if [ -n "$names" ]; then
+        if [ "$generate" = 1 ]; then
+            _note_compose_enable_exported_postgres_passwords "$dir" "$names" generate
+        else
+            _note_compose_enable_exported_postgres_passwords "$dir" "$names" files
+        fi
+    fi
+    # Usable repo .env values move into their files, as every other launcher does.
+    _env_lock
+    for pair in $_PG_SECRETS; do
+        key="${pair%%:*}" file="$dir/${pair#*:}" cur=""
+        [ -f "$env" ] || continue
+        n="$(grep -cE "${_ENV_LINE_RE}${key}=" "$env" || true)"
+        raw="$(sed -nE "s/${_ENV_LINE_RE}${key}=//p" "$env" | tail -1)"
+        [ "$n" -gt 1 ] && continue
+        case "$raw" in *'$'*|*'`'*) continue ;; esac
+        cur="$(env_file_value "$key" "$env")"
+        [ -n "$cur" ] || continue
+        fv="$(cat "$file" 2>/dev/null || true)"
+        if [ "$cur" != "$fv" ]; then
+            mkdir -p "$dir" && chmod 700 "$dir" 2>/dev/null || true
+            if ! _write_secret_file "$file" "$cur" || [ "$(cat "$file" 2>/dev/null)" != "$cur" ]; then
+                echo "error: could not write $file" >&2
+                _env_unlock
+                return 1
+            fi
+            [ -z "$fv" ] || echo "$key in .env differs from $file; .env's value won and replaces it."
+        fi
+        if _env_write_line "$key"; then
+            moved="${moved:+$moved, }$key"
+        else
+            echo "Warning: $key is still in .env, which could not be rewritten; $file holds it and is used. Delete that line from .env." >&2
+        fi
+    done
+    _env_unlock
+    [ -z "$moved" ] || echo "Moved $moved to the owner-only files in $dir."
+    return 0
+}
+
+# Compose enable's ignored-export line: never points at ./start.sh.
+_note_compose_enable_exported_postgres_passwords() {
+    local dir="$1" names="$2"
+    if [ "${3:-}" = generate ]; then
+        echo "Ignoring the exported $names: new passwords will be generated in the files in $dir." >&2
+    else
+        echo "Ignoring the exported $names: the password files in $dir are used. If the exported value is the right one, save it in its file, follow Change a database password in the README if the database or running services don't have it, then run this script again." >&2
+    fi
+}
+
 # The database owner's, vigil_app's and vigil_agent's passwords, per install,
 # kept in postgres_password, postgres_app_password and postgres_agent_password in
 # the State Directory and nowhere else. Never exported: dc hands them to Compose
