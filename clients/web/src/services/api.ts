@@ -2286,6 +2286,31 @@ export interface RuleCheck {
   [key: string]: unknown
 }
 
+/** checks['kept'] on an overlay copy's version: whether the events that proved it survive its exceptions. */
+export interface KeptCheck extends RuleCheck {
+  result?: 'pass' | 'fail' | 'none'
+  kept?: number
+  left?: number
+  too_large?: number
+  dropped_by?: number[]
+  /** Splunk/Elastic only: false when this version was saved without its query replayed on the SIEM. */
+  query_replayed?: boolean
+  /** Sigma only: kept events the current form no longer matches. */
+  form_missed?: number
+}
+
+/** One kept proof event, as GET /detection-rules/rules/{id}/kept-events returns it. */
+export interface KeptEvent {
+  siem: string
+  event_id: string
+  kept_at: string | null
+  document: Record<string, unknown>
+  /** Active exception ids that match it, oldest first: the first drops it. */
+  dropped_by: number[]
+  /** Sigma copies only: whether the current form still matches it. */
+  form_matches?: boolean
+}
+
 /** GET /detection-rules/rules/{id}: one listed rule copy with its query and stored checks. */
 export interface RuleDetail {
   rule_id: number
@@ -2582,6 +2607,9 @@ export const detectionRulesApi = {
 
   removeException: (ruleId: number, exceptionId: number, reason: string) =>
     api.delete(`/detection-rules/rules/${ruleId}/exceptions/${exceptionId}`, { params: { reason } }),
+
+  /** The events kept as an overlay copy's proof, each whole with the exceptions that match it (findings.read). */
+  keptEvents: (ruleId: number) => api.get<{ rule_id: number; events: KeptEvent[] }>(`/detection-rules/rules/${ruleId}/kept-events`),
   
   
   addSource: (data: {

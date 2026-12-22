@@ -18,6 +18,7 @@ const KIND: Record<string, { label: string; plural: string; why: string; tone: s
   noisy: { label: 'Went noisy', plural: 'went noisy', why: 'Far more alerts today than its usual.', tone: 'high' },
   silent: { label: 'Went silent', plural: 'went silent', why: 'It fired regularly, then stopped.', tone: 'ac' },
   drift: { label: 'Changed outside the repo', plural: 'changed outside the repo', why: 'Edited, disabled or removed in the SIEM, not in its repo.', tone: 'ac' },
+  kept: { label: 'Lost its proof', plural: 'lost their proof', why: 'Its exceptions drop every event kept from its save.', tone: 'poor' },
   revert: { label: 'Moved back to shadow', plural: 'moved back to shadow', why: 'Vigil moved it from live back to shadow. Analysts no longer get its alerts.', tone: 'fair' },
   off: { label: 'Turned off', plural: 'turned off', why: 'Vigil turned it off. It no longer runs anywhere.', tone: 'poor' },
 }

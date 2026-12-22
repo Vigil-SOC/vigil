@@ -35,7 +35,7 @@ type RuleHealth =
   | 'disabled'
   | 'no_fire_data'
 type View = RuleHealth | 'attention' | 'all'
-type Flag = 'noisy' | 'quiet' | 'accurate' | 'silent' | 'drift'
+type Flag = 'noisy' | 'quiet' | 'accurate' | 'silent' | 'drift' | 'kept'
 type FlagView = Flag | 'caught'
 type Sort = 'worst' | 'most_fires' | 'fewest_fires' | 'name'
 const SORTS: { key: Sort; label: string }[] = [
@@ -152,9 +152,10 @@ const FLAG: Record<FlagView, { label: string; tone: string; note: string; action
   accurate: { label: 'False positives', tone: 'fair', note: 'most of its judged alerts were not real', action: 'Tune with Vigil' },
   silent: { label: 'Went silent', tone: 'ac', note: 'fired regularly, then stopped', action: 'Check source' },
   drift: { label: 'Drifted', tone: 'ac', note: 'changed in the SIEM, not in its repo', action: 'Compare with repo' },
+  kept: { label: 'Lost its proof', tone: 'poor', note: 'its exceptions drop every event that proved it', action: 'Open exceptions' },
   caught: { label: 'Caught an attack', tone: 'good', note: 'alerted on a real or replayed attack', action: 'View proof' },
 }
-const FLAGS: FlagView[] = ['noisy', 'quiet', 'accurate', 'silent', 'drift', 'caught']
+const FLAGS: FlagView[] = ['noisy', 'quiet', 'accurate', 'silent', 'drift', 'kept', 'caught']
 const isFlag = (k: string): k is FlagView => k in FLAG
 const labelOf = (k: RuleRow['worst']) => (isFlag(k) ? FLAG[k] : HEALTH[k])
 const ATTENTION: RuleHealth[] = ['fails_to_run', 'data_silent', 'missing_field', 'never_fired']
@@ -209,6 +210,7 @@ function prompt(r: RuleRow, days: number): string {
     case 'accurate': return `Most of the rule "${r.name}" (${SIEM_NAME[r.tool] ?? r.tool}, rule id ${r.rule_id})'s judged alerts were false positives. Find the pattern and suggest an exception or a fix.`
     case 'silent': return `The ${rule} used to fire regularly and has gone silent. Check whether its data still arrives, and why it stopped.`
     case 'drift': return `The ${rule} was changed in the SIEM but not in its repo. Show the difference and which copy should win.`
+    case 'kept': return `The ${rule} lost its proof: its exceptions drop every event kept from its save. Show which exception drops them and whether it is too broad.`
     case 'caught': return `Show me the proof that the ${rule} caught an attack: the case, the alert and its checks.`
   }
   switch (r.health) {
@@ -747,9 +749,9 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                   )}
                 </div>
                 <div className="de-right">
-                  <button type="button" className="btn ghost de-act" onClick={() => openChat(prompt(r, days))}>{h.action}</button>
+                  <button type="button" className="btn ghost de-act" onClick={() => (r.worst === 'kept' ? setOpen({ id: r.rule_id, what: 'exceptions' }) : openChat(prompt(r, days)))}>{h.action}</button>
                 </div>
-                {excOpen && <RuleExceptions ruleId={r.rule_id} />}
+                {excOpen && <RuleExceptions ruleId={r.rule_id} onChanged={() => refreshRule(r.rule_id)} />}
                 {fdOpen && <RuleFindings ruleId={r.rule_id} onOpen={setFinding} />}
                 {imOpen && <RuleImport ruleId={r.rule_id} onChanged={() => refreshRule(r.rule_id)} />}
                 {stOpen && (

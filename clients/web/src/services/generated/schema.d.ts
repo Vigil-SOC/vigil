@@ -5816,7 +5816,7 @@ export interface paths {
          * @description Every listed rule copy's health with its reason and data source, capped at
          *     catalog.RULE_ROWS rows from ``offset``, narrowed by ``health`` ("attention"
          *     is every state to act on), ``tool``, ``stage`` (the copy's rollout stage), ``flag`` (a failing Noisy, Quiet,
-         *     Accurate, Silent or drift check, or a passing Caught), the search ``q`` and
+         *     Accurate, Silent, drift or kept check, or a passing Caught), the search ``q`` and
          *     ``rules`` (comma-separated rule ids, as a rule-health entry links them), in
          *     ``sort`` order (worst first by default); with ``has_exceptions``, every copy
          *     with an active exception whatever its health. The counts, the per-SIEM
@@ -5958,6 +5958,29 @@ export interface paths {
          *     rules list counts them. Read-only.
          */
         get: operations["get_api_detection-rules_rules_rule_id_findings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/detection-rules/rules/{rule_id}/kept-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Rule Kept Events
+         * @description The events kept as an overlay copy's proof at save, each whole, with the
+         *     active exception ids that match it (``dropped_by``) and, on a Sigma copy,
+         *     whether its current form still matches (``form_matches``), as the kept check
+         *     judges them. Event content, so ``findings.read`` too. Read-only.
+         */
+        get: operations["get_api_detection-rules_rules_rule_id_kept-events"];
         put?: never;
         post?: never;
         delete?: never;
@@ -34625,7 +34648,7 @@ export interface operations {
                 q?: string | null;
                 offset?: number;
                 sort?: "worst" | "most_fires" | "fewest_fires" | "name";
-                flag?: ("noisy" | "quiet" | "accurate" | "silent" | "drift" | "caught") | null;
+                flag?: ("noisy" | "quiet" | "accurate" | "silent" | "drift" | "kept" | "caught") | null;
                 rules?: string | null;
                 has_exceptions?: boolean;
                 stage?: ("shadow" | "live" | "off") | null;
@@ -34868,6 +34891,39 @@ export interface operations {
         };
     };
     "get_api_detection-rules_rules_rule_id_findings": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                rule_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_detection-rules_rules_rule_id_kept-events": {
         parameters: {
             query?: never;
             header?: {
