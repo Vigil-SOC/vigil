@@ -762,7 +762,7 @@ prepare_compose_enable_postgres_passwords() {
     local dotenv="${1:-}" env="$REPO_ROOT/.env" dir pair key file n raw cur fv
     local missing="" unread="" names="" generate=0 moved=""
     dir="$(vigil_state_dir)" || return 1
-    _env_lock
+    # Inspect first: a refuse path must not move .env or write a file.
     for pair in $_PG_SECRETS; do
         key="${pair%%:*}" file="$dir/${pair#*:}" cur=""
         fv="$(cat "$file" 2>/dev/null || true)"
@@ -777,27 +777,8 @@ prepare_compose_enable_postgres_passwords() {
                 cur="$(env_file_value "$key" "$env")"
             fi
         fi
-        if [ -n "$cur" ]; then
-            if [ "$cur" != "$fv" ]; then
-                mkdir -p "$dir" && chmod 700 "$dir" 2>/dev/null || true
-                if ! _write_secret_file "$file" "$cur" || [ "$(cat "$file" 2>/dev/null)" != "$cur" ]; then
-                    echo "error: could not write $file" >&2
-                    _env_unlock
-                    return 1
-                fi
-                [ -z "$fv" ] || echo "$key in .env differs from $file; .env's value won and replaces it."
-            fi
-            if _env_write_line "$key"; then
-                moved="${moved:+$moved, }$key"
-            else
-                echo "Warning: $key is still in .env, which could not be rewritten; $file holds it and is used. Delete that line from .env." >&2
-            fi
-            fv="$cur"
-        fi
-        [ -n "$fv" ] || missing="${missing:+$missing }$key"
+        [ -n "$fv" ] || [ -n "$cur" ] || missing="${missing:+$missing }$key"
     done
-    _env_unlock
-    [ -z "$moved" ] || echo "Moved $moved to the owner-only files in $dir."
 
     # Name an export this run will not use, before anything else changes.
     # A missing file is covered by the refusal; only a set file that differs.
@@ -811,7 +792,7 @@ prepare_compose_enable_postgres_passwords() {
         names="${names:+$names, }$key"
     done
 
-    if [ -n "$missing" ]; then
+    if [ -n "$missing" ] || [ -n "$unread" ]; then
         # An unread .env line may hold the value: say that, not "file missing".
         if [ -n "$unread" ]; then
             [ -z "$names" ] || _note_compose_enable_exported_postgres_passwords "$dir" "$names" files
@@ -881,6 +862,35 @@ prepare_compose_enable_postgres_passwords() {
             _note_compose_enable_exported_postgres_passwords "$dir" "$names" files
         fi
     fi
+    # Usable repo .env values move into their files, as every other launcher does.
+    _env_lock
+    for pair in $_PG_SECRETS; do
+        key="${pair%%:*}" file="$dir/${pair#*:}" cur=""
+        [ -f "$env" ] || continue
+        n="$(grep -cE "${_ENV_LINE_RE}${key}=" "$env" || true)"
+        raw="$(sed -nE "s/${_ENV_LINE_RE}${key}=//p" "$env" | tail -1)"
+        [ "$n" -gt 1 ] && continue
+        case "$raw" in *'$'*|*'`'*) continue ;; esac
+        cur="$(env_file_value "$key" "$env")"
+        [ -n "$cur" ] || continue
+        fv="$(cat "$file" 2>/dev/null || true)"
+        if [ "$cur" != "$fv" ]; then
+            mkdir -p "$dir" && chmod 700 "$dir" 2>/dev/null || true
+            if ! _write_secret_file "$file" "$cur" || [ "$(cat "$file" 2>/dev/null)" != "$cur" ]; then
+                echo "error: could not write $file" >&2
+                _env_unlock
+                return 1
+            fi
+            [ -z "$fv" ] || echo "$key in .env differs from $file; .env's value won and replaces it."
+        fi
+        if _env_write_line "$key"; then
+            moved="${moved:+$moved, }$key"
+        else
+            echo "Warning: $key is still in .env, which could not be rewritten; $file holds it and is used. Delete that line from .env." >&2
+        fi
+    done
+    _env_unlock
+    [ -z "$moved" ] || echo "Moved $moved to the owner-only files in $dir."
     return 0
 }
 
