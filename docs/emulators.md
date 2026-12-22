@@ -17,6 +17,34 @@ The MITRE analyst holds every tool bound as an emulator, and Vigil scores what i
 run's coverage report (`analyze_coverage` with the run's `run_id`). This page is
 the shape a tool answers in for that to work.
 
+## Scheduled emulation
+
+The same row holds a schedule (#6771), off by default: `on`, `every_days`
+(7; 1 to 30) and `techniques` (5; 1 to 10). Edit it with
+`PUT /api/autonomy/emulation`, for example `{"on": true, "every_days": 7}`.
+Turning it on, a shorter interval or more techniques needs
+`ai_autonomy.write` and is refused while stopped, as listing a host is; the
+reverse needs `ai_autonomy.stop`. An API token may change it either way. Each
+change goes on the audit trail.
+
+Every hour the daemon checks whether `every_days` have passed since the last
+scheduled emulation. If they have, it queues one run of the MITRE analyst with no Case,
+origin `schedule` and trigger type `scheduled_emulation`. The run names the
+caught techniques whose newest Caught pass is past `caught_max_days`, or will
+be before the next run. Techniques no earlier scheduled emulation named come
+first, then the one named longest ago, then the oldest pass. The analyst
+emulates them on the listed hosts, and Caught renews each pass from the run's
+steps. With nothing to renew, nothing is queued.
+
+`GET /api/autonomy/emulation` returns `blocked`: why a run would not start
+now, or null. The reasons, in order: no listed host; the MITRE analyst
+workflow is turned off; it is given no emulator; stopped; or the ceiling's
+refusal for the emulator's class. Atomic is `irreversible`, so at the shipped
+ceiling a scheduled run is refused until a person raises `act_irreversible`
+or classes Atomic otherwise. The daemon reads the same answer and starts
+nothing while it is set, or while the last scheduled emulation is queued or
+its run is still working.
+
 ## The call
 
 A call that starts work takes:
