@@ -5102,7 +5102,8 @@
       overflow-wrap: anywhere;
    }
 
-   /* the last change wraps, then stops at two lines; focus in the row shows the rest */
+   /* the last change wraps, then stops at two lines; keyboard focus in the row shows the rest,
+      a mouse press doesn't (growing the row would move its centred control off the pointer) */
    .lim-wf-tag span + span {
       display: -webkit-box;
       -webkit-line-clamp: 2;
@@ -5111,7 +5112,7 @@
       overflow-wrap: anywhere;
    }
 
-   .lim-row:focus-within .lim-wf-tag span + span,
+   .lim-row:has(:focus-visible) .lim-wf-tag span + span,
    .lim-wf-static .lim-wf-tag span + span {
       -webkit-line-clamp: unset;
    }
@@ -8677,7 +8678,8 @@
    .int-card-state { font-weight: 650; color: var(--tx2); }
    .int-card-state.on { color: var(--good); }
    .int-card-state.stopped { color: var(--fair); }
-   /* two lines, then the rest while focus is on the card's button (DESIGN.md §7) */
+   /* two lines; keyboard focus on the card's button shows the rest (DESIGN.md §7).
+      A mouse press must not grow the card, or the button moves off the pointer before release. */
    .int-card-line {
       align-self: stretch;
       margin: 0;
@@ -8699,7 +8701,7 @@
       color: var(--tx2);
       overflow-wrap: anywhere;
    }
-   .int-card:focus-within .int-card-line { -webkit-line-clamp: unset; }
+   .int-card:has(:focus-visible) .int-card-line { -webkit-line-clamp: unset; }
    .int-card-foot { display: flex; align-items: center; gap: 8px; align-self: stretch; margin-top: auto; padding-top: 4px; }
    /* category, then the card's state on its own line */
    .int-card-cat { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 11px; line-height: 1.4; color: var(--tx2); }

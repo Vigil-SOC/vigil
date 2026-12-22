@@ -1,11 +1,11 @@
-"""A case's handoff waiting on its new owner's acknowledgment (#6750).
+"""Intake check: each settled hour's upstream alert IDs against stored findings (#6748).
 
 Chains after ``0182_gcp_scc_tool_classes``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0183_case_handoff"
+revision = "0183_intake_checks"
 down_revision = "0182_gcp_scc_tool_classes"
 
 
