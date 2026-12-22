@@ -2137,13 +2137,16 @@ export interface paths {
         get: operations["get_api_autonomy_emulation"];
         /**
          * Put Emulation
-         * @description Edit the hosts emulators may run on.
+         * @description Edit the hosts emulators may run on, and the scheduled emulation.
          *
          *     Adding a host lets an emulator act where it could not: a person's
          *     ``ai_autonomy.write``, refused while stopped, as loosening a tool's class
          *     is. Removing one is ``ai_autonomy.stop``. A host's addresses change only
          *     what its steps are joined to, never where an emulator runs: changing them is
-         *     ``ai_autonomy.write`` alone. One trail entry names who changed what.
+         *     ``ai_autonomy.write`` alone. The schedule is held as hosts are, with no
+         *     refusal of a service account: turning it on, a shorter interval or more
+         *     techniques is ``ai_autonomy.write``, refused while stopped; the reverse is
+         *     ``ai_autonomy.stop``. One trail entry names who changed what.
          */
         put: operations["put_api_autonomy_emulation"];
         post?: never;
@@ -16472,8 +16475,14 @@ export interface components {
             addresses?: {
                 [key: string]: string[];
             } | null;
+            /** Every Days */
+            every_days?: number | null;
             /** Hosts */
             hosts?: string[] | null;
+            /** On */
+            on?: boolean | null;
+            /** Techniques */
+            techniques?: number | null;
             /** Tools */
             tools?: unknown[] | null;
         };
@@ -16483,21 +16492,36 @@ export interface components {
             addresses: {
                 [key: string]: string[];
             };
+            /** Every Days */
+            every_days: number;
             /** Hosts */
             hosts: string[];
+            /** On */
+            on: boolean;
+            /** Techniques */
+            techniques: number;
         };
         /**
          * EmulationResponse
-         * @description The hosts emulators may run on, their addresses, and the defaults.
+         * @description The hosts emulators may run on, their addresses, the schedule, the
+         *     defaults, and why a scheduled run would not start now (null: it would).
          */
         EmulationResponse: {
             /** Addresses */
             addresses: {
                 [key: string]: string[];
             };
+            /** Blocked */
+            blocked: string | null;
             defaults: components["schemas"]["EmulationDefaults"];
+            /** Every Days */
+            every_days: number;
             /** Hosts */
             hosts: string[];
+            /** On */
+            on: boolean;
+            /** Techniques */
+            techniques: number;
         };
         /**
          * EndSignInsRequest
