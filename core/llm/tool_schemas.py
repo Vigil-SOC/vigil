@@ -246,10 +246,8 @@ SECURITY_DETECTION_TOOLS = [
             "context (a case id or ATT&CK label). Also returns "
             "covered_on_paper_only, blind_spots (data sources starving rules), "
             "runs_rules_missed (proven hunts, Cases and emulations no rule "
-            "alerted on, over since_days) and rule_health (open pass -> fail "
-            "flags as items by cause: one per stopped data source or missing "
-            "field, one per other flag; by_source has each source's outages). "
-            "Read answer and unknown first. Read-only. Full reference: "
+            "alerted on, over since_days) and rule_health (open flags as items "
+            "by cause, with by_source). Read answer and unknown first. Read-only. Full reference: "
             'read_skill("detection-evaluation", '
             'file="references/identify_gaps.md").'
         ),
