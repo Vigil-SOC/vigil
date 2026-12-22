@@ -2226,8 +2226,8 @@ export interface HealthInbox {
   earlier_total: number
   total: number
   unread: number
-  /** Past five unread rule and drift items: their count by check and the rules they name. */
-  summary: { count: number; by_check: Record<string, number>; rules: number; rule_ids: number[]; since: string } | null
+  /** Past five unread rule and drift items: their count by check, the rules they name, and their change ids (what its Mark all read sends). */
+  summary: { count: number; by_check: Record<string, number>; rules: number; rule_ids: number[]; change_ids: number[]; since: string } | null
 }
 
 /** One notice addressed to the signed-in person. */

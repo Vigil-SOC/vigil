@@ -48,6 +48,8 @@ SUMMARY_AT = 5
 EARLIER = 5
 # Rule ids a summary links to: the Rules URL carries them.
 RULES_LINKED = 200
+# Change ids one read request carries (HealthReadRequest's cap).
+READ_AT_ONCE = 1000
 GROUPED = ("source", "field")
 # A rule's flags that go under its source item: the outage causes them too.
 UNDER_SOURCE = ("runs", "silent")
@@ -161,6 +163,10 @@ def _inbox(listed: List[Dict[str, Any]], read: Set[int]) -> Dict[str, Any]:
             "by_check": dict(Counter(entry["check"] for entry in single)),
             "rules": len(rule_ids),
             "rule_ids": rule_ids[:RULES_LINKED],
+            # What its Mark all read sends: not the source and field items listed.
+            "change_ids": [c for entry in single for c in entry["change_ids"]][
+                :READ_AT_ONCE
+            ],
             "since": single[0]["since"],
         }
     return {

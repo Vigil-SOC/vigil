@@ -1661,16 +1661,22 @@ def _copies_listed(session: Any) -> Dict[str, Any]:
         "waiting": _not_loaded(rows),
         "unproven": _unproven(rows),
         "rule_of": _rule_of_copy(session),
-        "blind_spots": [
-            {
-                "data_source": spot["data_source"],
-                "tool": rule["tool"],
-                "rules": sum(1 for r in spot["rules"] if r["tool"] == rule["tool"]),
-            }
-            for spot in blind_spots()
-            for rule in {r["tool"]: r for r in spot["rules"]}.values()
-        ],
+        "blind_spots": _blind_by_tool(),
     }
+
+
+def _blind_by_tool() -> List[Dict[str, Any]]:
+    """Each blind spot's rules per tool, one row per (source, tool): an overlay
+    copy's spots on two SIEMs under one source name count as one row."""
+    rows: Dict[tuple, int] = {}
+    for spot in blind_spots():
+        for rule in spot["rules"]:
+            key = (spot["data_source"], rule["tool"])
+            rows[key] = rows.get(key, 0) + 1
+    return [
+        {"data_source": source, "tool": tool, "rules": count}
+        for (source, tool), count in rows.items()
+    ]
 
 
 def _not_loaded(rows: List[Any]) -> Dict[int, Dict[str, str]]:

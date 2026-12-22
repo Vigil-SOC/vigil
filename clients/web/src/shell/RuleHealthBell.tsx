@@ -327,7 +327,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
                 <button type="button" className="rh-link strong" onClick={() => openRules(summary.rule_ids)}>
                   {summary.rule_ids.length < summary.rules ? `Open the newest ${summary.rule_ids.length} on Rules` : 'Open them on Rules'}
                 </button>
-                <button type="button" className="rh-link" disabled={busy} onClick={() => markRead('all')}>Mark all read</button>
+                <button type="button" className="rh-link" disabled={busy} onClick={() => markRead(summary.change_ids)}>Mark all read</button>
               </div>
             </div>
           </li>
