@@ -16893,6 +16893,8 @@ export interface components {
             detection_rule?: {
                 [key: string]: unknown;
             } | null;
+            /** Emulation */
+            emulation?: unknown | null;
             entity_context?: components["schemas"]["EntityContext"] | null;
             /** Evidence Links */
             evidence_links?: unknown | null;

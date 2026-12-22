@@ -4831,6 +4831,15 @@
             ],
             "title": "Detection Rule"
           },
+          "emulation": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emulation"
+          },
           "entity_context": {
             "anyOf": [
               {

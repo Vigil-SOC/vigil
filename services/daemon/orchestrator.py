@@ -2242,6 +2242,8 @@ class Orchestrator:
                     "intake row %s has no finding to launch; leaving queued", trigger_id
                 )
                 return
+            if await self._explained_by_emulation(row, finding):
+                return
             if "_lead" in row:
                 lead = row["_lead"]
             else:
@@ -2288,6 +2290,28 @@ class Orchestrator:
             )
         else:
             logger.warning(f"Unknown intake kind: {kind}")
+
+    async def _explained_by_emulation(self, row: Dict, finding: Dict) -> bool:
+        """Settle a row the gate queued as not offered when an emulated step
+        explains its finding (#6773). A row a person queued is their later word;
+        a check that fails launches as before."""
+        from core.detections.inventory import emulated
+
+        if not (row.get("payload") or {}).get(emulated.GATE_KEY):
+            return False
+        try:
+            mark = await emulated.explain(finding)
+        except Exception as e:  # noqa: BLE001 - never holds an alert back
+            logger.warning(
+                "Emulation check failed for %s: %s", finding.get("finding_id"), e
+            )
+            return False
+        if not mark:
+            return False
+        self._decide_trigger(
+            row.get("id"), state="not_offered", reason=emulated.reason_of(mark)
+        )
+        return True
 
     async def _create_investigation_for_finding(
         self,

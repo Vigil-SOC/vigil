@@ -500,6 +500,8 @@ def _attach_noise(shaped: Args, finding_id: str) -> None:
             return
         for key in _NOISE_FIELDS:
             shaped[key] = _iso_utc(getattr(row, key))
+        # The emulated step that explains the alert (#6773): a Case's agent reads it.
+        shaped["emulation"] = row.emulation
 
 
 def get_finding(*, finding_id: str, records_offset: Any = 0) -> Any:

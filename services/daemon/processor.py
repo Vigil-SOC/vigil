@@ -1752,7 +1752,30 @@ REASONING: one sentence summing up the verdict
 
     async def _evaluate_for_response(self, finding: Dict[str, Any]):
         """Evaluate if finding needs autonomous response."""
+        from core.detections.inventory import emulated
+        from core.storage.intake_queue import (
+            insert_intake_trigger,
+            intake_severity_band,
+        )
+        from services.daemon.orchestrator import insert_not_offered
+
         severity = (finding.get("severity") or "").lower()
+        # An alert one of Vigil's own emulated steps explains is marked and not
+        # offered (#6773). A check that fails leaves the alert to the gate below.
+        try:
+            mark = await emulated.explain(finding)
+        except Exception as e:  # noqa: BLE001 - never drops or delays an alert
+            logger.warning(
+                "Emulation check failed for %s: %s", finding.get("finding_id"), e
+            )
+            mark = None
+        if mark:
+            insert_not_offered(
+                finding_id=finding.get("finding_id"),
+                priority=intake_severity_band("detection", finding_severity=severity),
+                reason=emulated.reason_of(mark),
+            )
+            return
         recommended_action = (finding.get("recommended_action") or "").lower()
         # No usable confidence stays unknown; it never reaches the bar.
         confidence = finding.get("triage_confidence")
@@ -1804,12 +1827,6 @@ REASONING: one sentence summing up the verdict
             )
         )
 
-        from core.storage.intake_queue import (
-            insert_intake_trigger,
-            intake_severity_band,
-        )
-        from services.daemon.orchestrator import insert_not_offered
-
         # Every severity the install investigates is offered too, unless triage
         # said to dismiss it. Severity then ranks it in the queue; it does not decide whether it is looked at.
         band = intake_severity_band("detection", finding_severity=severity)
@@ -1824,7 +1841,8 @@ REASONING: one sentence summing up the verdict
                 kind="detection",
                 finding_id=finding.get("finding_id"),
                 priority=band,
-                payload=payload,
+                # The drain checks the emulation mark again on rows the gate queued.
+                payload={**(payload or {}), emulated.GATE_KEY: True},
             )
             if trigger_id is not None:
                 self.stats["queued_for_investigation"] += 1
