@@ -552,7 +552,7 @@ def get_rules(
 
 
 class HealthReadRequest(BaseModel):
-    """Which rule-health entries to mark read: ``change_ids``, or every open one."""
+    """Which rule-health flags to mark read: ``change_ids`` (an item's), or every open one."""
 
     change_ids: Optional[List[int]] = Field(default=None, max_length=1000)
     all: bool = False
@@ -560,8 +560,9 @@ class HealthReadRequest(BaseModel):
 
 @router.get("/health-inbox")
 def get_health_inbox(user: User = Depends(get_current_active_user)):
-    """The open rule-health flags, newest first, each read or unread for the
-    signed-in person, with a summary when many are unread. Read-only."""
+    """The open rule-health flags as items, newest first: one per stopped data
+    source, one per missing field, one per other flag; each read or unread for the
+    signed-in person, with a summary when many rule items are unread. Read-only."""
     return health_inbox.inbox(user.user_id)
 
 

@@ -441,10 +441,12 @@ def gaps_in(
         sources = tuple((intel or {}).get(technique) or ())
         if sources:
             gaps.append(Gap(INTEL, technique, len(sources), 0, (technique,), sources))
-    gaps += [
-        Gap(BLIND, spot["data_source"], len(spot.get("rules") or ()))
-        for spot in report["blind_spots"]
-    ]
+    # One gap per source name: blind_spots splits a name two SIEMs share.
+    blind: Dict[str, int] = {}
+    for spot in report["blind_spots"]:
+        name = spot["data_source"]
+        blind[name] = blind.get(name, 0) + len(spot.get("rules") or ())
+    gaps += [Gap(BLIND, name, rules) for name, rules in blind.items()]
     return gaps
 
 
