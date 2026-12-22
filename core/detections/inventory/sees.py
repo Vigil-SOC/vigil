@@ -409,6 +409,8 @@ def write_check(
                         before[0] if before else None,
                         new["result"],
                         new["reason"],
+                        new.get("data_source"),
+                        new.get("missing_fields") or None,
                     )
                 )
             if all(old.get(k) == v for k, v in new.items()):

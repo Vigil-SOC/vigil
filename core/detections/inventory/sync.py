@@ -484,6 +484,8 @@ def _change(
     old: Optional[str],
     new: Optional[str],
     reason: Optional[str] = None,
+    data_source: Optional[str] = None,
+    missing_fields: Optional[List[str]] = None,
 ) -> dict:
     return {
         "rule_id": rule_id,
@@ -492,6 +494,8 @@ def _change(
         "old_result": old,
         "new_result": new,
         "reason": reason,
+        "data_source": data_source,
+        "missing_fields": missing_fields,
     }
 
 

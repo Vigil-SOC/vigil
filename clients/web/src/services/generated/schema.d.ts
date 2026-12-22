@@ -5576,8 +5576,9 @@ export interface paths {
         };
         /**
          * Get Health Inbox
-         * @description The open rule-health flags, newest first, each read or unread for the
-         *     signed-in person, with a summary when many are unread. Read-only.
+         * @description The open rule-health flags as items, newest first: one per stopped data
+         *     source, one per missing field, one per other flag; each read or unread for the
+         *     signed-in person, with a summary when many rule items are unread. Read-only.
          */
         get: operations["get_api_detection-rules_health-inbox"];
         put?: never;
@@ -17064,7 +17065,7 @@ export interface components {
         };
         /**
          * HealthReadRequest
-         * @description Which rule-health entries to mark read: ``change_ids``, or every open one.
+         * @description Which rule-health flags to mark read: ``change_ids`` (an item's), or every open one.
          */
         HealthReadRequest: {
             /**

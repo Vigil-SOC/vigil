@@ -2309,10 +2309,20 @@
   "nullable": false,
   "type": "text"
  },
+ "column detection_rule_check_changes.data_source": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
  "column detection_rule_check_changes.id": {
   "default": "nextval('detection_rule_check_changes_id_seq'::regclass)",
   "nullable": false,
   "type": "bigint"
+ },
+ "column detection_rule_check_changes.missing_fields": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
  },
  "column detection_rule_check_changes.new_result": {
   "default": null,

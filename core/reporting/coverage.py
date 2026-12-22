@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, Optional
@@ -193,9 +194,13 @@ def _blind_spots() -> list[dict[str, Any]]:
     spots = catalog.blind_spots()
     if not spots:
         return [_item("coverage.blind_spot", PASS, "No data source is a blind spot.")]
+    # One per SIEM and source: a source name two SIEMs share gets each SIEM's id.
+    names = Counter(spot.get("data_source") for spot in spots)
     return [
         _item(
-            "coverage.blind_spot." + _suffix(spot.get("data_source")),
+            "coverage.blind_spot."
+            + _suffix(spot.get("data_source"))
+            + (f".{spot.get('siem')}" if names[spot.get("data_source")] > 1 else ""),
             FAIL,
             _spot_reason(spot),
         )
@@ -205,6 +210,8 @@ def _blind_spots() -> list[dict[str, Any]]:
 
 def _spot_reason(spot: dict[str, Any]) -> str:
     source = spot.get("data_source") or "unknown"
+    if spot.get("siem") in _TOOLS:
+        source = f"{_tool(spot['siem'])} {source}"
     rules = list(spot.get("rules") or [])
     names = []
     for rule in rules[:5]:

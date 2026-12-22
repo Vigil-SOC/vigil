@@ -1543,19 +1543,58 @@ export interface OverlayOnlyRule {
   } | null
 }
 
-/** One open rule-health flag: a check on a live rule that went pass -> fail. */
+/** One open rule-health flag: a check on a live rule that went pass -> fail (unknown results skipped). A rule or drift item in the bell. */
 export interface HealthEntry {
+  key: string
+  cause: 'rule' | 'drift'
   change_id: number
+  /** [change_id]: what marking it read sends. */
+  change_ids: number[]
   rule_id: number
   name: string
   tool: string
+  siem: string | null
   status: string
   /** A check key; or Vigil's own move, its change_id negative: 'revert' (live -> shadow) or 'off' (turned off from live or shadow). */
   check: string
   reason: string | null
+  /** A Sees flag whose data source was not recorded (from before sources were kept). */
+  note?: string
   since: string
   read: boolean
 }
+
+/** One flag folded under a source or field item. */
+export interface HealthMember {
+  change_id: number
+  rule_id: number
+  name: string
+  tool: string
+  check: string
+  reason: string | null
+  since: string
+}
+
+/** One SIEM data source with no events ('source'), or one required field missing from it ('field'): every Sees flag it causes, and (a source) the Runs and Silent flags of the rules it blinds. */
+export interface HealthGroup {
+  key: string
+  cause: 'source' | 'field'
+  siem: string
+  data_source: string
+  field?: string
+  /** What Sees knows, from the newest Sees flag ('no events in 7d'). */
+  reason: string | null
+  /** Active rules it blinds. */
+  rules: number
+  /** Its oldest open flag. */
+  since: string
+  change_ids: number[]
+  rule_ids: number[]
+  flags: HealthMember[]
+  read: boolean
+}
+
+export type HealthItem = HealthEntry | HealthGroup
 
 /** Each rollout metric carries where its numbers come from and what they can't say. */
 interface MetricNotes { source: string; unknown: string[] }
@@ -2180,14 +2219,14 @@ export interface DetectionMetrics {
 }
 
 export interface HealthInbox {
-  /** Unread entries, newest first; empty when the summary stands for them. */
-  entries: HealthEntry[]
-  /** The newest few read entries, for the panel's Earlier row. */
-  earlier: HealthEntry[]
+  /** Unread items, newest first; source and field items always, rule and drift ones only when no summary stands for them. */
+  entries: HealthItem[]
+  /** The newest few read items, for the panel's Earlier row. */
+  earlier: HealthItem[]
   earlier_total: number
   total: number
   unread: number
-  /** Past five unread: the unread count by check and the rules they name. */
+  /** Past five unread rule and drift items: their count by check and the rules they name. */
   summary: { count: number; by_check: Record<string, number>; rules: number; rule_ids: number[]; since: string } | null
 }
 
