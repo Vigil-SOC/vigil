@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.config import is_integration_enabled
 from core.federation.adapters._base import (
@@ -50,6 +50,11 @@ def endpoint_alert_filter(since: datetime) -> str:
     return f"product:'epp'+created_timestamp:>='{since.isoformat()}Z'"
 
 
+def endpoint_alert_window_filter(start: datetime, end: datetime) -> str:
+    """Endpoint alerts created in ``[start, end)`` (naive UTC)."""
+    return f"{endpoint_alert_filter(start)}+created_timestamp:<'{end.isoformat()}Z'"
+
+
 _SEVERITY_MAP = {
     "Critical": "critical",
     "High": "high",
@@ -80,6 +85,8 @@ class CrowdStrikeAdapter:
         self._instance = instance
         if instance:
             self.name = self.integration_id = instance
+        # Findings.data_source of this source's alerts (as _alert_to_finding sets).
+        self.data_source = instance or "crowdstrike"
         self._service = None
 
     def is_configured(self) -> bool:
@@ -155,6 +162,38 @@ class CrowdStrikeAdapter:
             count=len(alerts),
         )
         return FetchResult(findings=findings, cursor=cursor_out or fresh_cursor())
+
+    # ---- Intake check (#6748): read-only, never touches the cursor ----------
+
+    async def list_alert_ids(
+        self, start: datetime, end: datetime
+    ) -> Tuple[Optional[List[str]], bool, Optional[int]]:
+        """(IDs, complete, HTTP status) for endpoint alerts created in ``[start, end)``.
+
+        IDs are None on error, with the failure's status when it had one.
+        Complete only when the distinct IDs number exactly the vendor's total.
+        """
+        svc = self._get_service()
+        if svc is None:
+            return None, False, None
+        listed = await asyncio.to_thread(
+            svc.list_alert_ids, endpoint_alert_window_filter(start, end)
+        )
+        if listed is None:
+            return None, False, svc.last_status
+        ids, total = listed
+        unique = list(dict.fromkeys(ids))
+        return unique, total is not None and len(unique) == len(ids) == total, None
+
+    async def alert_details(
+        self, ids: List[str]
+    ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[int]]:
+        """(alert resources, HTTP status of a failure) for ``ids``."""
+        svc = self._get_service()
+        if svc is None:
+            return None, None
+        alerts = await asyncio.to_thread(svc.get_alert_details, ids)
+        return alerts, None if alerts is not None else svc.last_status
 
 
 def _technique_keys(alert: Dict[str, Any]) -> Dict[str, Optional[float]]:
