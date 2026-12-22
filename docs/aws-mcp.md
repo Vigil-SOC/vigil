@@ -18,7 +18,7 @@ tools operate in (`AWS_REGION`); left blank, the host's Region is used, else
 
 | Group | Tools (as agents see them) | Approval |
 |---|---|---|
-| Knowledge | `aws-mcp_aws___retrieve_skill`, `aws-mcp_aws___search_documentation`, `aws-mcp_aws___read_documentation`, `aws-mcp_aws___list_regions`, `aws-mcp_aws___get_regional_availability` | Classed as reads (migration `0183_aws_mcp_tool_classes`), so an autonomous run does not wait on a documentation lookup |
+| Knowledge | `aws-mcp_aws___retrieve_skill`, `aws-mcp_aws___search_documentation`, `aws-mcp_aws___read_documentation`, `aws-mcp_aws___list_regions`, `aws-mcp_aws___get_regional_availability` | Classed as reads (migration `0184_aws_mcp_tool_classes`), so an autonomous run does not wait on a documentation lookup |
 | AWS API | `aws-mcp_aws___run_script`, `aws-mcp_aws___get_presigned_url`, `aws-mcp_aws___get_tasks` | Unclassed: each call waits for a person under the approval ceiling, until someone sets a class |
 
 `run_script` is a general AWS API tool, not a read-only one. It can do whatever

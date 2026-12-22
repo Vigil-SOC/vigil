@@ -3556,6 +3556,71 @@
   "nullable": false,
   "type": "timestamp without time zone"
  },
+ "column intake_checks.checked_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column intake_checks.filtered": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column intake_checks.min_severity": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column intake_checks.missed": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column intake_checks.missed_ids": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
+ "column intake_checks.reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column intake_checks.recovered": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column intake_checks.recovered_ids": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
+ "column intake_checks.source_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column intake_checks.state": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column intake_checks.stored": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column intake_checks.upstream": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column intake_checks.window_start": {
+  "default": null,
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
  "column intake_triggers.case_id": {
   "default": null,
   "nullable": true,
@@ -6175,6 +6240,9 @@
  "constraint history_tickets.history_tickets_pkey": "PRIMARY KEY (id)",
  "constraint history_tickets.history_tickets_severity_check": "CHECK ((severity = ANY (ARRAY['critical'::text, 'high'::text, 'medium'::text, 'low'::text, 'info'::text, 'unknown'::text])))",
  "constraint identifier_reservations.identifier_reservations_pkey": "PRIMARY KEY (hash)",
+ "constraint intake_checks.intake_checks_pkey": "PRIMARY KEY (source_id, window_start)",
+ "constraint intake_checks.intake_checks_reason_check": "CHECK ((reason = ANY (ARRAY['listing_incomplete'::text, 'rate_limited'::text, 'upstream_error'::text, 'auth_failed'::text])))",
+ "constraint intake_checks.intake_checks_state_check": "CHECK ((state = ANY (ARRAY['verified'::text, 'recovered'::text, 'missed'::text, 'could_not_check'::text])))",
  "constraint intake_triggers.intake_triggers_pkey": "PRIMARY KEY (id)",
  "constraint integration_configs.integration_configs_pkey": "PRIMARY KEY (integration_id)",
  "constraint investigation_logs.investigation_logs_investigation_id_fkey": "FOREIGN KEY (investigation_id) REFERENCES investigations(investigation_id)",
@@ -6678,6 +6746,7 @@
  "index idx_workflow_runs_status": "CREATE INDEX idx_workflow_runs_status ON public.workflow_runs USING btree (status) WHERE ((status)::text = ANY ((ARRAY['running'::character varying, 'failed'::character varying])::text[]))",
  "index idx_workflow_runs_triggered_by": "CREATE INDEX idx_workflow_runs_triggered_by ON public.workflow_runs USING btree (triggered_by, started_at)",
  "index idx_workflow_runs_workflow_id": "CREATE INDEX idx_workflow_runs_workflow_id ON public.workflow_runs USING btree (workflow_id, started_at DESC)",
+ "index intake_checks_pkey": "CREATE UNIQUE INDEX intake_checks_pkey ON public.intake_checks USING btree (source_id, window_start)",
  "index intake_triggers_pkey": "CREATE UNIQUE INDEX intake_triggers_pkey ON public.intake_triggers USING btree (id)",
  "index integration_configs_pkey": "CREATE UNIQUE INDEX integration_configs_pkey ON public.integration_configs USING btree (integration_id)",
  "index investigation_logs_pkey": "CREATE UNIQUE INDEX investigation_logs_pkey ON public.investigation_logs USING btree (id)",
@@ -8709,6 +8778,28 @@
   "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
  },
  "relation identifier_reservations": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation intake_checks": {
   "acl": [
    "app:DELETE",
    "app:INSERT",
