@@ -559,22 +559,33 @@ class HealthReadRequest(BaseModel):
     all: bool = False
 
 
+def _mine(user: User, mine: bool) -> Optional[str]:
+    return (user.principal_id or "") if mine else None
+
+
 @router.get("/health-inbox")
-def get_health_inbox(user: User = Depends(get_current_active_user)):
+def get_health_inbox(mine: bool = False, user: User = Depends(get_current_active_user)):
     """The open rule-health flags as items, newest first: one per stopped data
     source, one per missing field, one per other flag; each read or unread for the
-    signed-in person, with a summary when many rule items are unread. Read-only."""
-    return health_inbox.inbox(user.user_id)
+    signed-in person, with a summary when many rule items are unread. Source and
+    field items name their owners from the site, or the ``declare`` line to add;
+    ``mine`` keeps the items the person's teams own. Read-only."""
+    return health_inbox.inbox(user.user_id, _mine(user, mine))
 
 
 @router.post("/health-inbox/read")
 def read_health_inbox(
-    body: HealthReadRequest, user: User = Depends(get_current_active_user)
+    body: HealthReadRequest,
+    mine: bool = False,
+    user: User = Depends(get_current_active_user),
 ):
-    """Marks entries read for the signed-in person only; returns the inbox."""
+    """Marks entries read for the signed-in person only; returns the inbox
+    (``mine`` as for GET)."""
     if body.all == (body.change_ids is not None):
         raise HTTPException(status_code=422, detail="Send change_ids or all, not both.")
-    return health_inbox.mark_read(user.user_id, None if body.all else body.change_ids)
+    return health_inbox.mark_read(
+        user.user_id, None if body.all else body.change_ids, _mine(user, mine)
+    )
 
 
 @router.get("/metrics")

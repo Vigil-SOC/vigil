@@ -1584,7 +1584,20 @@ export interface HealthGroup {
   change_ids: number[]
   rule_ids: number[]
   flags: HealthMember[]
+  /** The site's owners whose data_source: selector names it, each resolved to a team or unassigned with why. */
+  owners: HealthOwner[]
+  /** With no owner: the selector line to add under the site's owners. */
+  declare?: string
   read: boolean
+}
+
+export interface HealthOwner {
+  team: string
+  team_id?: string
+  resolved?: string
+  unassigned?: string
+  file?: string
+  line?: number
 }
 
 export type HealthItem = HealthEntry | HealthGroup
@@ -2530,7 +2543,8 @@ export const detectionRulesApi = {
     api.post<RuleStageChange>(`/detection-rules/rules/${ruleId}/release`, { reason }),
 
   /** The open rule-health flags, newest first, read or unread for the signed-in person. */
-  healthInbox: () => api.get<HealthInbox>('/detection-rules/health-inbox'),
+  /** With mine, only the source and field items the person's teams own. */
+  healthInbox: (mine = false) => api.get<HealthInbox>('/detection-rules/health-inbox', { params: mine ? { mine: true } : {} }),
 
   /** The rollout's success metrics, each with its source and what it can't say. It
    * reads 30 days of check changes, so it gets longer than the default timeout. */
@@ -2568,10 +2582,11 @@ export const detectionRulesApi = {
     api.post<EngagementImport>(`/detection-rules/engagements/${encodeURIComponent(id)}/steps`, { steps }, { timeout: 300000 }),
 
   /** Marks these entries read for the signed-in person, or every open one; returns the inbox. */
-  markHealthRead: (changeIds: number[] | 'all') =>
+  markHealthRead: (changeIds: number[] | 'all', mine = false) =>
     api.post<HealthInbox>(
       '/detection-rules/health-inbox/read',
       changeIds === 'all' ? { all: true } : { change_ids: changeIds },
+      { params: mine ? { mine: true } : {} },
     ),
 
   /** An overlay copy's exceptions, active and removed, with per-day matches. */

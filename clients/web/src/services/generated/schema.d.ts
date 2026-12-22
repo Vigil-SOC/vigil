@@ -5554,7 +5554,9 @@ export interface paths {
          * Get Health Inbox
          * @description The open rule-health flags as items, newest first: one per stopped data
          *     source, one per missing field, one per other flag; each read or unread for the
-         *     signed-in person, with a summary when many rule items are unread. Read-only.
+         *     signed-in person, with a summary when many rule items are unread. Source and
+         *     field items name their owners from the site, or the ``declare`` line to add;
+         *     ``mine`` keeps the items the person's teams own. Read-only.
          */
         get: operations["get_api_detection-rules_health-inbox"];
         put?: never;
@@ -5576,7 +5578,8 @@ export interface paths {
         put?: never;
         /**
          * Read Health Inbox
-         * @description Marks entries read for the signed-in person only; returns the inbox.
+         * @description Marks entries read for the signed-in person only; returns the inbox
+         *     (``mine`` as for GET).
          */
         post: operations["post_api_detection-rules_health-inbox_read"];
         delete?: never;
@@ -34225,7 +34228,9 @@ export interface operations {
     };
     "get_api_detection-rules_health-inbox": {
         parameters: {
-            query?: never;
+            query?: {
+                mine?: boolean;
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -34256,7 +34261,9 @@ export interface operations {
     };
     "post_api_detection-rules_health-inbox_read": {
         parameters: {
-            query?: never;
+            query?: {
+                mine?: boolean;
+            };
             header?: {
                 authorization?: string | null;
             };

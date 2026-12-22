@@ -537,11 +537,12 @@ def vigil_moves(rows: Iterable[Any]) -> List[Dict[str, Any]]:
 HEALTH_MAX_DAYS = 90
 
 
-def rule_health(days: int = 7) -> Dict[str, Any]:
+def rule_health(days: int = 7, mine: Optional[str] = None) -> Dict[str, Any]:
     """The open flags as the bell's items (``health_inbox.items``, no read state),
     how many flags opened and cleared in the last ``days`` (at most
-    ``HEALTH_MAX_DAYS``), and ``by_source``: each data source's outages then."""
-    from core.detections.inventory.health_inbox import items
+    ``HEALTH_MAX_DAYS``), and ``by_source``: each data source's outages then.
+    ``mine`` (a principal id; "" for none) keeps only the items its teams own."""
+    from core.detections.inventory.health_inbox import items, owned_by
 
     days = min(max(int(days), 1), HEALTH_MAX_DAYS)
     since = datetime.now(timezone.utc) - timedelta(days=days)
@@ -558,8 +559,9 @@ def rule_health(days: int = 7) -> Dict[str, Any]:
                 ),
             ).where(led.c.changed_at >= since)
         ).one()
+    listed = items(open_flags() + open_vigil_moves())
     return {
-        "items": items(open_flags() + open_vigil_moves()),
+        "items": listed if mine is None else owned_by(listed, mine),
         "days": days,
         "opened": opened,
         "cleared": cleared,

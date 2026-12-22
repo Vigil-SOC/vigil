@@ -3639,16 +3639,20 @@ def _counted(missed: dict) -> dict:
 
 @tool("Detection gaps report", reads=True)
 @requires("detections.read")
-async def get_gaps_report() -> str:
+async def get_gaps_report(mine: bool = False) -> str:
     """What Vigil cannot see, as its own agents read it: techniques on stored
     alerts no active rule declares, blind spots, proven runs no rule alerted on
     over 30 days (``runs_rules_missed``) and rules that broke (``rule_health``).
+    With ``mine``, rule_health lists only the source and field items your teams
+    own (the site's ``owners``).
     The hunts and cases behind a missed run are named only to a caller who may
     read cases; others get counts. A case the caller can't read is left out."""
     from core.detections.tools import get_security_detection_tools
 
     async def read() -> dict:
-        report = await get_security_detection_tools().identify_gaps()
+        report = await get_security_detection_tools().identify_gaps(
+            mine=mine, principal_id=(_person()[0] or "") if mine else None
+        )
         if permission_refusal("cases.read") is not None:
             report["runs_rules_missed"] = _counted(report["runs_rules_missed"])
         return report
