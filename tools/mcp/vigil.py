@@ -2644,8 +2644,9 @@ async def get_detection_coverage(
 ) -> str:
     """ATT&CK and ATLAS coverage by technique and SIEM (one map; an ATLAS row sits
     in its tactic's column): each technique an active rule declares or an alert shows, proven (an active SIEM copy passes Runs and
-    Sees), unproven or with no rule. A rule failing lint, or a repo rule the
-    import check holds (``held`` on each row counts those), is no coverage.
+    Sees), unproven or with no rule. A rule failing lint, a repo rule the
+    import check holds (``held`` on each row counts those), or a switched-off
+    overlay copy (``off`` counts those rules) is no coverage.
 
     ``by_layer`` adds ``by_layer``: which detection layer catches each technique,
     shown by attack. Rows are layers (each SIEM with rules, each alert source

@@ -1615,6 +1615,8 @@ export interface CoverageCell {
   disabled: number
   /** Active rules declaring it that the import check holds from coverage. */
   held: number
+  /** Rules declaring it whose overlay copies are switched off, so no coverage. */
+  off: number
   seen: number
   replayed: number
   /** Active rules whose latest version caught a real attack step, counted once across copies. */
