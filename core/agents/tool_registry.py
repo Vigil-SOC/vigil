@@ -299,6 +299,18 @@ def no_such_case(case_id: Any) -> MCPFailure:
     return no_such("case", case_id, _own_case())
 
 
+# A run started on a case writes to that case only (#6686); None for /mcp callers
+# and people, who carry no run. A write that names another case is denied.
+def not_own_case(case_id: Any) -> Optional[MCPFailure]:
+    own = _own_case()
+    if own and str(case_id) != own:
+        return MCPFailure(
+            "denied",
+            f"case_id {case_id} is not this run's own case; this run's case is {own}",
+        )
+    return None
+
+
 def _own_run() -> Optional[str]:
     claims = current_claims()
     return claims.run_id if claims else None
@@ -1770,6 +1782,10 @@ async def _execute_backend_tool(
     permission = TOOL_PERMISSIONS.get(tool_name)
     if permission and (refusal := permission_refusal(permission)):
         return refusal, True
+    if permission == "cases.write" and "case_id" in args:
+        failure = await asyncio.to_thread(not_own_case, args["case_id"])
+        if failure is not None:
+            raise failure
     if tool_name in RUN_CONTENT_TOOLS and (refusal := run_content_refusal()):
         return refusal, True
 
