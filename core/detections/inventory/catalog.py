@@ -231,6 +231,8 @@ LISTING_SIEMS = ("elastic", "splunk", "wazuh")
 # any of them, worst first. Caught is the one a pass is worth showing.
 FLAG_CHECKS = ("noisy", "quiet", "accurate", "silent", "drift", "kept")
 CAUGHT_CHECK = "caught"
+# A rule's newest variation result beside Caught (caught.resilience, #6788).
+RESILIENCE_CHECK = "resilience"
 FLAGS = FLAG_CHECKS + (CAUGHT_CHECK,)
 # A row's worst problem across every check, worst first: a rule that can't
 # fire, then a failing flag, then whether it fires; caught ranks as the best.
@@ -388,10 +390,18 @@ def _caught_of(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return held if isinstance(held, dict) else None
 
 
+def _resilience_of(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    checks = row.get("checks")
+    held = checks.get(RESILIENCE_CHECK) if isinstance(checks, dict) else None
+    return held if isinstance(held, dict) and held.get("run_id") else None
+
+
 def redact_caught(session: Any, rows: Iterable[Dict[str, Any]]) -> None:
     """Each row's Caught reason as the reader may see it (#4718): one naming a Case,
     or a hunt or emulation run on a Case, the reader cannot read keeps its result,
-    technique and day but names neither (nor the run's id and host fields). Rewrites the payload rows, never the stored checks.
+    technique and day but names neither (nor the run's id and host fields). A
+    variation result (checks.resilience) from such a run drops the same fields.
+    Rewrites the payload rows, never the stored checks.
     """
     rows = list(rows)
     runs: Dict[str, Tuple[str, str]] = {}
@@ -399,7 +409,10 @@ def redact_caught(session: Any, rows: Iterable[Dict[str, Any]]) -> None:
         reason = (_caught_of(row) or {}).get("reason")
         if isinstance(reason, str) and (m := _CAUGHT_IN.search(reason)):
             runs[reason] = (m.group(2).lower(), m.group(3))
-    if not runs:
+    variations = {
+        ("emulation", held["run_id"]) for row in rows if (held := _resilience_of(row))
+    }
+    if not runs and not variations:
         return
     from core.detections.gaps import _unreadable_runs
 
@@ -407,9 +420,14 @@ def redact_caught(session: Any, rows: Iterable[Dict[str, Any]]) -> None:
         session,
         [
             {"investigation_kind": kind, "investigation_id": run_id}
-            for kind, run_id in set(runs.values())
+            for kind, run_id in set(runs.values()) | variations
         ],
     )
+    for row in rows:
+        held = _resilience_of(row)
+        if held and ("emulation", held["run_id"]) in hidden:
+            kept = {k: v for k, v in held.items() if k not in _CAUGHT_RUN_FIELDS}
+            row["checks"] = {**row["checks"], RESILIENCE_CHECK: kept}
     for row in rows:
         held = _caught_of(row)
         run = runs.get((held or {}).get("reason"))
@@ -935,8 +953,10 @@ def rules_for_technique(technique: str, top: int = 5) -> Dict[str, Any]:
             .order_by(DetectionRule.id)
             .limit(top)
         ).all()
+        max_days = _caught_max_days()
         detections = [
-            _summary(rule, content, checks, 200) for rule, content, checks in first
+            _summary(rule, content, _with_resilience_age(checks, max_days), 200)
+            for rule, content, checks in first
         ]
         _with_links(session, detections, [rule for rule, _, _ in first])
         # Each listed rule's current rollout stage, as _stage_fields reads it:
@@ -1412,6 +1432,27 @@ def _caught_age(
 
     at = stored.get("at") if isinstance(stored, dict) else None
     return {"caught_at": at, "stale": stale(stored, max_days, now)}
+
+
+def _resilience_age(
+    stored: Any, max_days: int, now: Optional[datetime] = None
+) -> Optional[Dict[str, Any]]:
+    """A stored variation result with ``stale``: older than ``max_days``, as a
+    Caught pass ages (the result itself is never a pass or a fail)."""
+    from core.detections.inventory.caught import stale
+
+    if not isinstance(stored, dict):
+        return None
+    aged = {"result": "pass", "at": stored.get("at")}
+    return {**stored, "stale": stale(aged, max_days, now)}
+
+
+def _with_resilience_age(checks: Any, max_days: int) -> Dict[str, Any]:
+    """Checks as a read returns them: a variation result with its ``stale``."""
+    checks = dict(checks or {})
+    if isinstance(checks.get(RESILIENCE_CHECK), dict):
+        checks[RESILIENCE_CHECK] = _resilience_age(checks[RESILIENCE_CHECK], max_days)
+    return checks
 
 
 def _worst(health: str, flags: List[str], caught: bool) -> str:
@@ -1997,6 +2038,7 @@ def _health_rows(
                 "caught": caught,
                 # The stored Caught result: its age is judged on each read.
                 "_caught": checks.get(CAUGHT_CHECK),
+                "_resilience": checks.get(RESILIENCE_CHECK),
                 "worst": _worst(state, flags, caught),
                 "why": why,
                 "raw": raw,
@@ -2331,10 +2373,21 @@ def _with_days_in_shadow(row: Dict[str, Any], now: datetime) -> Dict[str, Any]:
 
 
 def _page_row(row: Dict[str, Any], now: datetime, max_days: int) -> Dict[str, Any]:
-    """A listed row as the page shows it: its shadow days and its Caught age."""
-    out = {k: v for k, v in row.items() if k != "_caught"}
+    """A listed row as the page shows it: its shadow days, its Caught age and
+    its variation result, without the run it came from (the page names none)."""
+    out = {k: v for k, v in row.items() if k not in ("_caught", "_resilience")}
+    variations = _resilience_age(row.get("_resilience"), max_days, now)
+    if variations:
+        variations = {
+            k: v for k, v in variations.items() if k not in _CAUGHT_RUN_FIELDS
+        }
     return _with_days_in_shadow(
-        {**out, **_caught_age(row.get("_caught"), max_days, now)}, now
+        {
+            **out,
+            **_caught_age(row.get("_caught"), max_days, now),
+            "resilience": variations,
+        },
+        now,
     )
 
 
@@ -2600,7 +2653,7 @@ def search(
         )
         hits = [
             {
-                **_summary(rule, content, checks, 300),
+                **_summary(rule, content, _with_resilience_age(checks, max_days), 300),
                 **_caught_age((checks or {}).get(CAUGHT_CHECK), max_days),
                 "flagged": rule.id in flagged_ids,
             }
