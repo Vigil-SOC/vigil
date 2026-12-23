@@ -669,14 +669,12 @@ async def sync_all_provider_models() -> Dict[str, Any]:
     1. Fetches each provider's live upstream catalog via
        ``core.llm.providers.discovery``, and the gateway datasheet for every
        active provider type, whose rates price each call.
-    2. Applies the configured extras (IDs upstream dropped from
-       /v1/models but that still route — e.g. Claude 3.x).
-    3. Populates ``_MODEL_LIST_CACHE[provider_id]`` in
+    2. Populates ``_MODEL_LIST_CACHE[provider_id]`` in
        ``core.llm.providers.registry`` so the UI dropdown reads the same
        list the sync just computed.
-    4. For OpenAI-compatible rows, writes ``network_config.base_url`` so
+    3. For OpenAI-compatible rows, writes ``network_config.base_url`` so
        the gateway uses the custom host rather than the stock OpenAI cloud.
-    5. Unions per-provider-type across rows and PUTs that to Bifrost's
+    4. Unions per-provider-type across rows and PUTs that to Bifrost's
        allow-list via the admin API, so LLM traffic routes for every
        model the dropdown shows. A type whose catalogue is Bifrost's own
        keeps its allow-list instead (``open_allow_list``).
@@ -721,9 +719,7 @@ async def _do_sync_all_provider_models() -> Dict[str, Any]:
         _FALLBACK_MODELS_BY_PROVIDER,
         _LIVE_CATALOGUES,
         _MODEL_LIST_CACHE,
-        _register_extras,
         attest_self_hosted,
-        get_extra_model_ids,
         record_live_meta,
     )
     from core.storage.connection import get_db_manager
@@ -779,10 +775,6 @@ async def _do_sync_all_provider_models() -> Dict[str, Any]:
     datasheets = await record_gateway_rates(rows_by_type)
 
     for provider_type, provider_rows in rows_by_type.items():
-        # Extras are per-provider-type; apply to every row of this type.
-        extras = get_extra_model_ids(provider_type)
-        _register_extras(provider_type, extras)
-
         type_union: List[str] = []
         type_seen: set = set()
         # Bifrost holds one key and one host per provider *type* while Vigil
@@ -861,20 +853,12 @@ async def _do_sync_all_provider_models() -> Dict[str, Any]:
                     row_ids.append(m.id)
 
             # Upstream failed: union the bootstrap list so the dropdown
-            # isn't empty while still carrying the extras below.
+            # isn't empty.
             if (not upstream_ok or stood_in) and not via_gateway:
                 for mid in _FALLBACK_MODELS_BY_PROVIDER.get(provider_type, ()):
                     if mid not in row_seen:
                         row_seen.add(mid)
                         row_ids.append(mid)
-
-            # Extras are unioned into the row list so the dropdown shows
-            # them and the Bifrost allow-list contains them — same list,
-            # same source.
-            for mid in extras:
-                if mid not in row_seen:
-                    row_seen.add(mid)
-                    row_ids.append(mid)
 
             # Single-writer: populate the dropdown cache with this row's
             # list. ``fetch_provider_models`` reads this same key.
@@ -905,8 +889,8 @@ async def _do_sync_all_provider_models() -> Dict[str, Any]:
 
         if not type_union:
             # Preserve bootstrap: don't overwrite Bifrost's allow-list
-            # with an empty list if every row failed and there are no
-            # extras or fallback. A host move above dropped the key, though,
+            # with an empty list if every row failed and there is no
+            # fallback. A host move above dropped the key, though,
             # so put it back with its host.
             if provider_type == "openai" and key_row is not None:
                 push_provider_key(
