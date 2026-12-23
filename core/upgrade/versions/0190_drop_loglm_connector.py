@@ -31,7 +31,8 @@ def upgrade() -> None:
                 """)).scalar() > 0
     run_sql(__file__)
     stash_report(
-        revision, {"removed_loglm_view_from": held, "connector_url_cleared": url_cleared}
+        revision,
+        {"removed_loglm_view_from": held, "connector_url_cleared": url_cleared},
     )
 
 
