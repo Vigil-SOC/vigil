@@ -671,6 +671,8 @@ class Person(BaseModel):
     # The id a case's reader list names this person by.
     principal_id: str
     teams: list[PersonTeam] = []
+    # Whether they hold cases.write, the same check a save uses to accept an owner.
+    can_own_case: bool
 
 
 @router.get("/people", response_model=list[Person])
@@ -703,14 +705,14 @@ def list_people(
     ) and missing_permission(current_user.user_id, "cases.write", session):
         where.append(User.user_id == current_user.user_id)
     rows = session.execute(
-        select(User.username, User.full_name, User.principal_id)
+        select(User.username, User.full_name, User.principal_id, User.user_id)
         .join(Principal, Principal.principal_id == User.principal_id)
         .where(*where)
         .order_by(
             func.lower(func.coalesce(func.nullif(User.full_name, ""), User.username))
         )
     ).all()
-    held = teams.teams_for(session, {username for username, _name, _id in rows})
+    held = teams.teams_for(session, {username for username, _name, _id, _uid in rows})
     return [
         Person(
             username=username,
@@ -720,8 +722,9 @@ def list_people(
                 PersonTeam(id=team.team_id, name=team.name, is_default=team.is_default)
                 for team in held.get(username, [])
             ],
+            can_own_case=missing_permission(user_id, "cases.write", session) is None,
         )
-        for username, name, principal_id in rows
+        for username, name, principal_id, user_id in rows
     ]
 
 

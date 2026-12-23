@@ -1278,6 +1278,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
           disabled={!canAssign}
           teamId={c.teamId}
           onOffTeam={onOffTeam}
+          ownersOnly
         />
       </label>
       {staleOwner && <OwnerFix owner={staleOwner} canChange={canAssign} onAssignToMe={onAssignToMe} />}

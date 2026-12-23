@@ -2223,6 +2223,7 @@ export function CasePage({
                               onSelect={setReopenOwner}
                               disabled={!canAssign || busy}
                               teamId={c?.teamId}
+                              ownersOnly
                             />
                           </span>
                           <button className="btn" onClick={reopen} disabled={busy}>Reopen</button>

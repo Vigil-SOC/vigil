@@ -3502,6 +3502,21 @@
       color: var(--tx-faint);
    }
 
+   /* a line that belongs with the open menu, kept in view under the options */
+   .drop-menu-note {
+      position: sticky;
+      bottom: 0;
+      margin-top: 4px;
+      padding: 7px 10px;
+      background: var(--bg-2);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.45;
+      color: var(--tx2);
+      white-space: normal;
+      overflow-wrap: anywhere;
+   }
+
    .dd.clear {
       display: inline-flex;
       align-items: center;
