@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, useRef, type ReactNode } from 'react'
 import { buildRows, keepConnected, loglmSeen, needsAttention, withLoglm, type ServerRow } from './integrationHealth'
 import { isServerless } from './integrationsData'
-import { useIntegrationHealth, useIntegrationsConfig, useLoglmStatus, useMcpServers, type Phase, type ToggleResult } from './useSettings'
+import { useIntegrationHealth, useIntegrationsConfig, useLoglmStatus, useMcpServers, type Phase } from './useSettings'
 
 interface IntegrationsState {
   mcp: ReturnType<typeof useMcpServers>
@@ -12,10 +12,10 @@ interface IntegrationsState {
   rows: ServerRow[]
   /** the Need attention tile, the banner and the Settings nav badge */
   attention: ServerRow[]
-  /** LogLM's one status, read by Integrations, Alert collection and the LogLM card */
+  /** LogLM's one status, read by Integrations and Alert collection */
   loglm: ReturnType<typeof useLoglmStatus>
-  /** LogLM's one switch: intake (the loglm row's enabled), then its agent tools when set up */
-  setLoglm: (want: boolean) => Promise<ToggleResult>
+  /** LogLM's one switch: finding intake, the loglm row's enabled */
+  setLoglm: (want: boolean) => Promise<void>
 }
 
 const Ctx = createContext<IntegrationsState | null>(null)
@@ -61,17 +61,12 @@ export function IntegrationsStateProvider({ children }: { children: ReactNode })
   )
   // only Connected rows, so the Need attention tile is one of the tiles Connected adds up from
   const attention = useMemo(() => rows.filter((r) => r.connected && needsAttention(r)), [rows])
-  const setLoglm = async (want: boolean): Promise<ToggleResult> => {
+  const setLoglm = async (want: boolean) => {
     // the save re-posts every saved row: never from a config not yet (or not) read
     if (int.phase !== 'ready') throw new Error('integration settings are not loaded')
-    // intake first: it is what the switch promises; agent tools follow only when set up
     await int.setIntegrationEnabled('loglm', want, true)
-    // tools not set up are left alone both ways, so off then on restores what was there
-    const tools = servers.includes('loglm') && loglm.status?.mcp.configured
-    const res = tools ? await mcp.setServerEnabled('loglm', want) : { ok: true }
     loglm.reload()
     health.reload()
-    return res
   }
   return <Ctx.Provider value={{ mcp, int, health, phase, rows, attention, loglm, setLoglm }}>{children}</Ctx.Provider>
 }

@@ -11,7 +11,7 @@ const NEUTRAL_ICON = 'link'
 // data_source -> catalog id: the reverse of CATALOG_TO_SOURCE
 const SOURCE_TO_CATALOG = Object.fromEntries(Object.entries(CATALOG_TO_SOURCE).map(([id, src]) => [src, id]))
 
-/** The catalog entry's logo; a data_source with no mapping is tried as the catalog id itself (loglm). */
+/** The catalog entry's logo; a data_source with no mapping is tried as the catalog id itself. */
 function catalogLogo(key: string): string | undefined {
   const id = SOURCE_TO_CATALOG[key] ?? key
   return getAllIntegrations().find((i) => i.id === id)?.logo

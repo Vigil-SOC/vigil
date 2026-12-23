@@ -619,6 +619,15 @@ async def _startup(app: FastAPI):
     except Exception as e:  # pragma: no cover - probe is best-effort
         logger.warning("SecretsManager startup probe failed: %s", e)
 
+    # The retired LogLM connector's two secrets (#6898); deleting a missing key is a no-op
+    try:
+        from core.secrets import delete_secret
+
+        for _key in ("LOGLM_MINT_SECRET", "LOGLM_MCP_TOKEN"):
+            delete_secret(_key)
+    except Exception as e:
+        logger.warning("Could not delete the retired LogLM secrets: %s", e)
+
     # Load secrets into environment for MCP servers
     try:
         from core.secrets_manager import get_secret

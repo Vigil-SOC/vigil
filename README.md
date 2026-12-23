@@ -11,7 +11,7 @@ If Vigil is useful to you, a star helps others find it.
 
 Vigil is an open source, agentic AI SOC released under Apache 2.0. Your playbooks are plain-text Markdown files, your agent logic is readable code, and your integrations use an open standard ([MCP](https://modelcontextprotocol.io/)). It is a capability you own, not a black box you rent.
 
-Vigil runs on its own: a local clone, Docker, and any supported LLM provider (a local Ollama model works). [LogLM](https://www.deeptempo.ai/platform), DeepTempo's cybersecurity foundation model for [behavioral anomaly detection](https://www.deeptempo.ai/learning-center/behavioral-anomaly-detection), is an optional MCP integration you enable in Settings, not a prerequisite. Docs and community: [vigilsoc.org](https://vigilsoc.org).
+Vigil runs on its own: a local clone, Docker, and any supported LLM provider (a local Ollama model works). [LogLM](https://www.deeptempo.ai/platform), DeepTempo's cybersecurity foundation model for [behavioral anomaly detection](https://www.deeptempo.ai/learning-center/behavioral-anomaly-detection), is not a prerequisite; its findings arrive by file upload or an HTTP feed. Docs and community: [vigilsoc.org](https://vigilsoc.org).
 
 **Vigil is GA.** Stable releases and a daily beta of `main` are published on the [releases page](https://github.com/Vigil-SOC/vigil/releases/latest). We believe it is the first AI SOC built for a human *on* the loop rather than *in* it: what some call an *autonomous* SOC, as distinct from a merely agentic one.
 
@@ -493,7 +493,7 @@ Apache 2.0. See [LICENSE](LICENSE).
 ## References
 
 - [Vigil](https://vigilsoc.org/): project homepage
-- [DeepTempo](https://deeptempo.ai): Vigil sponsor; LogLM connects via MCP as an optional detection layer
+- [DeepTempo](https://deeptempo.ai): Vigil sponsor; LogLM findings arrive by file upload or an HTTP feed
 - [Vigil-SOC/metrics](https://github.com/Vigil-SOC/metrics): the project's adoption figures, published daily so anyone can check them
 - [Model Context Protocol](https://modelcontextprotocol.io/): MCP specification
 - [SOCBench](https://socbench.org): open benchmark for AI in cybersecurity operations

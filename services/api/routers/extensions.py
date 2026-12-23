@@ -39,7 +39,7 @@ async def get_extension_session_token(
     """Mint a short-lived session token for an extension's connector BFF."""
     # Mirror the connector's manifest `mountPoint.permission` server-side by
     # convention (`<id>.view`), so the API enforces the same RBAC gate the UI
-    # and the loglm.view grant do — otherwise any authenticated user could mint.
+    # does — otherwise any authenticated user could mint.
     deny_unless(current_user.user_id, f"{integration_id}.view")
     username = (
         getattr(current_user, "username", None)
