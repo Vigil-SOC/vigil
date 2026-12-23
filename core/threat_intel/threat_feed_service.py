@@ -12,7 +12,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
 
 import requests.auth
 
@@ -62,6 +62,18 @@ _STIX_TOKEN = re.compile(
 _STIX_ESCAPE = re.compile(r"\\(.)", re.S)
 
 
+# OpenCTI's STIX extension; its ``score`` is the analyst's threat score (0-100).
+OPENCTI_EXTENSION = "extension-definition--ea279b3e-5c71-4632-ac08-831c66a786ba"
+
+
+def _opencti_score(obj: Dict[str, Any]) -> Optional[float]:
+    ext = (obj.get("extensions") or {}).get(OPENCTI_EXTENSION)
+    score = ext.get("score") if isinstance(ext, dict) else None
+    if isinstance(score, (int, float)) and not isinstance(score, bool):
+        return float(score)
+    return None
+
+
 @dataclass
 class NormalizedIndicator:
     indicator_type: str
@@ -93,7 +105,9 @@ def parse_stix_indicator(
 
     out: List[NormalizedIndicator] = []
     confidence = obj.get("confidence")
-    threat_level = _confidence_to_level(confidence)
+    # OpenCTI's score sets the level when present; confidence is stored as sent.
+    score = _opencti_score(obj)
+    threat_level = _confidence_to_level(score if score is not None else confidence)
     labels = list(obj.get("labels") or [])
     valid_from = _parse_dt(obj.get("valid_from"))
     valid_until = _parse_dt(obj.get("valid_until"))
@@ -337,6 +351,13 @@ def pin_taxii_session(
     session.request = pinned_request
 
 
+class TaxiiRead(NamedTuple):
+    """One collection's read: its indicators, and how many objects failed to parse."""
+
+    indicators: List[NormalizedIndicator]
+    malformed: int
+
+
 def fetch_taxii_collection(
     server_url: str,
     collection_id: str,
@@ -345,8 +366,12 @@ def fetch_taxii_collection(
     since: Optional[datetime] = None,
     verify: Union[bool, str] = True,
     proxies: Optional[Dict[str, str]] = None,
-) -> List[NormalizedIndicator]:
+) -> TaxiiRead:
     """Pull a single TAXII 2.1 collection and return normalized indicators.
+
+    ``malformed`` counts objects that raised while parsing, so a caller can
+    tell a complete read from one that lost objects. A pattern Vigil does not
+    map (e.g. YARA) yields no indicators and is not malformed.
 
     ``verify`` (True, False or a CA bundle path) and ``proxies`` go to
     ``requests`` as they are; the defaults change nothing.
@@ -405,7 +430,7 @@ def fetch_taxii_collection(
             len(objects),
             first_error,
         )
-    return out
+    return TaxiiRead(out, malformed)
 
 
 # ---------------------------------------------------------------------------
@@ -416,22 +441,30 @@ def fetch_taxii_collection(
 def upsert_indicators(indicators: List[NormalizedIndicator]) -> Dict[str, int]:
     """Upsert normalized indicators into the threat_indicators table.
 
-    Returns inserted/updated/skipped counters. A row that fails is rolled back
-    alone and counted in ``skipped``; the other rows still commit.
+    Returns inserted/updated/unchanged/skipped counters. A row that fails is
+    rolled back alone and counted in ``skipped``; the other rows still commit.
+    A re-served row whose STIX object is unchanged keeps its ``last_seen``:
+    hunt proposals read the newest rows by it, and a full read re-serves all.
     """
     if not indicators:
-        return {"inserted": 0, "updated": 0, "skipped": 0}
+        return {"inserted": 0, "updated": 0, "unchanged": 0, "skipped": 0}
 
     try:
         from core.storage.connection import get_db_manager
         from core.storage.models import ThreatIndicator
     except Exception as e:  # noqa: BLE001
         logger.error("Cannot import DB manager / ThreatIndicator: %s", e)
-        return {"inserted": 0, "updated": 0, "skipped": len(indicators)}
+        return {
+            "inserted": 0,
+            "updated": 0,
+            "unchanged": 0,
+            "skipped": len(indicators),
+        }
 
     db = get_db_manager()
     inserted = 0
     updated = 0
+    unchanged = 0
     skipped = 0
     now = utcnow()
     first_error: Optional[Tuple[str, Exception]] = None
@@ -473,7 +506,11 @@ def upsert_indicators(indicators: List[NormalizedIndicator]) -> Dict[str, int]:
                             )
                         )
                     else:
-                        existing.last_seen = now
+                        changed = existing.raw_stix != ind.raw_stix
+                        if changed:
+                            existing.last_seen = now
+                        # Fields are still written: they derive from the object,
+                        # so this is a no-op unless the derivation changed.
                         if ind.confidence is not None:
                             existing.confidence = ind.confidence
                         if ind.threat_level:
@@ -488,8 +525,10 @@ def upsert_indicators(indicators: List[NormalizedIndicator]) -> Dict[str, int]:
                             existing.raw_stix = ind.raw_stix
                 if existing is None:
                     inserted += 1
-                else:
+                elif changed:
                     updated += 1
+                else:
+                    unchanged += 1
             except Exception as e:  # noqa: BLE001
                 logger.debug(
                     "Failed to upsert indicator %s/%s: %s",
@@ -509,7 +548,12 @@ def upsert_indicators(indicators: List[NormalizedIndicator]) -> Dict[str, int]:
             len(indicators),
             *first_error,
         )
-    return {"inserted": inserted, "updated": updated, "skipped": skipped}
+    return {
+        "inserted": inserted,
+        "updated": updated,
+        "unchanged": unchanged,
+        "skipped": skipped,
+    }
 
 
 def _unexpired_clause(now: datetime):
@@ -517,6 +561,52 @@ def _unexpired_clause(now: datetime):
     from core.storage.models import ThreatIndicator
 
     return (ThreatIndicator.valid_until.is_(None)) | (ThreatIndicator.valid_until > now)
+
+
+def reconcile_source(
+    source: str, served: Dict[Tuple[str, str], List[str]]
+) -> Dict[str, int]:
+    """Align one source's live rows with what a complete full read served.
+
+    ``served`` maps each (indicator_type, normalized value) the source's
+    collections serve to the collection ids serving it. A live row of this
+    source whose pair is not served expires now; one whose collection no
+    longer serves it is re-pointed to one that does. Expired rows and other
+    sources' rows are not touched. The caller must only pass a complete read.
+    """
+    from core.storage.connection import get_db_manager
+    from core.storage.models import ThreatIndicator as TI
+
+    now = utcnow()
+    expire: List[int] = []
+    repoint: Dict[str, List[int]] = {}
+    with get_db_manager().session_scope() as session:
+        rows = (
+            session.query(
+                TI.id, TI.indicator_type, TI.indicator_value, TI.collection_id
+            )
+            .filter(TI.source == source)
+            .filter(_unexpired_clause(now))
+            .all()
+        )
+        for row_id, kind, value, cid in rows:
+            serving = served.get((kind, value))
+            if not serving:
+                expire.append(row_id)
+            elif cid not in serving:
+                repoint.setdefault(serving[0], []).append(row_id)
+        updates = [(expire, {TI.valid_until: now})]
+        updates += [(ids, {TI.collection_id: cid}) for cid, ids in repoint.items()]
+        for ids, values in updates:
+            for i in range(0, len(ids), 1000):  # bounded IN lists
+                session.query(TI).filter(TI.id.in_(ids[i : i + 1000])).update(
+                    values, synchronize_session=False
+                )
+    return {
+        "live": len(rows),
+        "expired": len(expire),
+        "repointed": sum(len(ids) for ids in repoint.values()),
+    }
 
 
 def lookup_indicators(
