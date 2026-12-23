@@ -37,16 +37,16 @@ SPLUNK = register_descriptor(
 
 
 # Splunk's official MCP server: a remote entry whose ${SPLUNK_MCP_URL} and
-# ${SPLUNK_MCP_TOKEN} remote_target reads through get_secret at each connect. Both
-# are secret so a save lands them in the store under those names (the default
-# <ID>_<FIELD>), and a token saved in Settings is sent with no restart.
+# ${SPLUNK_MCP_TOKEN} remote_target reads from these fields at each connect, so a
+# save is used with no restart. The URL is an ordinary field; one saved earlier
+# as the secret SPLUNK_MCP_URL, or set in the environment, still resolves.
 SPLUNK_MCP = register_descriptor(
     IntegrationDescriptor(
         id="splunk-mcp",
         category="SIEM",
         mcp_server_names=("splunk",),
         fields=(
-            IntegrationField("url", secret=True),
+            IntegrationField("url"),
             IntegrationField("token", secret=True),
         ),
     )
