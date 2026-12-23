@@ -12170,8 +12170,9 @@ export interface paths {
          * Cancel Workflow Run
          * @description Cancel a paused or running workflow run (#128).
          *
-         *     Rejects any pending approval action on the run and finalises it
-         *     as ``cancelled`` with the supplied reason.
+         *     An approver, or whoever started the run, may stop it. Its waiting
+         *     questions are withdrawn, not answered, and the run finalises as
+         *     ``cancelled`` with the supplied reason.
          */
         post: operations["post_api_workflows_runs_run_id_cancel"];
         delete?: never;

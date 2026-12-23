@@ -133,9 +133,7 @@ def withdraw_for_run(
     with builtin_reader():
         for action in open_ones:
             with suppress(AlreadyDecided):
-                service.reject_action(
-                    action.action_id, reason, rejected_by=rejected_by
-                )
+                service.reject_action(action.action_id, reason, rejected_by=rejected_by)
     if open_ones:
         logger.info("withdrew %d unanswered approvals for %s", len(open_ones), run_id)
     return len(open_ones)
