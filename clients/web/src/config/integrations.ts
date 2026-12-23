@@ -638,7 +638,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         type: 'url',
         required: true,
         placeholder: 'https://splunk-mcp.example.com/mcp',
-        helpText: 'The server\'s streamable-HTTP endpoint; https only. Stored encrypted with the token.',
+        helpText: 'The server\'s streamable-HTTP endpoint; https only.',
       },
       {
         name: 'token',

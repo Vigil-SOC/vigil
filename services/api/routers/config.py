@@ -1493,7 +1493,6 @@ def get_integrations_config():
 def set_integrations_config(
     config: IntegrationsConfig,
     current_user: User = Depends(get_current_active_user),
-    bridge: IntegrationBridgeService = Depends(provide_integration_bridge),
     registry: Any = Depends(provide_mcp_registry),
 ):
     """
@@ -1803,14 +1802,6 @@ def set_integrations_config(
             "integrations": sanitized_integrations,
         },
     )
-
-    # Derive <ID>_MCP_URL env vars (e.g. LOGLM_MCP_URL) from any
-    # connectorUrl just saved, so static mcp-config.json remote-MCP
-    # entries resolve without a separately-set env var. Best-effort.
-    try:
-        bridge.derive_remote_mcp_env()
-    except Exception as e:
-        logger.warning(f"Could not derive remote MCP env vars: {e}")
 
     if kev_changed:
         try:
