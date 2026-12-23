@@ -128,6 +128,12 @@ function closedBy(closure: CaseClosureView | null): string {
   return time || who ? `Closed${time}${who}` : ''
 }
 
+/** Whose reason the closed summary shows. A close from before closes kept their own reasons names nobody. */
+function reasonSource(closure: CaseClosureView): string {
+  if (closure.verdict_state === 'before') return 'Recorded before closes kept their own reasons; may be from an earlier close'
+  return closure.verdict_by ? `Reason given by ${closure.verdict_by}` : ''
+}
+
 /** The whole Closed line, shared by the header reason and the Summary: time, closer, category, closer kind. */
 function closedLine(closure: CaseClosureView | null): string {
   const kind = closure?.closed_by_kind === 'agent' ? 'agent · awaiting your review' : closure?.closed_by_kind
@@ -2211,7 +2217,8 @@ export function CasePage({
                   <span className="case-closed-line">
                     {closedLine(closure)}
                   </span>
-                  <p className="case-closed-verdict">{closure?.verdict || '—'}</p>
+                  <p className="case-closed-verdict">{closure?.verdict || 'No reason given'}</p>
+                  {closure?.verdict && reasonSource(closure) && <span className="case-closed-line">{reasonSource(closure)}</span>}
                   {closedScore && <DismissalScore score={closedScore} />}
                   {verdict && closureFlag(closure, verdict.word) && <VerdictBlock verdict={verdict} card={false} />}
                   <ClosedRows fold={fold} phase={foldPhase} shown={[report, closure?.verdict ?? '']} />

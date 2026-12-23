@@ -13886,6 +13886,16 @@ export interface components {
              * @default
              */
             verdict: string;
+            /**
+             * Verdict By
+             * @default
+             */
+            verdict_by: string;
+            /**
+             * Verdict State
+             * @default none
+             */
+            verdict_state: string;
         };
         /**
          * CaseCommentSchema

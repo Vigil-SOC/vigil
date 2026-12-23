@@ -197,6 +197,9 @@ class CaseClosureView(BaseModel):
     closed_by_kind: str
     closed_at: Optional[str] = None
     verdict: str = ""
+    # Who gave it, and ``given``, ``none`` or ``before`` (may be from an earlier close).
+    verdict_by: str = ""
+    verdict_state: str = "none"
 
 
 class CaseRuleGuide(BaseModel):

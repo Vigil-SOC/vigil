@@ -34,6 +34,12 @@ class ClosureCategory(str, Enum):
     UNSPECIFIED = "unspecified"
 
 
+# The state of a case's standing reason (``CaseClosureInfo.standing_reason_state``).
+REASON_BEFORE = "before"  # closed before closes kept their own reasons
+REASON_NONE = "none"  # the standing close gave no reason
+REASON_GIVEN = "given"
+
+
 class FalsePositiveCause(str, Enum):
     """Which kind of fix a false-positive determination is.
 
