@@ -41,7 +41,6 @@ EVENTS = "wazuh-events-v5*"
 INTEGRATION_FIELD = "wazuh.integration.name"
 RUNNING_SPACES = ("standard", "custom")
 V5_XML = "not checked: Wazuh 5 doesn't run XML rules"
-V5_NO_API = "Wazuh 5's manager API no longer has {}"
 _PAGE = 1000
 # api_url -> (monotonic time asked, major version or None): one GET / per sweep.
 _majors: Dict[str, Tuple[float, Optional[int]]] = {}
