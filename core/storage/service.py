@@ -38,7 +38,8 @@ from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import lazyload, noload, selectinload
 
-from core.exceptions import TeamRefused, default_on_error
+from core.config import is_demo_mode
+from core.exceptions import CaseBusy, TeamRefused, default_on_error
 from core.storage import case_read_hook, case_trail_hook
 from core.storage.call_bodies import clear_finding_bodies
 from core.storage.case_insert import insert_case
@@ -546,6 +547,72 @@ def _trail_ingested(session, inserted: Dict[str, int]) -> None:
                     trail.hold(session, payload, datetime.now(timezone.utc))
             except Exception:  # noqa: BLE001
                 logger.exception("audit entry for findings from %s not held", source)
+
+
+# How long a write waits for a case another write holds. Set on the row lock
+# alone: the trail's advisory lock, taken later in the same transaction, waits
+# as it always has.
+CASE_LOCK_WAIT = "5s"
+_LOCK_NOT_AVAILABLE = "55P03"
+
+
+def case_for_write(session, case_id: str, *, wait: bool = False):
+    """The one place a case is taken for writing (#6963).
+
+    The row, locked to the end of ``session``'s transaction, when this caller
+    may read it; else None. In demo mode the in-memory case dict instead, which
+    has no row: a caller that needs one treats anything but a ``Case`` as missing.
+
+    Another write holding the case for more than ``CASE_LOCK_WAIT`` raises
+    ``CaseBusy`` and the transaction is spent. ``wait`` drops that limit, for a
+    write of Vigil's own that nothing would retry.
+
+    Take the case before the first trail append, and several cases in case-id
+    order. Hold no outside call while it is held.
+
+    Loaded without its findings, and locked before any ``case_findings``
+    insert: that insert share-locks this row for the foreign key, and the
+    later ``updated_at`` write needs it exclusively, so two links of one case
+    deadlock if each holds the share and then asks for the exclusive.
+    """
+    # Once per session, before any lock: a nested take must not open a
+    # second connection while it holds the row.
+    if "case_demo" not in session.info:
+        session.info["case_demo"] = is_demo_mode()
+    if session.info["case_demo"]:
+        from core.platform.demo_data_service import get_demo_data_service
+
+        return get_demo_data_service().get_case(case_id)
+    if not wait:
+        # Left to right: the setting as it stood, then this lock's bound.
+        prior = session.execute(
+            text(
+                "SELECT current_setting('lock_timeout'), "
+                "set_config('lock_timeout', :wait, true)"
+            ),
+            {"wait": CASE_LOCK_WAIT},
+        ).scalar_one()
+    try:
+        case = session.scalars(
+            select(Case)
+            .where(Case.case_id == case_id)
+            .options(noload(Case.findings))
+            .with_for_update()
+        ).first()
+    except OperationalError as exc:
+        if getattr(exc.orig, "pgcode", None) == _LOCK_NOT_AVAILABLE:
+            logger.warning(
+                "Case %s busy past %s; nothing written", case_id, CASE_LOCK_WAIT
+            )
+            raise CaseBusy(case_id) from exc
+        raise
+    if not wait:
+        session.execute(
+            text("SELECT set_config('lock_timeout', :prior, true)"), {"prior": prior}
+        )
+    if not case or not case_read_hook.may_read(case):
+        return None
+    return case
 
 
 class DatabaseService:
@@ -1505,8 +1572,8 @@ class DatabaseService:
             True if successful, False otherwise
         """
         with self._scope(session) as session:
-            case = session.get(Case, case_id)
-            if not case or not case_read_hook.may_read(case):
+            case = case_for_write(session, case_id)
+            if not isinstance(case, Case):
                 logger.warning(f"Case not found: {case_id}")
                 return False
 
@@ -1550,24 +1617,6 @@ class DatabaseService:
                 )
             logger.info(f"Deleted case: {case_id}")
             return True
-
-    def _readable_case(self, session, case_id: str) -> Optional[Case]:
-        """The case when this caller may read it, locked, without its findings.
-
-        The lock is taken before the ``case_findings`` insert. That insert
-        share-locks this row for the foreign key, and the later ``updated_at``
-        write needs it exclusively: two links of one case deadlock if each
-        holds the share and then asks for the exclusive.
-        """
-        case = session.scalars(
-            select(Case)
-            .where(Case.case_id == case_id)
-            .options(noload(Case.findings))
-            .with_for_update()
-        ).first()
-        if not case or not case_read_hook.may_read(case):
-            return None
-        return case
 
     def _note_finding_links(
         self,
@@ -1625,7 +1674,7 @@ class DatabaseService:
 
     @default_on_error(False, passthrough=case_trail_hook.RAISED)
     def add_finding_to_case(
-        self, case_id: str, finding_id: str, *, session=None
+        self, case_id: str, finding_id: str, *, session=None, wait: bool = False
     ) -> FindingLinkResult | bool:
         """
         Link one finding to a case.
@@ -1638,13 +1687,14 @@ class DatabaseService:
             finding_id: Finding ID
             session: The caller's session, so the link and the index write
                 commit together; None owns one here.
+            wait: Wait for the case without a limit (``case_for_write``).
 
         Returns:
             A ``FindingLinkResult``. False only when the write itself failed.
         """
         with self._scope(session) as session:
-            case = self._readable_case(session, case_id)
-            if case is None:
+            case = case_for_write(session, case_id, wait=wait)
+            if not isinstance(case, Case):
                 logger.warning(f"Case not found: {case_id}")
                 return FindingLinkResult(ok=False, case_missing=True)
             if session.get(Finding, finding_id) is None:
@@ -1671,8 +1721,8 @@ class DatabaseService:
         request. None when the case is missing. False when the write failed.
         """
         with self._scope(session) as session:
-            case = self._readable_case(session, case_id)
-            if case is None:
+            case = case_for_write(session, case_id)
+            if not isinstance(case, Case):
                 logger.warning(f"Case not found: {case_id}")
                 return None
 
@@ -1729,8 +1779,8 @@ class DatabaseService:
             A ``FindingUnlinkResult``. False only when the write itself failed.
         """
         with self._scope(session) as session:
-            case = self._readable_case(session, case_id)
-            if case is None:
+            case = case_for_write(session, case_id)
+            if not isinstance(case, Case):
                 logger.warning(f"Case not found: {case_id}")
                 return FindingUnlinkResult(ok=False, case_missing=True)
             if session.get(Finding, finding_id) is None:
