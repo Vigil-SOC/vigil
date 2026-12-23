@@ -393,9 +393,14 @@ export interface WfRunDetail extends WfRun {
   projection?: unknown
   /** The site's trace viewer at this run's traces (VIGIL_TRACE_LINK); null when the site names none. */
   trace_link?: string | null
+  /** Whether the signed-in person may stop this run; the server decides, the console only reads it. */
+  can_stop?: boolean
 }
 
 const RUN_POLL_MS = 5_000
+/** Said where Stop would be when the signed-in person may not stop the run. */
+export const STOP_NEEDS_APPROVER = 'Stopping this needs someone who can approve response actions'
+
 export const IN_FLIGHT: readonly string[] = RUN_STATUSES.filter((status) => RUN_STATUS_PROPS[status].live)
 
 /** One run's detail, refreshed while it is in flight. Shared by the start modal and

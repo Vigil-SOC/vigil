@@ -465,6 +465,11 @@ def queue_directive(
             status_code=503, detail="the action could not be recorded"
         ) from exc
 
+    if body.kind == "abort":
+        from core.workflows.run_cancel import withdraw_on_stop
+
+        withdraw_on_stop(run_id, current_user.username, body.text)
+
     return DirectiveResponse(
         directive_id=directive["directive_id"],
         kind=directive["kind"],

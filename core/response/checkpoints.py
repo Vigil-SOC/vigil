@@ -114,7 +114,9 @@ def raise_for_checkpoint(
 # the approvals queue kept filling with questions whose run was over, until a real
 # one was buried in them. Rejected rather than deleted, because who asked and why
 # it went unanswered is the record.
-def withdraw_for_run(run_id: str, reason: str, approvals=None) -> int:
+def withdraw_for_run(
+    run_id: str, reason: str, approvals=None, rejected_by: str = "agent"
+) -> int:
     from core.response.approval_service import (
         ActionStatus,
         AlreadyDecided,
@@ -131,7 +133,9 @@ def withdraw_for_run(run_id: str, reason: str, approvals=None) -> int:
     with builtin_reader():
         for action in open_ones:
             with suppress(AlreadyDecided):
-                service.reject_action(action.action_id, reason, rejected_by="agent")
+                service.reject_action(
+                    action.action_id, reason, rejected_by=rejected_by
+                )
     if open_ones:
         logger.info("withdrew %d unanswered approvals for %s", len(open_ones), run_id)
     return len(open_ones)
