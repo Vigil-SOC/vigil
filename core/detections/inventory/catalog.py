@@ -35,6 +35,10 @@ passed, flagged, failed or approved; unchecked with the check switched off.
 Only passed, approved and unchecked count; a held rule is listed and searched
 (its hit says ``held``), never counted, and by_tool counts it as ``held``.
 
+An overlay copy switched off (``OFF``: its current stage is off, or a Sigma
+copy whose rule's SIEM copies are all off) is listed and searched, never
+counted, and by_tool's overlay entry counts it as ``off``.
+
 A flag is a (rule, check) whose latest recorded change went pass -> fail, on a
 rule not removed (a drift flag stays on a removed copy). Nothing to fail, or a
 change to unknown, is no flag; a later change back to pass clears it. It is a
@@ -53,7 +57,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from sqlalchemy import Text, and_, case, cast, func, or_, select, text, tuple_
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import aliased, defer
 
 from core.detections.inventory.readers import OVERLAY_SOURCE
 from core.storage.connection import get_db_manager
@@ -98,26 +102,8 @@ IMPORT = DetectionRuleVersion.checks["import"]["result"].astext
 IMPORT_COUNTS = ("passed", "approved", "unchecked")
 IMPORT_HELD = ("pending", "flagged", "failed")
 HELD = IMPORT.in_(IMPORT_HELD)
-# The one predicate for what counts as coverage, everywhere.
-CREDITED = and_(
-    LINT.is_distinct_from("fail"), or_(IMPORT.is_(None), IMPORT.in_(IMPORT_COUNTS))
-)
 # No alert across Quiet's whole 30-day search: a never-firing rule.
 NEVER_FIRED = DetectionRuleVersion.checks["silent"]["days_fired"].astext == "0"
-# The per-tool tally columns _by_tool reads, in order, before the count.
-TALLIED = (
-    TOOL,
-    RUNS,
-    SEES,
-    QUIET,
-    ACCURATE,
-    NOISY,
-    SILENT,
-    CAUGHT,
-    NEVER_FIRED,
-    LINT_FAILS,
-    HELD,
-)
 RUNS_RESULTS = ("pass", "fail", "unknown")
 # The rollout stages a listed copy can be in (#3995).
 STAGES = ("shadow", "live", "off")
@@ -144,6 +130,69 @@ CURRENT_STAGE = (
         DetectionRuleStage.id.desc(),
     )
     .subquery("current_stage")
+)
+
+
+def _is_off(rule: Any) -> Any:
+    """``rule`` (DetectionRule or an alias) is in the off stage now."""
+    return (
+        select(CURRENT_STAGE.c.rule_id)
+        .where(CURRENT_STAGE.c.rule_id == rule.id, CURRENT_STAGE.c.stage == "off")
+        .correlate(rule)
+        .exists()
+    )
+
+
+# Another listed copy of the same overlay rule (as _rule_of_copy groups them).
+_SIBLING = aliased(DetectionRule, name="sibling")
+_SIBLINGS = and_(
+    _SIBLING.source == DetectionRule.source,
+    _SIBLING.name == DetectionRule.name,
+    _SIBLING.id != DetectionRule.id,
+    _SIBLING.status.in_(("active", "disabled")),
+)
+# A switched-off overlay copy, no coverage (#6780): a SIEM copy whose current
+# stage is off, or a Sigma copy (never staged) whose rule has a staged copy and
+# no listed SIEM copy that isn't off (a Wazuh copy has no stage, so it isn't).
+OFF = and_(
+    DetectionRule.source == OVERLAY_SOURCE,
+    or_(
+        and_(DetectionRule.language != "sigma", _is_off(DetectionRule)),
+        and_(
+            DetectionRule.language == "sigma",
+            select(_SIBLING.id)
+            .join(DetectionRuleStage, DetectionRuleStage.rule_id == _SIBLING.id)
+            .where(_SIBLINGS)
+            .correlate(DetectionRule)
+            .exists(),
+            ~select(_SIBLING.id)
+            .where(_SIBLINGS, _SIBLING.language != "sigma", ~_is_off(_SIBLING))
+            .correlate(DetectionRule)
+            .exists(),
+        ),
+    ),
+)
+# The one predicate for what counts as coverage, everywhere: not failing lint,
+# not held by the import check, not switched off.
+CREDITED = and_(
+    LINT.is_distinct_from("fail"),
+    or_(IMPORT.is_(None), IMPORT.in_(IMPORT_COUNTS)),
+    ~OFF,
+)
+# The per-tool tally columns _by_tool reads, in order, before the count.
+TALLIED = (
+    TOOL,
+    RUNS,
+    SEES,
+    QUIET,
+    ACCURATE,
+    NOISY,
+    SILENT,
+    CAUGHT,
+    NEVER_FIRED,
+    LINT_FAILS,
+    HELD,
+    OFF,
 )
 LINKED_KINDS = ("same_id", "known_name", "agent")
 LINKED = DetectionRule.link_kind.in_(LINKED_KINDS)
@@ -743,8 +792,9 @@ def _by_tool(rows: Iterable[Any]) -> Dict[str, Dict[str, Any]]:
     """(TALLIED..., count) rows as rules per tool, and for a SIEM's its Runs, Sees,
     Quiet, Accurate, Noisy, Silent and Caught, and (where Noisy and Silent run)
     its never-firing rules. A repo or overlay entry counts its rules failing lint
-    (``lint_failing``) and those held by the import check (``held``), which are
-    not coverage."""
+    (``lint_failing``) and those held by the import check (``held``), and an
+    overlay entry its switched-off copies (``off``, ``OFF``), which are not
+    coverage."""
     out: Dict[str, Dict[str, Any]] = {}
     for *tallied, count in rows:
         (
@@ -759,6 +809,7 @@ def _by_tool(rows: Iterable[Any]) -> Dict[str, Dict[str, Any]]:
             never,
             lint_fails,
             held,
+            off,
         ) = tallied
         entry = out.setdefault(tool, {"rules": 0})
         entry["rules"] += count
@@ -767,6 +818,8 @@ def _by_tool(rows: Iterable[Any]) -> Dict[str, Dict[str, Any]]:
                 count if lint_fails else 0
             )
             entry["held"] = entry.get("held", 0) + (count if held else 0)
+            if tool == OVERLAY:
+                entry["off"] = entry.get("off", 0) + (count if off else 0)
         elif tool in LISTING_SIEMS:  # a provider inventory has no checks to tally
             for check, result in (
                 ("runs", runs),
@@ -801,7 +854,8 @@ def rule_counts() -> Dict[str, int]:
 
 def rules_by_technique() -> Dict[str, Set[int]]:
     """Each technique an active rule declares, and the ids of those rules; a rule
-    failing lint or held by the import check is no coverage and left out."""
+    failing lint, held by the import check or switched off is no coverage and left out.
+    """
     technique = func.unnest(DetectionRule.techniques).table_valued("t").alias("t")
     with get_db_manager().session_scope() as session:
         rows = session.execute(
@@ -817,7 +871,7 @@ def rules_by_technique() -> Dict[str, Set[int]]:
 
 def rules_by_tactic() -> Dict[str, int]:
     """How many active rules declare each tactic (only Sigma and Elastic do),
-    leaving out rules failing lint or held."""
+    leaving out rules failing lint, held or switched off."""
     tactic = func.unnest(DetectionRule.tactics).table_valued("t").alias("t")
     with get_db_manager().session_scope() as session:
         rows = session.execute(
@@ -833,7 +887,7 @@ def rules_by_tactic() -> Dict[str, int]:
 
 def techniques_per_language() -> Dict[str, int]:
     """Distinct techniques the active rules of each format declare, leaving out
-    rules failing lint or held."""
+    rules failing lint, held or switched off."""
     technique = func.unnest(DetectionRule.techniques).table_valued("t").alias("t")
     with get_db_manager().session_scope() as session:
         rows = session.execute(
@@ -848,8 +902,8 @@ def techniques_per_language() -> Dict[str, int]:
 
 
 def rules_for_technique(technique: str, top: int = 5) -> Dict[str, Any]:
-    """Active rules declaring ``technique``: the count by format (rules failing lint
-    or held left out, as they are no coverage) and the first ``top`` with their stage,
+    """Active rules declaring ``technique``: the count by format (rules failing lint,
+    held or switched off left out, as they are no coverage) and the first ``top`` with their stage,
     what LogLM flagged on it, and the concluded hunts that tested it."""
     declares = DetectionRule.techniques.contains([technique])
     with get_db_manager().session_scope() as session:

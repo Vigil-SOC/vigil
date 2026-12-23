@@ -8,13 +8,15 @@ ATT&CK tactic columns, with its state:
   overlay copy passing both counts too, under its language's SIEM
   (``catalog.live_overlay_ids``), one handed off to a linked SIEM copy not;
 - ``unproven``: an active rule declares it, but no SIEM copy of one is proven;
-- ``no_rule``: no active rule that counts declares it: only a disabled, held
-  or lint-failing rule does, or only alerts show it.
+- ``no_rule``: no active rule that counts declares it: only a disabled, held,
+  switched-off or lint-failing rule does, or only alerts show it.
 
 What counts is ``catalog.CREDITED``, as everywhere coverage is read: a rule
-failing lint, or held by the import check (``import_check``: a new repo rule
-or version not yet passed or approved), is no coverage. Each row says how many
-held rules declare it, as it says for disabled ones.
+failing lint, held by the import check (``import_check``: a new repo rule
+or version not yet passed or approved), or switched off (``catalog.OFF``: an
+overlay copy whose current stage is off, or its Sigma copy once every SIEM copy
+of the rule is off) is no coverage. Each row says how many held rules and how
+many off rules declare it (``held``, ``off``), as it says for disabled ones.
 
 Each row is split by SIEM (Elastic, Splunk, Wazuh): that SIEM's active copies
 declaring it and how many are proven and caught. A rule counts once however many copies
@@ -101,6 +103,7 @@ def _copies(session: Any) -> List[Any]:
             DetectionRuleVersion.checks["caught"]["at"].astext.label("caught_at"),
             catalog.CREDITED.label("credited"),
             catalog.HELD.label("held"),
+            catalog.OFF.label("off"),
             DetectionRuleVersion.checks["replay"]["result"].astext.label("replay"),
             DetectionRuleVersion.checks["replay"]["source"].astext.label(
                 "replay_source"
@@ -192,7 +195,8 @@ def coverage() -> Dict[str, Any]:
     rules: Dict[str, Set[Any]] = {}
     disabled: Dict[str, Set[Any]] = {}
     held: Dict[str, Set[Any]] = {}
-    # Techniques an active rule declares that is no coverage (lint or held).
+    off: Dict[str, Set[Any]] = {}
+    # Techniques an active rule declares that is no coverage (lint, held or off).
     uncounted: Set[str] = set()
     replayed: Dict[str, Set[Any]] = {}
     caught: Dict[str, Set[Any]] = {}
@@ -214,7 +218,9 @@ def coverage() -> Dict[str, Any]:
                 continue
             if not copy.credited:
                 uncounted.add(technique)
-                if copy.held:
+                if copy.off:
+                    off.setdefault(technique, set()).add(rule)
+                elif copy.held:
                     held.setdefault(technique, set()).add(rule)
                 continue
             rules.setdefault(technique, set()).add(rule)
@@ -265,6 +271,8 @@ def coverage() -> Dict[str, Any]:
                 ),
                 # Active rules declaring it held by the import check.
                 "held": len(held.get(technique, set()) - rules.get(technique, set())),
+                # Rules declaring it whose overlay copies are switched off.
+                "off": len(off.get(technique, set()) - rules.get(technique, set())),
                 "seen": seen.get(technique, 0),
                 "replayed": len(replayed.get(technique, ())),
                 "caught": len(caught.get(technique, ())),
@@ -315,8 +323,11 @@ def coverage() -> Dict[str, Any]:
             "caught, then caught with every catch stale, then the rest, most alerts "
             "seen first; it "
             "says nothing about which tests an emulation runner holds. A disabled "
-            "rule, one failing lint, or one held by the import check (a new repo "
-            "rule or version not yet passed or approved) is no coverage. A rule counts once however many copies it has."
+            "rule, one failing lint, one held by the import check (a new repo "
+            "rule or version not yet passed or approved), or a switched-off overlay "
+            "copy (its current stage is off; its Sigma copy once every SIEM copy of "
+            "the rule is off) is no coverage; each row counts its off rules. A rule "
+            "counts once however many copies it has."
         ),
     }
 
@@ -1020,7 +1031,7 @@ def _reads(runs: List[_Run], since: datetime, paths: bool = False) -> Dict[str, 
                     "blind"
                 ),
             ).join(DetectionRuleVersion, catalog._latest_join())
-            # A held or lint-failing rule is no coverage, here as everywhere.
+            # A held, lint-failing or switched-off rule is no coverage, here as everywhere.
             .where(catalog.ACTIVE, catalog.CREDITED)
         ).all()
         out["rule_of"] = catalog._rule_of_copy(session)
