@@ -5,6 +5,7 @@ import { Icon } from '../../shared/icons'
 import '../../shared/kit.css'
 import { ConfirmDialog, Field, Popup, Select, SettingsCard, TextInput } from '../../shared/ui'
 import { invitesApi, teamsApi } from '../../services/api'
+import { stepUpDetailOf } from '../../services/stepUp'
 import type { Schema } from '../../services/apiTypes'
 import type { SectionProps } from './types'
 
@@ -167,7 +168,7 @@ export default function InvitesCard({
       setOpen(false)
       issued(data)
     } catch (e) {
-      setError(errText(e, 'Failed to invite'))
+      if (!stepUpDetailOf(e)) setError(errText(e, 'Failed to invite'))
     } finally {
       setBusy(false)
     }
@@ -182,7 +183,7 @@ export default function InvitesCard({
       const { data } = await invitesApi.resend(row.link_id, via)
       issued(data)
     } catch (e) {
-      notify('err', errText(e, 'Failed to resend'))
+      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to resend'))
     } finally {
       setResending(null)
     }
@@ -197,7 +198,7 @@ export default function InvitesCard({
       setRevoking(null)
       reload()
     } catch (e) {
-      notify('err', errText(e, 'Failed to revoke'))
+      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to revoke'))
     } finally {
       setBusy(false)
     }
