@@ -9487,7 +9487,8 @@ export interface paths {
          * @description Put the setting back to its value before an apply, when nothing has
          *     changed it since. Returns the new history entry.
          *
-         *     The same change is not suggested again for 30 days.
+         *     The same change is not suggested again for 30 days; if its follow-up read
+         *     worse, not while the Vigil version and the function's model are the same.
          */
         post: operations["post_api_supervisory_history_history_id_undo"];
         delete?: never;
@@ -17157,6 +17158,10 @@ export interface components {
             at: string;
             /** By Vigil */
             by_vigil?: boolean | null;
+            /** Context */
+            context?: {
+                [key: string]: unknown;
+            } | null;
             /** From */
             from: string;
             /** Id */
@@ -17172,6 +17177,10 @@ export interface components {
              * @enum {string}
              */
             outcome: "applied" | "dismissed" | "undone";
+            /** Result */
+            result?: {
+                [key: string]: unknown;
+            } | null;
             /** To */
             to: string;
             /** Undoable */

@@ -2,11 +2,13 @@
 
 A check makes a suggestion with :func:`propose`; the page reads them with
 :func:`read`; a person dismisses one with :func:`dismiss`. History is
-append-only, one row per apply, undo or dismissal.
+append-only, one row per apply, undo or dismissal; an apply records its
+context (Vigil version, the function's model) and the follow-up its result.
 """
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -14,23 +16,39 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import func, select, text, update
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy.orm import Session, aliased
 
 from core.intent import FIELDS_BY_KEY, label
 from core.response.config import applied_intent, managed_widening
 from core.storage.models.supervisory import SupervisoryHistory, SupervisorySuggestion
 from core.storage.unit_of_work import unit_of_work
-from core.supervisory.settings import ACT_LOCKED, CEILING_UNREAD, STOPPED
+from core.supervisory.settings import (
+    ACT_LOCKED,
+    CEILING_UNREAD,
+    STOPPED,
+    model_in_force,
+)
+from core.version import __version__
+
+logger = logging.getLogger(__name__)
 
 # The reasons the page offers. Anything else is refused.
 DISMISS_REASONS = ("Too risky", "Evidence looks wrong", "Not now", "Already handled")
 FUNCTIONS = ("triage", "investigation", "response")
 COLUMN_KINDS = ("text", "mono", "case", "action")
 EFFECTS = ("better", "worse", "same")
-# A dismissal, whatever its reason, or an undo holds the same change back this long.
+# A dismissal, whatever its reason, or an undo holds the same change back this
+# long; an undo of an apply that read worse holds it by context instead.
 RESUGGEST_AFTER = timedelta(days=30)
 LIVE = ("open", "held")
+# The same change read worse and was undone: shown, never applied or dismissed,
+# until the Vigil version or the function's model differs from that apply's.
+HELD_BACK = "held_back"
+# What propose replaces or refreshes: one per setting (uq_supervisory_suggestions_live).
+REPLACEABLE = (*LIVE, HELD_BACK)
+# What a prediction may name: the measures the follow-up counts.
+MEASURES = ("missed_attacks", "false_alarms", "cost_per_run", "time_per_run")
 HISTORY_LIMIT = 100
 # The history actor of a change Vigil made itself (core.supervisory.model_change).
 VIGIL = "Vigil"
@@ -79,6 +97,8 @@ _CARD_FIELDS = (
     "table",
     "replay_title",
     "replay_rows",
+    "prediction",
+    "no_prediction",
 )
 
 
@@ -152,6 +172,7 @@ def propose(
     widens_autonomy: bool = False,
     held_incident: dict[str, Any] | None = None,
     medic_unread: bool = False,
+    check_name: str | None = None,
 ) -> str | None:
     """Store a suggestion, replacing the live one for the same setting.
 
@@ -165,7 +186,10 @@ def propose(
     Returns None, storing nothing, when a person dismissed or undid this same
     change (same setting, same from and to values, see ``same_value``) within
     ``RESUGGEST_AFTER``; after that the change can be suggested again if the
-    data still supports it. A malformed card or incident raises ``TypeError``.
+    data still supports it. An undo of an apply whose follow-up read worse is
+    not counted there: while the Vigil version and the function's model are
+    the ones that apply was made under, the change is stored ``held_back``.
+    A malformed card or incident raises ``TypeError``.
     """
     _check_card(card)
     _check_incident(held_incident)
@@ -182,17 +206,23 @@ def propose(
         _lock(session, key)
         if _held_back(session, key, from_value, to_value):
             return None
+        holding = _holding_attempt(session, fn, key, from_value, to_value)
         # The comparison results the card rests on stay with it, not on the page.
         card = {k: card.get(k) for k in (*_CARD_FIELDS, "evidence_results")}
         if card.get("check") is None:
             card["check"] = _kept_check(session, key, from_value, to_value)
-        if held_incident is None and medic_unread:
+        if holding is not None:
+            card["held_back"] = holding
+            held_incident = None
+        elif held_incident is None and medic_unread:
             held_incident = _kept_hold(session, key)
+        state = HELD_BACK if holding else "held" if held_incident else "open"
+        found_at = datetime.now(UTC)
         live = session.execute(
             select(SupervisorySuggestion)
             .where(
                 SupervisorySuggestion.setting_key == key,
-                SupervisorySuggestion.state.in_(LIVE),
+                SupervisorySuggestion.state.in_(REPLACEABLE),
             )
             .with_for_update()
         ).scalar_one_or_none()
@@ -205,14 +235,14 @@ def propose(
             # before this check can still apply or dismiss it.
             live.fn, live.verb, live.widens_autonomy = fn, verb, widens_autonomy
             live.card = card  # a new dict, so the JSONB column is written
-            live.state = "held" if held_incident else "open"
-            live.held_incident = held_incident
+            live.state, live.held_incident = state, held_incident
+            live.check_name, live.found_at = check_name, found_at
             return live.suggestion_id
         session.execute(
             update(SupervisorySuggestion)
             .where(
                 SupervisorySuggestion.setting_key == key,
-                SupervisorySuggestion.state.in_(LIVE),
+                SupervisorySuggestion.state.in_(REPLACEABLE),
             )
             .values(state="superseded")
         )
@@ -227,8 +257,10 @@ def propose(
                 to_value=to_value,
                 widens_autonomy=widens_autonomy,
                 card=card,
-                state="held" if held_incident else "open",
+                state=state,
                 held_incident=held_incident,
+                check_name=check_name,
+                found_at=found_at,
             )
         )
     return suggestion_id
@@ -252,7 +284,7 @@ def _kept_check(
     for live in session.execute(
         select(SupervisorySuggestion).where(
             SupervisorySuggestion.setting_key == key,
-            SupervisorySuggestion.state.in_(LIVE),
+            SupervisorySuggestion.state.in_(REPLACEABLE),
         )
     ).scalars():
         check = (live.card or {}).get("check")
@@ -369,21 +401,90 @@ def lock_orchestrator_row(session: Session) -> None:
 
 
 def _held_back(session: Session, key: str, from_value: str, to_value: str) -> bool:
-    """A person dismissed or undid this same change within ``RESUGGEST_AFTER``."""
+    """A person dismissed this same change, or it was undone, within
+    ``RESUGGEST_AFTER``; an undo of an apply that read worse is left to
+    :func:`_holding_attempt`."""
     since = datetime.now(UTC) - RESUGGEST_AFTER
     standing = session.execute(
         select(SupervisoryHistory.from_value, SupervisoryHistory.to_value).where(
             SupervisoryHistory.setting_key == key,
-            SupervisoryHistory.outcome.in_(("dismissed", "undone")),
             SupervisoryHistory.at >= since,
+            or_(
+                SupervisoryHistory.outcome == "dismissed",
+                and_(
+                    SupervisoryHistory.outcome == "undone",
+                    SupervisoryHistory.suggestion_id.notin_(
+                        select(_read_worse().c.suggestion_id)
+                    ),
+                ),
+            ),
         )
     )
-    from_value, to_value = _held_value(key, from_value), _held_value(key, to_value)
-    return any(
-        same_value(_held_value(key, f), from_value)
-        and same_value(_held_value(key, t), to_value)
-        for f, t in standing
+    return any(_same_change(key, f, t, from_value, to_value) for f, t in standing)
+
+
+def _same_change(key: str, f: str, t: str, from_value: str, to_value: str) -> bool:
+    """Whether ``f`` → ``t`` is the change ``from_value`` → ``to_value``, as a hold reads it."""
+    return same_value(_held_value(key, f), _held_value(key, from_value)) and same_value(
+        _held_value(key, t), _held_value(key, to_value)
     )
+
+
+def _read_worse():
+    """Applies whose follow-up read worse and that were later undone."""
+    undo = aliased(SupervisoryHistory)
+    return (
+        select(SupervisoryHistory)
+        .where(
+            SupervisoryHistory.outcome == "applied",
+            SupervisoryHistory.result["verdict"].astext == "worse",
+            select(undo.id)
+            .where(
+                undo.suggestion_id == SupervisoryHistory.suggestion_id,
+                undo.outcome == "undone",
+                undo.id > SupervisoryHistory.id,
+            )
+            .exists(),
+        )
+        .subquery("read_worse")
+    )
+
+
+def _holding_attempt(
+    session: Session, fn: str, key: str, from_value: str, to_value: str
+) -> dict[str, Any] | None:
+    """The newest apply of this same change that read worse, was undone, and was
+    made under the Vigil version and ``fn`` model in force now: its history id
+    and that context. None when there is none."""
+    worse = _read_worse()
+    attempts = [
+        (h.id, h.context or {})
+        for h in session.execute(
+            select(worse).where(worse.c.setting_key == key).order_by(worse.c.id.desc())
+        ).all()
+        if _same_change(key, h.from_value, h.to_value, from_value, to_value)
+    ]
+    if not attempts:
+        return None
+    now = {"version": __version__, "model": _model_now(fn, key, from_value)}
+    for history_id, context in attempts:
+        # A function with no model setting has null on both sides: the same. A
+        # model unread at the apply is not evidence it changed: only the version.
+        if context.get("version") == now["version"] and (
+            context.get("model_unread") or context.get("model") == now["model"]
+        ):
+            return {"history_id": history_id, **now}
+    return None
+
+
+def _model_now(fn: str, key: str, from_value: str) -> str | None:
+    """The ``fn`` model in force for a change that starts at ``from_value``. On
+    a model key that is ``from_value`` itself, so no read is needed."""
+    if key.startswith("model."):
+        from core.model_assignment import split_effort
+
+        return split_effort(from_value)[0]
+    return model_in_force(fn)
 
 
 def _check_card(card: dict[str, Any]) -> None:
@@ -431,6 +532,32 @@ def _check_card(card: dict[str, Any]) -> None:
         and isinstance(check.get("text"), str)
     ):
         raise TypeError("card.check needs passed and text, or is null")
+    prediction = card.get("prediction")
+    if prediction is None:
+        if not isinstance(card.get("no_prediction"), str) or not card["no_prediction"]:
+            raise TypeError("card.no_prediction must say why there is no prediction")
+    elif not (
+        isinstance(prediction, list)
+        and prediction
+        and all(
+            isinstance(m, dict)
+            and m.get("measure") in MEASURES
+            and all(_number(m.get(k)) for k in ("now", "predicted"))
+            and all(
+                isinstance(m.get(k), int) and not isinstance(m.get(k), bool)
+                for k in ("examples", "examples_now")
+            )
+            for m in prediction
+        )
+    ):
+        raise TypeError(
+            "card.prediction is a list of measure, now, predicted, examples_now "
+            "and examples, or null"
+        )
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _check_incident(incident: dict[str, Any] | None) -> None:
@@ -466,7 +593,7 @@ def read(
         live = (
             session.execute(
                 select(SupervisorySuggestion)
-                .where(SupervisorySuggestion.state.in_(LIVE))
+                .where(SupervisorySuggestion.state.in_(REPLACEABLE))
                 .order_by(SupervisorySuggestion.created_at.desc())
             )
             .scalars()
@@ -495,14 +622,87 @@ def read(
         )
         latest = _latest_per_suggestion(session, applied_ids)
         whys = _whys(session, {h.suggestion_id for h in history if h.actor == VIGIL})
+        attempts = _attempts(session, {s.setting_key for s in live})
         return {
-            "suggestions": [_suggestion(s, ctx) for s in live if s.state == "open"],
-            "held": [_held(s) for s in live if s.state == "held"],
+            "suggestions": [
+                {**_suggestion(s, ctx), "attempts": attempts.get(s.setting_key, [])}
+                for s in live
+                if s.state == "open"
+            ],
+            "held": [
+                {**_held(s), "attempts": attempts.get(s.setting_key, [])}
+                for s in live
+                if s.state == "held"
+            ],
+            "held_back": [
+                _held_back_card(s, attempts.get(s.setting_key, []))
+                for s in live
+                if s.state == HELD_BACK
+            ],
             "history": [
                 _entry(h, _undoable(h, states, latest, ctx), whys.get(h.suggestion_id))
                 for h in history
             ],
+            "track_record": _track_record(session),
         }
+
+
+def _attempts(session: Session, keys: set[str]) -> dict[str, list[dict[str, Any]]]:
+    """Every history row of each key, newest first, with who acted and what the
+    suggestion predicted: the earlier attempts at that change."""
+    if not keys:
+        return {}
+    rows = session.execute(
+        select(SupervisoryHistory, SupervisorySuggestion.card)
+        .join(
+            SupervisorySuggestion,
+            SupervisorySuggestion.suggestion_id == SupervisoryHistory.suggestion_id,
+        )
+        .where(SupervisoryHistory.setting_key.in_(keys))
+        .order_by(SupervisoryHistory.at.desc(), SupervisoryHistory.id.desc())
+    ).all()
+    out: dict[str, list[dict[str, Any]]] = {}
+    for h, card in rows:
+        card = card or {}
+        out.setdefault(h.setting_key, []).append(
+            {
+                **_entry(h),
+                "actor": h.actor,
+                "prediction": card.get("prediction"),
+                "no_prediction": card.get("no_prediction"),
+            }
+        )
+    return out
+
+
+def _track_record(session: Session) -> dict[str, dict[str, int]]:
+    """Per check that has made a prediction: how many followed-up predictions
+    held, missed, or had not enough to tell. Counted on read."""
+    predicted = session.execute(
+        select(SupervisorySuggestion.check_name)
+        .where(
+            SupervisorySuggestion.check_name.isnot(None),
+            func.jsonb_typeof(SupervisorySuggestion.card["prediction"]) == "array",
+        )
+        .distinct()
+    ).scalars()
+    record = {name: {"held": 0, "missed": 0, "not_enough": 0} for name in predicted}
+    word = SupervisoryHistory.result["held"].astext
+    for name, held, n in session.execute(
+        select(SupervisorySuggestion.check_name, word, func.count())
+        .join(
+            SupervisorySuggestion,
+            SupervisorySuggestion.suggestion_id == SupervisoryHistory.suggestion_id,
+        )
+        .where(
+            SupervisoryHistory.outcome == "applied",
+            SupervisorySuggestion.check_name.isnot(None),
+            word.in_(("held", "missed", "not_enough")),
+        )
+        .group_by(SupervisorySuggestion.check_name, word)
+    ):
+        record.setdefault(name, {"held": 0, "missed": 0, "not_enough": 0})[held] = n
+    return record
 
 
 def can_undo(
@@ -569,8 +769,19 @@ def record(
     principal_id: str | None,
     note: str = "",
 ) -> dict[str, Any]:
-    """Write one history row and move the suggestion to the matching state."""
+    """Write one history row and move the suggestion to the matching state. An
+    apply records the context it was made under: the Vigil version and the
+    function's model."""
     row.state = outcome
+    context = None
+    if outcome == "applied":
+        try:
+            model = _model_now(row.fn, row.setting_key, row.from_value)
+        except Exception:  # noqa: BLE001 - the apply must not fail on this read
+            logger.warning("model in force not read for %s", row.setting_key)
+            context = {"version": __version__, "model": None, "model_unread": True}
+        else:
+            context = {"version": __version__, "model": model}
     entry = SupervisoryHistory(
         suggestion_id=row.suggestion_id,
         at=datetime.now(UTC),
@@ -581,6 +792,7 @@ def record(
         note=note,
         actor=actor,
         actor_principal_id=principal_id,
+        context=context,
     )
     session.add(entry)
     session.flush()
@@ -663,6 +875,8 @@ def _suggestion(s: SupervisorySuggestion, ctx: _Ctx) -> dict[str, Any]:
         "to": s.to_value,
         "widens_autonomy": s.widens_autonomy,
         "suggested_at": _iso(s.created_at),
+        "found_at": _iso(s.found_at),
+        "check_name": s.check_name,
         **{k: card.get(k) for k in _CARD_FIELDS},
         # The 30-case check is for investigation suggestions only.
         "check": card.get("check") if s.fn == "investigation" else None,
@@ -774,6 +988,41 @@ def _typed(value: str) -> Any:
     return float(value)
 
 
+def _held_back_card(
+    s: SupervisorySuggestion, attempts: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """A held-back change, the apply that holds it, why, and what releases it."""
+    card = s.card or {}
+    holding = card.get("held_back") or {}
+    attempt = next(
+        (a for a in attempts if a["id"] == str(holding.get("history_id"))), None
+    )
+    version, model = holding.get("version"), holding.get("model")
+    when = f" on {attempt['at'][:10]} by {attempt['actor']}" if attempt else ""
+    under = f"Vigil {version}" + (f", {s.fn} model {model}" if model else "")
+    releases = f"A Vigil version other than {version}" + (
+        f", or another {s.fn} model than {model}" if model else ""
+    )
+    return {
+        "id": s.suggestion_id,
+        "fn": s.fn,
+        "verb": s.verb,
+        "key": s.setting_key,
+        "from": s.from_value,
+        "to": s.to_value,
+        "check_name": s.check_name,
+        "found_at": _iso(s.found_at),
+        **{k: card.get(k) for k in _CARD_FIELDS},
+        "attempt": attempt,
+        "held_because": (
+            f"Applied{when} under {under}: the follow-up read it worse and it "
+            "was undone. It is not suggested again while both are the same."
+        ),
+        "releases": f"{releases}. The setting itself can still be changed in Settings.",
+        "attempts": attempts,
+    }
+
+
 def _held(s: SupervisorySuggestion) -> dict[str, Any]:
     return {
         "id": s.suggestion_id,
@@ -813,6 +1062,9 @@ def _entry(
     if h.outcome == "applied":
         entry["improved"] = h.improved
         entry["undoable"] = undoable
+        # Null on rows from before the record (#6936), and result until followed up.
+        entry["context"] = h.context
+        entry["result"] = h.result
     if h.actor == VIGIL:
         entry["by_vigil"] = True
         entry["why"] = why or ""

@@ -513,6 +513,37 @@ def _secs(v: Optional[float]) -> str:
     return "not measured" if v is None else f"{v:.1f}s"
 
 
+def _prediction(fn: str, cur: dict, cand: dict) -> dict[str, Any]:
+    """The card's prediction, from the rates its replay rows show. Only triage's
+    are counted by the follow-up's own rule (``followup.triage_judged``)."""
+    if fn != "triage":
+        return {
+            "prediction": None,
+            "no_prediction": "False closes and spend are counted by another rule "
+            "than the follow-up's, so it could not check a prediction",
+        }
+    measures = [
+        {
+            "measure": measure,
+            "now": cur[field]["rate"],
+            "predicted": cand[field]["rate"],
+            "examples_now": cur[field]["of"],
+            "examples": cand[field]["of"],
+        }
+        for measure, field in (
+            ("missed_attacks", "missed"),
+            ("false_alarms", "false_alarms"),
+        )
+        if cur.get(field) and cand.get(field)
+    ]
+    if not measures:
+        return {
+            "prediction": None,
+            "no_prediction": "One of the two models has no judged findings to rate",
+        }
+    return {"prediction": measures, "no_prediction": None}
+
+
 def _proposal(fn, cur, cand, beats, reasons, spend, preview, days) -> dict[str, Any]:
     cost, cur_cost, secs, cur_secs = spend
     effort = cand["kind"] == "effort"
@@ -744,5 +775,6 @@ def _proposal(fn, cur, cand, beats, reasons, spend, preview, days) -> dict[str, 
             },
             "replay_title": f"{_name(cur)} → {_name(cand)}",
             "replay_rows": rows,
+            **_prediction(fn, cur, cand),
         },
     }

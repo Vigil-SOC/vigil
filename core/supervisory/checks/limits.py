@@ -382,6 +382,10 @@ def _proposal(
                 ),
             },
             "replay_title": f"Last {WINDOW_DAYS} days at {limit.say(current)}",
+            "prediction": None,
+            "no_prediction": (
+                "A higher limit can't be replayed from history, so there is no value to predict"
+            ),
             "replay_rows": [
                 {
                     "label": f"Stopped at the {limit.label}",
