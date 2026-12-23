@@ -3560,6 +3560,12 @@ export interface OverviewAgent {
   rate: number | null
   level: 'good' | 'fair' | 'poor' | null
   current_step: string | null
+  /** Runs left out of the level: the provider, gateway or worker stopped them. By stop cause, most first. */
+  platform_faults: { cause: string; count: number }[]
+  /** In the sample but not completed: stopped at the budget, or without its data. */
+  stopped_short: { budget: number; no_data: number }
+  /** Verdicts against people's closures, last 30 days; null with none scored. */
+  agreement: { rate: number; agreed: number; disagreed: number } | null
 }
 
 export interface OverviewFeedItem {
