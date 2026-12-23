@@ -225,6 +225,11 @@ _CATEGORY_TIERS: Dict[str, SourceTier] = {
     # A CMDB states what the organisation recorded, not what was observed.
     "Asset & CMDB": SourceTier.FEED,
     "Incident Management": SourceTier.NOT_EVIDENCE,
+    # A descriptor the console's card is served from names its card group
+    # (MCP_CATEGORIES in the console) here instead.
+    "SIEM / Data Lake": SourceTier.TELEMETRY,
+    "EDR / XDR": SourceTier.TELEMETRY,
+    "Sandbox / Analysis": SourceTier.FEED,
 }
 
 

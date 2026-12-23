@@ -818,31 +818,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/analytics/insights": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Analytics Insights
-         * @description Return cached AI insights for the given time_range.
-         *
-         *     Always returns immediately. If the cache is empty or stale, kicks off a
-         *     background regeneration so the next poll will see fresh data. Callers
-         *     should display ``insights`` as-is and show a staleness indicator when
-         *     ``is_stale`` is true or ``generated_at`` is null.
-         */
-        get: operations["get_api_analytics_insights"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/approvals": {
         parameters: {
             query?: never;
@@ -3895,6 +3870,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/integration-definitions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Integration Definitions
+         * @description Each descriptor's card and form (``core.integrations._base.definitions``).
+         *
+         *     Definitions only: no saved value, so no config row or secret is read.
+         */
+        get: operations["get_api_config_integration-definitions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/integration-definitions/{integration_id}/logo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Integration Logo
+         * @description The SVG a descriptor names, read from that descriptor's own folder.
+         */
+        get: operations["get_api_config_integration-definitions_integration_id_logo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/integrations": {
         parameters: {
             query?: never;
@@ -4028,6 +4045,29 @@ export interface paths {
          *     its catalogue servers are switched off rather than dropped.
          */
         delete: operations["delete_api_config_integrations_integration_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/integrations/{integration_id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Integration Draft
+         * @description The refusal a save of ``draft`` would answer, without saving it.
+         *
+         *     Compared against the stored config as the save does, so a rule that checks
+         *     only a changed value is held to the same here.
+         */
+        post: operations["post_api_config_integrations_integration_id_check"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -8528,6 +8568,54 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/saved-views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Views
+         * @description This person's views on ``screen`` and its teams' views, by name.
+         */
+        get: operations["get_api_saved-views"];
+        put?: never;
+        /**
+         * Create View
+         * @description Save a list's query under a name, private or on one of this person's live teams.
+         */
+        post: operations["post_api_saved-views"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/saved-views/{view_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete View
+         * @description Delete a view this person owns, or one on a team it is on.
+         */
+        delete: operations["delete_api_saved-views_view_id"];
+        options?: never;
+        head?: never;
+        /**
+         * Change View
+         * @description Rename a view (owner or a member of its team), or change its sharing (owner only).
+         */
+        patch: operations["patch_api_saved-views_view_id"];
         trace?: never;
     };
     "/api/search": {
@@ -16303,6 +16391,13 @@ export interface components {
              */
             reason: "Too risky" | "Evidence looks wrong" | "Not now" | "Already handled";
         };
+        /** DraftConfig */
+        DraftConfig: {
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            };
+        };
         /** DraftRequest */
         DraftRequest: {
             /** Case Id */
@@ -21138,6 +21233,62 @@ export interface components {
             /** Server Code */
             server_code: string;
         };
+        /**
+         * SavedViewChange
+         * @description Only the fields sent change; ``team_id`` null makes the view private.
+         */
+        SavedViewChange: {
+            /** Name */
+            name?: string | null;
+            /** Team Id */
+            team_id?: string | null;
+        };
+        /** SavedViewCreate */
+        SavedViewCreate: {
+            /** Name */
+            name: string;
+            /** Query */
+            query: string;
+            /**
+             * Screen
+             * @enum {string}
+             */
+            screen: "cases" | "triage";
+            /** Team Id */
+            team_id?: string | null;
+        };
+        /** SavedViewList */
+        SavedViewList: {
+            /** Teams */
+            teams: components["schemas"]["ShareTeam"][];
+            /** Views */
+            views: components["schemas"]["SavedViewOut"][];
+        };
+        /** SavedViewOut */
+        SavedViewOut: {
+            /** Id */
+            id: string;
+            /** Mine */
+            mine: boolean;
+            /** Name */
+            name: string;
+            /** Query */
+            query: string;
+            /**
+             * Screen
+             * @enum {string}
+             */
+            screen: "cases" | "triage";
+            /**
+             * Team Archived
+             * @default false
+             */
+            team_archived: boolean;
+            /** Team Id */
+            team_id?: string | null;
+            /** Team Name */
+            team_name?: string | null;
+        };
         /** ScanFindingsRequest */
         ScanFindingsRequest: {
             /**
@@ -21466,6 +21617,13 @@ export interface components {
             deployment_survey?: components["schemas"]["SurveyHelp"] | null;
             /** Steps */
             steps: components["schemas"]["SetupStep"][];
+        };
+        /** ShareTeam */
+        ShareTeam: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
         };
         /** SharedFigures */
         SharedFigures: {
@@ -25692,41 +25850,6 @@ export interface operations {
                 outcome?: string | null;
                 model?: string | null;
                 limit?: number;
-            };
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_api_analytics_insights: {
-        parameters: {
-            query?: {
-                time_range?: string;
             };
             header?: {
                 authorization?: string | null;
@@ -30991,6 +31114,72 @@ export interface operations {
             };
         };
     };
+    "get_api_config_integration-definitions": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_config_integration-definitions_integration_id_logo": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_config_integrations: {
         parameters: {
             query?: never;
@@ -31180,6 +31369,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_config_integrations_integration_id_check: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftConfig"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -39418,6 +39646,142 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TicketOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_saved-views": {
+        parameters: {
+            query: {
+                screen: "cases" | "triage";
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_saved-views": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavedViewCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "delete_api_saved-views_view_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                view_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "patch_api_saved-views_view_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                view_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavedViewChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewOut"];
                 };
             };
             /** @description Validation Error */

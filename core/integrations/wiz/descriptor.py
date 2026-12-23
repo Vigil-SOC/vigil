@@ -28,5 +28,10 @@ WIZ = register_descriptor(
             },
         },
         fields=(),
+        name="Wiz",
+        description=(
+            "Read Wiz cloud issues, findings and resources, read-only. "
+            "Connect signs in to Wiz once."
+        ),
     )
 )

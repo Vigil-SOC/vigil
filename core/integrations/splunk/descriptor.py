@@ -49,9 +49,9 @@ SPLUNK = register_descriptor(
 
 
 # Splunk's official MCP server: a remote entry whose ${SPLUNK_MCP_URL} and
-# ${SPLUNK_MCP_TOKEN} remote_target reads through get_secret at each connect. Both
-# are secret so a save lands them in the store under those names (the default
-# <ID>_<FIELD>), and a token saved in Settings is sent with no restart.
+# ${SPLUNK_MCP_TOKEN} remote_target reads from these fields at each connect, so a
+# save is used with no restart. The URL is an ordinary field; one saved earlier
+# as the secret SPLUNK_MCP_URL, or set in the environment, still resolves.
 SPLUNK_MCP = register_descriptor(
     IntegrationDescriptor(
         id="splunk-mcp",
@@ -59,9 +59,10 @@ SPLUNK_MCP = register_descriptor(
         mcp_servers={
             # Splunk Official MCP Server. Deploy via Azure Marketplace (Splunk-hosted)
             # or self-managed, then configure it in Settings on the Splunk (Official
-            # MCP) card: its URL (https) and the bearer it accepts, stored encrypted as
-            # SPLUNK_MCP_URL and SPLUNK_MCP_TOKEN and read at each connect, so no
-            # restart. Those environment variables still work as a fallback. Remote: the
+            # MCP) card: its URL (https), saved with the card, and the bearer it
+            # accepts, stored encrypted as SPLUNK_MCP_TOKEN; both are read at each
+            # connect, so no restart. Those environment variables still work as a
+            # fallback. Remote: the
             # backend and daemon connect over streamable HTTP themselves, no process and
             # no runner. See:
             # https://www.splunk.com/en_us/blog/artificial-intelligence/unlocking-ai-driven-operations-with-splunk-mcp-server-on-azure-marketplace.html
@@ -73,7 +74,7 @@ SPLUNK_MCP = register_descriptor(
             },
         },
         fields=(
-            IntegrationField("url", secret=True),
+            IntegrationField("url"),
             IntegrationField("token", secret=True),
         ),
     )

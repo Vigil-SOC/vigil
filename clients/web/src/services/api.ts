@@ -927,6 +927,12 @@ export const configApi = {
   // Probes the stored config, so save first. 400 when nothing is saved.
   testIntegration: (id: string) =>
     api.post<IntegrationTestResult>(`/config/integrations/${encodeURIComponent(id)}/test`),
+  // the refusal a save of this draft would answer, without saving it
+  checkIntegrationDraft: (id: string, config: Record<string, unknown>) =>
+    api.post<{ refusal: { field: string | null; reason: string; detail: string } | null }>(
+      `/config/integrations/${encodeURIComponent(id)}/check`,
+      { config },
+    ),
   // LogLM's one status (#6089): intake on/off, findings received, pushes refused while off
   getLoglmStatus: () => api.get<LoglmStatus>('/config/integrations/loglm/status'),
   
@@ -2494,6 +2500,16 @@ export const noticesApi = {
   /** Marks these of the person's own notices read, or all of them; returns the list. */
   markRead: (ids: number[] | 'all') =>
     api.post<Notices>('/notices/read', ids === 'all' ? { all: true } : { ids }),
+}
+
+/** Saved views on Cases and Triage: a list's query under a name, private or on one of the person's teams. */
+export const savedViewsApi = {
+  list: (screen: Schema<'SavedViewCreate'>['screen']) => api.get<Schema<'SavedViewList'>>('/saved-views', { params: { screen } }),
+  create: (body: Schema<'SavedViewCreate'>) => api.post<Schema<'SavedViewOut'>>('/saved-views', body),
+  /** Rename, or (the owner only) change the team; team_id null makes it private. */
+  change: (id: string, body: Schema<'SavedViewChange'>) =>
+    api.patch<Schema<'SavedViewOut'>>(`/saved-views/${encodeURIComponent(id)}`, body),
+  remove: (id: string) => api.delete(`/saved-views/${encodeURIComponent(id)}`),
 }
 
 /** One rule file a repo read found: its rules' language and techniques, and why it can't be picked. */

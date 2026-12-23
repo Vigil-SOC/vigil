@@ -59,12 +59,14 @@ def _no_secret_fallback():
     Its fallback, ``get_secret``, would read this process's own environment
     (the runner's token) and probe a secret store the runner must not have.
     """
-    saved = _service.get_secret
+    saved = _service.get_secret, _service.owned_values
     _service.get_secret = lambda key, default=None: None
+    # Nor the integrations' settings: those reach the runner in request_env.
+    _service.owned_values = lambda name, instance_of=None: {}
     try:
         yield
     finally:
-        _service.get_secret = saved
+        _service.get_secret, _service.owned_values = saved
 
 
 @dataclass(frozen=True)
@@ -84,9 +86,7 @@ class Catalog:
     def __init__(self, root: Path):
         self.root = Path(root)
         self.entries = read_entries(self.root)
-        stub = SimpleNamespace(
-            derive_remote_mcp_env=lambda: {}, get_mcp_env_vars=lambda: {}
-        )
+        stub = SimpleNamespace(get_mcp_env_vars=lambda: {})
         with _no_secret_fallback():
             self._service = MCPService(
                 project_root=self.root,

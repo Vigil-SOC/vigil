@@ -5,10 +5,9 @@ reusing the backend one.
 
 It runs *alongside* llm-worker, not instead of it. ADR-0001 says the `arq:llm`
 queue "disappears entirely", and it will — but only once nothing enqueues to it.
-Three producers still do:
+Two producers still do:
   services/api/routers/claude.py         (the `chat` cutover)
   services/daemon/agent_runner.py        (the `investigate` cutover)
-  core/reporting/ai_insights_service.py  (no cutover step covers this one)
 Delete llm-worker when that list is empty, not before.
 */ -}}
 {{- if .Values.agentWorker.enabled }}

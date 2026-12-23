@@ -253,8 +253,8 @@ async def set_server_enabled(
         # Missing-credentials case is dormancy-by-design, not an error —
         # the UI treats it via the existing "Not Configured" chip.
         if mcp_client is not None and not setup:
-            # Re-derive configs so a connectorUrl saved this session lands in the
-            # init-time-cached spawn args before we connect.
+            # Rebuild configs so a setting saved this session lands in the
+            # init-time-cached spawn env and args before we connect.
             try:
                 mcp_service.reload_server_configs()
             except Exception as exc:  # noqa: BLE001

@@ -1,6 +1,6 @@
 """LLM Gateway -- enqueues stateless completions onto the ARQ ``arq:llm`` queue.
 
-The daemon's triage and the AI-insights refresh call through here; the
+The daemon's triage calls through here; the
 llm-worker drains the queue under a shared cap on calls in flight, with ARQ's
 job persistence and retries. A job no worker has started within its timeout is
 dropped by the worker, not run late: ``submit`` sets the job's expiry to it. A

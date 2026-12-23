@@ -70,6 +70,51 @@ def extract_required_env_vars(
     return sorted(found)
 
 
+def owned_values(server_name: str, instance_of: Optional[str] = None) -> Dict[str, str]:
+    """Each ``${NAME}`` a field of the integration owning ``server_name`` answers
+    for, mapped to that field as ``resolve()`` reads it: saved value, then the
+    secret store, then the environment, secret or not.
+
+    The names are ``launch_fields`` (``env_var_for`` and ``UPSTREAM_ENV``); an
+    instance (#5353) reads its own fields under its own names. A server no
+    descriptor owns, or a failed read (no database), gives {} so the caller's
+    usual chain answers alone.
+    """
+    from core.integrations._base.config import resolve
+    from core.integrations._base.descriptor import get_descriptor, iter_descriptors
+    from core.integrations.integration_bridge_service import (
+        instance_keys,
+        launch_fields,
+    )
+    from core.integrations.mcp.runner import _env_value
+
+    if instance_of:
+        descriptor = get_descriptor(instance_of)
+        names = {var: field for field, var in instance_keys(server_name).items()}
+        integration_id = server_name
+    else:
+        descriptor = next(
+            (d for d in iter_descriptors() if server_name in d.mcp_server_names),
+            None,
+        )
+        names = launch_fields(descriptor.id) if descriptor else {}
+        integration_id = descriptor.id if descriptor else ""
+    if descriptor is None or not names:
+        return {}
+    try:
+        fields = resolve(descriptor, integration_id)
+    except Exception as exc:  # noqa: BLE001 - fall back to the env and the store
+        logger.warning(
+            "Settings of %s not read for %s: %s", integration_id, server_name, exc
+        )
+        return {}
+    return {
+        var: _env_value(fields[field])
+        for var, field in names.items()
+        if fields.get(field) is not None and fields.get(field) != ""
+    }
+
+
 class MCPServer:
     """Represents an MCP server process."""
 
@@ -347,7 +392,10 @@ class MCPService:
         return {name: self.is_server_enabled(name, state) for name in self.servers}
 
     def _substitute_env_vars(
-        self, value: str, env: Optional[Dict[str, str]] = None
+        self,
+        value: str,
+        env: Optional[Dict[str, str]] = None,
+        owned: Optional[Mapping[str, str]] = None,
     ) -> str:
         """Expand ``${VAR}`` and ``${VAR:-default}`` in a config string.
 
@@ -356,7 +404,8 @@ class MCPService:
 
         Resolves against ``env`` — the environment the child is actually spawned
         with — so anything the spawn site pinned there is seen rather than
-        collapsed to an empty string.
+        collapsed to an empty string. ``owned`` (``owned_values``) answers
+        first: the owning integration's saved fields, secret or not.
 
         Only the template is expanded. A resolved value is spliced in as plain
         text, so a stored value that itself contains ``${...}`` (a saved
@@ -371,11 +420,15 @@ class MCPService:
             default = match.group(2)
             # A non-empty export wins; empty counts as unset, as in bash ${VAR:-d}
             # and everywhere else credentials resolve.
-            env_val = source.get(var_name) or get_secret(var_name)
+            env_val = (
+                (owned or {}).get(var_name)
+                or source.get(var_name)
+                or get_secret(var_name)
+            )
             if env_val:
                 return env_val.replace("$", _LITERAL_DOLLAR)
             if default is not None:
-                return self._substitute_env_vars(default, env).replace(
+                return self._substitute_env_vars(default, env, owned).replace(
                     "$", _LITERAL_DOLLAR
                 )
             return ""
@@ -393,8 +446,10 @@ class MCPService:
     def remote_target(self, server: "MCPServer") -> Tuple[str, Dict[str, str]]:
         """A remote entry's URL and headers, resolved now.
 
-        Through ``get_secret`` (the store, then the environment), the order the
-        dormancy gate reads them in, so a token saved in Settings after the
+        A placeholder naming a field of the owning integration reads that field
+        (``owned_values``), so an address saved on the card is used with no
+        restart. Any other name goes through ``get_secret`` (the store, then the
+        environment), the order the dormancy gate reads them in, so a token saved in Settings after the
         catalog loaded is the one sent. Not the environment first: a save sets
         ``os.environ`` only in the worker that took it, so another worker's
         copy of an earlier value would win there.
@@ -424,15 +479,49 @@ class MCPService:
             return server.url or "", {k: fill(v) for k, v in server.headers.items()}
         # A catalog entry's ${VAR} values (a token saved in Settings, or an
         # environment variable with a trailing newline) get the same check.
-        url = clean(self._substitute_env_vars(server.url or "", {}), "url")
+        owned = owned_values(server.name)
+        url = clean(self._substitute_env_vars(server.url or "", {}, owned), "url")
         return url, {
-            k: clean(self._substitute_env_vars(v, {}), f"header {k}")
+            k: clean(self._substitute_env_vars(v, {}, owned), f"header {k}")
             for k, v in server.headers.items()
         }
 
+    def refresh_launch(self, server_name: str) -> None:
+        """Re-substitute a launched catalogue server's env and args now, so a
+        field saved on its card since the catalogue loaded (Okta's domain,
+        spliced into OKTA_CLIENT_ORGURL) is what it starts with, in every
+        process. In place: callers hold the server object."""
+        from core.integrations.integration_bridge_service import (
+            catalog_entries,
+            instance_renames,
+            launched_server,
+        )
+
+        server = self.servers.get(server_name)
+        # security-detections' env is the rule paths setup_required refreshes.
+        if (
+            server is None
+            or server.url
+            or server.source
+            or server_name == self.DETECTIONS_SERVER
+        ):
+            return
+        base = server.instance_of
+        entry = catalog_entries().get(launched_server(base) if base else server_name)
+        if entry is None or "url" in entry:
+            return
+        config = self._launched(
+            server_name,
+            entry,
+            str(self.python_exe),
+            renames=instance_renames(server_name) if base else None,
+            instance_of=base,
+        )
+        server.env, server.args = config["env"], config["args"]
+
     def reload_server_configs(self) -> None:
-        """Rebuild server configs so a connectorUrl saved after startup is
-        re-substituted into the init-time-cached spawn args."""
+        """Rebuild server configs so a setting saved after startup is
+        re-substituted into the init-time-cached spawn env and args."""
         self._initialize_servers()
 
     def _initialize_servers(self):
@@ -456,13 +545,6 @@ class MCPService:
         """
         python_exe_str = str(self.python_exe)
         project_path_str = str(self.project_root)
-
-        # Resolve ${<ID>_MCP_URL} placeholders from integration connectorUrls
-        # (see derive_remote_mcp_env). Best-effort.
-        try:
-            self._integration_bridge.derive_remote_mcp_env()
-        except Exception as e:  # pragma: no cover - defensive
-            logger.debug("remote MCP env derivation skipped: %s", e)
 
         server_configs = []
         # Launched entries as written, for instances to copy (#5353).
@@ -526,9 +608,11 @@ class MCPService:
         server_config: Dict[str, Any],
         python_exe_str: str,
         renames: Optional[Dict[str, str]] = None,
+        instance_of: Optional[str] = None,
     ) -> Dict[str, Any]:
         """A launched entry as MCPServer kwargs. ``renames`` rewrites each
-        ``${VAR}`` it names before substitution, so an instance reads its own."""
+        ``${VAR}`` it names before substitution, so an instance (of
+        ``instance_of``) reads its own."""
         project_path_str = str(self.project_root)
 
         def raw(value: Any) -> str:
@@ -563,11 +647,17 @@ class MCPService:
         # An mcp-config.json entry may refer to ${VIGIL_DIR}; unset, it
         # would substitute to "" and root child paths at "/".
         source.setdefault("VIGIL_DIR", str(vigil_path()))
-        env = {k: self._substitute_env_vars(v, source) for k, v in raw_env_strs.items()}
+        # The owner's saved fields first, so a non-secret saved on the card
+        # (Okta's domain) is not substituted as "".
+        owned = owned_values(server_name, instance_of)
+        env = {
+            k: self._substitute_env_vars(v, source, owned)
+            for k, v in raw_env_strs.items()
+        }
 
         # Get args and perform environment variable substitution
         raw_args = [raw(a) for a in server_config.get("args") or []]
-        args = [self._substitute_env_vars(arg, source) for arg in raw_args]
+        args = [self._substitute_env_vars(arg, source, owned) for arg in raw_args]
 
         # Capture declared credential placeholders *before*
         # substitution collapses missing vars to empty strings
@@ -624,7 +714,11 @@ class MCPService:
                 logger.warning("Instance %s of %s not merged", name, base)
                 continue
             config = self._launched(
-                name, entry, python_exe_str, renames=instance_renames(name)
+                name,
+                entry,
+                python_exe_str,
+                renames=instance_renames(name),
+                instance_of=base,
             )
             merged[name] = MCPServer(**config, instance_of=base)
         MCPService._instances = frozenset(merged) | rowless
