@@ -15467,7 +15467,10 @@ export interface components {
             model_id: string;
             /** Provider Id */
             provider_id: string;
-            /** Settings */
+            /**
+             * Settings
+             * @description Free-form per-assignment settings: effort, fallback_model_id, and fallback_provider_id (the fallback's provider row; absent is this row's own provider).
+             */
             settings?: {
                 [key: string]: unknown;
             };
