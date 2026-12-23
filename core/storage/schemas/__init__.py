@@ -36,7 +36,6 @@ from core.storage.schemas.case_entities import (
     CaseSLASchema,
     CaseSLAStatusSchema,
     CaseTaskSchema,
-    CaseTemplateSchema,
     CaseWatcherSchema,
     SLAPolicySchema,
 )
@@ -80,7 +79,6 @@ __all__ = [
     "CaseSLAStatusSchema",
     "CaseSchema",
     "CaseTaskSchema",
-    "CaseTemplateSchema",
     "CaseWatcherSchema",
     "CaseWithFindingsSchema",
     "ChatMessageSchema",

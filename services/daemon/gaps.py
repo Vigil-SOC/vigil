@@ -57,6 +57,12 @@ _KEV_HINT = (
     " A known exploited (CISA KEV) gap names its CVE: put it in the rule's "
     "tags (cve.<year>-<number>) so the rule is known to cover it."
 )
+# A rename gap is no technique to draft: the goal is new versions of Vigil's copies.
+_RENAME_HINT = (
+    " A likely renamed field names Vigil's own copies that still read the old "
+    "field: read each with search_detections(rule_id=…) and save it under its "
+    "own id reading the new field, so it lands as a new version of that rule."
+)
 
 
 @dataclass
@@ -107,7 +113,9 @@ async def start_gaps_run(person: Optional[Dict[str, str]] = None) -> GapsRunOutc
     reports name are checked here too, in code, and each one with no proven rule
     is a gap raised once. So are the techniques CTID ties to each KEV entry the
     Day 1 Report serves on a host: each with no working rule is a KEV gap, and an
-    entry's exploitation technique counts only when a rule names its CVE.
+    entry's exploitation technique counts only when a rule names its CVE. A likely
+    field rename (one candidate) Vigil's own copies read the old name of is a
+    rename gap, raised once while open, outside the five: the run redrafts them.
 
     The run opens no Case: each raised gap a rule can answer is a detection
     proposal holding the gap and its evidence ids, the run carries their ids in
@@ -170,7 +178,8 @@ async def _raise_and_queue(person: Optional[Dict[str, str]]) -> GapsRunOutcome:
         ),
     )
     alerts = await asyncio.to_thread(gap_run.alert_ids, window_start)
-    gaps = gap_run.gaps_in(report, alerts, before, intel)
+    # Off the loop: rename gaps read the rules behind them.
+    gaps = await asyncio.to_thread(gap_run.gaps_in, report, alerts, before, intel)
     # Each CVE asked once, and only those with an exploitation technique to judge.
     named = await asyncio.to_thread(
         gap_run.covered_cves, [c for c, m in mapped.items() if m.exploitation]
@@ -213,6 +222,7 @@ async def _raise_and_queue(person: Optional[Dict[str, str]]) -> GapsRunOutcome:
     hypothesis = (
         _HYPOTHESIS
         + (_KEV_HINT if any(g.kind == gap_run.KEV for g in to_draft) else "")
+        + (_RENAME_HINT if any(g.kind == gap_run.RENAME for g in to_draft) else "")
         + " New gaps, in order: "
         + "; ".join(g.line() for g in to_draft)
     )
