@@ -484,6 +484,39 @@ class MCPService:
             for k, v in server.headers.items()
         }
 
+    def refresh_launch(self, server_name: str) -> None:
+        """Re-substitute a launched catalogue server's env and args now, so a
+        field saved on its card since the catalogue loaded (Okta's domain,
+        spliced into OKTA_CLIENT_ORGURL) is what it starts with, in every
+        process. In place: callers hold the server object."""
+        from core.integrations.integration_bridge_service import (
+            catalog_entries,
+            instance_renames,
+            launched_server,
+        )
+
+        server = self.servers.get(server_name)
+        # security-detections' env is the rule paths setup_required refreshes.
+        if (
+            server is None
+            or server.url
+            or server.source
+            or server_name == self.DETECTIONS_SERVER
+        ):
+            return
+        base = server.instance_of
+        entry = catalog_entries().get(launched_server(base) if base else server_name)
+        if entry is None or "url" in entry:
+            return
+        config = self._launched(
+            server_name,
+            entry,
+            str(self.python_exe),
+            renames=instance_renames(server_name) if base else None,
+            instance_of=base,
+        )
+        server.env, server.args = config["env"], config["args"]
+
     def reload_server_configs(self) -> None:
         """Rebuild server configs so a setting saved after startup is
         re-substituted into the init-time-cached spawn env and args."""

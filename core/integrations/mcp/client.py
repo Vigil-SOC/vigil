@@ -827,6 +827,8 @@ class MCPClient:
         # restarts the server the others use: rule paths come from the saved
         # sources (setup_required refreshes them), not this process's copy.
         self.setup_required(server_name)
+        # Settings saved since the catalogue loaded, spliced into env and args.
+        self.mcp_service.refresh_launch(server_name)
         # Looked up at each start: reload_server_configs replaces the entry.
         return runner_env(self.mcp_service.servers[server_name])
 
