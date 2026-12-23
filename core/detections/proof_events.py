@@ -128,6 +128,89 @@ def _too_large(session: Any, rule_id: int) -> int:
     return int(((checks or {}).get(KEY) or {}).get("too_large") or 0)
 
 
+def _active(session: Any, rule_id: int) -> List[Tuple[int, Dict[str, Any]]]:
+    """The copy's active exceptions, oldest first, read in this transaction."""
+    return [
+        (eid, match or {})
+        for eid, match in session.execute(
+            select(DetectionRuleException.id, DetectionRuleException.match)
+            .where(
+                DetectionRuleException.rule_id == rule_id,
+                DetectionRuleException.removed_at.is_(None),
+            )
+            .order_by(DetectionRuleException.id)
+        ).all()
+    ]
+
+
+def judge(
+    language: str,
+    content: Optional[Mapping[str, Any]],
+    rows: List[DetectionRuleProofEvent],
+    excepted: List[Tuple[int, Dict[str, Any]]],
+) -> Tuple[List[Tuple[bool, List[int]]], Optional[str]]:
+    """Per kept event, in ``rows`` order: (whether the copy's form still matches
+    it, always true off Sigma; the ids of ``excepted`` that match it, oldest
+    first), and why the Sigma form could not be read. The Sigma copy is matched
+    on the flattened event as ``siem_replay`` does, the others on ``_source`` as
+    ``exceptions.split`` does. ``check`` and the kept-events route both read this."""
+    from core.detections import exceptions as excepts
+    from core.detections.engineering import siem_replay
+
+    matcher, why_form = None, None
+    if language == "sigma":
+        from core.detections.replay import _compile_rule
+
+        try:
+            matcher = _compile_rule(yaml.safe_dump(dict(content or {})))
+        except Exception as exc:  # noqa: BLE001 -- an unreadable form matches nothing
+            why_form = str(exc) or type(exc).__name__
+    out: List[Tuple[bool, List[int]]] = []
+    for r in rows:
+        if language == "sigma":
+            view: Any = siem_replay.event_of(r.siem, r.document).view
+            form_ok = matcher is not None and bool(matcher(view))
+        else:
+            view = (r.document or {}).get("_source") or {}
+            form_ok = True
+        out.append((form_ok, [e for e, m in excepted if excepts.matches(m, view)]))
+    return out, why_form
+
+
+def events(session: Any, rule_id: int) -> Optional[List[Dict[str, Any]]]:
+    """A copy's kept events, each whole with the active exception ids that match
+    it (``dropped_by``) and, on Sigma, whether its current form still matches;
+    None when no such copy."""
+    rule = session.get(DetectionRule, rule_id)
+    if rule is None:
+        return None
+    rows = session.scalars(
+        select(DetectionRuleProofEvent)
+        .where(DetectionRuleProofEvent.rule_id == rule_id)
+        .order_by(DetectionRuleProofEvent.id)
+    ).all()
+    if not rows:
+        return []
+    content = session.scalar(
+        select(DetectionRuleVersion.content).where(
+            DetectionRuleVersion.rule_id == rule_id,
+            DetectionRuleVersion.version == rule.latest_version,
+        )
+    )
+    judged, _ = judge(rule.language, content, rows, _active(session, rule_id))
+    return [
+        {
+            "siem": r.siem,
+            "event_id": r.event_id,
+            "kept_at": r.kept_at.isoformat() if r.kept_at else None,
+            "document": r.document,
+            "dropped_by": eids,
+            **({"form_matches": form_ok} if rule.language == "sigma" else {}),
+        }
+        for r, (form_ok, eids) in zip(rows, judged)
+    ]
+
+
 def _ids(ids: List[int]) -> str:
     return ("exception " if len(ids) == 1 else "exceptions ") + ", ".join(map(str, ids))
 
@@ -141,8 +224,6 @@ def check(
     """Write ``checks['kept']`` on the copy's latest version and record a changed
     result; the result, or None for a copy that has none to check. ``baseline``
     applies no exception (the save's first record, so one passed with it flags)."""
-    from core.detections import exceptions as excepts
-    from core.detections.engineering import siem_replay
     from core.detections.inventory import readers, sync
 
     rule = session.get(DetectionRule, rule_id)
@@ -186,55 +267,25 @@ def check(
         }
     else:
         # Read in this transaction: an exception added in it counts.
-        excepted = (
-            []
-            if baseline
-            else [
-                (eid, match or {})
-                for eid, match in session.execute(
-                    select(DetectionRuleException.id, DetectionRuleException.match)
-                    .where(
-                        DetectionRuleException.rule_id == rule_id,
-                        DetectionRuleException.removed_at.is_(None),
-                    )
-                    .order_by(DetectionRuleException.id)
-                ).all()
-            ]
-        )
-        docs = [r.document for r in rows]
-        form_missed, why_form = 0, None
+        excepted = [] if baseline else _active(session, rule_id)
+        judged, why_form = judge(rule.language, version.content, rows, excepted)
+        form_missed, left = 0, 0
         dropped: Dict[int, int] = {}
-        if rule.language == "sigma":
-            from core.detections.replay import _compile_rule
-
-            try:
-                matcher = _compile_rule(yaml.safe_dump(dict(version.content or {})))
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 -- an unreadable form matches nothing
-                matcher, why_form = None, str(exc) or type(exc).__name__
-            left = 0
-            for r in rows:
-                view = siem_replay.event_of(r.siem, r.document).view
-                if not baseline and (matcher is None or not matcher(view)):
-                    form_missed += 1
-                    continue
-                eid = next((e for e, m in excepted if excepts.matches(m, view)), None)
-                if eid is None:
-                    left += 1
-                else:
-                    dropped[eid] = dropped.get(eid, 0) + 1
-        else:
-            survivors, counts, _ = excepts.split(docs, excepted)
-            left = len(survivors)
-            dropped = {int(e): n for e, n in counts.items() if n}
+        for form_ok, eids in judged:
+            if not baseline and not form_ok:
+                form_missed += 1
+            elif not eids:
+                left += 1
+            else:  # a document two exceptions match counts once, against the first
+                dropped[eids[0]] = dropped.get(eids[0], 0) + 1
         kept, dropped_by = len(rows), sorted(dropped)
         if left:
             reason = f"{left} of {kept} kept events left"
         else:
             parts = []
             if dropped_by:
-                parts.append(f"{_ids(dropped_by)} drops {sum(dropped.values())}")
+                verb = "drops" if len(dropped_by) == 1 else "drop"
+                parts.append(f"{_ids(dropped_by)} {verb} {sum(dropped.values())}")
             if form_missed:
                 parts.append(
                     f"the current Sigma form no longer matches {form_missed}"

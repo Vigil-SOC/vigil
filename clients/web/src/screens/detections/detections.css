@@ -541,3 +541,19 @@
 .de-eng-v.unknown { color: var(--tx2); }
 .de-eng-differ { color: var(--fair); }
 .de-eng-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 8px 16px; font-size: 12.5px; }
+/* A copy's kept proof events against its exceptions (#6770). */
+.de-x-kept { display: grid; gap: 8px; }
+.de-x-kept-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.de-x-kept-h { font-size: 11px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: var(--tx2); }
+.de-x-kept-n { font-weight: 600; color: var(--tx1); overflow-wrap: anywhere; }
+.de-x-kept-n.pass { color: var(--good); }
+.de-x-kept-n.fail { color: var(--poor); }
+.de-x-kept-q { font-size: 12px; color: var(--tx3); }
+.de-x-kept-warn { padding: 8px 12px; border-radius: 8px; background: var(--poor-bg); border: 1px solid var(--poor-ln); color: var(--poor); font-size: 12.5px; overflow-wrap: anywhere; }
+.de-x-events .de-x-list { margin-top: 8px; }
+.de-x-events .de-x-list li { grid-template-columns: minmax(0, 1fr); }
+.de-x-doc { max-height: 320px; overflow: auto; margin: 4px 0 0; }
+.de-x-ev { font-weight: 600; }
+.de-x-ev.pass { color: var(--good); }
+.de-x-ev.fail { color: var(--poor); }
+.de-x-kept-warn::first-letter { text-transform: uppercase; }

@@ -522,7 +522,7 @@ def get_rules(
     offset: int = Query(default=0, ge=0),
     sort: Literal["worst", "most_fires", "fewest_fires", "name"] = "worst",
     flag: Optional[
-        Literal["noisy", "quiet", "accurate", "silent", "drift", "caught"]
+        Literal["noisy", "quiet", "accurate", "silent", "drift", "kept", "caught"]
     ] = None,
     rules: Optional[str] = Query(
         default=None, max_length=4000, pattern=r"^[0-9]{1,12}(,[0-9]{1,12})*$"
@@ -533,7 +533,7 @@ def get_rules(
     """Every listed rule copy's health with its reason and data source, capped at
     catalog.RULE_ROWS rows from ``offset``, narrowed by ``health`` ("attention"
     is every state to act on), ``tool``, ``stage`` (the copy's rollout stage), ``flag`` (a failing Noisy, Quiet,
-    Accurate, Silent or drift check, or a passing Caught), the search ``q`` and
+    Accurate, Silent, drift or kept check, or a passing Caught), the search ``q`` and
     ``rules`` (comma-separated rule ids, as a rule-health entry links them), in
     ``sort`` order (worst first by default); with ``has_exceptions``, every copy
     with an active exception whatever its health. The counts, the per-SIEM
@@ -1202,6 +1202,24 @@ def get_rule_exceptions(rule_id: int):
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get(
+    "/rules/{rule_id}/kept-events",
+    dependencies=[Depends(require_permission("findings.read"))],
+)
+def get_rule_kept_events(rule_id: int):
+    """The events kept as an overlay copy's proof at save, each whole, with the
+    active exception ids that match it (``dropped_by``) and, on a Sigma copy,
+    whether its current form still matches (``form_matches``), as the kept check
+    judges them. Event content, so ``findings.read`` too. Read-only."""
+    from core.detections import proof_events
+
+    with unit_of_work() as session:
+        kept = proof_events.events(session, rule_id)
+    if kept is None:
+        raise HTTPException(status_code=404, detail=f"No detection rule {rule_id}")
+    return {"rule_id": rule_id, "events": kept}
 
 
 @router.post("/rules/{rule_id}/exceptions", dependencies=_SETTINGS_WRITE)

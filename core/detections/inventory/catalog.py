@@ -180,7 +180,7 @@ CANT_FIRE = ("fails_to_run", "data_silent", "missing_field")
 LISTING_SIEMS = ("elastic", "splunk", "wazuh")
 # The checks past Runs and Sees, as a rule's flags on the listing: a fail on
 # any of them, worst first. Caught is the one a pass is worth showing.
-FLAG_CHECKS = ("noisy", "quiet", "accurate", "silent", "drift")
+FLAG_CHECKS = ("noisy", "quiet", "accurate", "silent", "drift", "kept")
 CAUGHT_CHECK = "caught"
 FLAGS = FLAG_CHECKS + (CAUGHT_CHECK,)
 # A row's worst problem across every check, worst first: a rule that can't

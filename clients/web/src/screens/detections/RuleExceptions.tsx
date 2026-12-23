@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
 import { utcDayClock } from '../../shared/utc'
-import { detectionRulesApi } from '../../services/api'
+import { detectionRulesApi, type KeptCheck, type KeptEvent } from '../../services/api'
 
 interface RuleException {
   exception_id: number
@@ -134,18 +134,110 @@ function matchedTitle(days: Record<string, number>, since: string): string {
   )
 }
 
+/** What an exception add or remove answers about the kept events (proof_events.answer). */
+interface KeptAnswer { result: 'pass' | 'fail' | 'none'; kept?: number; left?: number; dropped_by?: number[]; reason: string }
+
+const exIds = (ids: number[]) => ids.map((i) => `#${i}`).join(', ')
+
+/** The copy's kept proof events against its exceptions: "N of M left", or what dropped them all. */
+function KeptProof({ ruleId, kept, canRead }: { ruleId: number; kept: KeptCheck | undefined; canRead: boolean }) {
+  const [events, setEvents] = useState<KeptEvent[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  // A missing key (a version saved before the check) reads as none.
+  const none = !kept || kept.result === 'none' || !kept.kept
+  const total = kept?.kept ?? 0
+  const left = kept?.left ?? 0
+  const dropped = kept?.dropped_by ?? []
+  const tooLarge = kept?.too_large ?? 0
+  let line: string
+  if (none) line = 'No kept events'
+  else if (left > 0) line = `${n(left)} of ${n(total)} left`
+  else {
+    const why = []
+    if (dropped.length) why.push(`${dropped.length === 1 ? 'exception' : 'exceptions'} ${exIds(dropped)} ${dropped.length === 1 ? 'drops' : 'drop'} them`)
+    if (kept?.form_missed) why.push(`the current form no longer matches ${n(kept.form_missed)}`)
+    line = `None left${why.length ? ` — ${why.join(' and ')}` : ''}`
+  }
+  const open = () => {
+    if (events || !canRead) return
+    detectionRulesApi.keptEvents(ruleId)
+      .then((res) => { setEvents(res.data.events); setError(null) })
+      .catch((e) => setError(errorText(e, 'Kept events did not load.')))
+  }
+  const tone = none ? '' : kept?.result === 'fail' ? ' fail' : ' pass'
+  return (
+    <div className="de-x-kept">
+      <div className="de-x-kept-line" title={kept?.checked_at ? `Checked ${utcDayClock(kept.checked_at)}` : undefined}>
+        <span className="de-x-kept-h">Proof events</span>
+        <b className={`de-x-kept-n${tone}`}>{line}</b>
+        {!none && kept?.query_replayed === false && (
+          <span className="de-x-kept-q" title="This version was saved without new proof: its query was not run against these events, so they show only what its exceptions drop, not that the query still matches them.">· query not replayed</span>
+        )}
+        {tooLarge > 0 && <span className="de-x-kept-q">· {n(tooLarge)} too large to keep</span>}
+      </div>
+      {!none && canRead && (
+        <details className="de-x-removed de-x-events" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open) open() }}>
+          <summary>Kept events · {n(total)}</summary>
+          {error && <span className="de-x-err" role="alert">{error}</span>}
+          {!events && !error && <span className="x1-muted">Reading kept events…</span>}
+          {events && (
+            <ul className="de-x-list">
+              {events.map((ev) => (
+                <li key={`${ev.siem}:${ev.event_id}`}>
+                  <div className="de-x-body">
+                    <div className="de-x-by">
+                      <code>{ev.event_id}</code> · {ev.siem}{ev.kept_at && ` · kept ${utcDayClock(ev.kept_at)}`} ·{' '}
+                      {ev.form_matches === false ? <span className="de-x-ev fail">Current form no longer matches</span>
+                        : ev.dropped_by.length ? <span className="de-x-ev fail" title={ev.dropped_by.length > 1 ? `Matched by exceptions ${exIds(ev.dropped_by)}; the first drops it.` : undefined}>Dropped by exception #{ev.dropped_by[0]}</span>
+                          : <span className="de-x-ev pass">Left</span>}
+                    </div>
+                    <pre className="de-raw de-x-doc">{JSON.stringify(ev.document, null, 2)}</pre>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </details>
+      )}
+    </div>
+  )
+}
+
+/** What the last add or remove said about the kept events: its warning on a fail. */
+function KeptNotice({ answer }: { answer: KeptAnswer }) {
+  if (answer.result === 'none') return null
+  if (answer.result === 'fail') return <div className="de-x-kept-warn" role="alert">{answer.reason}</div>
+  return <div className="de-x-by" role="status">After this change: {answer.reason}.</div>
+}
+
+const n = (v: number) => v.toLocaleString()
+
 /** An overlay copy's exceptions: Vigil's runner drops what they match before counting or alerting. */
-export default function RuleExceptions({ ruleId }: { ruleId: number }) {
-  const canWrite = useAuth().hasPermission('detections.write')
+export default function RuleExceptions({ ruleId, onChanged }: { ruleId: number; onChanged?: () => void }) {
+  const { hasPermission } = useAuth()
+  const canWrite = hasPermission('detections.write')
   const [data, setData] = useState<Listing | null>(null)
+  const [kept, setKept] = useState<{ check?: KeptCheck } | null>(null)
+  const [answer, setAnswer] = useState<KeptAnswer | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<number | null>(null)
 
-  const load = () =>
-    detectionRulesApi.exceptions(ruleId)
+  const load = () => {
+    // The kept check rides on the rule detail; a failed read hides it, not the exceptions.
+    detectionRulesApi.rule(ruleId)
+      .then((rule) => setKept({ check: rule.data.checks.kept as KeptCheck | undefined }))
+      .catch(() => setKept(null))
+    return detectionRulesApi.exceptions(ruleId)
       .then((res) => { setData(res.data as Listing); setError(null) })
       .catch((e) => setError(errorText(e, 'Exceptions did not load.')))
+  }
+  // An add or remove answers with the kept check's new result: shown as is, then the panel reloads.
+  const edited = (res: { data?: { kept?: KeptAnswer } } | null) => {
+    setAnswer(res?.data?.kept ?? null)
+    onChanged?.() // the row's flags follow the kept check
+    return load()
+  }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load() }, [ruleId])
 
@@ -165,6 +257,8 @@ export default function RuleExceptions({ ruleId }: { ruleId: number }) {
         {canWrite && !adding && <button type="button" className="x1-link de-x-add" onClick={() => setAdding(true)}>Add exception</button>}
       </div>
       {error && <span className="de-x-err" role="alert">{error}</span>}
+      {answer && <KeptNotice answer={answer} />}
+      {kept && <KeptProof key={kept.check?.checked_at} ruleId={ruleId} kept={kept.check} canRead={hasPermission('findings.read')} />}
       {!data.handed_off && <WindowStrip w={data.window} />}
       {active.length === 0 && !adding && <p className="de-x-none">No active exceptions. Vigil counts every document this rule matches.</p>}
       {active.length > 0 && (
@@ -190,7 +284,7 @@ export default function RuleExceptions({ ruleId }: { ruleId: number }) {
                   )}
                 </div>
                 {removing === x.exception_id && (
-                  <RemoveForm ruleId={ruleId} exceptionId={x.exception_id} onDone={(changed) => { if (changed) load().finally(() => setRemoving(null)); else setRemoving(null) }} />
+                  <RemoveForm ruleId={ruleId} exceptionId={x.exception_id} onDone={(res) => { if (res) edited(res).finally(() => setRemoving(null)); else setRemoving(null) }} />
                 )}
               </li>
             )
@@ -198,7 +292,7 @@ export default function RuleExceptions({ ruleId }: { ruleId: number }) {
         </ul>
       )}
       {together && <Silenced seen={data.seen!} who="Together, these exceptions dropped" />}
-      {adding && <AddForm ruleId={ruleId} onDone={(changed) => { if (changed) load().finally(() => setAdding(false)); else setAdding(false) }} />}
+      {adding && <AddForm ruleId={ruleId} onDone={(res) => { if (res) edited(res).finally(() => setAdding(false)); else setAdding(false) }} />}
       {removed.length > 0 && (
         <details className="de-x-removed">
           <summary>Removed · {removed.length}</summary>
@@ -224,7 +318,9 @@ export default function RuleExceptions({ ruleId }: { ruleId: number }) {
   )
 }
 
-function AddForm({ ruleId, onDone }: { ruleId: number; onDone: (changed: boolean) => void }) {
+type Done = (res: { data?: { kept?: KeptAnswer } } | null) => void
+
+function AddForm({ ruleId, onDone }: { ruleId: number; onDone: Done }) {
   const [pairs, setPairs] = useState<[string, string][]>([['', '']])
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
@@ -236,7 +332,7 @@ function AddForm({ ruleId, onDone }: { ruleId: number; onDone: (changed: boolean
     const match = Object.fromEntries(pairs.filter(([f]) => f.trim()).map(([f, v]) => [f.trim(), v]))
     setBusy(true)
     detectionRulesApi.addException(ruleId, { match, note })
-      .then(() => onDone(true))
+      .then(onDone)
       .catch((err) => { setError(errorText(err, 'The exception was not added.')); setBusy(false) })
   }
 
@@ -255,13 +351,13 @@ function AddForm({ ruleId, onDone }: { ruleId: number; onDone: (changed: boolean
       {error && <span className="de-x-err" role="alert">{error}</span>}
       <div className="de-x-actions">
         <button type="submit" className="btn primary de-x-btn" disabled={busy}>{busy ? 'Adding…' : 'Add exception'}</button>
-        <button type="button" className="btn ghost de-x-btn" onClick={() => onDone(false)}>Cancel</button>
+        <button type="button" className="btn ghost de-x-btn" onClick={() => onDone(null)}>Cancel</button>
       </div>
     </form>
   )
 }
 
-function RemoveForm({ ruleId, exceptionId, onDone }: { ruleId: number; exceptionId: number; onDone: (changed: boolean) => void }) {
+function RemoveForm({ ruleId, exceptionId, onDone }: { ruleId: number; exceptionId: number; onDone: Done }) {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -269,7 +365,7 @@ function RemoveForm({ ruleId, exceptionId, onDone }: { ruleId: number; exception
     e.preventDefault()
     setBusy(true)
     detectionRulesApi.removeException(ruleId, exceptionId, reason)
-      .then(() => onDone(true))
+      .then(onDone)
       .catch((err) => { setError(errorText(err, 'The exception was not removed.')); setBusy(false) })
   }
   return (
@@ -278,7 +374,7 @@ function RemoveForm({ ruleId, exceptionId, onDone }: { ruleId: number; exception
       {error && <span className="de-x-err" role="alert">{error}</span>}
       <div className="de-x-actions">
         <button type="submit" className="btn de-x-btn danger" disabled={busy}>{busy ? 'Removing…' : 'Remove exception'}</button>
-        <button type="button" className="btn ghost de-x-btn" onClick={() => onDone(false)}>Cancel</button>
+        <button type="button" className="btn ghost de-x-btn" onClick={() => onDone(null)}>Cancel</button>
       </div>
     </form>
   )
