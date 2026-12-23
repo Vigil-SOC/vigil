@@ -2578,6 +2578,12 @@ def list_detection_rules(
     has_exceptions: bool = False,
     stage: Optional[Literal["shadow", "live", "off"]] = None,
     import_held: bool = False,
+    evidence: Optional[
+        Literal[
+            "unable_to_fire", "has_evidence", "not_tested", "unknown", "no_evidence"
+        ]
+    ] = None,
+    overlaps: bool = False,
 ) -> str:
     """Every listed rule copy's health, stage and data source, as GET
     /api/detection-rules/rules returns it: a page from ``offset``, narrowed by
@@ -2590,7 +2596,17 @@ def list_detection_rules(
     caught_max_days, read on each call): stale is shown beside a pass, not a
     state or filter. ``import_held`` keeps only copies the import check holds
     from coverage (``import_result`` pending, flagged or failed; approve one
-    with approve_detection_rule), not a row's ``held``, a person's shadow hold."""
+    with approve_detection_rule), not a row's ``held``, a person's shadow hold.
+    Each row carries ``evidence`` ({state, reason, facts}) read from stored facts
+    over the proof age (caught_max_days): unable_to_fire, has_evidence (an
+    alert, hit, fresh Caught pass or SIEM replay pass), not_tested (no stored
+    miss and no Caught pass), unknown (the version or its last-alert/last-hit
+    count is younger than the proof age, or a Sentinel, Defender or repo rule),
+    else no_evidence; and ``overlaps``, the rules cited on the same emulated
+    steps, each with steps, runs and ``relation`` (inside: this rule's steps are
+    all among the other's; contains: the reverse; same). ``evidence`` and
+    ``overlaps`` filter on them; ``evidence_counts`` and ``overlap_count`` count
+    them. No SIEM search."""
     from core.detections.inventory import catalog
 
     return jdump(
@@ -2605,6 +2621,8 @@ def list_detection_rules(
             has_exceptions=has_exceptions,
             stage=stage,
             import_held=import_held,
+            evidence=evidence,
+            overlaps=overlaps,
         )
     )
 
