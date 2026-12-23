@@ -16,6 +16,7 @@ import logging
 import threading
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import quote
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -371,6 +372,29 @@ def _mail_line(row: CaseNotification) -> str:
     return ""
 
 
+# Run notices the orchestrator writes; their Open is worked out from the ids they hold.
+_RUN_KINDS = frozenset(
+    {"investigation_complete", "approval_required", "run_paused", "agent_stuck"}
+)
+
+
+def run_link(meta: Dict[str, Any]) -> Optional[str]:
+    """Where a run notice opens: its case's Checked tab narrowed to the run, or
+    the run on Workflows when it has no case."""
+    from core.agents.projections import run_id_for
+
+    # A non-string id (a hand-edited row) gives no link rather than failing the listing.
+    inv, run, case = (
+        v if isinstance(v, str) and v else None
+        for v in (meta.get(k) for k in ("investigation_id", "run_id", "case_id"))
+    )
+    run = run or (run_id_for(inv) if inv else None)
+    if case:
+        link = f"/cases?case={quote(case, safe='')}&tab=Checked"
+        return f"{link}&run={quote(run, safe='')}" if run else link
+    return f"/workflows?run={quote(run, safe='')}" if run else None
+
+
 def _shape(session, row: CaseNotification) -> Dict[str, Any]:
     message = (
         _sign_in_limit_message(session, row)
@@ -380,12 +404,16 @@ def _shape(session, row: CaseNotification) -> Dict[str, Any]:
     line = _mail_line(row)
     if line:
         message = f"{message}\n{line}"
+    meta = row.notification_metadata or {}
+    link = meta.get("link")
+    if not link and row.notification_type in _RUN_KINDS:
+        link = run_link(meta)
     return {
         "id": row.notification_id,
         "kind": row.notification_type,
         "title": row.title,
         "message": message,
-        "link": (row.notification_metadata or {}).get("link"),
+        "link": link,
         "priority": row.priority,
         "read": row.is_read,
         "created_at": row.created_at.isoformat() + "Z",

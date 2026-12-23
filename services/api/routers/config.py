@@ -860,7 +860,9 @@ class SurveyHelp(BaseModel):
 
 
 class SetupStepsResponse(BaseModel):
+    # Served steps an admin marked Not needed are left out here and named in not_needed.
     steps: List[SetupStep]
+    not_needed: List[str] = Field(default_factory=list)
     # Set only when the "Run the Deployment Survey" step is served.
     deployment_survey: Optional[SurveyHelp] = None
     alerts_exist: int
@@ -895,6 +897,28 @@ def _step(step_id: str, title: str, state_line: str, done: bool, href: str) -> d
         "done": done,
         "href": href,
     }
+
+
+# Every id build_setup_steps can serve; Not needed accepts only these.
+SETUP_STEP_IDS = (
+    "connect_tools",
+    "notify",
+    "rules",
+    "history",
+    "per_agent",
+    "custom_skill",
+    "deployment_survey",
+)
+# Steps an admin decided this install does not need, kept for the install so
+# they stay gone in every browser and after sign-out (#6946).
+SETUP_NOT_NEEDED_KEY = "setup.not_needed"
+SETUP_NOT_NEEDED_LOCK = 48752
+
+
+def _not_needed_ids(raw: Any) -> List[str]:
+    """The stored ids, minus anything a hand edit left that is not a step."""
+    ids = raw.get("ids") if isinstance(raw, dict) else None
+    return [i for i in SETUP_STEP_IDS if isinstance(ids, list) and i in ids]
 
 
 def build_setup_steps(
@@ -1069,7 +1093,7 @@ async def get_setup_steps(
         logger.warning("Could not count custom skills", exc_info=True)
         custom_skills = 0
     survey_shape = _survey_shape(session, current_user)
-    return build_setup_steps(
+    result = build_setup_steps(
         loaded=loaded,
         secrets_set=_secrets_set_map(loaded.get("integrations") or {}),
         sources=detection_rules.list_sources(),
@@ -1089,6 +1113,89 @@ async def get_setup_steps(
         survey_kept=survey_shape is not None
         and deployment_survey.stored(session) is not None,
     )
+    not_needed = set(
+        _not_needed_ids(get_config_service().get_system_config(SETUP_NOT_NEEDED_KEY))
+    )
+    result["not_needed"] = [s["id"] for s in result["steps"] if s["id"] in not_needed]
+    result["steps"] = [s for s in result["steps"] if s["id"] not in not_needed]
+    return result
+
+
+class SetupNotNeededUpdate(BaseModel):
+    ids: List[str]
+    not_needed: bool
+
+
+class SetupNotNeeded(BaseModel):
+    not_needed: List[str]
+
+
+@router.put(
+    "/setup-steps/not-needed",
+    response_model=SetupNotNeeded,
+    dependencies=_PLATFORM_WRITE,
+)
+def put_setup_not_needed(
+    update: SetupNotNeededUpdate,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Mark setup steps Not needed for the install, or bring them back. Adds or
+    removes only the ids sent, so two admins do not undo each other."""
+    unknown = sorted(set(update.ids) - set(SETUP_STEP_IDS))
+    if unknown:
+        raise HTTPException(
+            status_code=422, detail=f"Not a setup step: {', '.join(unknown)}"
+        )
+    try:
+        with unit_of_work() as session:
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"),
+                {"key": SETUP_NOT_NEEDED_LOCK},
+            )
+            row = (
+                session.query(SystemConfig)
+                .filter_by(key=SETUP_NOT_NEEDED_KEY)
+                .one_or_none()
+            )
+            raw = row.value if row is not None else None
+            old = set(_not_needed_ids(raw))
+            new = old | set(update.ids) if update.not_needed else old - set(update.ids)
+            ids = [i for i in SETUP_STEP_IDS if i in new]
+            if new == old:
+                return SetupNotNeeded(not_needed=ids)
+            payload = {"ids": ids}
+            if row is None:
+                session.add(
+                    SystemConfig(
+                        key=SETUP_NOT_NEEDED_KEY,
+                        value=payload,
+                        description="Home setup steps this install does not need",
+                        config_type="setup",
+                        updated_by=str(current_user.user_id),
+                    )
+                )
+            else:
+                row.value = payload
+                row.updated_by = str(current_user.user_id)
+            _for_user(current_user)._create_audit_log(
+                session,
+                config_type="setup",
+                config_key=SETUP_NOT_NEEDED_KEY,
+                action="update" if row is not None else "create",
+                old_value=raw if isinstance(raw, dict) else None,
+                new_value=payload,
+                change_reason=(
+                    "setup steps marked not needed"
+                    if update.not_needed
+                    else "setup steps brought back"
+                ),
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("setup not-needed steps were not saved")
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None
+    return SetupNotNeeded(not_needed=ids)
 
 
 # The setup wizard's place, kept for the install rather than one browser, so a

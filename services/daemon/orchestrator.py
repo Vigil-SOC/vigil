@@ -3043,6 +3043,7 @@ class Orchestrator:
             "ai_decisions.approve",
             priority="high",
             case_id=case_id,
+            run_id=run_id,
         )
         await self._send_chat_for_notification(
             inv_id, title, body, case_id=case_id, run_id=run_id
@@ -4005,9 +4006,11 @@ class Orchestrator:
         permission: str,
         priority: str = "normal",
         case_id: Optional[str] = None,
+        run_id: Optional[str] = None,
     ):
         """Notify the holders of ``permission`` about the investigation, or, with no
-        ``inv_id``, about a run of ``case_id``."""
+        ``inv_id``, about a run of ``case_id``. The bell's Open link is worked out
+        from these ids when the notice is read (``notices.run_link``)."""
 
         def write() -> None:
             from core.storage.models import Investigation
@@ -4025,6 +4028,8 @@ class Orchestrator:
                     case_id = inv.case_id if inv else None
             if case_id:
                 metadata["case_id"] = case_id
+            if run_id:
+                metadata["run_id"] = run_id
             _notify_holders(
                 permission,
                 notification_type,

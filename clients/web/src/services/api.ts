@@ -910,6 +910,12 @@ export const configApi = {
   setDemoMode: (enabled: boolean) => api.post('/config/demo-mode', { enabled }),
   getSetupSteps: () =>
     coalesce('setup-steps', () => api.get<Schema<'SetupStepsResponse'>>('/config/setup-steps')),
+  /** Marks setup steps Not needed for the whole install, or brings them back (platform.write). */
+  putSetupNotNeeded: (ids: string[], notNeeded: boolean) =>
+    afterWrite(
+      'setup-steps',
+      api.put<Schema<'SetupNotNeeded'>>('/config/setup-steps/not-needed', { ids, not_needed: notNeeded }),
+    ),
   getInstallReadiness: () => api.get<Schema<'InstallReadiness'>>('/install-readiness'),
   getSetupState: () => api.get<Schema<'SetupState'>>('/config/setup-state'),
   putSetupState: (update: Schema<'SetupStateUpdate'>) =>

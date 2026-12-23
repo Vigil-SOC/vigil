@@ -23,6 +23,7 @@ import {
   hideSetupSteps,
   OPTIONAL_STEPS,
   openSetupSteps,
+  SETUP_NOT_NEEDED_CHANGED,
   readSetupHidden,
 } from './setupHidden'
 import { errorText, responseStatus } from '../../shared/errorText'
@@ -305,7 +306,7 @@ const READINESS_TIP = {
 
 const SETUP_TIP = {
   source: 'Setup steps',
-  calculation: 'Fixed order; steps hidden with Not now are left out, done steps show a tick',
+  calculation: 'Fixed order; steps hidden with Not now or marked Not needed for the install are left out, done steps show a tick',
   limit: 'None',
 }
 
@@ -670,6 +671,23 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   // Hide setup hides every served step; a step the server starts serving later shows up again
   const hideAll = () => setHidden(hideSetupSteps(hidden, (setup?.steps ?? []).map((step) => step.id)))
   const showHidden = () => setHidden(clearSetupHidden())
+  // Not needed is for the install (platform.write), kept on the server; Not now stays per browser
+  const canMarkNotNeeded = hasPermission('platform.write')
+  const notNeeded = setup?.not_needed ?? []
+  const [notNeededBusy, setNotNeededBusy] = useState(false)
+  const markNotNeeded = async (ids: string[], value: boolean) => {
+    if (notNeededBusy) return
+    setNotNeededBusy(true)
+    try {
+      await configApi.putSetupNotNeeded(ids, value)
+      await load()
+      window.dispatchEvent(new Event(SETUP_NOT_NEEDED_CHANGED))
+    } catch (err) {
+      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not save Not needed'))
+    } finally {
+      setNotNeededBusy(false)
+    }
+  }
 
   // ?section=setup (the shell's Finish setup chip) scrolls to whichever setup list is showing,
   // once the steps have loaded and picked it
@@ -795,6 +813,16 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const showHiddenButton = (
     <button type="button" className="home-step-skip" onClick={showHidden}>
       Show hidden steps
+    </button>
+  )
+  const bringBackButton = canMarkNotNeeded && notNeeded.length > 0 && (
+    <button
+      type="button"
+      className="home-step-skip"
+      disabled={notNeededBusy}
+      onClick={() => void markNotNeeded(notNeeded, false)}
+    >
+      Bring back {notNeeded.length} not needed step{notNeeded.length === 1 ? '' : 's'}
     </button>
   )
   // Later commands stay in the palette. A trailing space is the bar's signal to open that command's preview.
@@ -963,6 +991,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                 <div className="home-head-actions">
                   {/* the checklist keeps rendering (ON-P2); hiding only drops the chip and menu count */}
                   {anyHidden ? showHiddenButton : openSteps.length > 0 && hideSetupButton}
+                  {bringBackButton}
                   <span className="home-ready-count" aria-live="polite">
                     {doneCount} of {stepCount} done
                   </span>
@@ -1291,6 +1320,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
               <InfoTip label="How Get more from Vigil is calculated" align="start" {...SETUP_TIP} />,
               <div className="home-head-actions">
                 {anyHidden && showHiddenButton}
+                {bringBackButton}
                 {boardSteps.length > 0 && hideSetupButton}
                 <Link to="/settings?section=integrations">Browse integrations →</Link>
               </div>,
@@ -1319,9 +1349,22 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                       {step.done ? (
                         <span />
                       ) : (
-                        <button type="button" className="home-step-skip" onClick={() => dismiss(step.id)}>
-                          Not now
-                        </button>
+                        <span className="home-step-skips">
+                          <button type="button" className="home-step-skip" onClick={() => dismiss(step.id)}>
+                            Not now
+                          </button>
+                          {canMarkNotNeeded && (
+                            <button
+                              type="button"
+                              className="home-step-skip"
+                              disabled={notNeededBusy}
+                              title="Hide this step for everyone on this install"
+                              onClick={() => void markNotNeeded([step.id], true)}
+                            >
+                              Not needed
+                            </button>
+                          )}
+                        </span>
                       )}
                       <Link className="home-step-act" to={step.href}>
                         {step.done ? 'Edit' : (STEP_ACTION[step.id] ?? 'Open')}
