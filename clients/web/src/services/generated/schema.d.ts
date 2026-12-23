@@ -19528,6 +19528,11 @@ export interface components {
             bounds: {
                 [key: string]: components["schemas"]["OrchestratorFieldBounds"];
             };
+            /**
+             * Case Review Threshold
+             * @default 50
+             */
+            case_review_threshold: number;
             /** Defaults */
             defaults: {
                 [key: string]: boolean | number | string;
@@ -19610,6 +19615,11 @@ export interface components {
          *     daemon (``_running() >= max_concurrent_agents``), it is the tightest cap.
          */
         OrchestratorSettingsConfig: {
+            /**
+             * Case Review Threshold
+             * @default 50
+             */
+            case_review_threshold: number;
             /**
              * Dry Run
              * @default false

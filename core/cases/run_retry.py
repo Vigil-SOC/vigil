@@ -165,7 +165,7 @@ def retries_due(
         )
         if (
             investigation is None
-            or investigation.trigger_type not in ("finding", "storm")
+            or investigation.trigger_type not in ("finding", "storm", "case_review")
             or not investigation.trigger_ids
         ):
             continue

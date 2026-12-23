@@ -68,6 +68,63 @@ def preferred_merge_priority(target: str, source: str) -> str:
     return target
 
 
+def _case_review_threshold(session: Session) -> int:
+    """``case_review_threshold`` as saved in ``orchestrator.settings``, else the
+    daemon's default, as the daemon reads it."""
+    from core.daemon_config import OrchestratorConfig
+    from core.storage.models import SystemConfig
+
+    cfg = session.query(SystemConfig).filter_by(key="orchestrator.settings").first()
+    saved = (
+        cfg.value.get("case_review_threshold")
+        if cfg and isinstance(cfg.value, dict)
+        else None
+    )
+    return int(saved if saved is not None else OrchestratorConfig.case_review_threshold)
+
+
+def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
+    """Queue a review of the target when the merge brought its alerts since the
+    last run to the threshold and doubled it, and say so on ``activity``. Only
+    this volume rule applies to a case merge. Never raises: in a savepoint, so a
+    failure leaves the merge to commit."""
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from core.cases.case_records_service import review_volume_due
+    from core.storage.intake_queue import intake_severity_band, queue_case_review
+
+    case_id = target.case_id
+    moved = activity["details"]["finding_ids"]
+    # The merge's findings and case_merged activity are what the count reads.
+    session.flush()
+    try:
+        with session.begin_nested():
+            unread = review_volume_due(
+                session, case_id, _case_review_threshold(session)
+            )
+            if unread is None:
+                return
+            inserted, _ = queue_case_review(
+                session,
+                case_id,
+                moved,
+                intake_severity_band(None, priority=target.priority),
+            )
+    except Exception:
+        logger.exception(
+            "Case %s was merged but its review could not be queued", case_id
+        )
+        return
+    review = f"{unread} alert{'' if unread == 1 else 's'} since the last run"
+    activity["description"] += (
+        f"; queued a review ({review})"
+        if inserted
+        else f"; added to the queued review ({review})"
+    )
+    activity["details"]["review_queued"] = review
+    flag_modified(target, "activities")
+
+
 class CaseWorkflowService:
     """Service for managing case workflows and templates."""
 
@@ -737,22 +794,21 @@ class CaseWorkflowService:
             target.tags = list(set((target.tags or []) + (source.tags or [])))
 
             now = utcnow()
-            target.activities.append(
-                {
-                    "timestamp": now.isoformat() + "Z",
-                    "activity_type": "case_merged",
-                    "description": f"Merged case {source_case_id} into this case",
-                    "details": {
-                        "source_case_id": source_case_id,
-                        "source_title": source.title,
-                        "target_case_id": target_case_id,
-                        "findings_moved": moved_findings,
-                        "finding_ids": moved_finding_ids,
-                        "merged_by": merged_by,
-                    },
-                    **activity_actor(merged_by, session),
-                }
-            )
+            merged_activity = {
+                "timestamp": now.isoformat() + "Z",
+                "activity_type": "case_merged",
+                "description": f"Merged case {source_case_id} into this case",
+                "details": {
+                    "source_case_id": source_case_id,
+                    "source_title": source.title,
+                    "target_case_id": target_case_id,
+                    "findings_moved": moved_findings,
+                    "finding_ids": moved_finding_ids,
+                    "merged_by": merged_by,
+                },
+                **activity_actor(merged_by, session),
+            }
+            target.activities.append(merged_activity)
 
             if target.priority and source.priority:
                 target.priority = preferred_merge_priority(
@@ -828,6 +884,8 @@ class CaseWorkflowService:
                 f"\n\n[MERGED] This case was merged into {target_case_id} "
                 f"by {merged_by} on {now.isoformat()}Z"
             )
+            if moved_finding_ids:
+                _review_after_merge(session, target, merged_activity)
             # One entry, on the target. The trail's case filter also matches
             # source_case_id, so the source's record finds it too.
             case_trail.append_or_legacy(
