@@ -5824,8 +5824,12 @@ export interface paths {
          *     ``sort`` order (worst first by default); with ``has_exceptions``, every copy
          *     with an active exception whatever its health; ``evidence`` (the row's
          *     evidence state within the proof age, from stored facts) and ``overlaps``
-         *     (copies that share caught steps with another rule). The counts, the per-SIEM
-         *     tallies and the blind spots cover them all. Read-only.
+         *     (copies that share caught steps with another rule). ``reads`` (a field
+         *     name, exact, any case) keeps the copies whose stored Sees recorded reading
+         *     it, and adds ``fields_unknown`` (copies in the view with no recorded fields:
+         *     not known, never "reads no field") and ``would_lose`` (each ATT&CK technique
+         *     whose every proven rule reads it). The counts, the per-SIEM tallies and the
+         *     blind spots cover them all. Read-only; no SIEM search.
          */
         get: operations["get_api_detection-rules_rules"];
         put?: never;
@@ -34687,6 +34691,7 @@ export interface operations {
                 stage?: ("shadow" | "live" | "off") | null;
                 evidence?: ("unable_to_fire" | "has_evidence" | "not_tested" | "unknown" | "no_evidence") | null;
                 overlaps?: boolean;
+                reads?: string | null;
             };
             header?: {
                 authorization?: string | null;

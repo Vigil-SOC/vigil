@@ -535,6 +535,7 @@ def get_rules(
         ]
     ] = None,
     overlaps: bool = False,
+    reads: Optional[str] = Query(default=None, max_length=200),
 ):
     """Every listed rule copy's health with its reason and data source, capped at
     catalog.RULE_ROWS rows from ``offset``, narrowed by ``health`` ("attention"
@@ -544,8 +545,12 @@ def get_rules(
     ``sort`` order (worst first by default); with ``has_exceptions``, every copy
     with an active exception whatever its health; ``evidence`` (the row's
     evidence state within the proof age, from stored facts) and ``overlaps``
-    (copies that share caught steps with another rule). The counts, the per-SIEM
-    tallies and the blind spots cover them all. Read-only."""
+    (copies that share caught steps with another rule). ``reads`` (a field
+    name, exact, any case) keeps the copies whose stored Sees recorded reading
+    it, and adds ``fields_unknown`` (copies in the view with no recorded fields:
+    not known, never "reads no field") and ``would_lose`` (each ATT&CK technique
+    whose every proven rule reads it). The counts, the per-SIEM tallies and the
+    blind spots cover them all. Read-only; no SIEM search."""
     rule_ids = [int(i) for i in rules.split(",")] if rules else None
     return catalog.health_listing(
         health,
@@ -559,6 +564,7 @@ def get_rules(
         stage=stage,
         evidence=evidence,
         overlaps=overlaps,
+        reads=reads,
     )
 
 
