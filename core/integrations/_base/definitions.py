@@ -3,7 +3,7 @@
 Built from the descriptor registry alone: a definition never holds a saved
 value, so this module reads no config row and no secret. The shape is the
 console's ``IntegrationMetadata`` (``clients/web/src/config/integrationSchema.ts``)
-plus ``data_source``, ``badge``, ``serverless`` and ``proxy_supported``.
+plus ``data_source``, ``polled``, ``badge``, ``serverless`` and ``proxy_supported``.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 from core.integrations._base.descriptor import (
     IntegrationDescriptor,
     IntegrationField,
+    descriptor_folder,
     iter_descriptors,
 )
 
@@ -33,7 +34,7 @@ def _field(f: IntegrationField) -> Dict[str, Any]:
         "type": f.form_type,
         "required": f.required,
     }
-    if f.default is not None:
+    if f.default is not None and f.form_default:
         out["default"] = f.default
     optional = {
         "placeholder": f.placeholder,
@@ -72,12 +73,18 @@ def definition(d: IntegrationDescriptor) -> Optional[Dict[str, Any]]:
         "proxy_supported": d.id in PROXY_SUPPORTED,
     }
     optional = {
+        "summary": d.summary,
         "docs_url": d.docs_url,
         "functionality_type": d.functionality_type,
         "logo": logo_url(d.id) if d.logo else None,
         "data_source": d.data_source,
     }
     out.update({k: v for k, v in optional.items() if v is not None})
+    if d.data_source:
+        # Whether the daemon polls it (an adapter.py beside the descriptor); a
+        # webhook source (Cloudflare) has no alert collection to set up.
+        folder = descriptor_folder(d.id)
+        out["polled"] = bool(folder and (folder / "adapter.py").is_file())
     if d.badge:
         out["badge"] = {
             "label": d.badge.label,
