@@ -371,6 +371,26 @@
 * **desktop:** Bifrost's runtime settings (provider keys, virtual keys, budgets, rate limits) now persist in a `bifrost_data` named volume, so they survive quitting the app ([#1452](https://github.com/Vigil-SOC/vigil/issues/1452)). Earlier versions kept them in an anonymous volume that every quit orphaned; those are not migrated, so re-enter any Bifrost settings made in its UI once. Providers seeded from environment variables come back on their own. Reclaim the orphaned volumes with `docker volume prune`.
 * **compose:** Bifrost's request log (`logs.db`) now lives in the `bifrost_data` volume, so gateway log history, cost time series and `recalculate-cost` survive a container recreate ([#1454](https://github.com/Vigil-SOC/vigil/issues/1454)). It was written to `/app/logs.db` in the container's writable layer. Applies to the server and desktop standalone stacks. The config store is untouched, so no volume reset is needed. History already in `/app/logs.db` is not migrated: the first recreate drops it, as every recreate did before. Snapshots still leave `logs.db` out, and a restore moves the live one aside into `.pre-restore-<stamp>` in the Bifrost data directory rather than restoring it.
 
+## 1.4.2 (2026-12-23)
+
+## What's Changed
+* Backport #6534: Microsoft Sentinel: ship the Azure SDK and drop its dead MCP server by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6535
+* Backport #6547: fix(integrations): refuse the cloud-metadata address on every integration connection by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6548
+* Backport #6609: security: fix 5 confirmed high-severity findings by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6614
+* Backport #6688: Desktop: open app windows only for the backend's own origin by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6692
+* Backport #6693: Splunk: key findings on the notable's own id, not its _cd bucket address by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6695
+* Backport #6613: Detection replay: refuse conditional groups (?(...) in |re patterns by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6615
+* Backport #6830: MCP connectors: upgrade axios past GHSA-6746-99mh-37fc by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6837
+* Backport #6832: Keep settings panels quiet when Confirm it's you is cancelled by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6840
+* Backport #6842: Stop Clear Workspace Data after its first failed step by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6880
+* Backport #6871: Reserve Vigil's own case activity types from caller-written entries by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6891
+* Backport #6887: Never let the default team read the decoy lead list by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6892
+* Backport #6894: Hold every case-write tool to a run's own case (#6686) by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6913
+* Backport #6972: Mask the gateway virtual key for readers who cannot set it, and redact it on the audit trail by @vigil-release-please[bot] in https://github.com/Vigil-SOC/vigil/pull/6985
+
+
+**Full Changelog**: https://github.com/Vigil-SOC/vigil/compare/v1.4.1...v1.4.2
+
 ## 1.4.1 (2026-12-18)
 
 ## What's Changed
