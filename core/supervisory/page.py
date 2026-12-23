@@ -21,7 +21,9 @@ def page(
     may_save_agents: bool = False,
     binding: store.BindingCheck | None = None,
 ) -> dict[str, Any]:
-    """Its status, suggestions, held cards, history and the settings it watches.
+    """Its status, suggestions, held cards, history, the settings it watches,
+    and what each check that counts a model's work counted under the model in
+    force (``coverage``).
 
     ``may_change_models``: the reader holds platform.write, which applying or
     undoing a model change needs on top of ai_autonomy.write.
@@ -38,11 +40,13 @@ def page(
     watched = settings(applied, config, may_change_models)
     # An agent's needs are checked as a setting is, but are not one the page lists.
     agents = agent_needs.current(store.keys_with(store.AGENT_NEED), may_save_agents)
+    coverage = worker.coverage()
     stored = store.read(
         {**{row["key"]: row for row in watched}, **agents},
         applied,
         validator(config.orchestrator),
         binding,
+        coverage,
     )
     held_by = medic_hold.open_related()
     return {
@@ -59,6 +63,7 @@ def page(
         "failures": failures(),
         "history": stored["history"],
         "track_record": _track_record(stored["track_record"]),
+        "coverage": _coverage(coverage),
         "settings": watched,
         "learns_from": {"days": read["history_days"], "items": read["learns_from"]},
     }
@@ -76,6 +81,25 @@ def _track_record(counted: dict[str, dict[str, int]]) -> list[dict[str, Any]]:
         )
         for name in names
     ]
+
+
+def _coverage(record: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each covered check's last count under the model in force: ``enough`` at
+    its floor, else ``not_enough`` (not enough under the current model yet). A
+    per-subject floor is enough when one subject reaches it."""
+    out = []
+    for name in worker.registered() + sorted(set(record) - set(worker.registered())):
+        entry = record.get(name)
+        if entry is None:
+            continue
+        subjects = entry.get("subjects")
+        counts = [s["counted"] for s in subjects.values()] if subjects else []
+        best = max(counts, default=0) if subjects is not None else entry["counted"]
+        reached = entry["model"] is not None and best >= entry["floor"]
+        out.append(
+            {"check": name, **entry, "state": "enough" if reached else "not_enough"}
+        )
+    return out
 
 
 def validator(effective=None) -> store.Validate:

@@ -25,6 +25,7 @@ from core.storage.models import (
     Finding,
     case_findings,
 )
+from core.storage.service import case_for_write
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 
@@ -87,8 +88,12 @@ def offered(case_id: str, session: Optional[Session] = None) -> List[Dict[str, A
 
 
 def _lock(session: Session, case_id: str) -> None:
-    """Hold the case row until commit, so two confirms of one indicator queue."""
-    session.get(Case, case_id, with_for_update=True)
+    """Hold the case row until commit, so two confirms of one indicator queue.
+
+    Through the one write gate (#6963): another write holding the case past
+    its wait raises ``CaseBusy``.
+    """
+    case_for_write(session, case_id)
 
 
 def move_confirmations(session: Session, source_id: str, target_id: str) -> None:

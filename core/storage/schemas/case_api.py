@@ -197,6 +197,9 @@ class CaseClosureView(BaseModel):
     closed_by_kind: str
     closed_at: Optional[str] = None
     verdict: str = ""
+    # Who gave it, and ``given``, ``none`` or ``before`` (may be from an earlier close).
+    verdict_by: str = ""
+    verdict_state: str = "none"
 
 
 class CaseRuleGuide(BaseModel):
@@ -387,6 +390,8 @@ class CaseIOCBulkResponse(BaseModel):
 class CaseIOCExportResponse(BaseModel):
     format: str
     content: Any
+    # STIX only: values left out for having no valid pattern (false positives not counted).
+    skipped: Optional[int] = None
 
 
 class CaseTaskRead(CaseTaskSchema):

@@ -62,6 +62,7 @@ def _candidates() -> List[Tuple[str, Any, Any]]:
 
 
 def _deliver(run_id: str, payload: Any, cost: Any) -> bool:
+    from core.auth.permissions import builtin_reader
     from core.response.approval_service import ApprovalService
     from core.workflows.run_bridge_router import TerminalUpdate, deliver_terminal
     from core.workflows.workflow_run_service import WorkflowRunService
@@ -72,9 +73,11 @@ def _deliver(run_id: str, payload: Any, cost: Any) -> bool:
     update = TerminalUpdate.model_validate(
         {**payload, "cost_usd": float(cost) if cost is not None else None}
     )
-    return deliver_terminal(
-        run_id, update, None, WorkflowRunService(), ApprovalService(), None
-    )
+    # The bridge's reader, as its route has: a run's restricted case is still its own.
+    with builtin_reader():
+        return deliver_terminal(
+            run_id, update, None, WorkflowRunService(), ApprovalService(), None
+        )
 
 
 async def deliver_lost_reports() -> int:

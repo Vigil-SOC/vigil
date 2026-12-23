@@ -989,6 +989,21 @@
   "nullable": true,
   "type": "timestamp without time zone"
  },
+ "column case_closure_info.standing_reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column case_closure_info.standing_reason_by": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(100)"
+ },
+ "column case_closure_info.standing_reason_state": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(16)"
+ },
  "column case_comments.attachment_ids": {
   "default": null,
   "nullable": true,

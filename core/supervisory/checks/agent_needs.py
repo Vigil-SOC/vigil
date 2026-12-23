@@ -7,6 +7,10 @@ need through that agent: its own ``agent-run-<id>`` runs and every compose phase
 that names it. With at least ``run_judge.FLOOR`` such runs and no call of any of
 those tools in them, it suggests taking the need out.
 
+Only the runs under the investigation model in force count (#6956), by
+:mod:`core.supervisory.run_model`; the coverage record gives each agent's runs
+counted and left out.
+
 Never suggested: a need any of whose tools acts (``_ACTING`` classes, Vigil's
 writes), is an act carrier or an emulator, or is one of a run's own tools. A need
 that was called, cited or not, is never suggested. Shipped workflows and
@@ -76,13 +80,37 @@ def parse_value(value: str) -> tuple[int, list[str]] | None:
 def check() -> list[dict[str, Any]]:
     """One proposal per operator agent's need held in FLOOR judged runs and never called."""
     from core.agents.custom_agent_service import CustomAgentService
-    from core.supervisory import tool_record
+    from core.supervisory import tool_record, worker
+    from core.supervisory.run_model import in_force
 
     agents = CustomAgentService().list_manifests()
-    if not agents:
-        return []
-    record = tool_record.record()
+    model = in_force("investigation")
+    record = tool_record.record(model=model)
+    if model is None:
+        # Under no model nothing counts: every run is left out.
+        for w in record["workflows"]:
+            w["left_out"], w["runs"] = w["runs"], 0
     phase_agents = _phase_agents(record["workflows"])
+    sources = {
+        a["id"]: _sources(a["id"], record["workflows"], phase_agents) for a in agents
+    }
+    subjects = {}
+    for a in agents:
+        ran = _ran(a["id"], record["workflows"], phase_agents)
+        subjects[a["id"]] = {
+            "counted": sum(w["runs"] for w in ran),
+            "left_out": sum(w["left_out"] for w in ran),
+        }
+    worker.cover(
+        "investigation",
+        model,
+        sum(s["counted"] for s in subjects.values()),
+        FLOOR,
+        sum(s["left_out"] for s in subjects.values()),
+        subjects,
+    )
+    if model is None or not agents:
+        return []
     never = _never_suggested()
     proposals = []
     for agent in agents:
@@ -90,9 +118,8 @@ def check() -> list[dict[str, Any]]:
         # An agent left holding nothing is not one this card makes.
         if len(needs) < 2 or agent["version"] is None:
             continue
-        sources = _sources(agent["id"], record["workflows"], phase_agents)
         for need in needs:
-            proposal = _proposal(agent, need, sources, never)
+            proposal = _proposal(agent, need, sources[agent["id"]], never, model)
             if proposal:
                 proposals.append(proposal)
     return proposals
@@ -121,6 +148,22 @@ def _phase_agents(workflows: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
                 phases[pid] = agent
         out[w["workflow_id"]] = phases
     return out
+
+
+def _ran(
+    agent_id: str,
+    workflows: list[dict[str, Any]],
+    phase_agents: dict[str, dict[str, str]],
+) -> list[dict[str, Any]]:
+    """Each workflow that ran the agent: its own runs, or a compose phase naming it."""
+    from core.workflows.workflows_service import AGENT_RUN_PREFIX
+
+    return [
+        w
+        for w in workflows
+        if w["workflow_id"] == f"{AGENT_RUN_PREFIX}{agent_id}"
+        or agent_id in phase_agents.get(w["workflow_id"], {}).values()
+    ]
 
 
 def _sources(
@@ -176,6 +219,7 @@ def _proposal(
     need: str,
     sources: list[tuple[dict[str, Any], list[dict[str, Any]]]],
     never: set[str],
+    model: str,
 ) -> dict[str, Any] | None:
     from core.integrations.bindings import EMULATION
     from core.workflows.playbook_resolver import NEED_ALIASES, candidates_for
@@ -212,6 +256,7 @@ def _proposal(
         "from_value": value_of(version, needs),
         "to_value": value_of(version + 1, rest),
         "card": {
+            "model": model,
             "why": (
                 f"{agent['id']} held {need} in {held_runs} judged runs and never "
                 f"called {_list(tools)}"

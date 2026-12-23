@@ -26,6 +26,7 @@ from core.integrations._base.config import resolve
 from core.integrations.jira import resolution_map
 from core.integrations.jira.descriptor import JIRA
 from core.storage.models import CaseClosureInfo, CaseExternalLink
+from core.storage.service import case_for_write
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
@@ -153,6 +154,10 @@ def _apply(link_id: int, issue: dict, mapping: dict[str, str]) -> None:
         if cursor.get("resolution"):
             return
         case_id, key = link.case_id, link.external_ref
+        # The case before the trail's lock, as every case write takes them; a
+        # console close takes the same two in the same order. Busy: next tick.
+        if case_for_write(session, case_id) is None:
+            return
 
         for history in histories:
             if _int(history.get("id")) <= cursor.get("history_id", -1):

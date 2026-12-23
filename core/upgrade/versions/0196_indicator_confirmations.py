@@ -1,12 +1,12 @@
 """Feed indicators a person or agent confirmed were seen on a case (#6969).
 
-Chains after ``0193_supervisory_record``.
+Chains after ``0195_standing_close_reason``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0194_indicator_confirmations"
-down_revision = "0193_supervisory_record"
+revision = "0196_indicator_confirmations"
+down_revision = "0195_standing_close_reason"
 
 
 def upgrade() -> None:
