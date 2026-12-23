@@ -3793,14 +3793,16 @@ class Orchestrator:
             await self._sleep(shutdown_event, self._loop_interval())
 
     async def _run_retry_tick(self, after: timedelta, attempts: int) -> int:
-        """Launch again each case investigation that failed for a passing reason
+        """Launch again each case investigation that failed for a passing reason,
+        or was refused for budget and the key has room again
         (core/cases/run_retry.py), through the same path intake uses, while there
         is capacity and budget."""
-        from core.cases.run_retry import note_retry, retries_due
+        from core.cases.run_retry import budget_room, note_retry, retries_due
 
         def due():
+            room = budget_room()  # one quota read per tick
             with get_db_manager().session_scope() as session:
-                return retries_due(session, after, attempts)
+                return retries_due(session, after, attempts, budget_room=room)
 
         launched = 0
         for item in await asyncio.to_thread(due):
