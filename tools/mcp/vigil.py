@@ -461,8 +461,6 @@ def _not_found(case_id: str) -> Any:
         return _failed(e)
 
 
-<<<<<<< HEAD
-=======
 def _own_case_refusal(case_id: str) -> Any:
     """A run started on a case writes to that case only (#6686). /mcp callers and
     people carry no run, so this never refuses them."""
@@ -473,7 +471,6 @@ def _own_case_refusal(case_id: str) -> Any:
     return None if failure is None else _failed(failure)
 
 
->>>>>>> 523d195dc (Hold every case-write tool to a run's own case (#6686) (#6894))
 @tool("Add finding to case")
 @requires("cases.write")
 def add_finding_to_case(case_id: str, finding_id: str) -> str:
