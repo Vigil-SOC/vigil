@@ -19,6 +19,7 @@ from core.response.approval_service import (
     ACCEPTED,
     ENDED,
     NOT_TAKEN,
+    OPEN_FIX,
     PROPOSED,
     REJECTED,
     ActionStatus,
@@ -29,9 +30,11 @@ from core.response.approval_service import (
     _restricted_cases,
     _row_to_pending,
     disposition_of,
+    ended_by_close,
     settled_close_reason,
     still_proposed_elsewhere,
 )
+from core.response.proposal_targets import DONE_STATE, UNDONE_STATE
 from core.storage.models import (
     CaseClosureInfo,
     Investigation,
@@ -63,13 +66,69 @@ def _who(actor: Optional[str]) -> str:
     return _flat(actor) or "unknown"
 
 
-def _accepted_line(row: ApprovalActionRow) -> str:
-    carried = (
-        "not carried out by Vigil"
-        if row.status == ActionStatus.ACCEPTED.value
-        else "carried out by Vigil"
-    )
-    return f"{_title(row)} — accepted by {_who(row.approved_by)}, {carried}"
+def _again(row: ApprovalActionRow, result: dict) -> bool:
+    """Whether the row was approved again after the attempt ``result`` records."""
+    if result.get("state") == ActionStatus.FAILED.value:
+        return True  # a failed row is approved again only by being approved again
+    try:
+        started = datetime.fromisoformat(result.get("started_at") or "")
+    except ValueError:
+        return False
+    return bool(row.approved_at and row.approved_at > started)
+
+
+def _fix_result(row: ApprovalActionRow, state: str) -> str:
+    said = {
+        "pr_opened": "pull request opened by Vigil",
+        "ticket_opened": "ticket opened by Vigil",
+        "in_repo": "already in the repository, nothing opened by Vigil",
+    }[state]
+    outcome = (row.parameters or {}).get("fix_outcome")
+    word = outcome.get("outcome") if isinstance(outcome, dict) else None
+    return f"{said}, {word}" if word in ("rejected", "cleared", "reopened") else said
+
+
+def _result(row: ApprovalActionRow, ends: bool) -> str:
+    """What the act recorded at the close. "Carried out" only on the vendor's
+    word; a state this does not recognise reads as unconfirmed."""
+    params = row.parameters if isinstance(row.parameters, dict) else {}
+    result = row.execution_result if isinstance(row.execution_result, dict) else {}
+    state = result.get("state")
+    not_by_vigil = "not carried out by Vigil"
+    if row.status == ActionStatus.ACCEPTED.value:
+        return not_by_vigil
+    if row.action_type == OPEN_FIX and row.status == ActionStatus.EXECUTED.value:
+        if state == "kept_on_row":
+            return not_by_vigil
+        if state in ("pr_opened", "ticket_opened", "in_repo"):
+            return _fix_result(row, state)
+    if row.status == ActionStatus.FAILED.value:
+        return "failed"
+    if row.status == ActionStatus.APPROVED.value:
+        if not _row_to_pending(row).can_carry_out:
+            return not_by_vigil  # older acts Vigil could not run, stored approved
+        hold = ", held by the stop" if row.held else ""
+        if state and _again(row, result):
+            failed = state == ActionStatus.FAILED.value
+            earlier = "failed" if failed else "not confirmed"
+            return f"earlier attempt {earlier}, approved again and not run since{hold}"
+        if state:
+            return "started, result not confirmed"
+        return f"not run{hold}"
+    if row.status == ActionStatus.EXECUTED.value:
+        done = DONE_STATE.get(row.action_type)
+        undone = result.get("undone_by") or state == UNDONE_STATE.get(row.action_type)
+        if undone:
+            return "carried out by Vigil"
+        if done is not None and state == done:
+            if ends or params.get("ended"):
+                return "carried out by Vigil, to be undone because the case closed"
+            return "carried out by Vigil"
+    return "started, result not confirmed"
+
+
+def _accepted_line(row: ApprovalActionRow, ends: bool = False) -> str:
+    return f"{_title(row)} — accepted by {_who(row.approved_by)}, {_result(row, ends)}"
 
 
 def _rejected_line(row: ApprovalActionRow) -> str:
@@ -257,6 +316,9 @@ def render_closure_block(
         still_rows.append((found[0], others))
         still_ids.add(ask.action_id)
     still_rows.sort(key=lambda item: _sort_key(item[0]))
+    # What this close will mark ended, which only the close writes: the settle
+    # has already marked them by the time a stored block is rendered.
+    ending = set(ended_by_close(session, case_id)) if settling else set()
 
     grouped: dict[str, list[tuple[ApprovalActionRow, str]]] = {
         key: [] for key, _label in _GROUPS
@@ -281,7 +343,7 @@ def render_closure_block(
             line = _not_taken_line(_title(row), actor, settled_close_reason(cases))
             grouped[NOT_TAKEN].append((row, line))
         elif kind == ACCEPTED:
-            grouped[ACCEPTED].append((row, _accepted_line(row)))
+            grouped[ACCEPTED].append((row, _accepted_line(row, row.action_id in ending)))
         elif kind == REJECTED:
             grouped[REJECTED].append((row, _rejected_line(row)))
         elif kind == NOT_TAKEN:
