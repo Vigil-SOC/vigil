@@ -630,6 +630,8 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     + (f" ({_word(p['ioc_type'])})" if p.get("ioc_type") else ""),
     "case.ioc.false_positive.clear": lambda p: "Cleared the false-positive mark on an indicator"
     + (f" ({_word(p['ioc_type'])})" if p.get("ioc_type") else ""),
+    "case.indicator.confirm": "Confirmed a feed indicator was really seen on the case",
+    "case.indicator.withdraw": "Withdrew the confirmation that a feed indicator was seen",
     "case.watcher.add": "Added a watcher to the case",
     "case.watcher.remove": "Removed a watcher from the case",
     "case.escalate": "Escalated the case",

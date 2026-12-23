@@ -4,6 +4,7 @@ import { casesApi } from '../../services/api'
 import { FALSE_POSITIVE_CAUSES, type FalsePositiveCause } from '../../shared/falsePositiveCause'
 import { Popup, Select } from '../../shared/ui'
 import { inputCls } from './CaseSections'
+import { FeedIndicators } from './FeedIndicators'
 import { errorDetail } from './caseFormat'
 import { CLOSURE_CATEGORIES } from './useCases'
 
@@ -146,10 +147,12 @@ export function ClosureFields({ category, reason, cause, onCategory, onReason, o
 /** Close a Case from its page, or re-close one the agent closed. The category starts empty every time.
  *  Calls only the close endpoint, which sets the status itself.
  *  `evidenceOpened` is sent only when the caller passes it. The list's close goes through `closurePayload` and leaves the field off. */
-export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, onClose, onClosed }: {
+export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, onClose, onClosed, onIndicatorsWritten }: {
   open: boolean
   id: string
   title?: string
+  /** A "really seen" box was ticked or unticked here; it is written at once, closed or not. */
+  onIndicatorsWritten?: () => void
   /** This session opened the Evidence section before the close. Omitted, the body does not carry the flag. */
   evidenceOpened?: boolean
   onClose: () => void
@@ -195,6 +198,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
       <div className="flex flex-col gap-3.5">
         <ClosureFields category={category} reason={reason} cause={cause} onCategory={setCategory} onReason={setReason} onCause={setCause} />
         {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
+        {open && <FeedIndicators caseId={id} variant="dialog" onWritten={onIndicatorsWritten} />}
         <ClosureDispositionNote caseId={id} active={open} />
         <div className="flex justify-end gap-2.5">
           <button className="btn ghost" onClick={onClose}>Cancel</button>

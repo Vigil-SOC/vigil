@@ -472,6 +472,14 @@ export const casesApi = {
   markIOCFalsePositive: (id: string, data: Schema<'IOCMark'>) =>
     api.put<Schema<'CaseIOCListResponse'>>(`/cases/${id}/iocs/false-positive`, data),
 
+  /** OpenCTI indicators the case matched, each with whether it was confirmed as really seen here. */
+  getIndicatorConfirmations: (id: string) =>
+    api.get<Schema<'CaseIndicatorConfirmationsResponse'>>(`/cases/${encodeURIComponent(id)}/indicator-confirmations`),
+  confirmIndicator: (id: string, stixId: string) =>
+    api.put<Schema<'CaseIndicatorConfirmationsResponse'>>(`/cases/${encodeURIComponent(id)}/indicator-confirmations/${encodeURIComponent(stixId)}`),
+  withdrawIndicator: (id: string, stixId: string) =>
+    api.delete<Schema<'CaseIndicatorConfirmationsResponse'>>(`/cases/${encodeURIComponent(id)}/indicator-confirmations/${encodeURIComponent(stixId)}`),
+
   getTasks: (id: string) =>
     api.get<Schema<'CaseTasksResponse'>>(`/cases/${id}/tasks`),
   addTask: (id: string, data: Schema<'TaskAdd'>) =>

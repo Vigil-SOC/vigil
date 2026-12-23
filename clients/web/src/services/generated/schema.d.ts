@@ -3234,6 +3234,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cases/{case_id}/indicator-confirmations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Indicator Confirmations
+         * @description The OpenCTI indicators this case's findings matched, each with whether it
+         *     was confirmed as really seen here and, if so, the figures Vigil holds.
+         */
+        get: operations["get_api_cases_case_id_indicator-confirmations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cases/{case_id}/indicator-confirmations/{stix_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Confirm Indicator
+         * @description Confirm that a feed indicator this case matched was really seen.
+         *
+         *     Only an explicit act confirms: closing the case does not. Confirming twice
+         *     changes nothing; a STIX id the case did not match is 422.
+         */
+        put: operations["put_api_cases_case_id_indicator-confirmations_stix_id"];
+        post?: never;
+        /**
+         * Withdraw Indicator
+         * @description Withdraw a confirmation; withdrawing one not held changes nothing.
+         */
+        delete: operations["delete_api_cases_case_id_indicator-confirmations_stix_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/iocs": {
         parameters: {
             query?: never;
@@ -11659,6 +11707,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/indicator-confirmations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Indicator Confirmations
+         * @description The OpenCTI indicators this case's findings matched, each with whether it
+         *     was confirmed as really seen here and, if so, the figures Vigil holds.
+         */
+        get: operations["get_api_v1_cases_case_id_indicator-confirmations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/indicator-confirmations/{stix_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Confirm Indicator
+         * @description Confirm that a feed indicator this case matched was really seen.
+         *
+         *     Only an explicit act confirms: closing the case does not. Confirming twice
+         *     changes nothing; a STIX id the case did not match is 422.
+         */
+        put: operations["put_api_v1_cases_case_id_indicator-confirmations_stix_id"];
+        post?: never;
+        /**
+         * Withdraw Indicator
+         * @description Withdraw a confirmation; withdrawing one not held changes nothing.
+         */
+        delete: operations["delete_api_v1_cases_case_id_indicator-confirmations_stix_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/iocs": {
         parameters: {
             query?: never;
@@ -14272,6 +14368,37 @@ export interface components {
             updated_at?: string | null;
             /** Value */
             value?: string | null;
+        };
+        /** CaseIndicatorConfirmationItem */
+        CaseIndicatorConfirmationItem: {
+            /** Confirmed */
+            confirmed: boolean;
+            /** Confirmed At */
+            confirmed_at?: string | null;
+            /** Confirmed By */
+            confirmed_by?: string | null;
+            /** Confirmed By Kind */
+            confirmed_by_kind?: ("person" | "agent") | null;
+            figures?: components["schemas"]["IndicatorFigures"] | null;
+            /** Indicator Type */
+            indicator_type?: string | null;
+            /** Offered */
+            offered: boolean;
+            /** Pattern */
+            pattern?: string | null;
+            /** Source */
+            source: string;
+            /** Stix Id */
+            stix_id: string;
+            /** Value */
+            value?: string | null;
+        };
+        /** CaseIndicatorConfirmationsResponse */
+        CaseIndicatorConfirmationsResponse: {
+            /** Indicators */
+            indicators: components["schemas"]["CaseIndicatorConfirmationItem"][];
+            /** Restricted */
+            restricted: boolean;
         };
         /**
          * CaseInvestigationRef
@@ -17727,6 +17854,20 @@ export interface components {
             id: string;
             /** Notice */
             notice: string;
+        };
+        /**
+         * IndicatorFigures
+         * @description What Vigil holds for one confirmed indicator (core/cases/indicator_confirmations.py).
+         */
+        IndicatorFigures: {
+            /** Count */
+            count: number;
+            /** First Seen */
+            first_seen?: string | null;
+            /** Last Seen */
+            last_seen?: string | null;
+            /** No Time */
+            no_time: number;
         };
         /**
          * IngestionJobStatus
@@ -29899,6 +30040,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseHeldImportsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_cases_case_id_indicator-confirmations": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseIndicatorConfirmationsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_cases_case_id_indicator-confirmations_stix_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+                stix_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseIndicatorConfirmationsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "delete_api_cases_case_id_indicator-confirmations_stix_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+                stix_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseIndicatorConfirmationsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45144,6 +45386,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSchema"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_cases_case_id_indicator-confirmations": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseIndicatorConfirmationsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_v1_cases_case_id_indicator-confirmations_stix_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+                stix_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseIndicatorConfirmationsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "delete_api_v1_cases_case_id_indicator-confirmations_stix_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+                stix_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseIndicatorConfirmationsResponse"];
                 };
             };
             /** @description Validation Error */

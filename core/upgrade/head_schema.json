@@ -1254,6 +1254,56 @@
   "nullable": false,
   "type": "character varying"
  },
+ "column case_indicator_confirmations.case_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(50)"
+ },
+ "column case_indicator_confirmations.confirmed_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column case_indicator_confirmations.confirmed_by": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(255)"
+ },
+ "column case_indicator_confirmations.confirmed_by_kind": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(16)"
+ },
+ "column case_indicator_confirmations.id": {
+  "default": "nextval('case_indicator_confirmations_id_seq'::regclass)",
+  "nullable": false,
+  "type": "integer"
+ },
+ "column case_indicator_confirmations.indicator_type": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(32)"
+ },
+ "column case_indicator_confirmations.pattern": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column case_indicator_confirmations.source": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(64)"
+ },
+ "column case_indicator_confirmations.stix_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(255)"
+ },
+ "column case_indicator_confirmations.value": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(2048)"
+ },
  "column case_iocs.case_id": {
   "default": null,
   "nullable": false,
@@ -6211,6 +6261,10 @@
  "constraint case_findings.case_findings_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint case_findings.case_findings_finding_id_fkey": "FOREIGN KEY (finding_id) REFERENCES findings(finding_id) ON DELETE CASCADE",
  "constraint case_findings.case_findings_pkey": "PRIMARY KEY (case_id, finding_id)",
+ "constraint case_indicator_confirmations.case_indicator_confirmations_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
+ "constraint case_indicator_confirmations.case_indicator_confirmations_case_stix": "UNIQUE (case_id, stix_id)",
+ "constraint case_indicator_confirmations.case_indicator_confirmations_kind_check": "CHECK (((confirmed_by_kind)::text = ANY ((ARRAY['person'::character varying, 'agent'::character varying])::text[])))",
+ "constraint case_indicator_confirmations.case_indicator_confirmations_pkey": "PRIMARY KEY (id)",
  "constraint case_iocs.case_iocs_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint case_iocs.case_iocs_pkey": "PRIMARY KEY (ioc_id)",
  "constraint case_metrics.case_metrics_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
@@ -6603,6 +6657,8 @@
  "index case_external_links_pkey": "CREATE UNIQUE INDEX case_external_links_pkey ON public.case_external_links USING btree (link_id)",
  "index case_finding_removals_pkey": "CREATE UNIQUE INDEX case_finding_removals_pkey ON public.case_finding_removals USING btree (case_id, finding_id)",
  "index case_findings_pkey": "CREATE UNIQUE INDEX case_findings_pkey ON public.case_findings USING btree (case_id, finding_id)",
+ "index case_indicator_confirmations_case_stix": "CREATE UNIQUE INDEX case_indicator_confirmations_case_stix ON public.case_indicator_confirmations USING btree (case_id, stix_id)",
+ "index case_indicator_confirmations_pkey": "CREATE UNIQUE INDEX case_indicator_confirmations_pkey ON public.case_indicator_confirmations USING btree (id)",
  "index case_iocs_pkey": "CREATE UNIQUE INDEX case_iocs_pkey ON public.case_iocs USING btree (ioc_id)",
  "index case_metrics_pkey": "CREATE UNIQUE INDEX case_metrics_pkey ON public.case_metrics USING btree (case_id)",
  "index case_notifications_pkey": "CREATE UNIQUE INDEX case_notifications_pkey ON public.case_notifications USING btree (notification_id)",
@@ -6698,6 +6754,7 @@
  "index idx_case_evidence_type": "CREATE INDEX idx_case_evidence_type ON public.case_evidence USING btree (evidence_type)",
  "index idx_case_finding_removals_finding": "CREATE INDEX idx_case_finding_removals_finding ON public.case_finding_removals USING btree (finding_id)",
  "index idx_case_findings_finding": "CREATE INDEX idx_case_findings_finding ON public.case_findings USING btree (finding_id, case_id)",
+ "index idx_case_indicator_confirmations_stix": "CREATE INDEX idx_case_indicator_confirmations_stix ON public.case_indicator_confirmations USING btree (stix_id)",
  "index idx_case_indicators_stale": "CREATE INDEX idx_case_indicators_stale ON public.cases USING btree (indicators_stale_since) WHERE (indicators_stale_since IS NOT NULL)",
  "index idx_case_indicators_synced": "CREATE INDEX idx_case_indicators_synced ON public.cases USING btree (indicators_synced_at) WHERE (indicators_synced_at IS NOT NULL)",
  "index idx_case_ioc_case_id": "CREATE INDEX idx_case_ioc_case_id ON public.case_iocs USING btree (case_id)",
@@ -7617,6 +7674,44 @@
    false
   ],
   "sequence": null
+ },
+ "relation case_indicator_confirmations": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation case_indicator_confirmations_id_seq": {
+  "acl": [
+   "app:SELECT",
+   "app:USAGE",
+   "owner:SELECT",
+   "owner:UPDATE",
+   "owner:USAGE"
+  ],
+  "kind": "S",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": "[\"integer\", 1, 1, 1, 2147483647, 1, false]"
  },
  "relation case_iocs": {
   "acl": [
