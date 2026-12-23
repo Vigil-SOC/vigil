@@ -34,6 +34,7 @@ import {
   approvalsApi,
   configApi,
   detectionRulesApi,
+  orchestratorApi,
   type AfterHold,
   type Ceiling,
   type InvestigationReplayResponse,
@@ -68,6 +69,8 @@ type PendingSave =
   | { kind: 'act' }
   | { kind: 'irreversible' }
   | { kind: 'stop' }
+  // the gentler turn-down: only automatic investigation goes off
+  | { kind: 'disable' }
   | { kind: 'tool'; name: string; to: EffectClass; hash?: string | null }
   // a capability, or null to put the shipped binding back
   | { kind: 'bind'; name: string; capability: string | null; shippedAct?: string }
@@ -663,6 +666,15 @@ function replayLine(replay: InvestigationReplayResponse | null, id: string): str
   return `Replay of ${replay.model_id}${when ? `, ${when}` : ''} · ${figures}`
 }
 
+// Said before either turn-down is confirmed, in words, whatever the person holds.
+const TURN_BACK_ON = 'Turning it back on takes someone with access to change AI autonomy. Alerts waiting over 4 hours expire when automatic investigation is turned back on.'
+const RESUME_LEAVES_OFF = 'Resuming does not turn automatic investigation back on.'
+const STOP_LINES = [
+  'No tool acts on its own; reads continue.',
+  'Unattended writes, proposals and outside actions are off until you resume.',
+  'Automatic investigation turns off; investigations in progress are marked failed.',
+]
+
 const pendingCopy = (pending: PendingSave): { title: string; body: string } => {
   switch (pending.kind) {
     case 'config':
@@ -683,7 +695,12 @@ const pendingCopy = (pending: PendingSave): { title: string; body: string } => {
     case 'stop':
       return {
         title: 'Stop autonomy?',
-        body: 'No tool acts on its own, and unattended writes, proposals, outside actions and Vigil’s own detection rules are off until you resume; runs no person started can’t reach restricted cases, and other reads continue. Automatic investigation turns off and investigations in progress are marked failed.',
+        body: `No tool acts on its own, and unattended writes, proposals, outside actions and Vigil’s own detection rules are off until you resume; runs no person started can’t reach restricted cases, and other reads continue. Automatic investigation turns off and investigations in progress are marked failed. ${TURN_BACK_ON} ${RESUME_LEAVES_OFF}`,
+      }
+    case 'disable':
+      return {
+        title: 'Turn off automatic investigation?',
+        body: `New alerts wait in the Triage queue and no agent starts on them. Runs already going finish their current step. ${TURN_BACK_ON}`,
       }
     case 'workflow': {
       const shown = agreementText(pending.workflow.agreement)
@@ -777,7 +794,57 @@ const FLEET_ROWS: LimitRow[] = [
   { field: 'case_review_threshold', title: 'Alerts since the last run before a Case is looked at again', hint: 'An open Case gets another run once this many alerts have joined since its last run and it has at least doubled since then. 0 turns it off', label: 'Look again', unit: 'alerts' },
 ]
 
-export default function AutoInvestigateSection({ notify, openChat }: SectionProps) {
+/** Stop, for a role that may stop autonomy but not read it: nothing here shows its limits or state. */
+function StopOnly({ notify }: SectionProps) {
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const stop = async () => {
+    setBusy(true)
+    try {
+      await orchestratorApi.kill()
+      notify('ok', 'Stopped. Automatic investigation is off.')
+    } catch (err) {
+      notify('err', errorText(err, 'Failed to stop.'))
+    } finally {
+      setBusy(false)
+      setAsking(false)
+    }
+  }
+  return (
+    <>
+      <SettingsCard
+        wide
+        title="Stop autonomy"
+        desc="Your role can stop Vigil acting on its own. It can’t see the limits or the current state, so there is nothing else to change here."
+        actions={
+          <button className="btn danger" onClick={() => setAsking(true)}>
+            <Icon name="stop" /> Stop
+          </button>
+        }
+      >
+        <span className="text-sm text-tx-2">{TURN_BACK_ON}</span>
+      </SettingsCard>
+      <ConfirmDialog
+        open={asking}
+        title="Stop autonomy?"
+        body={pendingCopy({ kind: 'stop' }).body}
+        confirmLabel="Stop"
+        danger
+        busy={busy}
+        onConfirm={stop}
+        onClose={() => !busy && setAsking(false)}
+      />
+    </>
+  )
+}
+
+export default function AutoInvestigateSection(props: SectionProps) {
+  const { can } = useAuth()
+  // Stop alone doesn't read the limits: such a role sees only the Stop control
+  return can('get /api/config/orchestrator') ? <AutoInvestigateFull {...props} /> : <StopOnly {...props} />
+}
+
+function AutoInvestigateFull({ notify, openChat }: SectionProps) {
   const { config, setConfig, defaults, bounds, profiles, phase, reload, save } = useOrchestrator()
   const ceiling = useCeiling()
   const investigate = useInvestigateWorkflows()
@@ -799,13 +866,17 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
   const emulation = useEmulation()
   const { reload: reloadEmulation } = emulation
   const [allTools, setAllTools] = useState(false)
-  const { hasPermission, user } = useAuth()
+  const { can, user } = useAuth()
   const machine = Boolean(user?.service_account)
   // write raises, resumes and switches four-eyes; stop stops and lowers
-  const canRaise = hasPermission('ai_autonomy.write')
-  const canLower = canRaise || hasPermission('ai_autonomy.stop')
-  const canDecide = hasPermission('ai_decisions.approve')
-  const canReadSite = hasPermission('platform.read')
+  const canRaise = can('post /api/config/orchestrator')
+  const canStop = can('post /api/orchestrator/kill')
+  const canLower = canRaise || canStop
+  // the gentler turn-down also reads the orchestrator, so a stop-only role gets Stop but not this
+  const canDisable = can('post /api/orchestrator/disable')
+  const canDecide = can('post /api/autonomy/held/release')
+  // the site routes declare no gate; the platform read is what the AI config read needs
+  const canReadSite = can('get /api/ai/config')
   const [rejectFor, setRejectFor] = useState<HeldRow | null>(null)
   const [rejectReason, setRejectReason] = useState('')
   const [heldBusy, setHeldBusy] = useState<string | null>(null)
@@ -1045,6 +1116,16 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
     reload() // kill turned automatic investigation off
   }
 
+  const turnOff = async () => {
+    try {
+      await orchestratorApi.disable()
+      notify('ok', 'Automatic investigation is off.')
+    } catch (err) {
+      notify('err', errorText(err, 'Failed to turn off automatic investigation.'))
+    }
+    reload()
+  }
+
   const resume = async () => {
     try {
       await ceiling.resume()
@@ -1143,6 +1224,9 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
         return
       case 'stop':
         stopAll()
+        return
+      case 'disable':
+        turnOff()
         return
       case 'tool':
         classifyTool(current.name, current.to, current.hash)
@@ -1882,6 +1966,10 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
               checked={config.enabled}
               onChange={(v) => applyAndSave({ enabled: v })}
             />
+          ) : canDisable && config.enabled ? (
+            <button className="btn danger" onClick={() => setPending({ kind: 'disable' })}>
+              Turn off
+            </button>
           ) : (
             <span className="text-sm text-tx-2">{config.enabled ? 'On' : 'Off'}</span>
           )}
@@ -2312,12 +2400,14 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
             ? overlayOnly.length
               ? `Stop · ${overlayOnly.length === 1 ? '1 rule goes' : `${overlayOnly.length} rules go`} dark`
               : 'Stop'
-            : pending?.kind === 'tool' || pending?.kind === 'bind' || pending?.kind === 'carrier' || pending?.kind === 'facts'
+            : pending?.kind === 'disable'
+              ? 'Turn off'
+              : pending?.kind === 'tool' || pending?.kind === 'bind' || pending?.kind === 'carrier' || pending?.kind === 'facts'
               ? 'Confirm'
               : 'Save'
         }
         width={stopping && overlayOnly.length > 0 ? 680 : undefined}
-        danger={pending?.kind === 'stop'}
+        danger={pending?.kind === 'stop' || pending?.kind === 'disable'}
         onConfirm={confirmPending}
         onClose={dismissPending}
       />
@@ -2369,9 +2459,9 @@ function StopOverlayOnly({
   return (
     <>
       <ul className="stop-lines">
-        <li>No tool acts on its own; reads continue.</li>
-        <li>Unattended writes, proposals and outside actions are off until you resume.</li>
-        <li>Automatic investigation turns off; investigations in progress are marked failed.</li>
+        {STOP_LINES.map((line) => <li key={line}>{line}</li>)}
+        <li>{TURN_BACK_ON}</li>
+        <li>{RESUME_LEAVES_OFF}</li>
       </ul>
       <div className="stop-dark-head">
         <div>

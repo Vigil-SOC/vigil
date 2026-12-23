@@ -96,9 +96,9 @@ export default function IntentReportCard({
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [exporting, setExporting] = useState(false)
-  const { hasPermission } = useAuth()
-  const canAccept = hasPermission('ai_autonomy.write')
-  const canExport = ['platform.read', 'integrations.read', 'ai_autonomy.read'].every((p) => hasPermission(p))
+  const { can } = useAuth()
+  const canAccept = can('post /api/config/intent/accept')
+  const canExport = can('get /api/config/declared/export')
 
   // Read-only: the server renders the directory and records one audit entry.
   const download = async () => {

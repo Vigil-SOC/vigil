@@ -74,9 +74,10 @@ export function Chips({ label, values, onChange, mono, disabled }: {
 
 /** What a save of the route needs, said from whether the route is on; the server decides (#5763). */
 export function RoutePermission({ saved }: { saved: AgentRoute | null | undefined }) {
-  const { hasPermission } = useAuth()
-  const canRaise = hasPermission('ai_autonomy.write')
-  const canLower = canRaise || hasPermission('ai_autonomy.stop')
+  const { can } = useAuth()
+  // raising is what resume and the config save need; lowering is what Stop needs
+  const canRaise = can('post /api/autonomy/resume')
+  const canLower = canRaise || can('post /api/orchestrator/kill')
   if (!saved?.on) {
     return <span className="vg-side-hint">The route is {saved ? 'off' : 'not saved yet'}, so saving it needs nothing beyond editing agents. A save never turns it on.</span>
   }
@@ -203,9 +204,10 @@ function RouteSwitches({ agentId, route, order, onOrder, onRoute, readOnly, stop
   readOnly: boolean
   stopped: boolean | undefined
 }) {
-  const { hasPermission } = useAuth()
-  const canRaise = hasPermission('ai_autonomy.write')
-  const canLower = canRaise || hasPermission('ai_autonomy.stop')
+  const { can } = useAuth()
+  // raising is what resume and the config save need; lowering is what Stop needs
+  const canRaise = can('post /api/autonomy/resume')
+  const canLower = canRaise || can('post /api/orchestrator/kill')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const change = (req: Promise<{ data: AgentRoute }>) => {

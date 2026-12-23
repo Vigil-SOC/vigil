@@ -34,7 +34,7 @@ import {
 } from '../../shared/residency'
 import { useAuth } from '../../contexts/AuthContext'
 import { useToast } from '../../shell/toast'
-import { useBifrostProviders } from './useBifrost'
+import { useBifrostProviders, gatewayFailure } from './useBifrost'
 import { ROUTABILITY_CHANGED } from './routabilityChanged'
 import { useInvestigateWorkflows, useModelAssignment } from './useSettings'
 import { dropWhy } from '../../shared/autonomy'
@@ -102,8 +102,11 @@ export default function AiModelsOverview({ notify, onManageKeys }: SectionProps 
   /** the gear on a card asks the Keys panel (which owns the key editor) to open that provider's keys */
   onManageKeys?: (provider: string) => void
 }) {
+  const { can } = useAuth()
+  // The gateway answers only to a holder of the write; others get the plain values and a line on the rest.
+  const manage = can('post /api/llm/providers')
   const ma = useModelAssignment()
-  const bf = useBifrostProviders()
+  const bf = useBifrostProviders(manage)
   const pr = useProviderRows()
   // A write in the Keys panel below (its own hook) can change a provider's class.
   const { reload } = bf
@@ -144,14 +147,20 @@ export default function AiModelsOverview({ notify, onManageKeys }: SectionProps 
 
   return (
     <>
-      {bf.phase === 'loading' && <EmptyState loading compact icon="sparkle" title="Loading providers…" />}
-      {bf.phase === 'error' && (
-        <EmptyState error compact icon="alert" title="Couldn’t reach the Bifrost gateway" body={bf.error} primary={{ label: 'Retry', onClick: bf.reload, icon: 'refresh' }} />
+      {!manage && (
+        <div className="settings-banner info">
+          <Icon name="info" size={14} />
+          <span>Providers, keys, spending limits and the model catalogue show to people with access to change AI settings. Below is what your role may read.</span>
+        </div>
       )}
-      {bf.phase === 'ready' && names.length === 0 && (
+      {manage && bf.phase === 'loading' && <EmptyState loading compact icon="sparkle" title="Loading providers…" />}
+      {manage && bf.phase === 'error' && (
+        <EmptyState error compact icon="alert" title={gatewayFailure(bf.down)} body={bf.error} primary={{ label: 'Retry', onClick: bf.reload, icon: 'refresh' }} />
+      )}
+      {manage && bf.phase === 'ready' && names.length === 0 && (
         <EmptyState compact icon="sparkle" title="No providers yet" body="Add a provider under Keys below, then pick the models Vigil uses." />
       )}
-      {bf.phase === 'ready' && names.length > 0 && (
+      {manage && bf.phase === 'ready' && names.length > 0 && (
         <>
           <ResidencyBanner
             providers={bf.shown}
@@ -391,8 +400,8 @@ function StatementsDialog({ name, row, onClose, onSaved }: {
   onClose: () => void
   onSaved: () => void
 }) {
-  const { hasPermission } = useAuth()
-  const canEdit = hasPermission('platform.write')
+  const { can } = useAuth()
+  const canEdit = can('put /api/llm/providers/{provider_id}')
   const stored = row?.statements || {}
   // A standing statement shows its value; a cleared one starts at Not stated.
   const shownValue = (n: string) => {
