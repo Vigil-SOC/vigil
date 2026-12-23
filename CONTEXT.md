@@ -740,26 +740,10 @@ recent Evidence, entities seen, open questions. Its sampling is seeded from the
 run, so the same Projection yields the same Digest.
 _Avoid_: context, prompt
 
-**Golden**:
-A recorded output of the implementation being *replaced*, kept as the comparison
-target for its port. Its worth is entirely in that provenance: a Golden produced
-by the code under test asserts nothing.
-_Avoid_: snapshot, baseline, fixture (a fixture is an input; a Golden is an
-expected output)
-
-**Fold Equivalence**:
-The property that every Fold over a historical Ledger reproduces its Golden
-byte-for-byte, projection and derivations alike. Its inputs are the pre-harness
-Ledgers under `services/agent/tests/fixtures/runs/`; a run recorded by current code
-is **Replay**'s fixture and not one of these.
-
 **Replay**:
 Rebuilding what a decision was shown from the Ledger alone, and checking it
 against what was journaled at the time: the **Digest** from the events before the
-decision, and the recalled rows from the **Recall Event**. Distinct from **Fold
-Equivalence** — that check compares this implementation against the one it
-replaced, over a fixture population closed to old-format Ledgers, while a Replay
-reads a run this code recorded (`services/agent/tests/fixtures/replay/`). A Replay that
+decision, and the recalled rows from the **Recall Event**. A Replay that
 re-queried **Episodic Memory** rather than reading the journaled rows would read a
 neighbourhood that has moved since the run, and pass while showing a decision
 something it never saw.
@@ -900,9 +884,6 @@ _Avoid_: page, tab, view
   stored — there is no second copy of a run's state to drift
 - A **Digest** is derived from a **Projection** for one lead decision; **Evidence**
   links to **Hypotheses** as supporting or weakening
-- A **Golden** is the output of the implementation being replaced, never of the one
-  under test. This is the whole of **Fold Equivalence**'s value and the rule
-  ADR 0012 exists to hold
 - The **Console** routes one or more **Screens**; a Screen is named by exactly one
   `ConsoleScreenKey` and reached at exactly one URL
 - A **Screen** renders a **Finding view-model**, not a **Finding** — the mapping
@@ -980,11 +961,6 @@ _Avoid_: page, tab, view
   distinct — the run-scoped one is **Evidence**, the finding-scoped one is
   **Source Evidence**, and a worker's prose calling its output a finding is loose
   usage, not the term.
-- **"golden" read as "saved output".** Treated that way it invites the one thing
-  that voids it — generating goldens from the code under test, which produces a
-  green suite pinning a port to itself. Resolved: a **Golden** is defined by
-  provenance, not by being saved; regenerating one means re-running the *original*
-  implementation. See ADR 0012.
 - **the web client's `Finding` is not the domain's `Finding`.** The console
   declares its own `Finding` and `CaseRow` interfaces, and `src/data/mappers.ts`
   says plainly that "the view shapes carry richer fields than the API returns" —
@@ -993,12 +969,6 @@ _Avoid_: page, tab, view
   Resolved: they are distinct, and the UI one is a **Finding view-model**. Reading
   a screen as evidence of what a Finding *is* gets the domain wrong; `mappers.ts`
   is the only honest account of which fields survive the trip.
-- **"a future run can be added" is narrower than it reads.** A new fixture is only
-  a valid Fold Equivalence input if its Ledger is in the pre-harness file format,
-  and nothing produces that format any more. The population of possible fixtures
-  is therefore closed — the ten committed runs plus whatever old-format ledgers
-  still exist. A hunt run by current code can be a regression snapshot, never a
-  Golden.
 - **`type:value` keys are minted by two rules that disagree.** An **Entity Key**
   (`core/memory/entity_keys.py`) keeps case whole for `arn`, `aws_key` and `gcp_resource`, and
   in part for `process` and `url`, and drops an `azure_resource`'s trailing `/`; a
