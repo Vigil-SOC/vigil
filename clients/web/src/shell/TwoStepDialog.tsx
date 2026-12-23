@@ -431,10 +431,21 @@ export default function TwoStepDialog({
             </p>
             {keys && !keysOn && keys.available === false && <KeysUnavailable reason={keys.reason} />}
             {confirmed && passwordField}
+            {leaveWarn && (
+              <p className="m-0 text-sm text-tx-2 leading-relaxed" role="alert">
+                Confirming at {provider} leaves this page. What you typed here will be lost, and the change
+                won't be made.
+              </p>
+            )}
             <div className="flex flex-wrap justify-end gap-2.5">
               {required && (
                 <button className="btn ghost" onClick={() => void logout()}>
                   Sign out
+                </button>
+              )}
+              {leaveWarn && (
+                <button className="btn ghost" disabled={busy} onClick={() => setLeaveWarn(false)}>
+                  Keep what I typed
                 </button>
               )}
               {keysOn && (
@@ -447,7 +458,7 @@ export default function TwoStepDialog({
                 onClick={viaSso && !confirmed ? () => leave('enrol') : startSetup}
                 disabled={busy}
               >
-                {busy ? 'Working…' : 'Set up'}
+                {busy ? 'Working…' : leaveWarn ? `Continue to ${provider}` : 'Set up'}
               </button>
             </div>
           </>
