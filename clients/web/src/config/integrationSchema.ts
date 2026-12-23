@@ -152,6 +152,10 @@ export interface IntegrationMetadata {
   // Set on a definition served from its descriptor (GET /api/config/integration-definitions):
   // the data_source its findings carry and their chip, and whether it launches no server.
   data_source?: string
+  // the card's line, when shorter than the drawer's description
+  summary?: string
+  // false: findings arrive by webhook, so there is no alert collection to set up
+  polled?: boolean
   badge?: { label: string; color: string; icon: string }
   serverless?: boolean
 }

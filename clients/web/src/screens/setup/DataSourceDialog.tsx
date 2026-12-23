@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
 import { useIntegrations } from '../../shared/useIntegrations'
-import { serverForIntegration } from '../settings/integrationsData'
+import { categoryRank, serverForIntegration } from '../settings/integrationsData'
 import { sourceOf } from '../../config/sourceBadges'
 import { DATA_SOURCE_CATEGORIES } from './setupSteps'
 import { configApi, mcpApi } from '../../services/api'
@@ -93,13 +93,15 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
     loadServers()
   }, [loadServers])
 
-  // only sources with a live MCP server behind them and a form to fill; the rest are dead ends
+  // only sources with a live MCP server behind them and a form to fill; the rest are dead ends.
+  // Served definitions merge after the static list, so order explicitly to keep them on the first tiles.
   const dataSources = useMemo(() => {
     if (!availableServers) return []
+    const rank = (i: IntegrationMetadata) => categoryRank(serverForIntegration(i.id))
     return catalog
       .filter((i) => i.fields.length > 0 && DATA_SOURCE_CATEGORIES.has(i.category) && availableServers.has(serverForIntegration(i.id)))
-      // alert sources (Vigil collects their findings) take the first tiles; served ones merge in last
-      .sort((a, b) => Number(!sourceOf(a)) - Number(!sourceOf(b)))
+      // alert sources (Vigil collects their findings) take the first tiles, then card-group order
+      .sort((a, b) => Number(!sourceOf(a)) - Number(!sourceOf(b)) || rank(a) - rank(b))
   }, [availableServers, catalog])
 
   const found = useMemo(() => {
@@ -253,7 +255,7 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
             integration={selected}
             existingConfig={cfg.current.integrations[selected.id] ?? {}}
             secretsSet={cfg.current.secrets_set[selected.id] ?? {}}
-            sourceId={sourceOf(selected)}
+            sourceId={selected.polled === false ? undefined : sourceOf(selected)}
             onTest={(config) => handleSave(selected, config)}
             onAdvance={onAdvance}
             onAnother={() => setPicked(null)}

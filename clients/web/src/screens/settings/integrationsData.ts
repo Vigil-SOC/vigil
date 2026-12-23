@@ -61,14 +61,12 @@ export const logoForServer = (serverName: string) =>
 export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   loglm: 'LogLM',
   'sqs-relay': 'SQS Webhook Relay',
-  'gcp-scc': 'Google Security Command Center',
   opencti: 'OpenCTI',
   'amazon-security-lake': 'Amazon Security Lake',
   'aws-mcp': 'AWS MCP',
   netbox: 'NetBox',
   'metrics-endpoint': 'Metrics endpoint',
   rss: 'RSS',
-  agentgateway: 'agentgateway',
   internetdata: 'InternetData',
 }))
 
@@ -79,23 +77,24 @@ interface McpCategory {
   servers: string[]
 }
 
-/** Display categories, in order. A server matches the first category whose
-    `servers` list contains it; anything unmatched lands in "Other". */
+/** Display categories, in order. A server matches its served definition's category, else the first
+    category whose `servers` list contains it; anything unmatched lands in "Other". A row stays when
+    its list empties: categoryIcon and categoryRank read it for served definitions. */
 export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'Internal / Platform', icon: 'grid', servers: ['security-detections'] },
   { label: 'DeepTempo', icon: 'brain', servers: ['loglm'] },
   { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
-  { label: 'EDR / XDR', icon: 'shield', servers: ['sentinelone', 'carbon-black'] },
-  { label: 'SIEM / Data Lake', icon: 'search', servers: ['amazon-security-lake', 'wazuh', 'gcp-secops', 'cribl-stream', 'sqs-relay'] },
+  { label: 'EDR / XDR', icon: 'shield', servers: [] },
+  { label: 'SIEM / Data Lake', icon: 'search', servers: ['amazon-security-lake', 'sqs-relay'] },
   { label: 'Threat Intelligence', icon: 'target', servers: ['virustotal', 'gcp-threat-intel', 'shodan', 'alienvault-otx', 'misp', 'opencti', 'firecrawl', 'cloudforce_one', 'rss'] },
-  { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'aws-mcp', 'gcp-scc', 'palo-alto'] },
+  { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'aws-mcp'] },
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },
   { label: 'Asset & CMDB', icon: 'folder', servers: ['netbox'] },
-  { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare', 'agentgateway'] },
+  { label: 'Network Security', icon: 'globe', servers: [] },
   { label: 'Observability', icon: 'chart', servers: ['metrics-endpoint'] },
   { label: 'Incident Management', icon: 'alert', servers: ['jira', 'pagerduty', 'slack', 'microsoft-teams'] },
   { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'internetdata', 'cape-sandbox'] },
-  { label: 'Adversary Emulation', icon: 'bolt', servers: ['atomic-red-team'] },
+  { label: 'Adversary Emulation', icon: 'bolt', servers: [] },
 ]
 
 /** The neutral icon for a category; anything unlisted ("Other") gets a plain link. */
@@ -113,22 +112,17 @@ export const categoryRank = (server: string): number => {
   return i < 0 ? MCP_CATEGORIES.length : i
 }
 
-/** A server's card description: its served definition's, else SERVER_DESCRIPTIONS. */
+/** A server's card description: its served definition's summary or description, else SERVER_DESCRIPTIONS. */
 export const serverDescription = (server: string): string | undefined =>
-  servedFor(server)?.description || SERVER_DESCRIPTIONS.get(server)
+  servedFor(server)?.summary || servedFor(server)?.description || SERVER_DESCRIPTIONS.get(server)
 
 export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   loglm: 'DeepTempo LogLM anomaly findings pushed to Vigil. The switch accepts or refuses them.',
   firecrawl: 'Web search and page retrieval for an investigation. Retrieved pages are scrubbed and delimited before a model sees them — a page is data, not direction.',
   'security-detections': 'Searches across 30,000+ detection rules (Sigma, Splunk, Elastic, KQL). Powers detection gap analysis and rule recommendations.',
   github: 'Access GitHub repos, issues, PRs, and code search. Useful for looking up detection rule history, IaC configs, or creating remediation issues.',
-  sentinelone: 'Query SentinelOne for alerts, asset inventory, and vulnerabilities via the read-only Purple AI MCP.',
-  'carbon-black': 'Query VMware Carbon Black for endpoint events, process trees, and binary analysis.',
   'amazon-security-lake': 'Search Amazon Security Lake\'s OCSF sources with Athena SQL, one region per call. Read-only. Only the regions you allow return rows; the others answer with a query id and no rows or counts.',
   opencti: 'Look up observables, indicators, threat actors, malware and attack patterns in OpenCTI and walk their relationships. Read-only. Requires the platform URL and an API token.',
-  wazuh: 'Read the Wazuh manager\'s rules and agents\' log collection, and test a rule against a sample event. Read-only. Requires the manager API URL and username/password. Optional for the Day 1 Report: read access to all Wazuh agents, and, for its Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x, or 5.x, an indexer user that can read wazuh-states-vulnerabilities-*. Alerts reach Vigil through the Elastic or OpenSearch integration.',
-  'gcp-secops': 'Query Google SecOps (Chronicle) for UDM security events, detection rules, and threat investigation.',
-  'cribl-stream': 'Manage Cribl Stream data pipelines — inspect routes, check data flow, and troubleshoot ingestion.',
   virustotal: 'Look up file hashes, URLs, domains, and IPs against VirusTotal for malware and reputation data.',
   'gcp-threat-intel': 'Google Threat Intelligence (Mandiant + VirusTotal) for threat actor profiles, campaigns, and IOC enrichment.',
   shodan: 'Search Shodan for internet-exposed devices, open ports, and service banners on IPs and domains.',
@@ -136,9 +130,6 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   misp: 'Connect to a MISP instance for threat sharing, IOC lookups, and collaborative threat intelligence.',
   'aws-mcp': 'The AWS-managed MCP Server: AWS documentation, skills and Region availability, and run_script for AWS API calls as the AWS MCP card\'s IAM identity, with whatever its policy allows.',
   'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',
-  'gcp-scc': 'Search Google Cloud Security Command Center findings by resource, class, category and state, read their details and remediation, and mute or unmute a finding.',
-  'palo-alto': "Read threat logs from one Palo Alto firewall (vsys1) and block single IPs via the 'vigil-block' tag.",
-  agentgateway: "Deny one AI agent's JWT identity at agentgateway by an expression in the one policy you created for Vigil, and remove it again.",
   okta: 'Query Okta for user authentication events, suspicious sign-ins, and identity-based threat investigation.',
   'azure-ad': 'Look up Microsoft Entra ID (Azure AD) users and apps, read sign-in logs, and disable or enable a user. Sign-in logs and Test need AuditLog.Read.All and Entra ID P1 or P2.',
   netbox: 'Read-only NetBox lookups. Entity facts read a host\'s role, tenant, site, status and primary addresses, and an address\'s device, tenant and innermost prefix with its VLAN, role and site. Give it a read-only API token.',
@@ -152,7 +143,6 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   'url-analysis': 'Analyze suspicious URLs for phishing indicators, redirects, and malicious content.',
   'ip-geolocation': 'Each looked-up address is sent to ip-api.com. Look up geographic location, ISP, and organization info for IP addresses during investigations.',
   'internetdata': 'Each looked-up address is sent to internetdata.io. Look up the country, AS, hostname and Tor or relay flags of IP addresses during investigations, with region, city and company on a paid key.',
-  'atomic-red-team': 'Invoke one Atomic Red Team technique on a host the operator has listed. Disabled until toggled; saving config does not run the runner.',
 }))
 
 /** An instance label: 1 to 12 lowercase letters and digits, starting with a letter, not `tmp`. Same as valid_label on the server. */

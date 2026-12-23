@@ -131,11 +131,12 @@ On `IntegrationDescriptor`:
 | Attribute | Shown as |
 | --- | --- |
 | `name` | the card's title; required to be served |
-| `description` | the card's text, rendered as text |
+| `description` | the setup drawer's text, and the card's unless `summary` is set; rendered as text |
+| `summary` | the card's text, when it is shorter than the drawer's |
 | `category` | the card's group: one of the labels of `MCP_CATEGORIES` in `clients/web/src/screens/settings/integrationsData.ts` (`SIEM / Data Lake`, `Cloud Security`, …). An integration that launches a server is also graded by it (`_CATEGORY_TIERS` in `core/memory/source_tier.py`) |
 | `docs_url` | the drawer's docs link |
 | `logo` | an SVG file name beside `descriptor.py`, served by the backend; without one the card shows its category's icon |
-| `data_source`, `badge` | the chip on findings whose `data_source` is this value: `SourceBadge(label, color, icon)` |
+| `data_source`, `badge` | the chip on findings whose `data_source` is this value: `SourceBadge(label, color, icon)`. Setup offers alert collection for it only when the folder has an `adapter.py`; a webhook source (Cloudflare) names its `data_source` without one |
 | `instances` | the drawer offers "Add another" |
 | `proxy_note` | appended to the proxy type's help, when the shared proxy covers only part of the integration |
 
@@ -146,6 +147,7 @@ On each `IntegrationField` (a field with no `label` is not shown):
 | `label`, `help`, `placeholder` | the field's label, hint and placeholder |
 | `required` | the form will not save without it |
 | `default` | the value when nothing is saved; also what the config resolver returns, so set it only to what every reader already falls back to |
+| `form_default` | `False` keeps `default` out of the form, which shows the field blank; the resolver still returns it (Google SecOps' `region`) |
 | `kind` | only `"url"` or `"select"`; every other type is derived: `secret=True` is a password, `value_type="bool"` a switch, `"int"` a number, else text |
 | `options` | a select's `(value, label)` pairs |
 | `section` | groups the field under a collapsible heading |
