@@ -647,6 +647,67 @@ def lookup_indicators(
     return out
 
 
+# OpenCTI's STIX extension, which carries its own internal id for the object.
+OPENCTI_EXTENSION = "extension-definition--ea279b3e-5c71-4632-ac08-831c66a786ba"
+# Characters of a feed's description copied onto a finding's match.
+MATCH_DESCRIPTION_CHARS = 400
+
+
+def _stix_details(source: Optional[str], stix: Any) -> Dict[str, Any]:
+    """What a match keeps from its row's STIX object; missing fields are left out."""
+    if not isinstance(stix, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for key, field in (("name", "name"), ("stix_id", "id")):
+        if isinstance(stix.get(field), str) and stix[field].strip():
+            out[key] = stix[field].strip()
+    desc = stix.get("description")
+    if isinstance(desc, str) and desc.strip():
+        desc = desc.strip()
+        out["description"] = (
+            desc[: MATCH_DESCRIPTION_CHARS - 1].rstrip() + "…"
+            if len(desc) > MATCH_DESCRIPTION_CHARS
+            else desc
+        )
+    if source == "opencti":
+        exts = stix.get("extensions")
+        ext = exts.get(OPENCTI_EXTENSION) if isinstance(exts, dict) else None
+        oid = (ext.get("id") if isinstance(ext, dict) else None) or stix.get(
+            "x_opencti_id"
+        )
+        if isinstance(oid, str) and oid.strip():
+            out["opencti_id"] = oid.strip()
+    # From the same object as the name: an update without them keeps the table's older values.
+    conf = stix.get("confidence")
+    if isinstance(conf, (int, float)) and not isinstance(conf, bool):
+        out["confidence"] = float(conf)
+    raw_labels = stix.get("labels")
+    labels = [str(x) for x in raw_labels if x] if isinstance(raw_labels, list) else []
+    if labels:
+        out["labels"] = labels
+    return out
+
+
+def match_details(row_ids: List[int]) -> Dict[int, Dict[str, Any]]:
+    """The STIX details of matched rows, by row id, for the daemon to save on a
+    finding's match. Kept out of ``lookup_indicators``, whose answer agents get."""
+    ids = sorted({i for i in row_ids if isinstance(i, int)})
+    if not ids:
+        return {}
+    from core.storage.connection import get_db_manager
+    from core.storage.models import ThreatIndicator
+
+    with get_db_manager().session_scope() as session:
+        rows = (
+            session.query(
+                ThreatIndicator.id, ThreatIndicator.source, ThreatIndicator.raw_stix
+            )
+            .filter(ThreatIndicator.id.in_(ids))
+            .all()
+        )
+        return {i: _stix_details(src, stix) for i, src, stix in rows}
+
+
 # ---------------------------------------------------------------------------
 # Hunt proposals from recent feed rows (#905). Proposes; never starts a hunt.
 # ---------------------------------------------------------------------------

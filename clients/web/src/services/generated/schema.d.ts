@@ -6486,6 +6486,28 @@ export interface paths {
         patch: operations["patch_api_findings_finding_id"];
         trace?: never;
     };
+    "/api/findings/{finding_id}/feed-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Feed Match Links
+         * @description What OpenCTI links to the indicator behind one of this finding's feed
+         *     matches, read on request. ``key`` names the saved match (``"<type>:<value>"``);
+         *     the OpenCTI id is only ever the one saved on it, never one the caller sends.
+         */
+        get: operations["get_api_findings_finding_id_feed-links"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/findings/{finding_id}/intake": {
         parameters: {
             query?: never;
@@ -35825,6 +35847,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FindingUpdateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_findings_finding_id_feed-links": {
+        parameters: {
+            query: {
+                key: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                finding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

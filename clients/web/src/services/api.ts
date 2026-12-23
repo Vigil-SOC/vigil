@@ -215,6 +215,10 @@ export const findingsApi = {
   }, signal?: AbortSignal) => api.get('/findings', { params, signal }),
   
   getById: (id: string, signal?: AbortSignal) => api.get(`/findings/${id}`, { signal }),
+
+  // What OpenCTI links to the indicator behind one of the finding's saved feed matches.
+  feedLinks: (id: string, key: string) =>
+    api.get(`/findings/${encodeURIComponent(id)}/feed-links`, { params: { key } }),
   
   getSummary: (params?: { exclusions?: ExclusionView }, signal?: AbortSignal) =>
     api.get('/findings/stats/summary', { params, signal }),
