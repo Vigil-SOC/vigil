@@ -6,20 +6,24 @@ This module keeps the routes that are *not* part of that contract, such as
 the destructive wipe. They remain under ``/api/findings`` only.
 """
 
+import asyncio
 import logging
 from datetime import datetime
-from typing import Annotated, Optional
+from typing import Annotated, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, StringConstraints
 
 from core.audit import trail
 from core.auth.permissions import permission_gate
 from core.cases import case_trail
 from core.cases.closure import ClosedByKind, FalsePositiveCause
+from core.config import is_integration_enabled
+from core.federation.error_kind import kind_of
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.call_bodies import clear_finding_bodies
 from core.storage.config_service import get_config_service
+from core.storage.database_data_service import DatabaseDataService
 from core.storage.intake_queue import insert_intake_trigger, intake_severity_band
 from core.storage.models import Finding, User
 from core.time import utcnow
@@ -253,4 +257,122 @@ def launch_finding_into_intake(
         queued=trigger_id is not None,
         already_queued=trigger_id is None,
         trigger_id=trigger_id,
+    )
+
+
+class FeedMatchLink(BaseModel):
+    # outgoing: the indicator's own relationships; incoming: ones pointing at it;
+    # contained: an object the indicator (a container) holds.
+    direction: Literal["outgoing", "incoming", "contained"]
+    relationship_type: Optional[str] = None
+    id: Optional[str] = None
+    entity_type: Optional[str] = None
+    name: Optional[str] = None
+    x_mitre_id: Optional[str] = None
+
+
+class FeedMatchLinksResponse(BaseModel):
+    # links: OpenCTI returned objects; none: it returned no links; unreadable: the
+    # links could not be read, for `reason`.
+    state: Literal["links", "none", "unreadable"]
+    links: List[FeedMatchLink] = []
+    object_count: Optional[int] = None
+    reason: Optional[Literal["off", "not_configured", "error", "unreachable"]] = None
+    detail: Optional[str] = None
+
+
+# A whole get_related call, so a hung platform answers in the panel, not never.
+_LINKS_TIMEOUT = 20.0
+
+
+@router.get(
+    "/{finding_id}/feed-match-links",
+    response_model=FeedMatchLinksResponse,
+    response_model_exclude_none=True,
+)
+async def feed_match_links(
+    finding_id: str,
+    key: Annotated[str, Query(description="The match's key, `<type>:<value>`.")],
+):
+    """What OpenCTI links to the indicator a feed match on this finding names.
+
+    Reads only the OpenCTI id saved on that match at enrichment time, never an id
+    from the request. 404 when the finding or match is absent, 409 when the
+    match carries no OpenCTI id. A linked actor or campaign is context for the
+    indicator, not attribution of the alert.
+    """
+    finding = await asyncio.to_thread(DatabaseDataService().get_finding, finding_id)
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    hits = ((finding.get("ai_enrichment") or {}).get("enrichment") or {}).get(
+        "threat_indicators"
+    ) or {}
+    hit = hits.get(key) if isinstance(hits, dict) else None
+    if not isinstance(hit, dict):
+        raise HTTPException(status_code=404, detail="No such feed match")
+    opencti_id = hit.get("opencti_id")
+    if (
+        hit.get("source") != "opencti"
+        or not isinstance(opencti_id, str)
+        or not opencti_id
+    ):
+        raise HTTPException(status_code=409, detail="This match has no OpenCTI id")
+
+    from core.integrations.opencti.client import OpenCTIError, configured_service
+
+    if not is_integration_enabled("opencti"):
+        return FeedMatchLinksResponse(state="unreadable", reason="off")
+    service, absent = configured_service(timeout=_LINKS_TIMEOUT)
+    if service is None:
+        return FeedMatchLinksResponse(
+            state="unreadable",
+            reason="not_configured",
+            detail=f"missing {', '.join(absent)}",
+        )
+    try:
+        related = await asyncio.wait_for(
+            service.get_related(opencti_id), timeout=_LINKS_TIMEOUT
+        )
+    except (asyncio.TimeoutError, OpenCTIError) as exc:
+        timed_out = isinstance(exc, asyncio.TimeoutError)
+        unreachable = timed_out or kind_of(exc) == "network"
+        cause = exc.__cause__
+        return FeedMatchLinksResponse(
+            state="unreadable",
+            reason="unreachable" if unreachable else "error",
+            # Unreachable names only the failure's class (the reason already says
+            # unreachable); OpenCTIError's message never carries the token.
+            detail=(
+                "timed out"
+                if timed_out
+                else type(cause).__name__ if unreachable and cause else str(exc)
+            ),
+        )
+    finally:
+        await service.close()
+
+    links = [
+        FeedMatchLink(
+            direction="outgoing",
+            relationship_type=r.get("relationship_type"),
+            **(r.get("to") or {}),
+        )
+        for r in related.get("relationships") or []
+    ]
+    links += [
+        FeedMatchLink(
+            direction="incoming",
+            relationship_type=r.get("relationship_type"),
+            **(r.get("from") or {}),
+        )
+        for r in related.get("incoming") or []
+    ]
+    links += [
+        FeedMatchLink(direction="contained", **o) for o in related.get("objects") or []
+    ]
+    counted = (related.get(k) for k in ("count", "incoming_count", "object_count"))
+    if not links and not any(isinstance(n, int) and n > 0 for n in counted):
+        return FeedMatchLinksResponse(state="none")
+    return FeedMatchLinksResponse(
+        state="links", links=links, object_count=related.get("object_count")
     )

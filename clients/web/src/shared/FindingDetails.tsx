@@ -1,17 +1,19 @@
 // What a finding is about, under its source evidence: the ATT&CK techniques and
-// the entities it names, and its rule's investigation guide. Everything here is read from the finding itself.
+// the entities it names, any threat-feed matches, and its rule's investigation guide. Everything here is read from the finding itself.
 import { useEffect, useState } from 'react'
 import { findingsApi } from '../services/api'
 import { NO_CONFIDENCE } from '../data/data'
 import { rankTechniques } from '../data/mappers'
 import { techniqueName } from '../data/mitre'
 import { RuleGuide } from './RuleGuide'
+import { FeedMatches, type FeedHit } from './FeedMatches'
 import { ruleGuideOf } from './ruleGuideOf'
 
 interface FullFinding {
   finding_id: string
   entity_context?: Record<string, unknown> | null
   mitre_predictions?: Record<string, unknown> | null
+  ai_enrichment?: Record<string, unknown> | null
 }
 
 const words = (key: string): string => {
@@ -40,6 +42,15 @@ const entityRows = (ctx: Record<string, unknown> | null | undefined, prefix = ''
     }
   }
   return rows.slice(0, 16)
+}
+
+/** The hits a finding carries, keyed `<type>:<value>`; anything not an object is skipped. */
+const feedHitsOf = (enrichment: unknown): [string, FeedHit][] => {
+  const hits = (enrichment as { enrichment?: { threat_indicators?: unknown } } | null)?.enrichment?.threat_indicators
+  if (!hits || typeof hits !== 'object' || Array.isArray(hits)) return []
+  return Object.entries(hits as Record<string, unknown>).filter(
+    (e): e is [string, FeedHit] => !!e[1] && typeof e[1] === 'object' && !Array.isArray(e[1]),
+  )
 }
 
 function techniqueChip([id, conf]: [string, number | null]) {
@@ -75,7 +86,8 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
   const techniques = rankTechniques(finding.mitre_predictions)
   const entities = entityRows(finding.entity_context)
   const guide = ruleGuideOf(finding.entity_context?.rule_guide)
-  if (techniques.length === 0 && entities.length === 0 && !guide) return null
+  const hits = feedHitsOf(finding.ai_enrichment)
+  if (techniques.length === 0 && entities.length === 0 && !guide && hits.length === 0) return null
 
   return (
     <div className="fd">
@@ -91,6 +103,8 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
           )}
         </section>
       )}
+
+      {hits.length > 0 && <FeedMatches findingId={finding.finding_id} hits={hits} />}
 
       {entities.length > 0 && (
         <section className="fd-sec">

@@ -557,6 +557,75 @@ def lookup_indicators(
     return out
 
 
+# Characters of a STIX description kept on a finding's match.
+MATCH_DESCRIPTION_CHARS = 400
+# Where OpenCTI's TAXII export carries its own (internal) id on an object.
+_OPENCTI_EXTENSION = "extension-definition--ea279b3e-5c71-4632-ac08-831c66a786ba"
+# The id shape OpenCTIService.get_related accepts; anything else is not kept.
+_OPENCTI_ID = re.compile(r"^[A-Za-z0-9_\-]{8,80}$")
+
+
+def match_details(stix: Any, source: Optional[str]) -> Dict[str, Any]:
+    """The fields of one STIX object a finding's match keeps: its name, STIX id,
+    clipped description, confidence and labels, and, for an OpenCTI feed, the
+    OpenCTI id. A missing field is left out, never blanked."""
+    if not isinstance(stix, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for key, field in (("name", "name"), ("stix_id", "id")):
+        if isinstance(stix.get(field), str) and stix[field].strip():
+            out[key] = stix[field].strip()
+    description = stix.get("description")
+    if isinstance(description, str) and description.strip():
+        description = description.strip()
+        if len(description) > MATCH_DESCRIPTION_CHARS:
+            description = description[:MATCH_DESCRIPTION_CHARS].rstrip() + "…"
+        out["description"] = description
+    confidence = stix.get("confidence")
+    if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
+        out["confidence"] = float(confidence)
+    labels = stix.get("labels")
+    labels = (
+        [x for x in labels if isinstance(x, str) and x]
+        if isinstance(labels, list)
+        else []
+    )
+    if labels:
+        out["labels"] = labels
+    if source == "opencti":
+        # The feed's own data: any shape can arrive, so each level is checked.
+        extensions = stix.get("extensions")
+        ext = (
+            extensions.get(_OPENCTI_EXTENSION) if isinstance(extensions, dict) else None
+        )
+        for opencti_id in (
+            ext.get("id") if isinstance(ext, dict) else None,
+            stix.get("x_opencti_id"),
+        ):
+            if isinstance(opencti_id, str) and _OPENCTI_ID.match(opencti_id):
+                out["opencti_id"] = opencti_id
+                break
+    return out
+
+
+def raw_stix_by_id(ids: Iterable[int]) -> Dict[int, Any]:
+    """``raw_stix`` of the given ``threat_indicators`` rows, by row id. For the
+    daemon's match step only: the agents' lookup answer stays without it."""
+    ids = [i for i in ids if isinstance(i, int)]
+    if not ids:
+        return {}
+    from core.storage.connection import get_db_manager
+    from core.storage.models import ThreatIndicator
+
+    with get_db_manager().session_scope() as session:
+        rows = (
+            session.query(ThreatIndicator.id, ThreatIndicator.raw_stix)
+            .filter(ThreatIndicator.id.in_(ids))
+            .all()
+        )
+        return {row.id: row.raw_stix for row in rows}
+
+
 # ---------------------------------------------------------------------------
 # Hunt proposals from recent feed rows (#905). Proposes; never starts a hunt.
 # ---------------------------------------------------------------------------

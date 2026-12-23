@@ -1629,11 +1629,37 @@ REASONING: one sentence summing up the verdict
             except Exception as e:  # noqa: BLE001
                 failed(indicator_type, e)
 
+        if hits:
+            self._add_match_details(hits)
         outcome = TI_HIT if hits else TI_FAILED if failures else TI_NO_HIT
         check: Dict[str, Any] = {"outcome": outcome}
         if failures:
             check["detail"] = detail()
         return hits, check
+
+    @staticmethod
+    def _add_match_details(hits: Dict[str, Any]) -> None:
+        """Copy each hit's indicator name, STIX id, clipped description (and an
+        OpenCTI feed's own id) from its row's raw_stix onto the hit, with the
+        confidence and labels of that same object (#6950). A snapshot: a later
+        upsert can replace raw_stix. A failed read keeps the hits as they are."""
+        try:
+            from core.threat_intel.threat_feed_service import (
+                match_details,
+                raw_stix_by_id,
+            )
+
+            stix = raw_stix_by_id(h.get("id") for h in hits.values())
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Feed match details unavailable: %s", e)
+            return
+        for hit in hits.values():
+            try:
+                hit.update(match_details(stix.get(hit.get("id")), hit.get("source")))
+            except Exception as e:  # noqa: BLE001 - one odd object keeps its plain hit
+                logger.warning(
+                    "Feed match details skipped for row %s: %s", hit.get("id"), e
+                )
 
     @staticmethod
     def _wrap_hits(indicator_type: str, rows: Dict[str, Any]) -> Dict[str, Any]:

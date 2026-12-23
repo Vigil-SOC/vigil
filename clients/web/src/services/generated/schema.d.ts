@@ -6463,6 +6463,31 @@ export interface paths {
         patch: operations["patch_api_findings_finding_id"];
         trace?: never;
     };
+    "/api/findings/{finding_id}/feed-match-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Feed Match Links
+         * @description What OpenCTI links to the indicator a feed match on this finding names.
+         *
+         *     Reads only the OpenCTI id saved on that match at enrichment time, never an id
+         *     from the request. 404 when the finding or match is absent, 409 when the
+         *     match carries no OpenCTI id. A linked actor or campaign is context for the
+         *     indicator, not attribution of the alert.
+         */
+        get: operations["get_api_findings_finding_id_feed-match-links"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/findings/{finding_id}/intake": {
         parameters: {
             query?: never;
@@ -16843,6 +16868,43 @@ export interface components {
             host: string;
             /** Port */
             port?: number | null;
+        };
+        /** FeedMatchLink */
+        FeedMatchLink: {
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "outgoing" | "incoming" | "contained";
+            /** Entity Type */
+            entity_type?: string | null;
+            /** Id */
+            id?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Relationship Type */
+            relationship_type?: string | null;
+            /** X Mitre Id */
+            x_mitre_id?: string | null;
+        };
+        /** FeedMatchLinksResponse */
+        FeedMatchLinksResponse: {
+            /** Detail */
+            detail?: string | null;
+            /**
+             * Links
+             * @default []
+             */
+            links: components["schemas"]["FeedMatchLink"][];
+            /** Object Count */
+            object_count?: number | null;
+            /** Reason */
+            reason?: ("off" | "not_configured" | "error" | "unreachable") | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "links" | "none" | "unreadable";
         };
         /** FindingListResponse */
         FindingListResponse: {
@@ -35752,6 +35814,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FindingUpdateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_findings_finding_id_feed-match-links": {
+        parameters: {
+            query: {
+                /** @description The match's key, `<type>:<value>`. */
+                key: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                finding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedMatchLinksResponse"];
                 };
             };
             /** @description Validation Error */

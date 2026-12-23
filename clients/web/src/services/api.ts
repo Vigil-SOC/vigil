@@ -242,6 +242,13 @@ export const findingsApi = {
     api.post<{ queued: boolean; already_queued: boolean; trigger_id?: number | null }>(
       `/findings/${encodeURIComponent(id)}/intake`,
     ),
+
+  /** What OpenCTI links to the indicator behind one of this finding's feed matches, read on request. */
+  feedMatchLinks: (id: string, key: string) =>
+    api.get<Schema<'FeedMatchLinksResponse'>>(
+      `/findings/${encodeURIComponent(id)}/feed-match-links`,
+      { params: { key } },
+    ),
 }
 
 export interface IpExclusion {
