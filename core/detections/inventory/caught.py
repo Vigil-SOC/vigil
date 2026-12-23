@@ -52,6 +52,18 @@ does not fail it (that miss is about live rules, not this copy).
 An engagement step with only a subject is never shadow-searched: the report
 counts those under ``no_host``.
 
+Beside the result, with no change rows, each judged rule's latest version keeps
+facts the reads need without a SIEM search (``facts``), each with the date
+counting began (``counted_since``), written on its first evaluation:
+``caught_miss``, the newest scored step (whatever its verdict) on a technique
+the rule declares exactly that it missed, from the steps the sweep read (a
+version first seen after the step is not blamed); for a rule that makes
+Findings, no citation on the step resolves to the version; for a shadow copy,
+its own search answered no hit on the host. And on the daily pass,
+``overlaps``: the other rules of its SIEM (not its own copies) cited on every
+step it was cited on, when those are at least OVERLAP_MIN_STEPS steps from
+OVERLAP_MIN_RUNS runs; the list is replaced each day.
+
 Each sync also marks the findings a finished compose run's caught steps explain
 (``emulated.mark_episodes``, #6773). The mark changes nothing Caught credits.
 """
@@ -87,6 +99,13 @@ HOLD_SECONDS = 24 * 3600.0
 _SKIPPED = (_LOG_LM, "probe")
 
 RUNS_WINDOW = timedelta(days=1)
+
+# Facts kept beside Caught's result, with no change rows: a version's newest
+# missed step, and the rules cited on every step it was cited on.
+MISS_CHECK = "caught_miss"
+OVERLAP_CHECK = "overlaps"
+OVERLAP_MIN_STEPS = 3
+OVERLAP_MIN_RUNS = 3  # an engagement counts as a run
 
 # When this process last read Verdicts (time.monotonic()).
 _last_swept: Optional[float] = None
@@ -133,6 +152,19 @@ class Step:
 
 
 @dataclass
+class Scored:
+    """Any scored emulated step, whatever its verdict: what misses and overlaps read."""
+
+    at: datetime
+    technique: str
+    run_id: str
+    engagement: bool
+    hostname: Optional[str]
+    subject: Optional[str]
+    finding_ids: List[str]
+
+
+@dataclass
 class CaughtReport:
     source: str = "caught"
     runs: int = 0
@@ -147,6 +179,9 @@ class CaughtReport:
     # Scored engagement steps naming only a subject (#5592): the shadow search
     # queries a SIEM by host, so none is run for them.
     no_host: int = 0
+    # Versions whose newest miss / overlaps were written (no change rows).
+    misses: int = 0
+    overlaps: int = 0
     # Verdicts were not read this sync (HOLD_SECONDS); emulation runs always are.
     held: bool = False
     # Findings an emulated step explains, marked this sync (#6773).
@@ -216,12 +251,16 @@ def _id_of(item: Any) -> Dict[str, str]:
 
 
 def _from_runs(
-    start: datetime, end: datetime, read: Optional[List[Dict[str, Any]]] = None
+    start: datetime,
+    end: datetime,
+    read: Optional[List[Dict[str, Any]]] = None,
+    scored: Optional[List[Scored]] = None,
 ) -> Tuple[List[Evidence], List[Miss], List[Step], List[datetime]]:
     """Each caught and each missed step of each finished compose run, by host
     (an engagement step with none, by its subject), each scored step with a host
     and window (whatever its verdict), and when each scored step with only a
-    subject ran: those are not shadow-searched. ``read`` collects the episodes."""
+    subject ran: those are not shadow-searched. ``read`` collects the episodes,
+    ``scored`` every scored step with its citations."""
     from core.memory.learning_episodes import emulation_episodes
 
     caught, missed, steps, unsearched = [], [], [], []
@@ -243,6 +282,18 @@ def _from_runs(
                 )
                 # An engagement may run for weeks: each step is dated by its own end.
                 at = (ended or concluded) if engaged else concluded
+                if verdict != "unknown" and scored is not None:
+                    scored.append(
+                        Scored(
+                            at,
+                            row["technique_id"],
+                            run_id,
+                            engaged,
+                            host,
+                            None if host else step.get("subject"),
+                            _cited([step]),
+                        )
+                    )
                 if verdict != "unknown" and host and began and ended:
                     steps.append(
                         Step(
@@ -493,9 +544,13 @@ async def _search(
     siem: Tuple[str, int, Any, Any],
     pairs: List[Tuple[Any, List[Step]]],
     excepted: Mapping[int, List[Tuple[int, Dict[str, Any]]]],
+    exact: Mapping[int, Set[str]],
+    answered: Dict[Tuple[int, int], Optional[Step]],
 ) -> Tuple[int, Dict[Tuple[int, int], Dict[str, Any]]]:
     """Each copy searched over its steps' windows, newest first, until one holds a
-    hit no active exception of the copy matches."""
+    hit no active exception of the copy matches. ``answered`` gets each copy a
+    search answered for, with its newest step that answered no hit on a technique
+    the copy declares exactly (the search matches at parent level), or None."""
     from core.detections.engineering import siem_replay
     from core.integrations._base import search_budget
 
@@ -530,7 +585,13 @@ async def _search(
                 )
                 # As rollout._except: an excepted doc is no hit.
                 docs, _, _ = exceptions.split(docs, excepted.get(copy.rule_id, []))
+                key = (copy.rule_id, copy.version)
+                answered.setdefault(key, None)
                 if not any(claim.holds(e) for d in docs for e in _events(language, d)):
+                    if answered[key] is None and step.technique in exact.get(
+                        copy.rule_id, set()
+                    ):
+                        answered[key] = step  # newest first: the newest miss
                     continue
                 out[(copy.rule_id, copy.version)] = {
                     "result": "pass",
@@ -553,11 +614,15 @@ async def _search(
 
 
 def shadow_proof(
-    steps: List[Step], taken: Set[Tuple[int, int]], report: CaughtReport
+    steps: List[Step],
+    taken: Set[Tuple[int, int]],
+    report: CaughtReport,
+    answered: Optional[Dict[Tuple[int, int], Optional[Step]]] = None,
 ) -> Dict[Tuple[int, int], Dict[str, Any]]:
     """A pass per shadow overlay copy whose search over a matching emulated step's
     window returned an event on that step's host. ``taken`` (versions judge()
-    already wrote) are not searched."""
+    already wrote) are not searched. ``answered`` collects each copy a search
+    answered for, with its newest miss (see _search)."""
     from core.detections.inventory import rollout, wazuh_shadow
 
     if not steps or rollout._stopped():  # Stop halts Vigil's own searches
@@ -582,14 +647,15 @@ def shadow_proof(
         return {}
     skip = rollout.handed_off([c.rule_id for c in copies])
     with get_db_manager().session_scope() as session:
-        declared = {
-            rid: {_parent(t) for t in techniques or []}
+        exact = {
+            rid: set(techniques or [])
             for rid, techniques in session.execute(
                 select(DetectionRule.id, DetectionRule.techniques).where(
                     DetectionRule.id.in_([c.rule_id for c in copies])
                 )
             )
         }
+    declared = {rid: {_parent(t) for t in ts} for rid, ts in exact.items()}
     newest = sorted(steps, key=lambda s: s.at, reverse=True)
     oldest = min(s.at for s in steps)
     for k in [k for k, at in _answered.items() if at < oldest]:
@@ -619,7 +685,16 @@ def shadow_proof(
             siem = _siem(language)
             if siem is None:
                 continue
-            searched, found = asyncio.run(_search(language, siem, pairs, excepted))
+            searched, found = asyncio.run(
+                _search(
+                    language,
+                    siem,
+                    pairs,
+                    excepted,
+                    exact,
+                    {} if answered is None else answered,
+                )
+            )
         except Exception as exc:  # noqa: BLE001 -- untested this tick
             logger.warning(
                 "detection rules: Caught %s shadow search failed: %s", language, exc
@@ -628,6 +703,174 @@ def shadow_proof(
         report.searched += searched
         out.update(found)
     return out
+
+
+def _never_logged(new: Mapping[str, Any], before: Optional[tuple]) -> bool:
+    return False  # a stored fact, not a result: no change rows
+
+
+def _place(item: Any) -> Dict[str, str]:
+    if item.hostname:
+        return {"hostname": item.hostname}
+    subject = getattr(item, "subject", None)
+    return {"subject": subject} if subject else {}
+
+
+def facts(
+    scored: List[Scored],
+    answered: Mapping[Tuple[int, int], Optional[Step]],
+    since: datetime,
+    overlaps: bool,
+    report: CaughtReport,
+) -> None:
+    """Store each judged rule's newest missed step and, with ``overlaps`` (the
+    daily pass), the rules of its SIEM cited on every step it was cited on.
+
+    ``since`` is when the steps read start; each fact keeps the date counting
+    began (``counted_since``) from its first write. A citation miss is only on
+    a rule that makes Findings (a SIEM rule, a live overlay copy not handed
+    off), on its latest version, first seen at or before the step, declaring
+    the step's exact technique, and not the version a citation resolves to. A
+    shadow copy's misses are only its own searches' (``answered``)."""
+    from core.detections.inventory import rollout
+
+    now = datetime.now(timezone.utc)
+    stage = catalog.CURRENT_STAGE
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(
+                DetectionRule.id,
+                DetectionRule.latest_version,
+                DetectionRule.source,
+                DetectionRule.language,
+                DetectionRule.techniques,
+                stage.c.stage,
+                DetectionRuleVersion.first_seen,
+                DetectionRuleVersion.checks[MISS_CHECK],
+                DetectionRuleVersion.checks[OVERLAP_CHECK],
+                stage.c.at,
+            )
+            .join(
+                DetectionRuleVersion,
+                (DetectionRuleVersion.rule_id == DetectionRule.id)
+                & (DetectionRuleVersion.version == DetectionRule.latest_version),
+            )
+            .outerjoin(stage, stage.c.rule_id == DetectionRule.id)
+            .where(
+                DetectionRule.status == "active",
+                DetectionRule.source.in_(catalog.RESOLVES)
+                | (
+                    (DetectionRule.source == readers.OVERLAY_SOURCE)
+                    & stage.c.stage.in_(("live", "shadow"))
+                ),
+            )
+        ).all()
+        overlay = [r.id for r in rows if r.source == readers.OVERLAY_SOURCE]
+        handed = rollout.handed_off(overlay)
+        rules = {r.id: r for r in rows if r.id not in handed}
+        cited = {
+            fid: (r["rule_id"], r["version"])
+            for fid, r in resolve_cited(
+                session, {f for s in scored for f in s.finding_ids}
+            ).items()
+            if r["resolved"]
+        }
+        family = (
+            catalog._rule_of_copy(session, set(rules)) if overlaps and rules else {}
+        )
+    by_step = [{cited[f] for f in s.finding_ids if f in cited} for s in scored]
+    newest = sorted(range(len(scored)), key=lambda i: scored[i].at, reverse=True)
+
+    misses: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for rid, r in rules.items():
+        key = (rid, r.latest_version)
+        if r.stage == "shadow" and key not in answered:
+            continue  # no search answered: not counted yet
+        stored = dict(r[7] or {})
+        stored.pop("checked_at", None)
+        first_seen = catalog._when(r.first_seen) or now
+        # A shadow copy is searched over RUNS_WINDOW's steps alone.
+        start = now - RUNS_WINDOW if r.stage == "shadow" else since
+        new = {
+            **stored,
+            "counted_since": stored.get("counted_since")
+            or max(first_seen, start).isoformat(),
+        }
+        # No miss before counting began, nor, for an overlay copy, before it
+        # entered its stage: a live copy cited nothing while it was in shadow.
+        floor = max(first_seen, _utc(new["counted_since"]))
+        if r.source == readers.OVERLAY_SOURCE:
+            floor = max(floor, catalog._when(r[9]) or floor)
+        if r.stage == "shadow":
+            miss: Any = answered[key]
+        else:
+            miss = next(
+                (
+                    scored[i]
+                    for i in newest
+                    if scored[i].technique in (r.techniques or [])
+                    and floor <= scored[i].at
+                    and key not in by_step[i]
+                ),
+                None,
+            )
+        if (
+            miss is not None
+            and miss.at >= floor
+            and (not stored.get("at") or _utc(stored["at"]) < miss.at)
+        ):
+            for k in ("run_id", "engagement_id", "hostname", "subject"):
+                new.pop(k, None)
+            new.update(
+                at=miss.at.isoformat(),
+                technique=miss.technique,
+                **_id_of(miss),
+                **_place(miss),
+            )
+        misses[key] = new
+    report.misses = sees.write_check(MISS_CHECK, misses, _never_logged)
+    if not overlaps:
+        return
+
+    # Each rule's scored steps: cited by any of its versions, on a technique it
+    # declares (parent level, as Caught credits).
+    parents = {
+        rid: {_parent(t) for t in r.techniques or []} for rid, r in rules.items()
+    }
+    on: Dict[int, Set[int]] = {}
+    for i, keys in enumerate(by_step):
+        for rid, _ in keys:
+            if rid in rules and _parent(scored[i].technique) in parents[rid]:
+                on.setdefault(rid, set()).add(i)
+
+    def siem(r: Any) -> Tuple[str, str]:
+        return (r.source, r.language if r.source == readers.OVERLAY_SOURCE else "")
+
+    found: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for rid, r in rules.items():
+        if r.stage == "shadow":
+            continue  # a shadow copy cites nothing
+        stored = r[8] or {}
+        mine = on.get(rid, set())
+        runs = {(scored[i].engagement, scored[i].run_id) for i in mine}
+        pairs = []
+        if len(mine) >= OVERLAP_MIN_STEPS and len(runs) >= OVERLAP_MIN_RUNS:
+            pairs = [
+                {"rule_id": other, "steps": len(mine), "runs": len(runs)}
+                for other, theirs in sorted(on.items())
+                if other != rid
+                and family.get(other) != family.get(rid)
+                and siem(rules[other]) == siem(r)
+                and mine <= theirs
+            ]
+        first_seen = catalog._when(r.first_seen) or now
+        found[(rid, r.latest_version)] = {
+            "counted_since": stored.get("counted_since")
+            or max(first_seen, since).isoformat(),
+            "rules": pairs,
+            "at": now.isoformat(),
+        }
+    report.overlaps = sees.write_check(OVERLAP_CHECK, found, _never_logged)
 
 
 def sweep() -> CaughtReport:
@@ -645,9 +888,9 @@ def sweep() -> CaughtReport:
         # The daily read renews passes from LOOKBACK_DAYS of catches; misses and
         # shadow searches stay on RUNS_WINDOW, so an old miss fails nothing.
         episodes: List[Dict[str, Any]] = []
-        runs, misses, steps, unsearched = _from_runs(
-            end - timedelta(days=LOOKBACK_DAYS) if due else recent, end, episodes
-        )
+        scored: List[Scored] = []
+        since = end - timedelta(days=LOOKBACK_DAYS) if due else recent
+        runs, misses, steps, unsearched = _from_runs(since, end, episodes, scored)
         report.runs = len({e.run_id for e in runs} | {m.run_id for m in misses})
         misses = [m for m in misses if m.at >= recent]
         steps = [s for s in steps if s.at >= recent]
@@ -666,8 +909,9 @@ def sweep() -> CaughtReport:
         except Exception as exc:  # noqa: BLE001 -- tried again on the next pass
             logger.warning("detection rules: emulation marks not written: %s", exc)
         # judge()'s result for a version wins over a shadow search's.
+        answered: Dict[Tuple[int, int], Optional[Step]] = {}
         try:
-            shadow = shadow_proof(steps, set(caught), report)
+            shadow = shadow_proof(steps, set(caught), report, answered)
         except Exception as exc:  # noqa: BLE001 -- judge()'s results still write
             logger.warning("detection rules: Caught shadow proof failed: %s", exc)
             report.error = f"shadow: {type(exc).__name__}: {exc}"
@@ -681,6 +925,11 @@ def sweep() -> CaughtReport:
         for source, results in by_source.items():
             report.written += sees.write_check(CHECK, results, source=source)
         report.failed = sum(r["result"] == "fail" for _, r in caught.values())
+        try:  # Caught's results above are written whatever happens here
+            facts(scored, answered, since, due, report)
+        except Exception as exc:  # noqa: BLE001 -- tried again on the next pass
+            logger.warning("detection rules: Caught misses/overlaps failed: %s", exc)
+            report.error = report.error or f"facts: {type(exc).__name__}: {exc}"
         try:  # Defender's PsExec/WMI rule, for compose runs' WMI steps (#6452)
             from core.detections.inventory import defender_blocks
 

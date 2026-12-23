@@ -1363,11 +1363,14 @@ def _first_line(reason: str) -> str:
 
 def _results(checks: Dict[str, Any]) -> List[Any]:
     """Each stored check's result; drift compares copies, so it is no check of
-    the rule, and a lint with nothing to lint ('none') checked nothing."""
+    the rule, a lint with nothing to lint ('none') checked nothing, and Caught's
+    stored facts (newest miss, overlaps) are no result."""
     return [
         value.get("result")
         for key, value in checks.items()
-        if key != "drift" and isinstance(value, dict) and value.get("result") != "none"
+        if key not in ("drift", "caught_miss", "overlaps")
+        and isinstance(value, dict)
+        and value.get("result") != "none"
     ]
 
 

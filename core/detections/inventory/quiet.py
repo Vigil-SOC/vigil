@@ -73,6 +73,11 @@ once its search is read, both are ``pass`` and Silent carries no ``days_fired``,
 so it is never counted as never-firing, whatever its age. One that has alerts
 (a lowered log_alert_level) is judged on them.
 Each is written like Quiet: a pass -> fail change row is a rule_health flag.
+
+A counted Quiet result also carries ``last_alert_day``, the newest UTC day the
+version alerted (kept as the latest ever seen, past the 30 days), and
+``last_alert_counted_since``, the first day counted. A Splunk scheduled report
+and a Wazuh rule below the alert level with no alerts get neither.
 """
 
 from __future__ import annotations
@@ -82,7 +87,7 @@ import base64
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from sqlalchemy import and_, func, select, tuple_
 from sqlalchemy.orm import aliased
@@ -199,6 +204,57 @@ def _results(
                 f"partial count, shards failed on {'; '.join(failed)}"
             )
     return out
+
+
+def _last_alert(
+    results: Dict[RuleKey, Dict[str, Any]],
+    rules: List[Rule],
+    days_of: Optional[Days],
+    now: datetime,
+    exempt: Iterable[RuleKey] = (),
+) -> None:
+    """Add to each counted Quiet result the newest UTC day its version alerted,
+    the latest ever seen, and the day counting began; an uncounted one keeps the
+    stored ones. ``exempt`` (rules that cannot alert) get neither."""
+    exempt = set(exempt)
+    keys = [key for key, _, _, _ in rules if key in results and key not in exempt]
+    if not keys:
+        return
+    with get_db_manager().session_scope() as session:
+        stored = {
+            (rid, ver): quiet or {}
+            for rid, ver, quiet in session.execute(
+                select(
+                    DetectionRuleVersion.rule_id,
+                    DetectionRuleVersion.version,
+                    DetectionRuleVersion.checks["quiet"],
+                ).where(
+                    tuple_(
+                        DetectionRuleVersion.rule_id, DetectionRuleVersion.version
+                    ).in_(keys)
+                )
+            )
+        }
+    first_day = now.date() - timedelta(days=DAYS - 1)
+    for key, rule_id, first_seen, _ in rules:
+        if key not in keys:
+            continue
+        old = stored.get(key) or {}
+        last, since = old.get("last_alert_day"), old.get("last_alert_counted_since")
+        if days_of is not None and results[key]["result"] != "unknown":
+            start = max(first_seen.astimezone(timezone.utc).date(), first_day)
+            since = since or start.isoformat()
+            alerted = [
+                d
+                for d, n in (days_of.get(rule_id) or {}).items()
+                if n and d >= start.isoformat()
+            ]
+            last = max([d for d in (last, *alerted) if d], default=None)
+        results[key] = {
+            **results[key],
+            **({"last_alert_day": last} if last else {}),
+            **({"last_alert_counted_since": since} if since else {}),
+        }
 
 
 def _noisy(by_day: List[int], cfg: Mapping[str, int]) -> Dict[str, Any]:
@@ -382,6 +438,7 @@ def sweep_elastic(config: Mapping[str, Any]) -> QuietReport:
                 await service.close()
 
         now = datetime.now(timezone.utc)
+        days_of: Optional[Days] = None
         try:
             days_of, truncated = _days(asyncio.run(_run()))
             results = _results(rules, days_of, truncated, max_per_day, now)
@@ -390,6 +447,8 @@ def sweep_elastic(config: Mapping[str, Any]) -> QuietReport:
             results = _failed(rules, exc, now)
             noisy = _history_failed(rules, f"alert count failed: {exc}", now)
             silent = dict(noisy)
+            days_of = None
+        _last_alert(results, rules, days_of, now)
         report.written = sum(
             write_check(key, found, _logged)
             for key, found in (("quiet", results), ("noisy", noisy), ("silent", silent))
@@ -424,10 +483,11 @@ def _cannot_alert(
     truncated: bool,
     noisy: Dict[RuleKey, Dict[str, Any]],
     silent: Dict[RuleKey, Dict[str, Any]],
-) -> None:
+) -> set:
     """A rule below Wazuh's alert level with no alerts never alerts: Noisy and
     Silent pass, and no days_fired, so it is never counted as never-firing
-    (whatever its age). A rule that did alert keeps its own verdicts."""
+    (whatever its age). A rule that did alert keeps its own verdicts. Returns
+    the rules that cannot alert."""
     exempt = {
         key
         for key, rule_id, _, _ in rules
@@ -436,15 +496,18 @@ def _cannot_alert(
         if not any((days_of.get(rule_id) or {}).values())
         and not (truncated and rule_id not in days_of)
     }
+    cannot = set()
     for key, level in (_wazuh_levels(list(exempt)) if exempt else {}).items():
         # A missing or unreadable level gets no exemption: never guess.
         if type(level) is int and level < WAZUH_ALERT_LEVEL:
+            cannot.add(key)
             reason = (
                 f"level {level}, below Wazuh's alert level {WAZUH_ALERT_LEVEL}: "
                 "never alerts"
             )
             noisy[key] = {"result": "pass", "reason": reason}
             silent[key] = {"result": "pass", "reason": reason}
+    return cannot
 
 
 def sweep_wazuh() -> QuietReport:
@@ -462,6 +525,8 @@ def sweep_wazuh() -> QuietReport:
         results: Dict[RuleKey, Dict[str, Any]] = {}
         noisy: Dict[RuleKey, Dict[str, Any]] = {}
         silent: Dict[RuleKey, Dict[str, Any]] = {}
+        days_of: Optional[Days] = None
+        cannot: set = set()
         if why is None:
             per_hour = _int(config.get("max_searches_per_hour"), DEFAULT_PER_HOUR)
             max_per_day = _int(
@@ -510,11 +575,13 @@ def sweep_wazuh() -> QuietReport:
                     noisy, silent = _history(
                         rules, days_of, truncated, cfg, now, failed
                     )
-                    _cannot_alert(rules, days_of, truncated, noisy, silent)
+                    cannot = _cannot_alert(rules, days_of, truncated, noisy, silent)
         if why:
             results = {key: _unknown(why) for key, _, _, _ in rules}
             noisy = _history_failed(rules, why, now)
             silent = dict(noisy)
+            days_of = None
+        _last_alert(results, rules, days_of, now, cannot)
         report.written = sum(
             write_check(key, found, _logged, source=wazuh.SOURCE)
             for key, found in (("quiet", results), ("noisy", noisy), ("silent", silent))
@@ -665,6 +732,8 @@ def sweep_splunk(config: Mapping[str, Any]) -> QuietReport:
             return report
         service = splunk.service_of(config)
         now = datetime.now(timezone.utc)
+        days_of: Optional[Days] = None
+        reports: set = set()
         # No events from an unreadable index would read as a pass.
         scheduler_unreadable = (
             f"{service.username} cannot search index=_internal"
@@ -734,6 +803,8 @@ def sweep_splunk(config: Mapping[str, Any]) -> QuietReport:
                 results = _failed(rules, exc, now)
                 noisy = _history_failed(rules, f"alert count failed: {exc}", now)
                 silent = dict(noisy)
+                days_of = None
+        _last_alert(results, rules, days_of, now, reports)
         report.written = sum(
             write_check(key, found, _logged, source=splunk.SOURCE)
             for key, found in (("quiet", results), ("noisy", noisy), ("silent", silent))
