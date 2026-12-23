@@ -128,6 +128,8 @@ export interface Suggestion extends Predicts {
   replay_rows: ReplayRow[]
   /** whether Vigil can change the value itself; `reason` says why not */
   apply: { possible: boolean; reason?: string }
+  /** the model id its check counted under; absent on older cards */
+  model?: string | null
 }
 
 /** A suggestion that waits while a related Medic incident is open. */
@@ -192,6 +194,39 @@ export interface HistoryEntry {
   context?: ApplyContext | null
   /** applied only; null until followed up, and on rows from before the record */
   result?: ApplyResult | null
+  /** an apply still in force on a covered key: the model it was judged under */
+  judged_under?: { model: string | null; verdict: ApplyResult['verdict'] | null }
+  /** with judged_under: how it stands under the model in force now */
+  under_current?: UnderCurrent
+}
+
+/** current: the model has not changed; not_yet: its check has not counted the floor under it;
+ *  new_suggestion: it has, and suggests another value; holds: it has, and suggests nothing else. */
+export interface UnderCurrent {
+  check: string
+  model: string | null
+  state: 'current' | 'not_yet' | 'new_suggestion' | 'holds'
+  counted?: number
+  floor?: number | null
+  suggestion_id?: string
+  from?: string
+  to?: string
+}
+
+/** A covered check's last count under the function's model in force. `state` is the server's read. */
+export interface Coverage {
+  check: string
+  fn: SupervisedFunction
+  /** null: no model resolves for the function, so nothing counts */
+  model: string | null
+  counted: number
+  floor: number
+  /** evidence under another model, or none, that was not counted */
+  left_out: number
+  at: string
+  /** per workflow or agent where the floor is per subject; enough when one reaches it */
+  subjects?: Record<string, { counted: number }>
+  state: 'enough' | 'not_enough'
 }
 
 export interface CurrentSetting {
@@ -225,6 +260,8 @@ export interface SupervisoryRead {
   /** null: not measured yet; empty was measured and found nothing */
   settings: CurrentSetting[] | null
   learns_from: { days: number; items: LearnsFrom[] }
+  /** older servers send none */
+  coverage?: Coverage[]
 }
 
 /** One tool of a workflow in the tool record (GET /supervisory/tool-record). */

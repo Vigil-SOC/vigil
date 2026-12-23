@@ -92,6 +92,7 @@ export function SuggestionCard({
   onUndo,
   onDismiss,
   openCase,
+  currentModel,
 }: {
   s: Suggestion
   expanded: boolean
@@ -104,6 +105,8 @@ export function SuggestionCard({
   onUndo: () => Promise<void>
   onDismiss: (reason: DismissReason) => Promise<void>
   openCase: (id: string) => void
+  /** the model in force for the card's check, from the coverage record; undefined when not covered */
+  currentModel?: string | null
 }) {
   const [dismissing, setDismissing] = useState(false)
   const [busy, setBusy] = useState<'apply' | 'undo' | 'dismiss' | null>(null)
@@ -117,8 +120,10 @@ export function SuggestionCard({
   const back = useModelUndo(applied)
   const blocked = !s.apply.possible
   const need = agentNeed(s.key)
+  // the lock itself is the server's (apply.reason); this only names the model the card rests on
+  const earlier = s.model && currentModel !== undefined && s.model !== currentModel ? s.model : null
   return (
-    <article className={`spv-card spv-sugg${s.widens_autonomy ? ' widens' : ''}`} aria-label={`${s.verb} ${keyWords(s.key)} ${changeWords(s.key, s.from, s.to).replace('→', 'to')}`}>
+    <article id={`spv-sugg-${s.id}`} tabIndex={-1} className={`spv-card spv-sugg${s.widens_autonomy ? ' widens' : ''}`} aria-label={`${s.verb} ${keyWords(s.key)} ${changeWords(s.key, s.from, s.to).replace('→', 'to')}`}>
       <div className="spv-sugg-body">
         <div className="spv-sugg-top">
           <span className="spv-tags">
@@ -126,6 +131,7 @@ export function SuggestionCard({
             {s.widens_autonomy && (
               <span className="spv-tag fair"><Icon name="alert" size={11} />Widens autonomy</span>
             )}
+            {earlier && <span className="spv-tag fair spv-tag-model" title={earlier}>Rests on {earlier}</span>}
           </span>
           <span className="spv-quiet">
             {s.found_at && <span title={utcDayClock(s.found_at) ?? undefined}>Found {ago(s.found_at)}{s.check_name ? ` by the ${partWord(s.check_name)}` : ''} · </span>}
