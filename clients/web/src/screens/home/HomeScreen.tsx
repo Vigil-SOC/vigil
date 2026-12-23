@@ -287,12 +287,13 @@ const KIND_LABEL: Record<NeedsYouItem['kind'], string> = {
   checkpoint: 'Checkpoint',
   recommendation: 'Recommended action',
   parked: 'Stopped at a limit',
+  blocked: 'Blocked',
   open_case: 'Case',
 }
 
-// A parked hunt and an open case are answered on the case, not approved from this card.
+// A parked hunt, a blocked run and an open case are answered on the case, not approved from this card.
 function answersOnCase(item: NeedsYouItem): boolean {
-  return item.kind === 'parked' || item.kind === 'open_case'
+  return item.kind === 'parked' || item.kind === 'blocked' || item.kind === 'open_case'
 }
 
 type Pickup = { share: number; launched: number; today: number; range: CountRange }
@@ -310,7 +311,7 @@ const SETUP_TIP = {
 }
 
 const NEEDS_TIP = {
-  source: 'Open cases waiting on a person, pending approvals, checkpoints and hunts stopped at a limit',
+  source: 'Open cases waiting on a person, pending approvals, checkpoints, hunts stopped at a limit and blocked runs',
   calculation: 'Counted by case, plus one for an item with no case. The server orders them; Home shows the top four.',
 }
 
