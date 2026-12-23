@@ -46,6 +46,19 @@ _COERCERS: Dict[str, Callable[[Any], Any]] = {
 }
 
 
+# ``IntegrationField.form_default`` for a field the form shows blank.
+BLANK = object()
+
+
+# The help text of every ``ca_cert_path`` field.
+CA_CERT_HELP = (
+    "PEM trusted for this integration only, in place of the default store: the "
+    "private CA that signed the server certificate. A path on the Vigil backend "
+    "host; mount it into the container. Leave blank for the default store. "
+    "Ignored when SSL verification is off."
+)
+
+
 @dataclass(frozen=True)
 class IntegrationField:
     """One configurable value: its name, whether it is secret, its type.
@@ -63,9 +76,6 @@ class IntegrationField:
     value_type: str = "str"
     # What an unset field resolves to; ``None`` leaves the caller to decide.
     default: Any = None
-    # False keeps ``default`` out of the form: the field shows blank, and the
-    # default still resolves (Google SecOps' region, shown as a placeholder).
-    form_default: bool = True
     # Set for a credential a server reads from a file (a Google service-account
     # key): the value reaches the server as a 0600 file this env var names,
     # never as itself (child_env.key_file_vars).
@@ -79,6 +89,11 @@ class IntegrationField:
     help: Optional[str] = None
     placeholder: Optional[str] = None
     required: bool = False
+    # The form's starting value when it is not what an unset field resolves to
+    # (``default``): the form offers it, the resolver never returns it.
+    # ``BLANK`` keeps ``default`` out of the form: the field shows blank, and
+    # the default still resolves (Google SecOps' region, shown as a placeholder).
+    form_default: Any = None
     kind: Optional[str] = None
     # A select's choices, as (value, label).
     options: Tuple[Tuple[str, str], ...] = ()

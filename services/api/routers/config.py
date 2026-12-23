@@ -1543,15 +1543,13 @@ def integration_refusal(
             asked.get(f) != saved.get(f)
             for f in ("url", "interval_seconds", "metric_names")
         ):
-            if reason := metrics_client.refusal(
-                asked, stored_token=bool(get_secret(token))
-            ):
-                return Refusal(None, reason, reason)
+            if r := metrics_client.refusal(asked, stored_token=bool(get_secret(token))):
+                return Refusal(r[0], r[1], r[1])
     if on(RSS):
         # Public https only.
         if any(asked.get(f) != saved.get(f) for f in ("url", "interval_seconds")):
-            if reason := rss_client.refusal(asked):
-                return Refusal(None, reason, reason)
+            if r := rss_client.refusal(asked):
+                return Refusal(r[0], r[1], r[1])
     if on(HTTP_PUSH):
         if r := per_field("HTTP Push", field_refusal, asked):
             return r
@@ -1880,15 +1878,16 @@ class DraftConfig(BaseModel):
     config: Dict[str, Any] = Field(default_factory=dict)
 
 
-@router.post("/integrations/{integration_id}/check", dependencies=_INTEGRATIONS_READ)
+@router.post("/integrations/{integration_id}/check", dependencies=_INTEGRATIONS_WRITE)
 def check_integration_draft(integration_id: str, draft: DraftConfig) -> Dict[str, Any]:
     """The refusal a save of ``draft`` would answer, without saving it.
 
     Compared against the stored config as the save does, so a rule that checks
     only a changed value is held to the same here.
     """
-    # Only an integration with a field the form asks about: the other rules
-    # (a metrics or RSS URL's address checks) stay behind integrations.write.
+    # integrations.write: a draft check only helps someone who can save, and
+    # the metrics and RSS rules resolve addresses. Only an integration with a
+    # field the form asks about.
     descriptor = get_descriptor(base_of(integration_id) or integration_id)
     if not (descriptor and any(f.server_checked for f in descriptor.fields)):
         raise HTTPException(status_code=404, detail="No draft check")

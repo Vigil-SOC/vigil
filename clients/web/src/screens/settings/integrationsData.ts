@@ -24,7 +24,7 @@ const servedFor = (serverName: string) => getServedDefinition(SERVER_TO_INTEGRAT
 
 /** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch.
  *  A served definition says so itself. */
-const SERVERLESS = new Set(['metrics-endpoint', 'rss', 'sqs-relay'])
+const SERVERLESS = new Set(['sqs-relay'])
 export const isServerless = (name: string, instances?: Instances) => {
   const base = instances?.[name] ?? name
   const served = getServedDefinition(base)
@@ -61,12 +61,8 @@ export const logoForServer = (serverName: string) =>
 export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   loglm: 'LogLM',
   'sqs-relay': 'SQS Webhook Relay',
-  opencti: 'OpenCTI',
   'amazon-security-lake': 'Amazon Security Lake',
   'aws-mcp': 'AWS MCP',
-  'metrics-endpoint': 'Metrics endpoint',
-  rss: 'RSS',
-  internetdata: 'InternetData',
 }))
 
 interface McpCategory {
@@ -85,15 +81,15 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
   { label: 'EDR / XDR', icon: 'shield', servers: [] },
   { label: 'SIEM / Data Lake', icon: 'search', servers: ['amazon-security-lake', 'sqs-relay'] },
-  { label: 'Threat Intelligence', icon: 'target', servers: ['virustotal', 'gcp-threat-intel', 'shodan', 'alienvault-otx', 'misp', 'opencti', 'firecrawl', 'cloudforce_one', 'rss'] },
+  { label: 'Threat Intelligence', icon: 'target', servers: ['gcp-threat-intel', 'firecrawl'] },
   { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'aws-mcp'] },
   { label: 'Identity & Access', icon: 'user', servers: [] },
   { label: 'Asset & CMDB', icon: 'folder', servers: [] },
   { label: 'Network Security', icon: 'globe', servers: [] },
-  { label: 'Observability', icon: 'chart', servers: ['metrics-endpoint'] },
+  { label: 'Observability', icon: 'chart', servers: [] },
   { label: 'Incident Management', icon: 'alert', servers: [] },
   { label: 'Communications', icon: 'comment', servers: [] },
-  { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'internetdata', 'cape-sandbox'] },
+  { label: 'Sandbox / Analysis', icon: 'eye', servers: [] },
   { label: 'Adversary Emulation', icon: 'bolt', servers: [] },
 ]
 
@@ -122,20 +118,9 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   'security-detections': 'Searches across 30,000+ detection rules (Sigma, Splunk, Elastic, KQL). Powers detection gap analysis and rule recommendations.',
   github: 'Access GitHub repos, issues, PRs, and code search. Useful for looking up detection rule history, IaC configs, or creating remediation issues.',
   'amazon-security-lake': 'Search Amazon Security Lake\'s OCSF sources with Athena SQL, one region per call. Read-only. Only the regions you allow return rows; the others answer with a query id and no rows or counts.',
-  opencti: 'Look up observables, indicators, threat actors, malware and attack patterns in OpenCTI and walk their relationships. Read-only. Requires the platform URL and an API token.',
-  virustotal: 'Look up file hashes, URLs, domains, and IPs against VirusTotal for malware and reputation data.',
   'gcp-threat-intel': 'Google Threat Intelligence (Mandiant + VirusTotal) for threat actor profiles, campaigns, and IOC enrichment.',
-  shodan: 'Search Shodan for internet-exposed devices, open ports, and service banners on IPs and domains.',
-  'alienvault-otx': 'Query AlienVault OTX for community-sourced threat intelligence pulses, IOCs, and threat reports.',
-  misp: 'Connect to a MISP instance for threat sharing, IOC lookups, and collaborative threat intelligence.',
   'aws-mcp': 'The AWS-managed MCP Server: AWS documentation, skills and Region availability, and run_script for AWS API calls as the AWS MCP card\'s IAM identity, with whatever its policy allows.',
   'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',
-  'joe-sandbox': 'Submit files and URLs to Joe Sandbox for deep malware analysis with behavioral reports.',
-  'hybrid-analysis': 'Submit samples to CrowdStrike Hybrid Analysis for free automated malware analysis and IOC extraction.',
-  anyrun: 'Interactive malware sandbox for real-time analysis with process monitoring and network capture.',
-  'url-analysis': 'Analyze suspicious URLs for phishing indicators, redirects, and malicious content.',
-  'ip-geolocation': 'Each looked-up address is sent to ip-api.com. Look up geographic location, ISP, and organization info for IP addresses during investigations.',
-  'internetdata': 'Each looked-up address is sent to internetdata.io. Look up the country, AS, hostname and Tor or relay flags of IP addresses during investigations, with region, city and company on a paid key.',
 }))
 
 /** An instance label: 1 to 12 lowercase letters and digits, starting with a letter, not `tmp`. Same as valid_label on the server. */

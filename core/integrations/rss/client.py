@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET  # nosec B405 - DTDs are refused before parsi
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -67,20 +67,26 @@ def interval_of(config: Mapping[str, Any]) -> int:
     return max(MIN_INTERVAL, config.get("interval_seconds") or DEFAULT_INTERVAL)
 
 
-def refusal(config: Mapping[str, Any]) -> Optional[str]:
-    """Why these settings cannot be saved, or None."""
+def refusal(config: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+    """The field these settings cannot be saved for and why, or None."""
     url = str(config.get("url") or "").strip()
     if url:
         try:
             validate_provider_url(url, allowed_schemes=("https",))
             public_addresses(urlsplit(url).hostname or "")
         except UrlSafetyError as exc:
-            return f"RSS: the URL is refused ({exc}). Use a public https feed URL."
+            return (
+                "url",
+                f"RSS: the URL is refused ({exc}). Use a public https feed URL.",
+            )
     interval = config.get("interval_seconds")
     if interval not in (None, "") and (
         not str(interval).lstrip("-").isdigit() or int(interval) < MIN_INTERVAL
     ):
-        return f"RSS: the interval is at least {MIN_INTERVAL} seconds."
+        return (
+            "interval_seconds",
+            f"RSS: the interval is at least {MIN_INTERVAL} seconds.",
+        )
     return None
 
 

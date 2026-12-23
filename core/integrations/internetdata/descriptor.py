@@ -9,7 +9,7 @@ from core.integrations._base.descriptor import (
 INTERNETDATA = register_descriptor(
     IntegrationDescriptor(
         id="internetdata",
-        category="Threat Intelligence",
+        category="Sandbox / Analysis",
         mcp_servers={
             "internetdata": {
                 "command": "python3",
@@ -17,6 +17,21 @@ INTERNETDATA = register_descriptor(
                 "cwd": "${workspaceFolder}",
             },
         },
-        fields=(IntegrationField("api_key", secret=True),),
+        fields=(
+            IntegrationField(
+                "api_key",
+                secret=True,
+                label="API Key",
+                placeholder="Optional: your InternetData API key",
+            ),
+        ),
+        name="InternetData",
+        description=(
+            "Each looked-up address is sent to internetdata.io. Get the country, AS, "
+            "hostname and Tor or relay flags of IP addresses, with region, city and "
+            "company on a paid key."
+        ),
+        functionality_type="Data Enrichment",
+        docs_url="https://docs.internetdata.io/api",
     )
 )

@@ -8,6 +8,7 @@ server uses Application Default Credentials where it runs.
 """
 
 from core.integrations._base.descriptor import (
+    BLANK,
     IntegrationDescriptor,
     IntegrationField,
     register_descriptor,
@@ -60,7 +61,7 @@ GCP_SECOPS = register_descriptor(
             IntegrationField(
                 "region",
                 default="us",
-                form_default=False,
+                form_default=BLANK,
                 label="Region",
                 placeholder="us",
                 help=(
