@@ -343,7 +343,9 @@ def render_closure_block(
             line = _not_taken_line(_title(row), actor, settled_close_reason(cases))
             grouped[NOT_TAKEN].append((row, line))
         elif kind == ACCEPTED:
-            grouped[ACCEPTED].append((row, _accepted_line(row, row.action_id in ending)))
+            grouped[ACCEPTED].append(
+                (row, _accepted_line(row, row.action_id in ending))
+            )
         elif kind == REJECTED:
             grouped[REJECTED].append((row, _rejected_line(row)))
         elif kind == NOT_TAKEN:
