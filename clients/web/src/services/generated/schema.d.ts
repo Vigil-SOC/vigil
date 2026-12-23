@@ -2840,117 +2840,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/cases/templates/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Templates
-         * @description List all case templates.
-         *
-         *     Args:
-         *         template_type: Filter by template type
-         *         active_only: Only return active templates
-         *
-         *     Returns:
-         *         List of templates
-         */
-        get: operations["get_api_cases_templates"];
-        put?: never;
-        /**
-         * Create Template
-         * @description Create a new case template.
-         *
-         *     Args:
-         *         data: Template creation data
-         *
-         *     Returns:
-         *         Created template
-         */
-        post: operations["post_api_cases_templates"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/cases/templates/{template_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Template
-         * @description Get a specific template.
-         *
-         *     Args:
-         *         template_id: Template ID
-         *
-         *     Returns:
-         *         Template details
-         */
-        get: operations["get_api_cases_templates_template_id"];
-        /**
-         * Update Template
-         * @description Update a template.
-         *
-         *     Args:
-         *         template_id: Template ID
-         *         data: Update data
-         *
-         *     Returns:
-         *         Success status
-         */
-        put: operations["put_api_cases_templates_template_id"];
-        post?: never;
-        /**
-         * Delete Template
-         * @description Delete (deactivate) a template.
-         *
-         *     Args:
-         *         template_id: Template ID
-         *
-         *     Returns:
-         *         Success status
-         */
-        delete: operations["delete_api_cases_templates_template_id"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/cases/templates/{template_id}/create-case": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Case From Template
-         * @description Create a new case from a template.
-         *
-         *     Args:
-         *         template_id: Template ID
-         *         data: Case creation data
-         *
-         *     Returns:
-         *         Created case
-         */
-        post: operations["post_api_cases_templates_template_id_create-case"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/cases/{case_id}": {
         parameters: {
             query?: never;
@@ -14172,22 +14061,6 @@ export interface components {
             field: "title" | "description" | "status" | "priority" | "assignee";
         };
         /**
-         * CaseFromTemplate
-         * @description Create case from template.
-         */
-        CaseFromTemplate: {
-            /** Assignee */
-            assignee?: string | null;
-            /** Description */
-            description?: string | null;
-            /** Finding Ids */
-            finding_ids?: string[] | null;
-            /** Override Priority */
-            override_priority?: string | null;
-            /** Title */
-            title: string;
-        };
-        /**
          * CaseHandoffView
          * @description A handoff waiting on the owner's acknowledgment (#6750). Read only.
          *
@@ -19528,6 +19401,11 @@ export interface components {
             bounds: {
                 [key: string]: components["schemas"]["OrchestratorFieldBounds"];
             };
+            /**
+             * Case Review Threshold
+             * @default 50
+             */
+            case_review_threshold: number;
             /** Defaults */
             defaults: {
                 [key: string]: boolean | number | string;
@@ -19610,6 +19488,11 @@ export interface components {
          *     daemon (``_running() >= max_concurrent_agents``), it is the tightest cap.
          */
         OrchestratorSettingsConfig: {
+            /**
+             * Case Review Threshold
+             * @default 50
+             */
+            case_review_threshold: number;
             /**
              * Dry Run
              * @default false
@@ -23168,72 +23051,6 @@ export interface components {
              * @default false
              */
             synced: boolean;
-        };
-        /**
-         * TemplateCreate
-         * @description Create template request.
-         */
-        TemplateCreate: {
-            /** Applicable Mitre Techniques */
-            applicable_mitre_techniques?: string[] | null;
-            /**
-             * Default Priority
-             * @default medium
-             */
-            default_priority: string;
-            /** Default Sla Policy Id */
-            default_sla_policy_id?: string | null;
-            /**
-             * Default Status
-             * @default open
-             */
-            default_status: string;
-            /** Description */
-            description?: string | null;
-            /** Name */
-            name: string;
-            /** Playbook Steps */
-            playbook_steps?: {
-                [key: string]: unknown;
-            }[] | null;
-            /** Tags */
-            tags?: string[] | null;
-            /** Task Templates */
-            task_templates?: {
-                [key: string]: unknown;
-            }[] | null;
-            /** Template Type */
-            template_type: string;
-        };
-        /**
-         * TemplateUpdate
-         * @description Update template request.
-         */
-        TemplateUpdate: {
-            /** Applicable Mitre Techniques */
-            applicable_mitre_techniques?: string[] | null;
-            /** Default Priority */
-            default_priority?: string | null;
-            /** Default Sla Policy Id */
-            default_sla_policy_id?: string | null;
-            /** Default Status */
-            default_status?: string | null;
-            /** Description */
-            description?: string | null;
-            /** Is Active */
-            is_active?: boolean | null;
-            /** Name */
-            name?: string | null;
-            /** Playbook Steps */
-            playbook_steps?: {
-                [key: string]: unknown;
-            }[] | null;
-            /** Tags */
-            tags?: string[] | null;
-            /** Task Templates */
-            task_templates?: {
-                [key: string]: unknown;
-            }[] | null;
         };
         /** TerminalHandoff */
         TerminalHandoff: {
@@ -29124,215 +28941,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSummaryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_api_cases_templates: {
-        parameters: {
-            query?: {
-                template_type?: string | null;
-                active_only?: boolean;
-            };
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    post_api_cases_templates: {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TemplateCreate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_api_cases_templates_template_id: {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path: {
-                template_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    put_api_cases_templates_template_id: {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path: {
-                template_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TemplateUpdate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_api_cases_templates_template_id: {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path: {
-                template_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "post_api_cases_templates_template_id_create-case": {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path: {
-                template_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CaseFromTemplate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

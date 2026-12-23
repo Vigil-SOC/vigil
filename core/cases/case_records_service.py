@@ -148,7 +148,9 @@ def _merged_in_finding_ids(session: Session, case_id: str, since: datetime) -> S
     return ids
 
 
-def alerts_since_last_run(session: Session, case_id: str) -> int:
+def alerts_since_last_run(
+    session: Session, case_id: str, arriving: Iterable[str] = ()
+) -> int:
     """Alerts that joined a case after its newest run started, so that run did not read them.
 
     Two ways in: the intake ledger (an alert the matcher merged in) and a case
@@ -158,7 +160,8 @@ def alerts_since_last_run(session: Session, case_id: str) -> int:
     with no run has no last run and reads 0. Noise-marked alerts do not count. An
     alert that arrived both ways, or twice, counts once. A person-started run has
     a ``WorkflowRun`` and no ``Investigation``, and it counts as the case's last
-    run all the same.
+    run all the same. ``arriving``: alerts joining now, whose ledger row is not
+    ``merged`` yet.
     """
     starts = [
         session.query(func.max(Investigation.created_at))
@@ -176,6 +179,7 @@ def alerts_since_last_run(session: Session, case_id: str) -> int:
         return 0
     since = max(starts)
     arrived = _merged_in_finding_ids(session, case_id, since)
+    arrived.update(arriving)
     arrived.update(
         row[0]
         for row in session.query(IntakeTrigger.finding_id).filter(
@@ -196,6 +200,30 @@ def alerts_since_last_run(session: Session, case_id: str) -> int:
         )
         .scalar()
     )
+
+
+def review_volume_due(
+    session: Session, case_id: str, threshold: int, arriving: Iterable[str] = ()
+) -> Optional[int]:
+    """U, the alerts since the last run, when the Case is due another look on
+    volume: U reached ``threshold`` and the Case at least doubled since that run.
+    None otherwise, and always when ``threshold`` is 0. Noise-marked alerts count
+    on neither side."""
+    if threshold <= 0:
+        return None
+    unread = alerts_since_last_run(session, case_id, arriving)
+    if unread < threshold:
+        return None
+    held = (
+        session.query(func.count(distinct(Finding.finding_id)))
+        .join(case_findings, case_findings.c.finding_id == Finding.finding_id)
+        .filter(
+            case_findings.c.case_id == case_id,
+            Finding.noise_marked_at.is_(None),
+        )
+        .scalar()
+    )
+    return unread if unread >= held - unread else None
 
 
 def list_case_runs(session: Session, case_id: str) -> List[WorkflowRun]:

@@ -83,7 +83,7 @@ What people see, and what you do:
 
 ## 4b. Restricted cases nobody can read
 
-A restricted case is read only by the people, service accounts and team members on its reader list, and there is no Admin bypass. When every reader is deactivated, deleted or erased, nobody can open it: Settings > Team & access then says "N restricted cases have no active reader", a count only. An erased reader stays on the list as their principal id and grants nothing.
+A restricted case is read only by the people, service accounts and team members on its reader list, and there is no Admin bypass. When every person on it is deactivated, deleted or erased, and no live person is on a team it names, nobody can open it — a list left with only service accounts counts too, since a service account can neither widen the list nor lift it: Settings > Team & access then says "N restricted cases have no active reader", a count only. An erased reader stays on the list as their principal id and grants nothing.
 
 The same host command as `recover_admin` gets them back. It reads cases straight from the database, outside the read rule, and is not reachable over the network:
 

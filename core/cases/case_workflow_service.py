@@ -1,13 +1,8 @@
-"""
-Case Workflow Service - Manages case templates and workflow automation.
-
-Handles template management, playbook execution, auto-assignment,
-and task automation.
-"""
+"""Case Workflow Service - closes, reopens and merges cases."""
 
 import logging
 import secrets
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -24,7 +19,6 @@ from core.cases.agent_closure import (
 from core.cases.case_collaboration_service import remove_watchers_who_cannot_read
 from core.cases.case_handoff import (
     move_reopened_archived_team,
-    note_owner,
     owner_on_team,
     require_merge_source,
 )
@@ -37,9 +31,8 @@ from core.cases.closure import (
     trust_word,
 )
 from core.cases.closure_block import append_closure_block
-from core.exceptions import NotFoundError, default_on_error
-from core.storage.case_insert import insert_case
-from core.storage.models import Case, CaseTask, CaseTemplate, User
+from core.exceptions import NotFoundError
+from core.storage.models import Case, CaseTask, User
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -69,332 +62,68 @@ def preferred_merge_priority(target: str, source: str) -> str:
     return target
 
 
+def _case_review_threshold(session: Session) -> int:
+    """``case_review_threshold`` as saved in ``orchestrator.settings``, else the
+    daemon's default, as the daemon reads it."""
+    from core.daemon_config import OrchestratorConfig
+    from core.storage.models import SystemConfig
+
+    cfg = session.query(SystemConfig).filter_by(key="orchestrator.settings").first()
+    saved = (
+        cfg.value.get("case_review_threshold")
+        if cfg and isinstance(cfg.value, dict)
+        else None
+    )
+    return int(saved if saved is not None else OrchestratorConfig.case_review_threshold)
+
+
+def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
+    """Queue a review of the target when the merge brought its alerts since the
+    last run to the threshold and doubled it, and say so on ``activity``. Only
+    this volume rule applies to a case merge. Never raises: in a savepoint, so a
+    failure leaves the merge to commit."""
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from core.cases.case_records_service import review_volume_due
+    from core.storage.intake_queue import intake_severity_band, queue_case_review
+
+    case_id = target.case_id
+    moved = activity["details"]["finding_ids"]
+    # The merge's findings and case_merged activity are what the count reads.
+    session.flush()
+    try:
+        with session.begin_nested():
+            unread = review_volume_due(
+                session, case_id, _case_review_threshold(session)
+            )
+            if unread is None:
+                return
+            inserted, _ = queue_case_review(
+                session,
+                case_id,
+                moved,
+                intake_severity_band(None, priority=target.priority),
+            )
+    except Exception:
+        logger.exception(
+            "Case %s was merged but its review could not be queued", case_id
+        )
+        return
+    review = f"{unread} alert{'' if unread == 1 else 's'} since the last run"
+    activity["description"] += (
+        f"; queued a review ({review})"
+        if inserted
+        else f"; added to the queued review ({review})"
+    )
+    activity["details"]["review_queued"] = review
+    flag_modified(target, "activities")
+
+
 class CaseWorkflowService:
-    """Service for managing case workflows and templates."""
+    """Service for case lifecycle workflows."""
 
     def __init__(self):
         """Initialize the workflow service."""
-
-    @default_on_error(None)
-    def create_template(
-        self,
-        name: str,
-        template_type: str,
-        description: Optional[str] = None,
-        default_priority: str = "medium",
-        default_status: str = "open",
-        default_sla_policy_id: Optional[str] = None,
-        task_templates: Optional[List[Dict]] = None,
-        playbook_steps: Optional[List[Dict]] = None,
-        applicable_mitre_techniques: Optional[List[str]] = None,
-        tags: Optional[List[str]] = None,
-        session: Optional[Session] = None,
-    ) -> Optional[CaseTemplate]:
-        """
-        Create a new case template.
-
-        Args:
-            name: Template name
-            template_type: Type of template
-            description: Template description
-            default_priority: Default case priority
-            default_status: Default case status
-            default_sla_policy_id: Default SLA policy ID
-            task_templates: List of task template dictionaries
-            playbook_steps: List of playbook step dictionaries
-            applicable_mitre_techniques: List of MITRE technique IDs
-            tags: List of tags
-            session: Database session (optional)
-
-        Returns:
-            Created CaseTemplate or None
-        """
-        with unit_of_work(session) as session:
-            # Generate template ID
-            timestamp = utcnow().strftime("%Y%m%d%H%M%S")
-            template_id = f"template-{template_type}-{timestamp}"
-
-            template = CaseTemplate(
-                template_id=template_id,
-                name=name,
-                description=description,
-                template_type=template_type,
-                default_priority=default_priority,
-                default_status=default_status,
-                default_sla_policy_id=default_sla_policy_id,
-                task_templates=task_templates or [],
-                playbook_steps=playbook_steps or [],
-                applicable_mitre_techniques=applicable_mitre_techniques or [],
-                tags=tags or [],
-                is_active=True,
-                usage_count=0,
-            )
-
-            session.add(template)
-
-            logger.info(f"Created case template: {template_id}")
-            return template
-
-    def get_template(
-        self, template_id: str, session: Optional[Session] = None
-    ) -> Optional[CaseTemplate]:
-        """
-        Get a case template by ID.
-
-        Args:
-            template_id: Template ID
-            session: Database session (optional)
-
-        Returns:
-            CaseTemplate or None
-        """
-        with unit_of_work(session) as session:
-            return (
-                session.query(CaseTemplate)
-                .filter(CaseTemplate.template_id == template_id)
-                .first()
-            )
-
-    def list_templates(
-        self,
-        template_type: Optional[str] = None,
-        active_only: bool = True,
-        session: Optional[Session] = None,
-    ) -> List[CaseTemplate]:
-        """
-        List case templates.
-
-        Args:
-            template_type: Filter by template type
-            active_only: Only return active templates
-            session: Database session (optional)
-
-        Returns:
-            List of CaseTemplate objects
-        """
-        with unit_of_work(session) as session:
-            query = session.query(CaseTemplate)
-
-            if template_type:
-                query = query.filter(CaseTemplate.template_type == template_type)
-
-            if active_only:
-                query = query.filter(CaseTemplate.is_active.is_(True))
-
-            return query.order_by(CaseTemplate.usage_count.desc()).all()
-
-    @default_on_error(None)
-    def create_case_from_template(
-        self,
-        template_id: str,
-        title: str,
-        description: Optional[str] = None,
-        assignee: Optional[str] = None,
-        finding_ids: Optional[List[str]] = None,
-        override_priority: Optional[str] = None,
-        session: Optional[Session] = None,
-    ) -> Optional[Case]:
-        """
-        Create a new case from a template.
-
-        Args:
-            template_id: Template ID
-            title: Case title
-            description: Case description
-            assignee: Case assignee
-            finding_ids: List of finding IDs to attach
-            override_priority: Override template's default priority
-            session: Database session (optional)
-
-        Returns:
-            Created Case or None
-        """
-        with unit_of_work(session) as session:
-            # Get template
-            template = (
-                session.query(CaseTemplate)
-                .filter(CaseTemplate.template_id == template_id)
-                .first()
-            )
-
-            if not template or not template.is_active:
-                logger.info(f"Template {template_id} not found or inactive")
-                return None
-
-            # Generate case ID
-            timestamp = utcnow().strftime("%Y%m%d%H%M%S")
-            case_id = f"case-{timestamp}"
-
-            case = insert_case(
-                session,
-                case_id=case_id,
-                title=title,
-                description=description or template.description or "",
-                priority=override_priority or template.default_priority,
-                status=template.default_status,
-                assignee=assignee,
-                tags=template.tags.copy() if template.tags else [],
-                mitre_techniques=(
-                    template.applicable_mitre_techniques.copy()
-                    if template.applicable_mitre_techniques
-                    else []
-                ),
-                notes=[],
-                timeline=[
-                    {
-                        "timestamp": utcnow().isoformat(),
-                        "event": f"Case created from template: {template.name}",
-                    }
-                ],
-                activities=[],
-                resolution_steps=[],
-            )
-
-            # Create tasks from template
-            if template.task_templates:
-                for task_tmpl in template.task_templates:
-                    task = CaseTask(
-                        case_id=case.case_id,
-                        title=task_tmpl.get("title", ""),
-                        description=task_tmpl.get("description", ""),
-                        priority=task_tmpl.get("priority", "medium"),
-                        status="pending",
-                        task_order=task_tmpl.get("order", 0),
-                        checklist_items=task_tmpl.get("checklist_items", []),
-                    )
-                    session.add(task)
-
-            # Assign SLA if template has one.
-            #
-            # Falling back rather than refusing: a template is edited once and
-            # used for a long time, so the policy it names can be retired or
-            # deleted long afterwards, and nobody is present to be told. The
-            # alternative is a case with no response deadline, no resolution
-            # deadline and no breach tracking, discovered when the numbers do
-            # not add up. The service says out loud which policy it could not
-            # use and what it assigned instead.
-            if template.default_sla_policy_id:
-                from core.cases.case_sla_service import CaseSLAService
-
-                sla_service = CaseSLAService()
-                assignment = sla_service.assign_sla_to_case(
-                    case.case_id,
-                    template.default_sla_policy_id,
-                    session,
-                    fall_back_to_default=True,
-                )
-                if not assignment:
-                    logger.error(
-                        "Case %s was created from template %s with no SLA: %s",
-                        case.case_id,
-                        template.template_id,
-                        assignment.outcome.value,
-                    )
-
-            # Increment template usage
-            template.usage_count += 1
-
-            # Attach findings if provided
-            if finding_ids:
-                from core.storage.case_repository import CaseRepository
-
-                # One IN query, not one per id. Walking the input keeps its
-                # order and repeats, and an unknown id is skipped as before.
-                by_id = {
-                    finding.finding_id: finding
-                    for finding in CaseRepository(session).resolve_findings(finding_ids)
-                }
-                for finding_id in finding_ids:
-                    finding = by_id.get(finding_id)
-                    if finding:
-                        # Flush before a repeat, as the per-id query's
-                        # autoflush did, or case_findings gets the row twice.
-                        if finding in case.findings:
-                            session.flush()
-                        case.findings.append(finding)
-                reconcile_case_safely(session, case.case_id)
-
-            note_owner(session, case_id=case.case_id, previous=None, new=assignee)
-            logger.info(f"Created case {case_id} from template {template_id}")
-            return case
-
-    @default_on_error(False)
-    def update_template(
-        self, template_id: str, updates: Dict, session: Optional[Session] = None
-    ) -> bool:
-        """
-        Update a case template.
-
-        Args:
-            template_id: Template ID
-            updates: Dictionary of fields to update
-            session: Database session (optional)
-
-        Returns:
-            True if successful
-        """
-        with unit_of_work(session) as session:
-            template = (
-                session.query(CaseTemplate)
-                .filter(CaseTemplate.template_id == template_id)
-                .first()
-            )
-
-            if not template:
-                logger.info(f"Template {template_id} not found")
-                return False
-
-            # Update allowed fields
-            allowed_fields = [
-                "name",
-                "description",
-                "default_priority",
-                "default_status",
-                "default_sla_policy_id",
-                "task_templates",
-                "playbook_steps",
-                "applicable_mitre_techniques",
-                "tags",
-                "is_active",
-            ]
-
-            for field, value in updates.items():
-                if field in allowed_fields and hasattr(template, field):
-                    setattr(template, field, value)
-
-            logger.info(f"Updated template {template_id}")
-            return True
-
-    @default_on_error(False)
-    def delete_template(
-        self, template_id: str, session: Optional[Session] = None
-    ) -> bool:
-        """
-        Delete (deactivate) a case template.
-
-        Args:
-            template_id: Template ID
-            session: Database session (optional)
-
-        Returns:
-            True if successful
-        """
-        with unit_of_work(session) as session:
-            template = (
-                session.query(CaseTemplate)
-                .filter(CaseTemplate.template_id == template_id)
-                .first()
-            )
-
-            if not template:
-                logger.info(f"Template {template_id} not found")
-                return False
-
-            # Soft delete by deactivating
-            template.is_active = False
-
-            logger.info(f"Deactivated template {template_id}")
-            return True
 
     def close_case(
         self,
@@ -744,22 +473,21 @@ class CaseWorkflowService:
             target.tags = list(set((target.tags or []) + (source.tags or [])))
 
             now = utcnow()
-            target.activities.append(
-                {
-                    "timestamp": now.isoformat() + "Z",
-                    "activity_type": "case_merged",
-                    "description": f"Merged case {source_case_id} into this case",
-                    "details": {
-                        "source_case_id": source_case_id,
-                        "source_title": source.title,
-                        "target_case_id": target_case_id,
-                        "findings_moved": moved_findings,
-                        "finding_ids": moved_finding_ids,
-                        "merged_by": merged_by,
-                    },
-                    **activity_actor(merged_by, session),
-                }
-            )
+            merged_activity = {
+                "timestamp": now.isoformat() + "Z",
+                "activity_type": "case_merged",
+                "description": f"Merged case {source_case_id} into this case",
+                "details": {
+                    "source_case_id": source_case_id,
+                    "source_title": source.title,
+                    "target_case_id": target_case_id,
+                    "findings_moved": moved_findings,
+                    "finding_ids": moved_finding_ids,
+                    "merged_by": merged_by,
+                },
+                **activity_actor(merged_by, session),
+            }
+            target.activities.append(merged_activity)
 
             if target.priority and source.priority:
                 target.priority = preferred_merge_priority(
@@ -835,6 +563,8 @@ class CaseWorkflowService:
                 f"\n\n[MERGED] This case was merged into {target_case_id} "
                 f"by {merged_by} on {now.isoformat()}Z"
             )
+            if moved_finding_ids:
+                _review_after_merge(session, target, merged_activity)
             # One entry, on the target. The trail's case filter also matches
             # source_case_id, so the source's record finds it too.
             case_trail.append_or_legacy(

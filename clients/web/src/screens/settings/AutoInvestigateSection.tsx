@@ -756,8 +756,8 @@ const PROFILE_SUMMARY: Partial<Record<string, string>> = {
 }
 
 interface LimitRow {
-  // storm_threshold is a fleet row but no profile sets it
-  field: (keyof OrchestratorConfig & keyof InvestigationProfileValues) | 'storm_threshold'
+  // storm_threshold and case_review_threshold are fleet rows but no profile sets them
+  field: (keyof OrchestratorConfig & keyof InvestigationProfileValues) | 'storm_threshold' | 'case_review_threshold'
   title: string
   hint: string
   label: string
@@ -774,6 +774,7 @@ const FLEET_ROWS: LimitRow[] = [
   { field: 'max_concurrent_agents', title: 'Cases running at once, whole fleet', hint: 'More at once is faster but costs more per hour', label: 'Fleet', unit: 'at once' },
   { field: 'max_total_hourly_cost', title: 'Spend per hour, whole fleet', hint: 'Intake pauses when the last hour reaches this', label: 'Hourly cap', prefix: '$', unit: 'per hour' },
   { field: 'storm_threshold', title: 'Alerts per detection each hour before a storm case', hint: 'Past this, the rest of that hour’s alerts from one detection share one case. 0 turns storms off', label: 'Storm', unit: 'per hour' },
+  { field: 'case_review_threshold', title: 'Alerts since the last run before a Case is looked at again', hint: 'An open Case gets another run once this many alerts have joined since its last run and it has at least doubled since then. 0 turns it off', label: 'Look again', unit: 'alerts' },
 ]
 
 export default function AutoInvestigateSection({ notify, openChat }: SectionProps) {
