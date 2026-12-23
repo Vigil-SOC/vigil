@@ -622,7 +622,7 @@ class MCPClient:
 
         if server_name not in self.mcp_service.servers:
             logger.error(f"Unknown server: {server_name}")
-            self.last_errors[server_name] = "Server not present in mcp-config.json"
+            self.last_errors[server_name] = "Server not present in the MCP catalog"
             return False
 
         # Skip disabled servers. A pre-enable probe sets skip_enabled_check
@@ -657,7 +657,7 @@ class MCPClient:
         server = self.mcp_service.servers[server_name]
 
         # Credential gate: if the server declared ${VAR} placeholders in
-        # its mcp-config.json entry and those env vars resolve empty,
+        # its catalog entry and those env vars resolve empty,
         # short-circuit without spawning a child. This is dormancy by
         # design — per #124's conclusion, pre-configuration is not a
         # failure. The UI's existing "Not Configured" treatment takes

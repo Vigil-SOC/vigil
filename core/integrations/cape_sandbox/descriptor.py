@@ -10,7 +10,17 @@ CAPE_SANDBOX = register_descriptor(
     IntegrationDescriptor(
         id="cape-sandbox",
         category="Sandbox / Analysis",
-        mcp_server_names=("cape-sandbox",),
+        mcp_servers={
+            "cape-sandbox": {
+                "command": "python3",
+                "args": ["core/integrations/cape_sandbox/tool.py"],
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "CAPE_SANDBOX_URL": "${CAPE_SANDBOX_URL}",
+                    "CAPE_SANDBOX_API_KEY": "${CAPE_SANDBOX_API_KEY}",
+                },
+            },
+        },
         fields=(
             IntegrationField(
                 "url",

@@ -22,7 +22,25 @@ GCP_SECOPS = register_descriptor(
     IntegrationDescriptor(
         id="gcp-secops",
         category="SIEM / Data Lake",
-        mcp_server_names=("gcp-secops",),
+        mcp_servers={
+            # Pin mcp 1.x: this server uses the v1 mcp.server.fastmcp API, which mcp 2.x
+            # removed.
+            "gcp-secops": {
+                "command": "uvx",
+                "args": [
+                    "--with",
+                    "mcp==1.29.1",
+                    "--from",
+                    "google-secops-mcp==0.7.1",
+                    "secops_mcp",
+                ],
+                "env": {
+                    "CHRONICLE_PROJECT_ID": "${CHRONICLE_PROJECT_ID}",
+                    "CHRONICLE_CUSTOMER_ID": "${CHRONICLE_CUSTOMER_ID}",
+                    "CHRONICLE_REGION": "${CHRONICLE_REGION}",
+                },
+            },
+        },
         fields=(
             IntegrationField(
                 "project_id",

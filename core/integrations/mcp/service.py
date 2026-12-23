@@ -14,7 +14,9 @@ from core.detections.detection_rules_service import DetectionRulesService
 from core.integrations.integration_bridge_service import (
     PATH_PLACEHOLDERS,
     VAR_NAME,
+    CatalogConflict,
     IntegrationBridgeService,
+    catalog_entries,
 )
 from core.integrations.mcp.packaged import installed_launch
 from core.secrets import get_secret
@@ -523,80 +525,72 @@ class MCPService:
         self._initialize_servers()
 
     def _initialize_servers(self):
-        """Merge the catalog from mcp-config.json into ``self.servers``.
+        """Merge the catalog (descriptors plus mcp-config.json) into ``self.servers``.
 
         A file that does not parse is logged and leaves ``self.servers`` as is.
+        A server name defined twice refuses to start.
         """
         try:
             self.servers.update(self.load_catalog())
+        except CatalogConflict:
+            raise
         except Exception as e:
-            logger.error(f"Error loading mcp-config.json: {e}")
+            logger.error(f"Error loading the MCP catalog: {e}")
 
     def load_catalog(self) -> Dict[str, "MCPServer"]:
-        """Build the server catalog from mcp-config.json without touching
-        ``self.servers``. Raises when the file does not parse; a missing file
-        is an empty catalog.
+        """Build the server catalog (``catalog_entries``: the descriptors'
+        ``mcp_servers`` plus mcp-config.json) without touching ``self.servers``.
+        Raises when the file does not parse or a name is defined twice; a
+        missing file contributes nothing.
         """
         python_exe_str = str(self.python_exe)
         project_path_str = str(self.project_root)
 
-        # Load servers from mcp-config.json
-        mcp_config_path = self.project_root / "mcp-config.json"
         server_configs = []
         # Launched entries as written, for instances to copy (#5353).
         raw_entries: Dict[str, dict] = {}
 
-        if mcp_config_path.exists():
-            with open(mcp_config_path, "r") as f:
-                mcp_config = json.load(f)
+        for server_name, server_config in catalog_entries(self.project_root).items():
+            if "url" in server_config:
+                # Remote: no process, so no command, args, cwd or launcher.
+                url = str(server_config["url"])
+                headers = {
+                    str(k): str(v)
+                    for k, v in (server_config.get("headers") or {}).items()
+                }
+                from core.integrations.mcp import oauth_marker
 
-            for server_name, server_config in mcp_config.get("mcpServers", {}).items():
-                # Skip comment keys
-                if server_name.startswith("_comment"):
+                try:
+                    oauth = oauth_marker.marker(server_config.get("oauth"))
+                    refused = oauth_marker.header_refusal(oauth, headers)
+                except ValueError as exc:
+                    refused = str(exc)
+                if refused:
+                    logger.error("MCP server %s left out: %s", server_name, refused)
                     continue
-
-                if "url" in server_config:
-                    # Remote: no process, so no command, args, cwd or launcher.
-                    url = str(server_config["url"])
-                    headers = {
-                        str(k): str(v)
-                        for k, v in (server_config.get("headers") or {}).items()
-                    }
-                    from core.integrations.mcp import oauth_marker
-
-                    try:
-                        oauth = oauth_marker.marker(server_config.get("oauth"))
-                        refused = oauth_marker.header_refusal(oauth, headers)
-                    except ValueError as exc:
-                        refused = str(exc)
-                    if refused:
-                        logger.error("MCP server %s left out: %s", server_name, refused)
-                        continue
-                    server_configs.append(
-                        {
-                            "name": server_name,
-                            "command": "",
-                            "args": [],
-                            "cwd": project_path_str,
-                            "env": {},
-                            "required_env_vars": extract_required_env_vars(
-                                {}, [], url, headers
-                            ),
-                            "url": url,
-                            "headers": headers,
-                            "oauth": oauth,
-                        }
-                    )
-                    continue
-
                 server_configs.append(
-                    self._launched(server_name, server_config, python_exe_str)
+                    {
+                        "name": server_name,
+                        "command": "",
+                        "args": [],
+                        "cwd": project_path_str,
+                        "env": {},
+                        "required_env_vars": extract_required_env_vars(
+                            {}, [], url, headers
+                        ),
+                        "url": url,
+                        "headers": headers,
+                        "oauth": oauth,
+                    }
                 )
-                raw_entries[server_name] = server_config
+                continue
 
-            logger.info(f"Loaded {len(server_configs)} servers from mcp-config.json")
-        else:
-            logger.warning("mcp-config.json not found")
+            server_configs.append(
+                self._launched(server_name, server_config, python_exe_str)
+            )
+            raw_entries[server_name] = server_config
+
+        logger.info(f"Loaded {len(server_configs)} catalog servers")
 
         # Dynamically update security-detections server env vars from DetectionRulesService
         servers: Dict[str, MCPServer] = {}

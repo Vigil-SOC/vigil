@@ -10,7 +10,16 @@ AGENTGATEWAY = register_descriptor(
     IntegrationDescriptor(
         id="agentgateway",
         category="Network Security",
-        mcp_server_names=("agentgateway",),
+        mcp_servers={
+            # In-repo: adds and removes one identity's Deny in the one
+            # AgentgatewayPolicy the operator created for Vigil (agentgateway v1.8.1).
+            # See docs/agentgateway.md.
+            "agentgateway": {
+                "command": "python3",
+                "args": ["core/integrations/agentgateway/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
             IntegrationField(
                 "server_url",

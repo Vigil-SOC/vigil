@@ -1,4 +1,5 @@
-# uvx connectors from mcp-config.json, installed into the MCP runner image and,
+# uvx connectors from the MCP catalog (descriptors' mcp_servers and
+# mcp-config.json), installed into the MCP runner image and,
 # by start.sh, on host-native installs: one `uv tool install` per line, at the
 # exact specs it pins.
 # Keep the two in step.

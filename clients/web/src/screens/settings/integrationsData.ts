@@ -65,7 +65,6 @@ export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   'splunk-selfhosted': 'Splunk (Self-Hosted)',
   'amazon-security-lake': 'Amazon Security Lake',
   'aws-mcp': 'AWS MCP',
-  netbox: 'NetBox',
 }))
 
 interface McpCategory {
@@ -86,11 +85,12 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'azure-sentinel', 'sqs-relay'] },
   { label: 'Threat Intelligence', icon: 'target', servers: ['gcp-threat-intel', 'firecrawl'] },
   { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'aws-mcp'] },
-  { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },
-  { label: 'Asset & CMDB', icon: 'folder', servers: ['netbox'] },
+  { label: 'Identity & Access', icon: 'user', servers: [] },
+  { label: 'Asset & CMDB', icon: 'folder', servers: [] },
   { label: 'Network Security', icon: 'globe', servers: [] },
   { label: 'Observability', icon: 'chart', servers: [] },
-  { label: 'Incident Management', icon: 'alert', servers: ['jira', 'pagerduty', 'slack', 'microsoft-teams'] },
+  { label: 'Incident Management', icon: 'alert', servers: [] },
+  { label: 'Communications', icon: 'comment', servers: [] },
   { label: 'Sandbox / Analysis', icon: 'eye', servers: [] },
   { label: 'Adversary Emulation', icon: 'bolt', servers: [] },
 ]
@@ -130,13 +130,6 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   'gcp-threat-intel': 'Google Threat Intelligence (Mandiant + VirusTotal) for threat actor profiles, campaigns, and IOC enrichment.',
   'aws-mcp': 'The AWS-managed MCP Server: AWS documentation, skills and Region availability, and run_script for AWS API calls as the AWS MCP card\'s IAM identity, with whatever its policy allows.',
   'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',
-  okta: 'Query Okta for user authentication events, suspicious sign-ins, and identity-based threat investigation.',
-  'azure-ad': 'Look up Microsoft Entra ID (Azure AD) users and apps, read sign-in logs, and disable or enable a user. Sign-in logs and Test need AuditLog.Read.All and Entra ID P1 or P2.',
-  netbox: 'Read-only NetBox lookups. Entity facts read a host\'s role, tenant, site, status and primary addresses, and an address\'s device, tenant and innermost prefix with its VLAN, role and site. Give it a read-only API token.',
-  jira: 'Create and manage Jira issues for incident tracking, remediation tasks, and SOC workflow integration.',
-  pagerduty: 'Trigger and manage PagerDuty incidents for on-call alerting and escalation during security events.',
-  slack: 'Send alerts and investigation summaries to Slack channels. Enables team collaboration during incidents.',
-  'microsoft-teams': 'Post alerts and case updates to Microsoft Teams channels for SOC team communication.',
 }))
 
 /** An instance label: 1 to 12 lowercase letters and digits, starting with a letter, not `tmp`. Same as valid_label on the server. */

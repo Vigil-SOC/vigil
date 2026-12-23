@@ -10,7 +10,13 @@ HYBRID_ANALYSIS = register_descriptor(
     IntegrationDescriptor(
         id="hybrid-analysis",
         category="Sandbox / Analysis",
-        mcp_server_names=("hybrid-analysis",),
+        mcp_servers={
+            "hybrid-analysis": {
+                "command": "python3",
+                "args": ["core/integrations/hybrid_analysis/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
             IntegrationField(
                 "api_key",

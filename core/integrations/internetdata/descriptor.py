@@ -10,7 +10,13 @@ INTERNETDATA = register_descriptor(
     IntegrationDescriptor(
         id="internetdata",
         category="Sandbox / Analysis",
-        mcp_server_names=("internetdata",),
+        mcp_servers={
+            "internetdata": {
+                "command": "python3",
+                "args": ["core/integrations/internetdata/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
             IntegrationField(
                 "api_key",

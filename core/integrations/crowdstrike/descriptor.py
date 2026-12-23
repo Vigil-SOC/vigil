@@ -10,7 +10,17 @@ CROWDSTRIKE = register_descriptor(
     IntegrationDescriptor(
         id="crowdstrike",
         category="EDR",
-        mcp_server_names=("crowdstrike",),
+        mcp_servers={
+            "crowdstrike": {
+                "command": "uvx",
+                "args": ["falcon-mcp==0.19.0"],
+                "env": {
+                    "FALCON_CLIENT_ID": "${FALCON_CLIENT_ID}",
+                    "FALCON_CLIENT_SECRET": "${FALCON_CLIENT_SECRET}",
+                    "FALCON_BASE_URL": "https://api.crowdstrike.com",
+                },
+            },
+        },
         fields=(
             IntegrationField("client_id"),
             IntegrationField("client_secret", secret=True),

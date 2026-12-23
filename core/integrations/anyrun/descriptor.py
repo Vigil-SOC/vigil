@@ -10,7 +10,13 @@ ANYRUN = register_descriptor(
     IntegrationDescriptor(
         id="anyrun",
         category="Sandbox / Analysis",
-        mcp_server_names=("anyrun",),
+        mcp_servers={
+            "anyrun": {
+                "command": "python3",
+                "args": ["core/integrations/anyrun/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
             IntegrationField(
                 "api_key",

@@ -10,7 +10,13 @@ URL_ANALYSIS = register_descriptor(
     IntegrationDescriptor(
         id="url-analysis",
         category="Sandbox / Analysis",
-        mcp_server_names=("url-analysis",),
+        mcp_servers={
+            "url-analysis": {
+                "command": "python3",
+                "args": ["core/integrations/url_analysis/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
             IntegrationField(
                 "service",

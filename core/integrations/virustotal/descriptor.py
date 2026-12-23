@@ -10,7 +10,15 @@ VIRUSTOTAL = register_descriptor(
     IntegrationDescriptor(
         id="virustotal",
         category="Threat Intelligence",
-        mcp_server_names=("virustotal",),
+        mcp_servers={
+            "virustotal": {
+                "command": "npx",
+                "args": ["-y", "@burtthecoder/mcp-virustotal@1.0.42"],
+                "env": {
+                    "VIRUSTOTAL_API_KEY": "${VIRUSTOTAL_API_KEY}",
+                },
+            },
+        },
         fields=(
             IntegrationField(
                 "api_key",
