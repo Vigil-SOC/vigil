@@ -336,9 +336,7 @@ def _agent_rows(now: datetime) -> list[dict]:
                 "current_step": steps.get(workflow_id),
                 "platform_faults": [
                     {"cause": cause, "count": count}
-                    for cause, count in faults.get(
-                        workflow_id, Counter()
-                    ).most_common()
+                    for cause, count in faults.get(workflow_id, Counter()).most_common()
                 ],
                 "stopped_short": {"budget": budget, "no_data": no_data},
                 "agreement": agreement.get(workflow_id),
