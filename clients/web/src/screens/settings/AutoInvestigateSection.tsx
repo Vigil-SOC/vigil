@@ -1873,7 +1873,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
           <div className="toggle-row-text">
             <span className="toggle-row-label">Investigate new alerts automatically</span>
             <span className="toggle-row-hint">
-              When off, alerts still arrive and wait in the Triage queue; no case opens and no agent starts. Alerts waiting over 4 hours expire when it is turned back on.
+              When off, alerts still arrive and wait in the Triage queue; no case opens and no agent starts. Alerts that wait 4 hours expire without being investigated, even while it is off.
             </span>
           </div>
           {canRaise ? (
@@ -1889,7 +1889,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
         <div className="lim-switch">
           <div className="toggle-row-text">
             <span className="toggle-row-label">Dry run</span>
-            <span className="toggle-row-hint">Agents gather evidence but skip every change, even ones you would approve.</span>
+            <span className="toggle-row-hint">New alerts open cases but no agent run starts, and assigned investigations wait until it is turned off. Runs already going are not stopped.</span>
           </div>
           {canRaise ? (
             <Toggle label="Dry run" checked={config.dry_run} onChange={(v) => applyAndSave({ dry_run: v })} />

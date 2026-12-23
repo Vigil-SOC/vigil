@@ -23,7 +23,7 @@ export function AutoOpsOffBanner({ goSettings }: { goSettings: GoSettings }) {
     <div className="autoops-off" role="status">
       <Icon name="alert" size={17} />
       <span>
-        <b>AutoOps is off.</b> Alerts are triaged but no agent picks them up until it is on.
+        <b>AutoOps is off.</b> No agent investigates new alerts, and alerts that wait 4 hours expire without being investigated.
       </span>
       <LimitsLink goSettings={goSettings} />
     </div>
@@ -39,8 +39,8 @@ function HourlyPauseBanner({ cost, goSettings }: { cost: OrchestratorStatus['cos
       <span>
         <b>New agent launches are paused at the hourly cost limit.</b>{' '}
         {spent >= limit
-          ? `${fmtCost(spent)} of ${fmtCost(limit)} spent in the last hour. Alerts stay in the queue until older spend leaves the hour.`
-          : 'Spend in the last hour could not be read, so it counts as over the limit. Alerts stay in the queue.'}{' '}
+          ? `${fmtCost(spent)} of ${fmtCost(limit)} spent in the last hour. Alerts that wait 4 hours in the queue expire without being investigated.`
+          : 'Spend in the last hour could not be read, so it counts as over the limit. Alerts that wait 4 hours in the queue expire without being investigated.'}{' '}
         <InfoTip
           label="How the hourly cost limit is worked out"
           source="The recorded cost of each run, and the limit saved in Limits & autonomy."
