@@ -493,6 +493,14 @@ def redacted_config_copy(
     return _redact_tree(value)
 
 
+def _fallback_copy(config_type: str, config_key: str, value: Any) -> Any:
+    """Redacted copy for ``config_audit_log``; without the integration redactor,
+    an integration value is redacted by key name and value shape instead."""
+    if config_type == "integration" and _integration_redactor is None:
+        return _redact_tree(value)
+    return redacted_config_copy(config_type, config_key, value)
+
+
 def write_config_audit(
     session: Session,
     *,
@@ -538,8 +546,8 @@ def write_config_audit(
             config_type=config_type,
             config_key=config_key,
             action=action,
-            old_value=old_value,
-            new_value=new_value,
+            old_value=_fallback_copy(config_type, config_key, old_value),
+            new_value=_fallback_copy(config_type, config_key, new_value),
             changed_by=changed_by,
             change_reason=change_reason or (f"via {via}" if via else None),
         )
