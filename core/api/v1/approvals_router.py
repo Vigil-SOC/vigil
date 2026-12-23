@@ -316,7 +316,6 @@ class NeedsYouItem(BaseModel):
         ),
     )
 
-
     can_approve: Optional[bool] = Field(
         default=None,
         description="A proposal: whether the caller may approve (or accept) it now. False under four-eyes for who proposed it, or without the permission.",

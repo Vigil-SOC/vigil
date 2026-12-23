@@ -1803,7 +1803,7 @@ export function CasePage({
   }
 
   // Fused decisions the server refused: they never left, so the settle effect keeps them in the block.
-  const refused = useRef(new Set<string>())
+  const refusedSends = useRef(new Set<string>())
   // a fused commit just landed or failed (maybe after this page was closed and reopened): refresh.
   // onChanged is a fresh closure each render, so it is read through a ref, not an effect dependency.
   const onChangedRef = useRef(onChanged)
@@ -1817,7 +1817,7 @@ export function CasePage({
     if (seenSettled.current === settled) return
     seenSettled.current = settled
     // What was just sent leaves the block now, not when the re-read lands; a failed one comes back with it.
-    const sent = before.filter((key) => !pending.includes(key) && !refused.current.delete(key))
+    const sent = before.filter((key) => !pending.includes(key) && !refusedSends.current.delete(key))
     if (sent.length > 0) setNeedsItems((items) => items.filter((it) => !sent.includes(it.source_id)))
     void loadNeeds()
     onChangedRef.current()
@@ -1855,7 +1855,7 @@ export function CasePage({
   const approve = (item: NeedsYouItem, candidate?: string) =>
     void throughQueue(item, (served) => {
       const done = () => answered(served, 'approve')
-      if (served.reversibility === 'reversible') fused.approve(served, candidate, { done, fail: () => refused.current.add(served.source_id) })
+      if (served.reversibility === 'reversible') fused.approve(served, candidate, { done, fail: () => refusedSends.current.add(served.source_id) })
       else
         void decide(served.source_id, async () => {
           await approvalsApi.approve(served.source_id, candidate)
@@ -1870,7 +1870,7 @@ export function CasePage({
           keepReason(served.source_id, '')
           answered(served, 'reject')
         },
-        fail: () => refused.current.add(served.source_id),
+        fail: () => refusedSends.current.add(served.source_id),
       }),
     )
 
