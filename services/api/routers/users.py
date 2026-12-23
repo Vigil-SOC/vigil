@@ -2435,7 +2435,7 @@ def _apply_user_update(
         # Same rule for the holder: this route does not ask.
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Change the email address from the signed-in account's own profile",
+            detail="Change the email address from Change email in the account menu",
         )
 
     permission_change = None
