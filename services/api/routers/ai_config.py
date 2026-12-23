@@ -94,7 +94,14 @@ class ComponentAssignmentResponse(BaseModel):
     component: str
     provider_id: str
     model_id: str
-    settings: Dict[str, Any] = Field(default_factory=dict)
+    settings: Dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Free-form per-assignment settings: effort, fallback_model_id, and "
+            "fallback_provider_id (the fallback's provider row; absent is this "
+            "row's own provider)."
+        ),
+    )
     updated_by: Optional[str] = None
     updated_at: Optional[str] = None
 

@@ -58,6 +58,9 @@ export interface SpendPayload {
   // False when the provider died before reporting usage, so tokens are zeros nobody measured.
   // Readers say "not reported" and leave the cost unknown; budgets fold cost_usd as written.
   usage_reported?: false;
+  // Set when the gateway fell back: the model asked for, while model_id and provider_type
+  // name the one that answered and was priced (#6816).
+  fallback_from?: { model_id: string; provider_type: string };
 }
 
 // One request of a model call. `empty` is a reply with nothing in it, asked again.

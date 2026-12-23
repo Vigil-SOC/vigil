@@ -324,7 +324,16 @@ export function ModelLine({ model, cost = false, runId }: { model: ModelRow; cos
 }
 
 function ModelFacts({ model, cost, after }: { model: ModelRow; cost: boolean; after: React.ReactNode }) {
-  const who = <><span className="font-semibold">{model.role}</span><span className="font-mono text-[var(--tx2)]"> · {model.model_id}</span></>
+  const who = (
+    <>
+      <span className="font-semibold">{model.role}</span><span className="font-mono text-[var(--tx2)]"> · {model.model_id}</span>
+      {model.fallback_from && (
+        <span className="text-[var(--fair)]" title="The gateway fell back to the assignment's fallback model">
+          {' '}via {model.served_via} · fallback for <span className="font-mono">{model.fallback_from}</span>
+        </span>
+      )}
+    </>
+  )
   if (model.outcome === 'unrecorded' || model.outcome === 'no_outcome') {
     const cut = model.outcome === 'no_outcome'
     return (

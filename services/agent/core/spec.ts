@@ -132,6 +132,9 @@ export interface Config {
   // Reasoning effort for `model`, from the model assignment's settings. Absent
   // leaves the model's own default.
   effort?: Effort;
+  // The model assignment's fallback route ("<provider>/<model>"), sent to the gateway as
+  // its request-level fallback. Absent: a failed call fails, as before.
+  fallback?: string;
   // The route's request shapes, resolved by the API (core/llm/target.py). Absent, from an
   // older API, runs on the default and is journaled as not recorded.
   profile?: Profile;
@@ -191,7 +194,7 @@ const LAYERS = {
     "phases",
     "narrative",
   ],
-  config: ["model", "provider", "effort", "profile", "context_window", "instructions", "budgets", "runtime", "tools", "approvals", "thresholds"],
+  config: ["model", "provider", "effort", "fallback", "profile", "context_window", "instructions", "budgets", "runtime", "tools", "approvals", "thresholds"],
 } as const;
 
 export type Layer = keyof typeof LAYERS;
@@ -468,6 +471,7 @@ export function parseConfig(text: string, owned: Owned = NONE): Config {
   const model = str(front["model"]);
   if (model.trim() === "") throw new SpecError("config needs a model: a deployment that names none bills nothing and answers nothing");
   const provider = front["provider"] === undefined ? undefined : str(front["provider"]).trim() || undefined;
+  const fallback = front["fallback"] === undefined ? undefined : str(front["fallback"]).trim() || undefined;
 
   const effort = front["effort"] === undefined ? undefined : str(front["effort"]).trim().toLowerCase();
   if (effort !== undefined && !(EFFORTS as readonly string[]).includes(effort)) {
@@ -497,6 +501,7 @@ export function parseConfig(text: string, owned: Owned = NONE): Config {
     sections,
     model,
     ...(provider === undefined ? {} : { provider }),
+    ...(fallback === undefined ? {} : { fallback }),
     ...(effort === undefined ? {} : { effort: effort as Effort }),
     ...(profile === undefined ? {} : { profile }),
     ...(window === undefined ? {} : { context_window: window }),

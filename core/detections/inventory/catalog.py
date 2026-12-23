@@ -1553,10 +1553,12 @@ def _where(checks: Dict[str, Any], tool: str) -> Optional[str]:
 
 def _reads(checks: Dict[str, Any]) -> Optional[List[str]]:
     """The fields a rule reads, as its Sees check recorded them; None when no
-    check derived them (never "reads no field")."""
+    check derived them or the list is empty (never "reads no field": an Elastic
+    rule declaring no required_fields records [])."""
     sees = checks.get("sees")
     reads = sees.get("reads") if isinstance(sees, dict) else None
-    return [f for f in reads if isinstance(f, str)] if isinstance(reads, list) else None
+    fields = [f for f in reads if isinstance(f, str)] if isinstance(reads, list) else []
+    return fields or None
 
 
 # A listed copy's evidence within the proof age (#6783), read from stored checks
@@ -2580,8 +2582,17 @@ def health_listing(
             "a search's first clause names (OR'd and negated ones too), on a "
             "parsed index/sourcetype search only; not fields made later by eval, "
             "rex or lookup, nor ones only later commands use (where, stats), nor "
-            "index, sourcetype, source, host or date_ fields. Other tools' rules, "
-            "data-model and unchecked searches count as fields not known."
+            "index, sourcetype, source, host or date_ fields. On Wazuh 4.x, the "
+            "<field> conditions and static elements (srcip, user…) of the rule and "
+            "its if_sid ancestors, negated ones too; not match, regex, hostname, "
+            "program_name, location, lists, geoip or time. On Wazuh 5.x, every "
+            "field its detection names, under not or or and null matches too. On "
+            "Elastic rules and Vigil's Elastic copies, only the declared "
+            "required_fields, not fields the query uses undeclared. Fields are not "
+            "known for Sentinel, Defender and repo rules, Wazuh overlay copies, "
+            "Splunk data-model or unparsed searches, ML, no-index or unreadable "
+            "ES|QL Elastic rules, a rule that recorded no field (as an Elastic "
+            "rule declaring no required_fields), and any rule not yet checked."
         ),
     }
 

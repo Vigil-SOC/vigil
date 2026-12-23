@@ -1,13 +1,16 @@
 // Row copy for the Settings model table.
 // Ids come from core/llm/providers/registry.py COMPONENTS.
 export const CHAT_DEFAULT_KEY = 'chat_default'
-// Where ai_model_configs.settings keeps a component's same-provider fallback model.
+// Where ai_model_configs.settings keeps a component's fallback model, and the provider
+// row serving it (absent: the row's own provider). Every call carries it to the gateway,
+// which tries it when the model is refused or down.
 export const FALLBACK_KEY = 'fallback_model_id'
+export const FALLBACK_PROVIDER_KEY = 'fallback_provider_id'
 
 export const COMPONENT_LABELS: Record<string, { label: string; description: string }> = {
   chat_default: {
     label: 'Chat (Ask Vigil)',
-    description: 'Default for chat and anything not set below',
+    description: 'Chats with no agent, and anything not set below',
   },
   triage: {
     label: 'Triage agent',
@@ -15,7 +18,7 @@ export const COMPONENT_LABELS: Record<string, { label: string; description: stri
   },
   investigation: {
     label: 'Investigation agents',
-    description: 'Investigation, correlation, forensics, malware, network',
+    description: 'Agent chats in Ask Vigil; investigation, correlation, forensics, malware, network',
   },
   summarization: {
     label: 'Summarizing long context',

@@ -77,8 +77,20 @@ def _record_pricing_unknown(provider_type: str, model_id: str) -> None:
 # Component enum (mirrors ai_model_configs.component values)
 # ---------------------------------------------------------------------------
 
-# Key in ai_model_configs.settings holding a component's same-provider fallback.
+# Keys in ai_model_configs.settings holding a component's fallback: its model, and
+# the provider row serving it (unset is the row's own provider).
 FALLBACK_KEY = "fallback_model_id"
+FALLBACK_PROVIDER_KEY = "fallback_provider_id"
+
+
+def fallback_of(provider_id: str, settings: Optional[Dict[str, Any]]):
+    """``(provider_id, model)`` of a row's stored fallback, or None when unset."""
+    settings = settings or {}
+    model = blank_model(settings.get(FALLBACK_KEY))
+    if not model:
+        return None
+    return (blank_model(settings.get(FALLBACK_PROVIDER_KEY)) or provider_id, model)
+
 
 COMPONENTS: Tuple[str, ...] = (
     "chat_default",
@@ -759,8 +771,9 @@ class ModelRegistry:
         self,
         component: str,
         assignments: Optional[Dict[str, ComponentAssignment]] = None,
-    ) -> Optional[str]:
-        """The fallback model of the row ``resolve_model_for_component`` uses.
+    ) -> Optional[Tuple[str, str]]:
+        """``(provider_id, model)`` of the fallback on the row
+        ``resolve_model_for_component`` uses.
 
         A component without its own row inherits ``chat_default``'s, so it
         inherits that row's fallback too.
@@ -768,7 +781,7 @@ class ModelRegistry:
         if assignments is None:
             assignments = self.get_all_assignments()
         row = assignments.get(component) or assignments.get("chat_default")
-        return blank_model((row.settings or {}).get(FALLBACK_KEY)) if row else None
+        return fallback_of(row.provider_id, row.settings) if row else None
 
     # ---- provider helpers ------------------------------------------------
 
