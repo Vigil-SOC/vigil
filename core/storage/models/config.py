@@ -400,7 +400,7 @@ class ThreatIndicator(Base):
 
     Distinct from `CaseIOC` (case-scoped). Polled by `daemon/threat_feed_poller.py`
     and joined against finding IOCs during enrichment in `daemon/processor.py`.
-    See `infra/database/init/14_threat_indicators.sql`.
+    See `core/upgrade/versions/0001_baseline.sql`.
     """
 
     __tablename__ = "threat_indicators"
@@ -424,8 +424,8 @@ class ThreatIndicator(Base):
     )
 
     __table_args__ = (
-        # Mirrors 14_threat_indicators.sql so a create_all database dedupes
-        # the same way an init-SQL one does.
+        # Mirrors the baseline so a create_all database dedupes the
+        # same way an upgraded one does.
         UniqueConstraint(
             "source",
             "indicator_type",
