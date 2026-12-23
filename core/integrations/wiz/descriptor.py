@@ -13,5 +13,10 @@ WIZ = register_descriptor(
         category="Cloud Security",
         mcp_server_names=("wiz",),
         fields=(),
+        name="Wiz",
+        description=(
+            "Read Wiz cloud issues, findings and resources, read-only. "
+            "Connect signs in to Wiz once."
+        ),
     )
 )

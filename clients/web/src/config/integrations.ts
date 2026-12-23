@@ -1473,196 +1473,6 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     docs_url: 'https://developers.cloudflare.com/api/',
   },
   {
-    id: 'http-feed',
-    name: 'HTTP Feed',
-    category: 'SIEM',
-    description:
-      'Any detection service that speaks Vigil’s published feed contract (docs/http-feed.md). Vigil polls the HTTPS endpoint for findings with a stored cursor. Add another instance for each further feed.',
-    functionality_type: 'Detection Feed',
-    proxy_supported: true,
-    fields: [
-      {
-        name: 'url',
-        label: 'Feed URL',
-        type: 'url',
-        required: true,
-        placeholder: 'https://detector.internal:8443/vigil/findings',
-        helpText: 'HTTPS only; redirects are not followed. A private address is allowed.',
-      },
-      {
-        name: 'token',
-        label: 'Bearer Token',
-        type: 'password',
-        required: true,
-        helpText: 'Sent as Authorization: Bearer <token> on every request.',
-      },
-      {
-        name: 'page_size',
-        label: 'Page Size',
-        type: 'number',
-        required: false,
-        default: 100,
-        helpText: 'Findings asked for per request (limit), at most 500. Interval, severity floor and cap are set on the Federation page.',
-      },
-    ],
-    docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/http-feed.md',
-  },
-  {
-    id: 'http-push',
-    name: 'HTTP Push',
-    category: 'SIEM',
-    description:
-      'A tool that posts its own JSON webhook, such as a canary token server or an MCP decoy. A field map turns each post into a finding; Vigil sets the source name, and only mapped fields are kept. Add another instance for each further tool.',
-    functionality_type: 'Detection Feed',
-    fields: [
-      {
-        name: 'token',
-        label: 'Secret',
-        type: 'password',
-        required: true,
-        helpText:
-          'Point the tool at the daemon: POST http://<daemon-host>:8081/ingest/<this integration\'s id>/<secret> (e.g. /ingest/http-push-canary/<secret>), or POST /ingest/<id> with Authorization: Bearer <secret>. Nothing is accepted until a secret is set.',
-      },
-      {
-        name: 'max_per_hour',
-        label: 'Max Findings per Hour',
-        type: 'number',
-        required: false,
-        default: 60,
-        helpText: 'Posts over the cap are stored nowhere and counted on Integration Health. They are answered 202 {"accepted": false}, or 429 with Sender Retries on.',
-      },
-      {
-        name: 'sender_retries',
-        label: 'Sender Retries',
-        type: 'boolean',
-        required: false,
-        default: false,
-        helpText: 'For a sender that retries and keeps a dead-letter queue, such as an EventBridge API destination. On: a post over the cap is answered 429 (retry) and takes none of the cap, and a post any item of which the map cannot read is answered 400 with nothing stored. Off: 202 and 200, which a decoy sender reads as delivered.',
-      },
-      {
-        name: 'min_severity',
-        label: 'Severity Floor',
-        type: 'select',
-        required: false,
-        default: '',
-        options: [
-          { value: '', label: 'None' },
-          { value: 'low', label: 'Low' },
-          { value: 'medium', label: 'Medium' },
-          { value: 'high', label: 'High' },
-          { value: 'critical', label: 'Critical' },
-        ],
-        helpText: 'Findings below it, or with no severity, are dropped and counted.',
-      },
-      {
-        name: 'severity_bands',
-        label: 'Severity Bands',
-        type: 'text',
-        required: false,
-        placeholder: '4,7,9',
-        refusal: severityBandsRefusal,
-        helpText: "Three rising numbers where medium, high and critical begin, e.g. 4,7,9 (GuardDuty's bands). Set: a numeric severity, or text that reads as a number, maps through them; below the first is low. Unset: only low, medium, high or critical are kept.",
-      },
-      {
-        name: 'id_path',
-        label: 'ID Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path into the posted JSON: dot-separated keys, a digit indexing a list (additional_data.src_ip, metadata.agents.0); no spaces or empty segments. Unset: the SHA-256 of the whole post, so a retried post is stored once.',
-      },
-      {
-        name: 'time_path',
-        label: 'Time Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path, as for ID Path, to an ISO-8601 time. Unset: the time Vigil received the post. A time that does not parse drops the post.',
-      },
-      {
-        name: 'title_path',
-        label: 'Title Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path, as for ID Path.',
-      },
-      {
-        name: 'description_path',
-        label: 'Description Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path, as for ID Path.',
-      },
-      {
-        name: 'severity_path',
-        label: 'Severity Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path, as for ID Path. A value other than low, medium, high or critical, or a number Severity Bands does not map, is stored as no severity.',
-      },
-      {
-        name: 'agents_path',
-        label: 'Agents Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path, as for ID Path. Agent keys a hunt can take. A single value becomes a one-item list.',
-      },
-      {
-        name: 'users_path',
-        label: 'Users Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path, as for ID Path. Account keys. A single value becomes a one-item list.',
-      },
-      {
-        name: 'src_ips_path',
-        label: 'Source IPs Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path, as for ID Path. A single value becomes a one-item list.',
-      },
-      {
-        name: 'hostnames_path',
-        label: 'Hostnames Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path, as for ID Path. A single value becomes a one-item list.',
-      },
-      {
-        name: 'arns_path',
-        label: 'ARNs Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path, as for ID Path, to AWS ARNs (EventBridge resources, a GuardDuty finding\'s detail.arn). Findings that share an ARN are linked. A single value becomes a one-item list.',
-      },
-      {
-        name: 'gcp_resources_path',
-        label: 'Google Cloud Resources Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path, as for ID Path, to Google Cloud full resource names (//storage.googleapis.com/projects/_/buckets/b). Findings that share one are linked. A single value becomes a one-item list.',
-      },
-      {
-        name: 'azure_resources_path',
-        label: 'Azure Resources Path',
-        type: 'text',
-        required: false,
-        section: 'Field map',
-        helpText: 'A path, as for ID Path, to Azure resource IDs (/subscriptions/<id>/resourceGroups/rg/providers/...), compared without case. Findings that share one are linked. A single value becomes a one-item list.',
-      },
-    ],
-    docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/http-push.md',
-  },
-  {
     id: 'sqs-relay',
     name: 'SQS Webhook Relay',
     category: 'SIEM',
@@ -2256,21 +2066,67 @@ export const INTEGRATION_CATEGORIES = [
   'Custom',
 ]
 
+let served: IntegrationMetadata[] = []
+let custom: IntegrationMetadata[] = []
 let allIntegrations: IntegrationMetadata[] = [...INTEGRATIONS]
+const listeners = new Set<() => void>()
 
-/** Refreshes getAllIntegrations(). Resolves to the saved custom integrations, or null when the list is refused (non-admin) or unreadable. */
-export async function loadCustomIntegrations(): Promise<IntegrationMetadata[] | null> {
-  const data = await fetch(`${basePath}/api/custom-integrations/list`, { credentials: 'include' })
+// A served definition replaces a static entry of the same id; custom integrations merge in after both.
+function merge() {
+  const ids = new Set(served.map((d) => d.id))
+  allIntegrations = [...INTEGRATIONS.filter((i) => !ids.has(i.id)), ...served, ...custom]
+  listeners.forEach((l) => l())
+}
+
+let definitionsLoad: Promise<void> | null = null
+
+/** Loads the descriptors' definitions once, or again with `force`. */
+export function loadDefinitions(force = false): Promise<void> {
+  if (definitionsLoad && !force) return definitionsLoad
+  const load = fetch(`${basePath}/api/config/integration-definitions`, { credentials: 'include' })
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null)
-  const custom: IntegrationMetadata[] | null = Array.isArray(data?.integrations)
+    .then((data) => {
+      if (!Array.isArray(data?.definitions)) return
+      // a served logo is a path on this backend
+      served = data.definitions.map((d: IntegrationMetadata) => (d.logo ? { ...d, logo: `${basePath}${d.logo}` } : d))
+      merge()
+    })
+  definitionsLoad = load
+  return load
+}
+
+/** Refreshes getAllIntegrations() from both served lists: the descriptors' definitions and the saved custom
+ *  integrations. Resolves to the custom ones, or null when that list is refused (non-admin) or unreadable. */
+export async function loadCustomIntegrations(): Promise<IntegrationMetadata[] | null> {
+  const [data] = await Promise.all([
+    fetch(`${basePath}/api/custom-integrations/list`, { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+    // Settings' load retries a read that failed or was refused earlier
+    loadDefinitions(!served.length),
+  ])
+  const list: IntegrationMetadata[] | null = Array.isArray(data?.integrations)
     ? data.integrations.map((m: IntegrationMetadata) => ({ ...m, is_custom: true }))
     : null
-  allIntegrations = [...INTEGRATIONS, ...(custom ?? [])]
-  return custom
+  custom = list ?? []
+  merge()
+  return list
 }
 
 export function getAllIntegrations(): IntegrationMetadata[] {
   return allIntegrations
 }
 
+/** The definition served for `id` from its descriptor, if any. */
+export const getServedDefinition = (id: string): IntegrationMetadata | undefined => served.find((d) => d.id === id)
+
+/** The served definition whose findings carry `dataSource`. */
+export const servedForSource = (dataSource: string): IntegrationMetadata | undefined =>
+  served.find((d) => d.data_source === dataSource)
+
+/** Calls `l` whenever getAllIntegrations() changes; returns the unsubscribe. */
+export function subscribeIntegrations(l: () => void): () => void {
+  listeners.add(l)
+  return () => listeners.delete(l)
+}

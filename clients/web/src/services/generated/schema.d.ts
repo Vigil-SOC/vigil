@@ -3895,6 +3895,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/integration-definitions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Integration Definitions
+         * @description Each descriptor's card and form (``core.integrations._base.definitions``).
+         *
+         *     Definitions only: no saved value, so no config row or secret is read.
+         */
+        get: operations["get_api_config_integration-definitions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/integration-definitions/{integration_id}/logo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Integration Logo
+         * @description The SVG a descriptor names, read from that descriptor's own folder.
+         */
+        get: operations["get_api_config_integration-definitions_integration_id_logo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/integrations": {
         parameters: {
             query?: never;
@@ -4028,6 +4070,29 @@ export interface paths {
          *     its catalogue servers are switched off rather than dropped.
          */
         delete: operations["delete_api_config_integrations_integration_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/integrations/{integration_id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Integration Draft
+         * @description The refusal a save of ``draft`` would answer, without saving it.
+         *
+         *     Compared against the stored config as the save does, so a rule that checks
+         *     only a changed value is held to the same here.
+         */
+        post: operations["post_api_config_integrations_integration_id_check"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -16302,6 +16367,13 @@ export interface components {
              * @enum {string}
              */
             reason: "Too risky" | "Evidence looks wrong" | "Not now" | "Already handled";
+        };
+        /** DraftConfig */
+        DraftConfig: {
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            };
         };
         /** DraftRequest */
         DraftRequest: {
@@ -30991,6 +31063,72 @@ export interface operations {
             };
         };
     };
+    "get_api_config_integration-definitions": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_config_integration-definitions_integration_id_logo": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_config_integrations: {
         parameters: {
             query?: never;
@@ -31180,6 +31318,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_config_integrations_integration_id_check: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftConfig"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

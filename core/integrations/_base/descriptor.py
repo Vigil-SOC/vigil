@@ -13,6 +13,7 @@ darktrace's became dead scaffolding before #557 removed it.
 from __future__ import annotations
 
 import importlib
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple, Union
@@ -64,12 +65,46 @@ class IntegrationField:
     # never as itself (child_env.key_file_vars).
     file_env: Optional[str] = None
 
+    # Display data for the console's form (``integrationSchema.ts``
+    # IntegrationField). A field with no label is not shown. The served type is
+    # derived from ``secret`` and ``value_type``; ``kind`` declares only
+    # ``url`` or ``select``.
+    label: Optional[str] = None
+    help: Optional[str] = None
+    placeholder: Optional[str] = None
+    required: bool = False
+    kind: Optional[str] = None
+    # A select's choices, as (value, label).
+    options: Tuple[Tuple[str, str], ...] = ()
+    section: Optional[str] = None
+    # A password field holding a pasted document: a masked textarea.
+    multiline: bool = False
+    json: bool = False
+    # Shown only while another field holds one of these values: (field, values).
+    show_when: Optional[Tuple[str, Tuple[str, ...]]] = None
+    # The default instead, when every one of these fields is saved and this one is not.
+    default_if_saved: Optional[Tuple[Tuple[str, ...], str]] = None
+    # The save refuses some values of it: the console asks the draft check
+    # (POST /api/config/integrations/<id>/check) before saving.
+    server_checked: bool = False
+
     def __post_init__(self) -> None:
         if self.value_type not in _COERCERS:
             raise ValueError(
                 f"{self.name}: unknown value_type {self.value_type!r}, "
                 f"expected one of {sorted(_COERCERS)}"
             )
+        if self.kind not in (None, "url", "select"):
+            raise ValueError(f"{self.name}: kind is url or select, not {self.kind!r}")
+
+    @property
+    def form_type(self) -> str:
+        """The console's field type: declared for url and select, else derived."""
+        if self.secret:
+            return "password"
+        return self.kind or {"bool": "boolean", "int": "number"}.get(
+            self.value_type, "text"
+        )
 
     def coerce(self, value: Any) -> Any:
         """Apply the declared type. Unset is the field's default, ``None`` unless declared."""
@@ -109,6 +144,15 @@ def parse_collection_ids(raw: Any) -> Tuple[str, ...]:
 
 
 @dataclass(frozen=True)
+class SourceBadge:
+    """The chip on a finding whose ``data_source`` the descriptor names."""
+
+    label: str
+    color: str = "#8a90a6"
+    icon: str = "link"
+
+
+@dataclass(frozen=True)
 class IntegrationDescriptor:
     """One code-backed integration's registry facts.
 
@@ -136,6 +180,20 @@ class IntegrationDescriptor:
     # an instance is then a saved config row read by the integration's own collector.
     instances: bool = False
 
+    # Display data for the console's card (``integrationSchema.ts``
+    # IntegrationMetadata). A descriptor with no ``name`` is not served, and
+    # the console keeps its static entry. When served, ``category`` is the
+    # card's group label (``MCP_CATEGORIES`` in the console).
+    name: Optional[str] = None
+    description: Optional[str] = None
+    docs_url: Optional[str] = None
+    functionality_type: Optional[str] = None
+    # An SVG file name beside descriptor.py, served by the backend.
+    logo: Optional[str] = None
+    # The data_source its findings carry, and their chip.
+    data_source: Optional[str] = None
+    badge: Optional[SourceBadge] = None
+
     @property
     def secret_fields(self) -> Tuple[str, ...]:
         return tuple(f.name for f in self.fields if f.secret)
@@ -146,13 +204,24 @@ class IntegrationDescriptor:
 
 
 _REGISTRY: Dict[str, IntegrationDescriptor] = {}
+# Each descriptor's folder: its logo is read from there and nowhere else.
+_FOLDERS: Dict[str, Path] = {}
 _discovered = False
 _discovering = False
 
 
 def register_descriptor(descriptor: IntegrationDescriptor) -> IntegrationDescriptor:
     _REGISTRY[descriptor.id] = descriptor
+    caller = sys._getframe(1).f_globals.get("__file__")
+    if caller:
+        _FOLDERS[descriptor.id] = Path(caller).resolve().parent
     return descriptor
+
+
+def descriptor_folder(integration_id: str) -> Optional[Path]:
+    """The folder whose module registered ``integration_id``."""
+    _discover()
+    return _FOLDERS.get(integration_id)
 
 
 def _discover() -> None:
