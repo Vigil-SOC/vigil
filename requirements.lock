@@ -2089,9 +2089,7 @@ opentelemetry-api==1.46.2 \
     #   opentelemetry-instrumentation
     #   opentelemetry-instrumentation-asgi
     #   opentelemetry-instrumentation-fastapi
-    #   opentelemetry-instrumentation-logging
     #   opentelemetry-instrumentation-redis
-    #   opentelemetry-instrumentation-sqlalchemy
     #   opentelemetry-sdk
     #   opentelemetry-semantic-conventions
 opentelemetry-exporter-http-transport==0.67b2 \
@@ -2128,9 +2126,7 @@ opentelemetry-instrumentation==0.67b2 \
     # via
     #   opentelemetry-instrumentation-asgi
     #   opentelemetry-instrumentation-fastapi
-    #   opentelemetry-instrumentation-logging
     #   opentelemetry-instrumentation-redis
-    #   opentelemetry-instrumentation-sqlalchemy
 opentelemetry-instrumentation-asgi==0.67b2 \
     --hash=sha256:0621762c34254f4f9ee3b8164f1574c9324d8abc8f1b2e7afd60c8de4e1815c0 \
     --hash=sha256:a701d61fea54e4ff3c9a81c20aa57c8410f9e8074ff71aabb1ebb3b3c2ba405d
@@ -2139,17 +2135,9 @@ opentelemetry-instrumentation-fastapi==0.67b2 \
     --hash=sha256:973808b93bd5847f334b151b1af5d7776a77fdf3576c8bb98261320075a253ba \
     --hash=sha256:d8d6d899096a75a323f78a0dfba5b4471b16f44ac9df5bac05decaf78296416a
     # via -r requirements.txt
-opentelemetry-instrumentation-logging==0.67b2 \
-    --hash=sha256:577bb56e3ecd180300a548ee3865f00cea8688ff22f01263615ab129a38076dc \
-    --hash=sha256:8735dc09f8e82decc7c02a84ea10d6492544ae9e9c102fd270c57614d56a08dc
-    # via -r requirements.txt
 opentelemetry-instrumentation-redis==0.67b2 \
     --hash=sha256:86f3ffebdf1a09c87ef4c20f86aa6f5cdf398f3aaf571d1cd030c7d2689b44a4 \
     --hash=sha256:d5ef77f31a8910fe55d7dd684447798a10890fbd9a36257457e82dd2c5381355
-    # via -r requirements.txt
-opentelemetry-instrumentation-sqlalchemy==0.67b2 \
-    --hash=sha256:3606452308c8279f1a15796497053a8b2882e468abc2e446385d33084811bd34 \
-    --hash=sha256:f3a0ddef2a3b3652c959b1ee81756624dba7ec65622ca083fb2bd63e85167c1c
     # via -r requirements.txt
 opentelemetry-proto==1.46.2 \
     --hash=sha256:2e9a64b5c4ede462fd40fb652df83056ed2dd5b1f0635bc9558bb7363a39a3e9 \
@@ -2167,7 +2155,6 @@ opentelemetry-sdk==1.46.2 \
     #   opentelemetry-exporter-otlp-proto-grpc
     #   opentelemetry-exporter-otlp-proto-http
     #   opentelemetry-exporter-prometheus
-    #   opentelemetry-semantic-conventions-ai
 opentelemetry-semantic-conventions==0.67b2 \
     --hash=sha256:aae493a3c8c5947a905bc4ed4983b2a38d149f312e5cf43098bb697abcb3d8c5 \
     --hash=sha256:cdde2abfd9599c97a4bcf297a1554806e5b006f86e5213897ec6c14505bc4f90
@@ -2175,15 +2162,8 @@ opentelemetry-semantic-conventions==0.67b2 \
     #   opentelemetry-instrumentation
     #   opentelemetry-instrumentation-asgi
     #   opentelemetry-instrumentation-fastapi
-    #   opentelemetry-instrumentation-logging
     #   opentelemetry-instrumentation-redis
-    #   opentelemetry-instrumentation-sqlalchemy
     #   opentelemetry-sdk
-    #   opentelemetry-semantic-conventions-ai
-opentelemetry-semantic-conventions-ai==0.5.1 \
-    --hash=sha256:153906200d8c1d2f8e09bd78dbef526916023de85ac3dab35912bfafb69ff04c \
-    --hash=sha256:25aeb22bd261543b4898a73824026d96770e5351209c7d07a0b1314762b1f6e4
-    # via -r requirements.txt
 opentelemetry-util-http==0.67b2 \
     --hash=sha256:6e8eee93e6fd6a3a2c1ee5bbc8d09393071d96aa394b31170483c39b4bbd0563 \
     --hash=sha256:eed670c937cdc3627435a3f7890cbeb8b2038ae2a6d5af63f070c3b741da09ca
@@ -2196,7 +2176,6 @@ packaging==26.3 \
     # via
     #   limits
     #   opentelemetry-instrumentation
-    #   opentelemetry-instrumentation-sqlalchemy
     #   pytest
 paramiko==5.0.0 \
     --hash=sha256:36763b5b95c2a0dcfdf1abc48e48156ee425b21efe2f0e787c2dd5a95c0e5e79 \
@@ -3559,7 +3538,6 @@ wrapt==2.3.0 \
     #   deprecated
     #   opentelemetry-instrumentation
     #   opentelemetry-instrumentation-redis
-    #   opentelemetry-instrumentation-sqlalchemy
 yarl==1.25.1 \
     --hash=sha256:0136d640dfa9b0523853e411430a99f8a91eca85774c6420285a33b755bc6de3 \
     --hash=sha256:03dd38de09bc213e9a8b29761eec33ee1d5318dac0e49d8af36e4d27830e23a7 \
