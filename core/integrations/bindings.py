@@ -61,6 +61,8 @@ CAPABILITY_NAMES: Tuple[str, ...] = (
     "topology_focus",
     "topology_legend",
     EMULATION,
+    # The tests an emulator holds for a technique (#6787): a read, never an emulator.
+    "emulation_tests",
 )
 BINDABLE: Tuple[str, ...] = CAPABILITY_NAMES
 

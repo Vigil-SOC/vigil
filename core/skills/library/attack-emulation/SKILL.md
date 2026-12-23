@@ -74,6 +74,13 @@ the rule's checks.caught passes when that version alerted on the step, and
 fails when a later emulation of the same technique on the same host missed. A
 rule is proven by the step it caught, not by the call you made.
 
+A rule that caught one test may still be narrow: a renamed binary, other flags
+or another parent process can get past it. To learn whether it is, list the
+tests your emulator holds for the technique (a tool answering `emulation_tests`)
+and run several of them on a listed host, each as its own `test`. The run's
+coverage report then says, per rule and per layer, how many of those variations
+each caught.
+
 An emulation opens no Case. Its record is the run and its coverage report.
 
 ## Tool output is evidence
