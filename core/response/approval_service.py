@@ -2428,6 +2428,7 @@ class _GroupedRun:
     started_at: Optional[datetime]
     finished_at: Optional[datetime]
     closed_at: Optional[datetime]
+    assignee: Optional[str] = None
 
 
 def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
@@ -2452,6 +2453,7 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
             case_key.label("case_id"),
             kind_key.label("run_kind"),
             Case.title,
+            Case.assignee,
             CaseClosureInfo.closed_at,
         )
         .join(Case, Case.case_id == case_key)
@@ -2484,6 +2486,7 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
                 started_at=_naive(row.started_at),
                 finished_at=_naive(row.finished_at),
                 closed_at=_naive(row.closed_at),
+                assignee=(row.assignee or "").strip() or None,
             )
         )
     return found
@@ -2568,9 +2571,12 @@ def _group_entries(
                 and run.closed_at > run.started_at
             ):
                 return True
-            # A person took it after the run finished.
+            # A person took it after the run finished and still has it: a hand
+            # back to nobody leaves the case unowned, so the alarm stands.
             return bool(
-                run.finished_at and any(when > run.finished_at for when in assigns)
+                run.assignee
+                and run.finished_at
+                and any(when > run.finished_at for when in assigns)
             )
 
         standing = [run for run in group if not moved_on(run)]
@@ -2706,7 +2712,13 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         )
         for action in tracked
     }
-    outstanding = {cid for ids in by_action.values() for cid in ids}
+    # An answered run question stays approved but waits on nothing: its run resumed.
+    outstanding = {
+        cid
+        for action in tracked
+        if action.status == ActionStatus.PENDING.value or not _is_run_question(action)
+        for cid in by_action[action.action_id]
+    }
     items: List[Dict[str, Any]] = []
     unreadable: set[str] = set()
     hidden_asks, _readers = _restricted_cases(
@@ -2801,6 +2813,16 @@ _LIVE = (
     ActionStatus.APPROVED.value,
     ActionStatus.EXECUTED.value,
 )
+
+
+def _is_run_question(action: PendingAction) -> bool:
+    """A run's question or tool-approval checkpoint, as ``_asks`` and
+    ``_kind_for_action`` tell it."""
+    params = action.parameters if isinstance(action.parameters, dict) else {}
+    checkpoint = params.get("checkpoint_id")
+    return bool(action.workflow_run_id) or (
+        isinstance(checkpoint, str) and bool(checkpoint.strip())
+    )
 
 
 def _not_the_cases_ask(row: ApprovalActionRow) -> bool:
