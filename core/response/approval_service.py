@@ -26,7 +26,7 @@ from sqlalchemy import String, and_, bindparam, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from core.cases import case_trail
+from core.cases import agent_closure, case_trail
 from core.cases.case_status import CLOSED
 from core.response.ceiling import (
     IRREVERSIBLE,
@@ -47,6 +47,7 @@ from core.storage.models import ApprovalAction as ApprovalActionRow
 from core.storage.models import (
     Case,
     CaseClosureInfo,
+    CaseRelationship,
     Finding,
     Investigation,
     User,
@@ -2368,7 +2369,9 @@ def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, An
             return pack(
                 "held_close", "held_dismissal", "Close held", stored or run.reason
             )
-        return pack("held_close", "held_dismissal", "Close left open", run.reason)
+        said = pack("held_close", "held_dismissal", "Close left open", run.reason)
+        said["bare"] = True  # no check stored: nothing was decided but the close
+        return said
     if investigate and disposition:
         # A word this read does not know still waits. Dropping it would hide the case.
         return pack("not_settled", "not_settled", "Needs review", run.reason)
@@ -2430,15 +2433,83 @@ class _GroupedRun:
     finished_at: Optional[datetime]
     closed_at: Optional[datetime]
     assignee: Optional[str] = None
+    # Set when a merge moved the run's wait onto ``case_id``: the case it ran
+    # on, whether that case is gone, the merges it followed as
+    # (case, entered, left, assignee), and the dates of the first and last.
+    origin: Optional[str] = None
+    origin_gone: bool = False
+    hops: tuple = ()
+    first_merge: Optional[datetime] = None
+    merged_at: Optional[datetime] = None
+
+
+def _merges() -> Dict[str, List[tuple[datetime, str]]]:
+    """Merges Vigil made, ``{source: [(when, target)]}`` in date order.
+
+    The audit trail's ``case.merge`` entry is one, and outlives a deleted source.
+    Without an entry, the ``merged_into`` link and the ``case_merged`` activity on
+    the target must name the same two cases: either alone can be added by hand.
+    """
+    stmt = text(
+        "SELECT payload->>'source_case_id', payload->>'case_id', occurred_at"
+        " FROM public.audit_trail WHERE payload->>'action' = :merge"
+    )
+    found: set[tuple[str, str, datetime]] = set()
+    with get_db_manager().session_scope() as session:
+        for source, target, occurred in session.execute(
+            stmt, {"merge": case_trail.MERGE}
+        ):
+            when = _naive(occurred)
+            if source and target and when is not None:
+                found.add((source, target, when))
+        logged = {(source, target) for source, target, _when in found}
+        links = [
+            (source, target)
+            for source, target in session.query(
+                CaseRelationship.case_id, CaseRelationship.related_case_id
+            ).filter(CaseRelationship.relationship_type == "merged_into")
+            if (source, target) not in logged
+        ]
+        for target, activities in session.query(Case.case_id, Case.activities).filter(
+            Case.case_id.in_({target for _source, target in links})
+        ):
+            for one in activities or []:
+                details = one.get("details") if isinstance(one, dict) else None
+                if not isinstance(details, dict):
+                    continue
+                pair = (details.get("source_case_id"), details.get("target_case_id"))
+                if one.get("activity_type") != "case_merged" or pair[1] != target:
+                    continue
+                if (pair[0], target) not in links:
+                    continue
+                try:
+                    when = _naive(
+                        datetime.fromisoformat(str(one.get("timestamp")).rstrip("Z"))
+                    )
+                except (ValueError, TypeError):
+                    continue
+                if when is not None:
+                    found.add((pair[0], target, when))
+    by_source: Dict[str, List[tuple[datetime, str]]] = {}
+    for source, target, when in sorted(found, key=lambda one: one[2]):
+        if source != target:
+            by_source.setdefault(source, []).append((when, target))
+    return by_source
 
 
 def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
-    """Finished and live runs on open cases, one query.
+    """Finished and live runs on open cases, one query, each filed under the
+    open case its wait now belongs to.
+
+    A run goes with the first merge of its case made after it started, then
+    with each later merge of the case it is on: ``case_id`` is where it ends
+    up, ``origin`` the case it ran on. A closed or deleted source is read too.
 
     ``delivery`` pending is still being closed, so it is not an ending yet.
     Null delivery was written before that column and is already delivered.
     ``idx_workflow_runs_case_id`` is the case lookup.
     """
+    merges = _merges()
     case_key = WorkflowRun.trigger_context["case_id"].astext
     kind_key = WorkflowRun.trigger_context["run_kind"].astext
     stmt = (
@@ -2454,30 +2525,87 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
             case_key.label("case_id"),
             kind_key.label("run_kind"),
             Case.title,
+            Case.status.label("case_status"),
             Case.assignee,
             CaseClosureInfo.closed_at,
         )
-        .join(Case, Case.case_id == case_key)
+        .outerjoin(Case, Case.case_id == case_key)
         .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
         .where(WorkflowRun.deleted_at.is_(None))
-        .where(Case.status != CLOSED)
+        .where(or_(Case.status != CLOSED, case_key.in_(set(merges))))
         .where(or_(WorkflowRun.delivery.is_(None), WorkflowRun.delivery != "pending"))
     )
     if wanted:
-        stmt = stmt.where(case_key == wanted)
+        # Every case whose runs could end up on it, by any date.
+        feeders, grew = {wanted}, True
+        while grew:
+            grew = False
+            for source, moves in merges.items():
+                if source not in feeders and any(to in feeders for _, to in moves):
+                    feeders.add(source)
+                    grew = True
+        stmt = stmt.where(case_key.in_(feeders))
     db = get_db_manager()
     with db.session_scope() as session:
         rows = session.execute(stmt).all()
+        moved = []
+        for row in rows:
+            start, case_id = _naive(row.started_at) or datetime.min, _text_id(
+                row.case_id
+            )
+            hops, current = [], case_id
+            while current:
+                move = next((m for m in merges.get(current, ()) if m[0] > start), None)
+                if move is None:
+                    break
+                hops.append((current, start, move[0]))
+                current, start = move[1], move[0]
+            moved.append((hops, current))
+        # The cases a merge touched: where each run ended up, and every one on the way.
+        touched = {c for hops, _ in moved for c, _s, _l in hops} | {
+            cur for hops, cur in moved if hops
+        }
+        known = {
+            c.case_id: (c, closed)
+            for c, closed in session.query(Case, CaseClosureInfo.closed_at)
+            .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
+            .filter(Case.case_id.in_(touched))
+        }
+        facts = {
+            cid: (c.title, c.status, (c.assignee or "").strip() or None, _naive(closed))
+            for cid, (c, closed) in known.items()
+        }
     found = []
-    for row in rows:
+    for row, (hops, home) in zip(rows, moved):
         case_id = _text_id(row.case_id)
         if not case_id:
+            continue
+        title, assignee, closed_at = row.title, row.assignee, row.closed_at
+        extra: Dict[str, Any] = {}
+        if hops:
+            if home not in facts or facts[home][1] == CLOSED:
+                continue
+            title, _status, assignee, closed_at = facts[home]
+            extra = {
+                "origin": case_id,
+                "origin_gone": case_id not in facts,
+                "hops": tuple(
+                    (c, entered, left, (facts.get(c) or (0, 0, None))[2])
+                    for c, entered, left in hops
+                ),
+                "first_merge": hops[0][2],
+                "merged_at": hops[-1][2],
+            }
+            case_id = home
+        elif row.case_status in (None, CLOSED):
+            continue  # a merged-away case's later run, on a case that is closed
+        if wanted and case_id != wanted:
             continue
         found.append(
             _GroupedRun(
                 run_id=row.run_id,
                 case_id=case_id,
-                title=(row.title or case_id),
+                title=(title or case_id),
                 status=row.status,
                 outcome=row.outcome,
                 reason=(row.reason or "").strip(),
@@ -2486,25 +2614,30 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
                 step_score=row.step_score,
                 started_at=_naive(row.started_at),
                 finished_at=_naive(row.finished_at),
-                closed_at=_naive(row.closed_at),
-                assignee=(row.assignee or "").strip() or None,
+                closed_at=_naive(closed_at),
+                assignee=(assignee or "").strip() or None,
+                **extra,
             )
         )
     return found
 
 
-def _ownership_after(case_ids: set[str]) -> Dict[str, List[datetime]]:
-    """Assign, claim, and an edit that changes the assignee, dated.
+def _trail_dates(
+    case_ids: set[str],
+) -> tuple[Dict[str, List[datetime]], Dict[str, List[datetime]]]:
+    """Dated trail entries by case: ``(took, closed)``.
 
-    Not ``case.sla.assign`` and not the handoff notice: those do not take the case.
+    Took is an assign, a claim, and an edit that changes the assignee, not
+    ``case.sla.assign`` or the handoff notice: those do not take the case.
+    Closed is ``case.close``; a merge's own close is not on the trail.
     """
     if not case_ids:
-        return {}
+        return {}, {}
     stmt = text(
-        "SELECT payload->>'case_id' AS case_id, occurred_at"
+        "SELECT payload->>'case_id' AS case_id, payload->>'action', occurred_at"
         " FROM public.audit_trail"
         " WHERE payload->>'case_id' = ANY(:ids)"
-        " AND (payload->>'action' IN (:assign, :claim)"
+        " AND (payload->>'action' IN (:assign, :claim, :close)"
         " OR (payload->>'action' = :edit"
         " AND jsonb_exists(payload->'changed', 'assignee')))"
     ).bindparams(bindparam("ids", type_=ARRAY(String())))
@@ -2517,14 +2650,17 @@ def _ownership_after(case_ids: set[str]) -> Dict[str, List[datetime]]:
                 "assign": case_trail.ASSIGN,
                 "claim": case_trail.CLAIM,
                 "edit": case_trail.EDIT,
+                "close": agent_closure.CLOSE_ACTION,
             },
         ).all()
-    found: Dict[str, List[datetime]] = {}
-    for case_id, occurred in rows:
+    took: Dict[str, List[datetime]] = {}
+    closed: Dict[str, List[datetime]] = {}
+    for case_id, action, occurred in rows:
         when = _naive(occurred)
         if case_id and when is not None:
-            found.setdefault(case_id, []).append(when)
-    return found
+            kept = closed if action == agent_closure.CLOSE_ACTION else took
+            kept.setdefault(case_id, []).append(when)
+    return took, closed
 
 
 def _person_names(runs: List[_GroupedRun]) -> set[str]:
@@ -2544,9 +2680,11 @@ def _group_entries(
 ) -> tuple[List[Dict[str, Any]], set[str]]:
     """One open_case item per open case, the most urgent run since it moved on.
 
-    A live run hides that item. An upheld alarm is hidden while response work
-    is still open, because the ask already shows. A case the caller can't read
-    adds no item; its id is returned so the count keeps one placeholder.
+    A live run on the case hides that item. An upheld alarm is hidden while
+    response work is still open, because the ask already shows. A case the
+    caller can't read adds no item; its id is returned so the count keeps one
+    placeholder. What a run left on a case since merged into this one counts
+    here, answered only by what came after both the merge and the run's end.
     """
     runs = _case_runs(wanted)
     if not runs:
@@ -2555,49 +2693,96 @@ def _group_entries(
     for run in runs:
         by_case.setdefault(run.case_id, []).append(run)
     people = _person_names(runs)
-    owned = _ownership_after(set(by_case))
-    hidden, _readers = _restricted_cases(set(by_case))
+    seen = set(by_case) | {c for run in runs for c, *_ in run.hops}
+    took, closed = _trail_dates(seen)
+    hidden, _readers = _restricted_cases(seen)
     items: List[Dict[str, Any]] = []
     unreadable: set[str] = set()
     for case_id, group in by_case.items():
-        if any(run.status in LIVE_RUN_STATUSES for run in group):
+        # A run live on a merged-away case doesn't hide this one.
+        if any(run.status in LIVE_RUN_STATUSES and not run.origin for run in group):
             continue
-        assigns = owned.get(case_id, [])
+        assigns = took.get(case_id, [])
+        own = [run for run in group if not run.origin]
 
-        def moved_on(run: _GroupedRun, assigns: List[datetime] = assigns) -> bool:
-            # A reopen: the close is dated after this run began.
-            if (
-                run.closed_at is not None
-                and run.started_at is not None
-                and run.closed_at > run.started_at
+        def after(when: Optional[datetime], dates: List[datetime], end=None) -> bool:
+            return when is not None and any(
+                d > when and (end is None or d < end) for d in dates
+            )
+
+        def moved_on(run: _GroupedRun) -> bool:
+            if not run.origin:
+                # A reopen: the close is dated after this run began.
+                if (
+                    run.closed_at is not None
+                    and run.started_at is not None
+                    and run.closed_at > run.started_at
+                ):
+                    return True
+                # A person took it after the run finished and still has it: a hand
+                # back to nobody leaves the case unowned, so the alarm stands.
+                return bool(run.assignee and after(run.finished_at, assigns))
+            # Answered on the cases it was merged away from, between each one's
+            # start of holding it and the merge. A close it can't date is no answer.
+            for at, (hop, entered, left, owner) in enumerate(run.hops):
+                since = (
+                    run.started_at
+                    if at == 0
+                    else max(entered, run.finished_at or entered)
+                )
+                if after(since, closed.get(hop, []), left):
+                    return True
+                if at and not run.finished_at:
+                    continue
+                lead = run.finished_at if at == 0 else since
+                if owner and after(lead, took.get(hop, []), left):
+                    return True
+            # And on this case, by what came after both the merge and its end.
+            if run.finished_at is None:
+                return False
+            both = max(run.merged_at, run.finished_at)
+            if (run.closed_at is not None and run.closed_at > both) or (
+                run.assignee and after(both, assigns)
             ):
                 return True
-            # A person took it after the run finished and still has it: a hand
-            # back to nobody leaves the case unowned, so the alarm stands.
-            return bool(
-                run.assignee
-                and run.finished_at
-                and any(when > run.finished_at for when in assigns)
+            return any(
+                one.started_at is not None
+                and one.started_at > both
+                and _clears_case(one, people)
+                for one in own
             )
 
-        standing = [run for run in group if not moved_on(run)]
-        clearers = [run for run in standing if _clears_case(run, people)]
-        if clearers:
-            cutoff = max(
-                (run.finished_at or run.started_at or datetime.min) for run in clearers
-            )
-            standing = [
-                run
-                for run in standing
-                if (run.finished_at or run.started_at or datetime.min) > cutoff
-            ]
         ranked = []
-        for run in standing:
-            said = _classify_run(run, people)
-            if said is None:
-                continue
-            when = run.finished_at or run.started_at
-            ranked.append((said, run, when or datetime.max))
+        for origin in {run.origin for run in group}:
+            standing = [
+                run for run in group if run.origin == origin and not moved_on(run)
+            ]
+            clearers = [run for run in standing if _clears_case(run, people)]
+            if clearers:
+                cutoff = max(
+                    (run.finished_at or run.started_at or datetime.min)
+                    for run in clearers
+                )
+                standing = [
+                    run
+                    for run in standing
+                    if (run.finished_at or run.started_at or datetime.min) > cutoff
+                ]
+            for run in standing:
+                said = _classify_run(run, people)
+                if said is None:
+                    continue
+                # Ended after the merge with nothing stored: the close was the
+                # only thing left to decide, and the case is already closed.
+                if (
+                    said.get("bare")
+                    and run.origin
+                    and run.finished_at
+                    and run.finished_at > run.first_merge
+                ):
+                    continue
+                when = run.finished_at or run.started_at
+                ranked.append((said, run, when or datetime.max))
         if not ranked:
             continue
         said, run, when = min(
@@ -2612,19 +2797,26 @@ def _group_entries(
         if wanted is not None and case_id != wanted:
             continue
         created = _iso_utc(when) if when != datetime.max else ""
+        reason, run_id = said["reason"], run.run_id
+        if run.origin and run.origin != case_id:
+            # Nobody gains the run's words from a case they can't read.
+            if run.origin_gone or run.origin in hidden:
+                reason, run_id = f"From merged case {run.origin}", None
+            else:
+                reason = f"From merged case {run.origin}. {reason}"
         items.append(
             {
                 "kind": "open_case",
                 "group": said["group"],
                 "source_id": case_id,
                 "title": run.title,
-                "reason": said["reason"],
+                "reason": reason,
                 "created_at": created,
                 "reversibility": REVERSIBLE,
                 "case_id": case_id,
                 "case_ids": [case_id],
                 "finding_id": None,
-                "run_id": run.run_id,
+                "run_id": run_id,
                 "checkpoint_id": None,
                 "checkpoint_class": None,
                 "hypotheses": [],
@@ -3140,6 +3332,34 @@ def settle_for_close(
     return settled
 
 
+def settle_run_asks(
+    run_id: str, case_id: str, closer: str, principal: Optional[str] = None
+) -> int:
+    """Not taken, by ``closer``, each pending ask of a run stopped because
+    ``case_id`` closed. Its own transaction; returns how many."""
+    with get_db_manager().session_scope() as session:
+        ids = session.execute(
+            select(ApprovalActionRow.action_id)
+            .where(ApprovalActionRow.status == ActionStatus.PENDING.value)
+            .where(ApprovalActionRow.workflow_run_id == run_id)
+        ).scalars()
+        settled = 0
+        for row in _locked(session, ids):
+            if row.status != ActionStatus.PENDING.value:
+                continue
+            _mark_not_taken(
+                session,
+                row,
+                [case_id],
+                reason=settled_close_reason([case_id]),
+                actor=closer,
+                principal=principal,
+                said=f"{case_id} closed",
+            )
+            settled += 1
+    return settled
+
+
 def settle_pending_on_closed() -> int:
     """Not taken, by ``system``, for each pending case ask whose cases are all closed.
 
@@ -3284,6 +3504,10 @@ def reopen_settled(session, case_id: str) -> int:
 
     for row in _locked(session, ids):
         if not _is_settled_by_close(row):
+            continue
+        # Its run was stopped with the close; nothing would answer it.
+        if row.workflow_run_id:
+            stays(row, "its run was stopped")
             continue
         # The sweep would expire it on its next tick.
         if row.created_at < cutoff:

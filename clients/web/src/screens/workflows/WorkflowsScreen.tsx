@@ -38,7 +38,7 @@ import { pickId } from './runTarget'
 import { withoutHeader } from '../../shared/reportMarkdown'
 import { subjectRefusal } from './subjects'
 import {
-  IN_FLIGHT, callLine, errMsg, fmtDuration, investigationOf, runStatusColor, useInvestigateReplay, useRunDetail, verdictOf,
+  IN_FLIGHT, STOP_NEEDS_APPROVER, callLine, errMsg, fmtDuration, investigationOf, runStatusColor, useInvestigateReplay, useRunDetail, verdictOf,
   type HuntCheckpoint, type HuntEvidence, type HuntGap, type HuntHandoff, type HuntMove,
   type HuntQuestion, type HuntRecall, type HuntStanding, type HuntStrength, type HuntView,
   type InvestigateDecisionView, type RecalledFrom, type RecalledWindow,
@@ -2289,7 +2289,7 @@ function RunBar({ d, hunt, trace, onSteered }: { d: WfRunDetail; hunt: HuntView 
         {IN_FLIGHT.includes(d.status) && (
           <>
             <span className="sep" />
-            <StopRun runId={d.run_id} onStopped={onSteered} />
+            <StopRun runId={d.run_id} canStop={d.can_stop} onStopped={onSteered} />
           </>
         )}
       </div>
@@ -3013,7 +3013,7 @@ function QuestionsTab({ questions, homeOf, onOpenEvent }: { questions: V3Questio
 
 /** Ending a run cannot be undone, so it asks first. Goes through cancel, not steer:
  *  a queued abort needs a live worker, and cancel escalates behind one that cannot. */
-function StopRun({ runId, onStopped }: { runId: string; onStopped: () => void }) {
+function StopRun({ runId, canStop, onStopped }: { runId: string; canStop?: boolean; onStopped: () => void }) {
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
@@ -3027,6 +3027,8 @@ function StopRun({ runId, onStopped }: { runId: string; onStopped: () => void })
       .finally(() => setBusy(false))
   }
 
+  if (canStop === false) return <span className="muted text-[11.5px]">{STOP_NEEDS_APPROVER}</span>
+  if (canStop !== true) return null
   if (said !== null) return <span className="muted text-[11.5px]">{said}</span>
   if (!asking) {
     return (

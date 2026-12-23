@@ -244,6 +244,10 @@ def _proposal(
                 ),
             },
             "replay_title": f"Last {WINDOW_DAYS} days at {current:g} and at {line:.2f}",
+            "prediction": None,
+            "no_prediction": (
+                "Real attacks never offered are counted by another rule than the follow-up's missed attacks, and the review threshold is not applied in one click"
+            ),
             "replay_rows": [
                 _row(
                     "Real attacks never offered", missed0, missed1, lower_is_better=True

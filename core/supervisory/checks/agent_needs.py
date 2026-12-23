@@ -252,6 +252,10 @@ def _proposal(
                 ),
             },
             "replay_title": f"{agent['id']} after the change",
+            "prediction": None,
+            "no_prediction": (
+                "The follow-up does not measure an agent's tool needs, so there is nothing it could check a prediction against"
+            ),
             "replay_rows": [
                 {
                     "label": "Needs it holds",

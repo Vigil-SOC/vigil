@@ -16,7 +16,6 @@ goes through short-lived sessions that are closed before returning.
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -471,57 +470,6 @@ _FALLBACK_MODELS_BY_PROVIDER: Dict[str, Tuple[str, ...]] = {
 }
 
 
-# Extra model IDs that are NOT returned by the upstream /v1/models listing
-# but are still callable. Unioned with the live list and rendered with
-# ``deprecated=True`` so users get a visual cue that these aren't the
-# preferred path. Default covers Anthropic's 3.x family which was pulled
-# from the listing endpoint but remains routable. Override per deployment
-# via env: ``ANTHROPIC_EXTRA_MODELS`` / ``OPENAI_EXTRA_MODELS`` (CSV).
-# Set to empty string to disable for a provider.
-
-_DEFAULT_EXTRA_MODELS: Dict[str, Tuple[str, ...]] = {
-    "anthropic": (
-        # Legacy 4.x IDs kept routable for users with persisted
-        # localStorage settings still referencing them. Tagged deprecated
-        # in the UI dropdown via the extras-tracking mechanism below.
-        "claude-sonnet-4-20250514",
-        "claude-opus-4-20250514",
-        "claude-3-5-haiku-20241022",
-        "claude-3-5-sonnet-20241022",
-        "claude-3-haiku-20240307",
-    ),
-    "openai": (),
-    "ollama": (),
-}
-
-
-def get_extra_model_ids(provider_type: str) -> Tuple[str, ...]:
-    """Return the extra model IDs for a provider type, honoring env
-    overrides. Empty string disables; missing env falls back to defaults."""
-    env_name = f"{provider_type.upper()}_EXTRA_MODELS"
-    # Provider-derived name, so this stays a dynamic lookup rather than a field.
-    raw = os.getenv(env_name)  # noqa: ENV001
-    if raw is None:
-        return _DEFAULT_EXTRA_MODELS.get(provider_type, ())
-    # Present but empty → explicitly disabled.
-    parts = tuple(s.strip() for s in raw.split(",") if s.strip())
-    return parts
-
-
-# Tracks (provider_type, model_id) pairs added via the extras mechanism so
-# ``list_available_models`` can tag them as deprecated in the UI response.
-_EXTRA_IDS: set = set()
-
-
-def _register_extras(provider_type: str, ids: Tuple[str, ...]) -> None:
-    for mid in ids:
-        _EXTRA_IDS.add((provider_type, mid))
-
-
-def is_extra_model(provider_type: str, model_id: str) -> bool:
-    return (provider_type, model_id) in _EXTRA_IDS
-
-
 def is_chat_model(provider_type: str, model_id: str) -> bool:
     """False for embedding-only models, which can't hold a chat.
 
@@ -559,7 +507,7 @@ async def fetch_provider_models(row) -> List[str]:
     Cold start: if the cache is empty (e.g. startup sync hasn't completed
     or this row was added after the last scheduled refresh), trigger the
     canonical sync and re-read. If upstream is unreachable, fall back to
-    the provider-type bootstrap list + extras so callers always get
+    the provider-type bootstrap list so callers always get
     something to render.
     """
     cached = _MODEL_LIST_CACHE.get(row.provider_id)
@@ -585,15 +533,10 @@ async def fetch_provider_models(row) -> List[str]:
         return _chat_models(row.provider_type, cached)
 
     # Hard fallback: upstream unreachable AND sync didn't cache this row
-    # (e.g. no API key configured). Populate with bootstrap + extras so
+    # (e.g. no API key configured). Populate with bootstrap so
     # we don't keep retrying upstream on every dropdown open.
     provider_type = row.provider_type
     fallback = list(_FALLBACK_MODELS_BY_PROVIDER.get(provider_type, ()))
-    extras = get_extra_model_ids(provider_type)
-    _register_extras(provider_type, extras)
-    for mid in extras:
-        if mid not in fallback:
-            fallback.append(mid)
     _MODEL_LIST_CACHE[row.provider_id] = fallback
     _LIVE_CATALOGUES.discard(row.provider_id)
     return _chat_models(provider_type, fallback)
@@ -867,16 +810,11 @@ class ModelRegistry:
                     continue
                 seen.add(key)
                 provider_live.add(mid)
-                # Models added via the extras mechanism are deprecated —
-                # they're still callable but upstream dropped them from
-                # /v1/models, so the UI should badge them.
-                is_deprecated = is_extra_model(p.provider_type, mid)
                 out.append(
                     self.get_model_info(
                         provider_id=p.provider_id,
                         provider_type=p.provider_type,
                         model_id=mid,
-                        deprecated=is_deprecated,
                     )
                 )
 

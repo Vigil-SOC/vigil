@@ -433,18 +433,12 @@ def _caller(investigation_id: str) -> tuple[Optional[str], Optional[str]]:
     Both are absent for a detection or a schedule. A read that fails is the
     same answer: the run still starts, and its tools record an agent.
     """
+    from core.agents.attribution import intake_payload
     from core.storage.connection import get_db_manager
-    from core.storage.models import IntakeTrigger
 
     try:
         with get_db_manager().session_scope() as session:
-            row = (
-                session.query(IntakeTrigger)
-                .filter(IntakeTrigger.investigation_id == investigation_id)
-                .order_by(IntakeTrigger.id.desc())
-                .first()
-            )
-            payload = row.payload if row is not None else None
+            payload = intake_payload(session, investigation_id)
     except Exception:  # noqa: BLE001 — unreadable is not a person
         logger.warning("could not read the caller for %s", investigation_id)
         return None, None
@@ -517,21 +511,9 @@ def _principal_of(started_by: Optional[str], principal: Optional[str]) -> Option
     ``started_by`` is the text column. orchestrator is not an agent principal.
     """
     del started_by
-    from core.auth import tool_principal
-    from core.auth.principals import SYSTEM_PRINCIPAL_ID
+    from core.agents.attribution import principal_of_token
 
-    if principal:
-        try:
-            claims = tool_principal.read(principal)
-        except tool_principal.InvalidPrincipal:
-            return SYSTEM_PRINCIPAL_ID
-        if claims.person_id:
-            return claims.person_id
-        if claims.username:
-            from core.agents.attribution import principal_id_for_username
-
-            return principal_id_for_username(claims.username)
-    return SYSTEM_PRINCIPAL_ID
+    return principal_of_token(principal)
 
 
 def _sid_of(principal: Optional[str]) -> Optional[str]:
@@ -1202,11 +1184,13 @@ def _notify_holders(
     priority: str,
     metadata: Dict[str, Any],
     case_id: Optional[str] = None,
+    link: Optional[str] = None,
 ) -> None:
     """Write a notice for each active person holding ``permission``. A notice
     ``case_id`` is about goes only to that case's readers (``notify``'s
     ``about_case``). The case id stays in the metadata: a row with a case column
-    is hidden from the bell. Blocking: call from a thread."""
+    is hidden from the bell. ``link`` is the bell's Open. Blocking: call from a
+    thread."""
     from core.auth.permissions import holders
     from core.platform.notices import notify, send_notices
 
@@ -1217,6 +1201,7 @@ def _notify_holders(
                 kind,
                 title,
                 message,
+                link=link,
                 priority=priority,
                 metadata=metadata,
                 session=session,

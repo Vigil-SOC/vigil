@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { Icon } from '../../shared/icons'
 import { NotMeasured } from '../../shared/NotMeasured'
-import type { CurrentSetting, FailureReason, HistoryEntry, LearnsFrom } from './supervisoryTypes'
+import type { CurrentSetting, FailureReason, HistoryEntry, LearnsFrom, TrackRecord } from './supervisoryTypes'
+import { ResultMeasured, ResultVerdict } from './Record'
 import { useModelUndo } from './modelUndo'
-import { ago, changeWords } from './words'
+import { VERDICT_WORD, ago, changeWords, partWord } from './words'
 
 const HISTORY_SHOWN = 3
 const SHORT_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' })
@@ -33,6 +34,8 @@ function outcomeLine(h: HistoryEntry): { text: string; tone: string } {
   const by = h.by_vigil ? ' by Vigil' : ''
   if (h.outcome === 'dismissed') return { text: `Dismissed · "${h.note}"`, tone: 'muted' }
   if (h.outcome === 'undone') return { text: `Undone${by} · ${h.by_vigil && h.note ? h.note : ago(h.at)}`, tone: 'muted' }
+  // followed up since the record: the verdict word leads, the result lines follow
+  if (h.result) return { text: `Applied${by} ·`, tone: VERDICT_WORD[h.result.verdict]?.[1] ?? 'muted' }
   if (!h.note) return { text: `Applied${by} · ${ago(h.at)}`, tone: 'good' }
   return { text: `Applied${by} · ${h.note}`, tone: h.improved ? 'good' : h.improved === false ? 'poor' : 'muted' }
 }
@@ -73,8 +76,11 @@ export function HistoryPanel({ items, canUndo, onUndo }: { items: HistoryEntry[]
             <span><span className="spv-quiet" title={h.at}>{SHORT_DAY.format(new Date(h.at))}</span> · <code>{h.key} {changeWords(h.key, h.from, h.to)}</code></span>
             <span className={`spv-outcome ${o.tone}`}>
               {o.text}
+              {h.result && <> <ResultVerdict result={h.result} /></>}
               {canUndo && h.undoable && <UndoButton entry={h} onUndo={onUndo} />}
             </span>
+            {h.result && <ResultMeasured result={h.result} />}
+            {!!h.result?.incidents && <span className="spv-note">{h.note}</span>}
             {h.by_vigil && h.outcome === 'applied' && h.why && <span className="spv-note">Why: {h.why}</span>}
           </div>
         )
@@ -111,6 +117,30 @@ export function LearnsPanel({ days, items }: { days: number; items: LearnsFrom[]
       <h3>What it learns from <span className="spv-quiet">· {days} days</span></h3>
       {items.map((l) => (
         <div key={l.label} className="spv-row"><span>{l.label}</span><span className="spv-mono spv-strong">{l.count}</span></div>
+      ))}
+    </section>
+  )
+}
+
+/** Each check's followed-up predictions, counted apart. */
+export function TrackRecordPanel({ items }: { items: TrackRecord[] }) {
+  return (
+    <section className="spv-card spv-side" aria-label="Track record">
+      <h3>Track record <span className="spv-quiet">· predictions followed up</span></h3>
+      {items.length === 0 && <p className="spv-quiet">No checks are registered.</p>}
+      {items.map((t) => (
+        <div key={t.check} className="spv-row spv-record">
+          <span>{partWord(t.check).replace(/^./, (c) => c.toUpperCase())}</span>
+          {t.makes_predictions
+            ? (
+              <span className="spv-record-counts">
+                <span className="spv-outcome good"><b className="spv-mono">{t.held}</b> held</span>
+                <span className="spv-outcome poor"><b className="spv-mono">{t.missed}</b> missed</span>
+                <span className="spv-outcome muted"><b className="spv-mono">{t.not_enough}</b> not enough to tell</span>
+              </span>
+            )
+            : <span className="spv-quiet">makes no predictions</span>}
+        </div>
       ))}
     </section>
   )

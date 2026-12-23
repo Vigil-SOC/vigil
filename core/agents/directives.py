@@ -73,6 +73,48 @@ def started_by(session: Session, run_id: str) -> Optional[str]:
     ).scalar_one_or_none()
 
 
+# Whether this person may stop the run: an approver, or whoever started it. A run
+# not yet opened has no row, so its starter is the person the intake trigger's signed
+# token names. A run no person started (system, or none) is approvers-only. A boolean:
+# the routes raise the 403 themselves, and the console reads it as ``can_stop``.
+def may_stop_run(
+    session: Session,
+    user_id: str,
+    principal: Optional[str],
+    run_id: str,
+    investigation_id: Optional[str] = None,
+) -> bool:
+    from core.auth.permissions import APPROVE_PERMISSION, missing_permission
+    from core.auth.principals import SYSTEM_PRINCIPAL_ID
+
+    if missing_permission(user_id, APPROVE_PERMISSION, session) is None:
+        return True
+    if not principal or missing_permission(user_id, "ai_chat.use", session):
+        return False
+    starter = started_by(session, run_id)
+    if starter is None and investigation_id:
+        from core.agents.attribution import intake_payload, principal_of_token
+
+        starter = principal_of_token(
+            (intake_payload(session, investigation_id) or {}).get("principal")
+        )
+    return starter not in (None, SYSTEM_PRINCIPAL_ID) and starter == principal
+
+
+# The 403 deny_unless gives, so a refused stop reads like any other approval gate.
+def refuse_stop(
+    session: Session,
+    user_id: str,
+    principal: Optional[str],
+    run_id: str,
+    investigation_id: Optional[str] = None,
+) -> None:
+    from core.auth.permissions import APPROVE_PERMISSION, deny_unless
+
+    if not may_stop_run(session, user_id, principal, run_id, investigation_id):
+        deny_unless(user_id, APPROVE_PERMISSION, session)
+
+
 # Raises the 403 the route answers; the MCP tool turns it into its refusal.
 def refuse_unpermitted(
     session: Session,
@@ -98,8 +140,7 @@ def refuse_unpermitted(
                     detail="Four-eyes: someone else must approve this checkpoint",
                 )
     elif kind in RUN_CONTROL_KINDS:
-        if principal is None or started_by(session, run_id) != principal:
-            deny_unless(user_id, APPROVE_PERMISSION, session)
+        refuse_stop(session, user_id, principal, run_id)
 
 
 # Malformed, so it is refused before it reaches the queue.

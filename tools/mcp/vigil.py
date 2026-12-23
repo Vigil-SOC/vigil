@@ -3634,6 +3634,10 @@ def send_directive(
                 # The directive row is already written: it must not commit.
                 session.rollback()
                 return {"error": "the action could not be recorded"}
+        if kind == "abort":
+            from core.workflows.run_cancel import withdraw_on_stop
+
+            withdraw_on_stop(run_id, username, text)
         return {
             "directive_id": directive["directive_id"],
             "kind": directive["kind"],
@@ -3905,7 +3909,9 @@ def get_supervisory() -> str:
     status, each function's feedback, open and held suggestions with their
     evidence and whether the caller can apply them, why runs failed, the
     history of applies, undos and dismissals with each follow-up verdict and
-    note, and the settings it watches. Read only."""
+    note, each card's prediction and earlier attempts, changes held back after
+    reading worse, each check's track record of predictions, and the settings
+    it watches. Read only."""
     from core.response.config import applied_intent
     from core.supervisory import fact_binding
     from core.supervisory.checks.agent_needs import SAVE_PERMISSION

@@ -1,7 +1,8 @@
 """The supervisory model's suggestions and the append-only history of what people did.
 
 The DDL is ``core/upgrade/versions/0125_supervisory_suggestions.sql`` and
-``0126_supervisory_worker_state.sql``.
+``0126_supervisory_worker_state.sql``; ``0193_supervisory_record.sql`` adds the
+record columns and the held_back state.
 """
 
 from datetime import datetime
@@ -39,13 +40,19 @@ class SupervisorySuggestion(Base):
     card: Mapped[dict] = mapped_column(JSONB, nullable=False)
     state: Mapped[str] = mapped_column(Text, nullable=False)
     held_incident: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # The registered check that made it, and when that check last found it.
+    check_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    found_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
 
 
 class SupervisoryHistory(Base):
-    """One apply, undo or dismissal. Only the follow-up writes back: improved and note."""
+    """One apply, undo or dismissal. Only the follow-up writes back: improved,
+    note and result."""
 
     __tablename__ = "supervisory_history"
 
@@ -67,6 +74,12 @@ class SupervisoryHistory(Base):
     actor_principal_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     # applied only: whether results improved after. Null until the follow-up reads it.
     improved: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # applied only: {version, model} at the apply. Null on rows from before #6936.
+    context: Mapped[dict | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
+    # applied only: the follow-up's verdict, measures and whether the prediction held.
+    result: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
 
 
 class SupervisoryWorkerState(Base):

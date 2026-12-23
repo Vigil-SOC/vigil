@@ -357,18 +357,11 @@ them. A supply-chain trust decision about a third party, not a user login.
 _Avoid_: auth, extension auth
 
 **Integration** (`integrations`):
-A third-party security product Vigil is configured to talk to. Splits by whether
-Vigil carries code for it: a **Catalog Entry** has only a credential form; a
-**Vendor Slice** has code. Both are "integrations" to a user; only the second is
-one to the codebase.
-_Avoid_: connector (that's the page extension), tool, plugin
-
-**Catalog Entry**:
-A vendor listed in the Settings UI with a credential form and no Vigil code —
-config is stored and read by nothing. Declared once in
-`clients/web/src/config/integrations.ts`; the backend derives its secret-field
-routing from that declaration rather than restating it.
-_Avoid_: integration (unqualified), stub
+A third-party security product Vigil is configured to talk to. Each shipped one
+is a **Vendor Slice**, even when its slice holds only a descriptor for a tool
+server (GitHub); the console keeps no list of its own. A saved custom
+integration is the only other kind.
+_Avoid_: connector (that's the page extension), tool, plugin, catalog entry
 
 **Vendor Slice** (`integrations/<vendor>/`):
 A code-backed integration: a package owning some of `descriptor`, `ingestion`,
@@ -380,7 +373,7 @@ The single source of truth for a Vendor Slice's registry facts — its Integrati
 Id, its complete field list (not just the secret ones), and the MCP Server Names
 it backs. Registries derive from it; they never restate it. Discovered by
 scanning `core/integrations/*/descriptor.py`, so a descriptor cannot go dead by
-being left out of an import list. A Catalog Entry has no descriptor.
+being left out of an import list.
 
 **Integration Id**:
 An Integration's persisted identity — primary key of `integration_configs`, key
@@ -872,8 +865,8 @@ _Avoid_: page, tab, view
 - The **Playbook** is the registry for a Workflow: the Workflows catalog, the
   phase sequence and the per-role prompts all derive from it and none restates
   it — the same rule ADR-0001 sets for the **Integration Descriptor**
-- An **Integration** is either a **Catalog Entry** or a **Vendor Slice**, never
-  both; only a Vendor Slice has an **Integration Descriptor**
+- Every shipped **Integration** is a **Vendor Slice** with an **Integration
+  Descriptor**
 - An **Integration Descriptor** declares exactly one **Integration Id** and zero
   or more **MCP Server Names**; the secret registry, the bridge's server map, and
   `mcp-config.json` all derive from it rather than restating it

@@ -393,6 +393,10 @@ def _proposal(f: dict[str, Any]) -> dict[str, Any]:
                 ),
             },
             "replay_title": f"{f['workflow']} · last {WINDOW_DAYS} days, and with the fact read",
+            "prediction": None,
+            "no_prediction": (
+                "The follow-up does not measure model turns or runs that start with the answer"
+            ),
             "replay_rows": [
                 {
                     "label": "Model turns spent on the lookup",

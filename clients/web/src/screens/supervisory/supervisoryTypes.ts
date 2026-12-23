@@ -52,7 +52,56 @@ export interface ReplayRow {
   effect: 'better' | 'worse' | 'same'
 }
 
-export interface Suggestion {
+/** The measures a prediction may name and the follow-up counts. */
+export type MeasureName = 'missed_attacks' | 'false_alarms' | 'cost_per_run' | 'time_per_run'
+
+/** One measure a card predicts: counts as a rate of judged examples, cost and time as a mean. */
+export interface PredictedMeasure {
+  measure: MeasureName
+  now: number
+  predicted: number
+  examples_now: number
+  examples: number
+}
+
+/** A measure the follow-up counted before and after an apply; counts carry their labelled totals. */
+export interface MeasuredValue {
+  before: number
+  after: number
+  before_labelled?: number
+  after_labelled?: number
+}
+
+/** What the follow-up measured after an apply. `held` only when the suggestion predicted. */
+export interface ApplyResult {
+  verdict: 'better' | 'worse' | 'no_clear_change' | 'not_enough'
+  measures: Partial<Record<MeasureName, MeasuredValue>>
+  held?: 'held' | 'missed' | 'not_enough'
+  /** Medic llm incidents opened after a model change */
+  incidents?: number
+}
+
+/** What an apply was made under. */
+export interface ApplyContext {
+  version: string
+  model: string | null
+  model_unread?: boolean
+}
+
+/** A history row of the same setting, with who acted and what its suggestion predicted. Newest first from the server. */
+export interface Attempt extends HistoryEntry {
+  actor: string
+  prediction: PredictedMeasure[] | null
+  no_prediction: string | null
+}
+
+/** A card's prediction, or null with the reason in words. */
+interface Predicts {
+  prediction: PredictedMeasure[] | null
+  no_prediction: string | null
+}
+
+export interface Suggestion extends Predicts {
   id: string
   fn: SupervisedFunction
   /** "Raise", "Lower", "Turn on" … */
@@ -62,6 +111,10 @@ export interface Suggestion {
   to: string
   widens_autonomy: boolean
   suggested_at: string
+  /** when its check last found it; null on rows from before the record */
+  found_at: string | null
+  check_name: string | null
+  attempts: Attempt[]
   why: string
   /** e.g. "71 decisions · 30 days" */
   evidence: string
@@ -88,6 +141,30 @@ export interface HeldSuggestion {
   incident: { id: string; title: string; firing_since: string }
 }
 
+/** The same change read worse and was undone: shown, never applied or dismissed, until the Vigil version or the function's model differs. */
+export interface HeldBackSuggestion extends Predicts {
+  id: string
+  fn: SupervisedFunction
+  verb: string
+  key: string
+  from: string
+  to: string
+  check_name: string | null
+  found_at: string | null
+  why: string
+  /** the apply that read worse; null when its history row is gone */
+  attempt: Attempt | null
+  held_because: string
+  releases: string
+  /** includes `attempt` */
+  attempts: Attempt[]
+}
+
+/** A check's followed-up predictions, counted apart; a check that has never predicted carries no counts. */
+export type TrackRecord =
+  | { check: string; makes_predictions: true; held: number; missed: number; not_enough: number }
+  | { check: string; makes_predictions: false }
+
 export interface FailureReason {
   reason: string
   count: number
@@ -111,6 +188,10 @@ export interface HistoryEntry {
   by_vigil?: boolean
   /** with by_vigil: the card's reason */
   why?: string
+  /** applied only; null on rows from before the record */
+  context?: ApplyContext | null
+  /** applied only; null until followed up, and on rows from before the record */
+  result?: ApplyResult | null
 }
 
 export interface CurrentSetting {
@@ -136,6 +217,8 @@ export interface SupervisoryRead {
   functions: FunctionEvidence[]
   suggestions: Suggestion[]
   held: HeldSuggestion[]
+  held_back: HeldBackSuggestion[]
+  track_record: TrackRecord[]
   /** null: not measured yet; an empty `items` was measured and found nothing */
   failures: { days: number; items: FailureReason[] } | null
   history: HistoryEntry[]

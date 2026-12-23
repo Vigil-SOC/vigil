@@ -182,11 +182,9 @@ _KNOWN_DEFAULTED_PREFIXES: Set[str] = {
     "kafka:",
 }
 
-# Vigil's own servers and the Catalog Entries. Neither can declare a category
-# of its own: the first are not products anyone sells, and the second are
-# integrations Vigil holds a credential for but carries no code for, which per
-# CONTEXT.md is exactly what has no Integration Descriptor. Everything else
-# comes from `_INTEGRATION_TIERS` below rather than being listed here.
+# Vigil's own servers, which cannot declare a category (they are not products
+# anyone sells), and a few servers pinned here over their category. Everything
+# else comes from `_INTEGRATION_TIERS` below rather than being listed here.
 #
 # They do not share a tier. A search of someone's logs is an observation;
 # reading our own findings back is a run agreeing with itself.
@@ -198,8 +196,6 @@ _UNDECLARED_SERVERS: Dict[str, SourceTier] = {
     "approval": SourceTier.NOT_EVIDENCE,
     "gcp-secops": SourceTier.TELEMETRY,
     "gcp-scc": SourceTier.TELEMETRY,
-    "gcp-threat-intel": SourceTier.FEED,
-    "github": SourceTier.NOT_EVIDENCE,
 }
 
 # What a whole category of product is, so a new integration is graded on
@@ -230,6 +226,8 @@ _CATEGORY_TIERS: Dict[str, SourceTier] = {
     "SIEM / Data Lake": SourceTier.TELEMETRY,
     "EDR / XDR": SourceTier.TELEMETRY,
     "Sandbox / Analysis": SourceTier.FEED,
+    # GitHub: repositories and issues assert nothing about the estate.
+    "Reference Servers": SourceTier.NOT_EVIDENCE,
 }
 
 

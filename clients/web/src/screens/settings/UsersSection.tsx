@@ -135,6 +135,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
     users,
     total,
     restrictedNoReader,
+    canEndAllSignIns,
     roles,
     rolesMeta,
     phase,
@@ -214,14 +215,13 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
     roles[0]?.role_id
   const editingMedic = !!editing?.managed_by_medic
 
-  // The sign-ins of an account whose role grants nothing the caller lacks. The server
-  // checks the same rule; this only keeps the button off rows it would refuse.
+  // An account whose role grants nothing the caller lacks. The server checks the same
+  // rule; this only keeps the actions off rows it would refuse.
   const known = new Set(rolesMeta.permissions)
   const covers = (roleId: string) => {
     const r = roles.find((x) => x.role_id === roleId)
     return !r || granted(r.permissions).every((k) => !known.has(k) || hasPermission(k))
   }
-  const canSignOutEveryone = canWrite && users.filter((u) => u.is_active).every((u) => covers(u.role_id))
 
   const handleSignOutEveryone = async () => {
     setSigningOut(true)
@@ -329,7 +329,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
             <button className="btn ghost" onClick={reload}>
               <Icon name="refresh" /> Refresh
             </button>
-            {canSignOutEveryone && (
+            {canEndAllSignIns && (
               <button className="btn ghost" onClick={() => setEveryoneOpen(true)}>
                 <Icon name="logout" /> Sign everyone out
               </button>

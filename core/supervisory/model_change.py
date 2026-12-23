@@ -35,7 +35,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from core.audit.trail import SYSTEM
@@ -249,9 +249,16 @@ def _worse() -> list[int]:
                 .where(
                     SupervisoryHistory.outcome == "applied",
                     SupervisoryHistory.actor == store.VIGIL,
-                    SupervisoryHistory.improved.is_(False),
-                    # Level results are not worse: the change stays.
-                    SupervisoryHistory.note.notlike(f"{NO_CLEAR_CHANGE}%"),
+                    or_(
+                        SupervisoryHistory.result["verdict"].astext == "worse",
+                        # Judged before results were stored: read from the note.
+                        # Level results are not worse: the change stays.
+                        and_(
+                            SupervisoryHistory.result.is_(None),
+                            SupervisoryHistory.improved.is_(False),
+                            SupervisoryHistory.note.notlike(f"{NO_CLEAR_CHANGE}%"),
+                        ),
+                    ),
                     SupervisoryHistory.setting_key.in_(MODEL_KEYS),
                     SupervisorySuggestion.state == "applied",
                 )

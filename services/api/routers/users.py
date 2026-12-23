@@ -645,6 +645,9 @@ def list_users(
             "restricted_no_reader": session.query(func.count(Case.case_id))
             .filter(no_active_reader())
             .scalar(),
+            # Install-wide, whatever the search or page: whether "Sign everyone out"
+            # would pass the same checks for this caller.
+            "can_end_all_sign_ins": _can_end_all_sign_ins(current_user, session),
         }
 
     except Exception as e:
@@ -1634,6 +1637,32 @@ def list_user_mfa_methods(
     return mfa_methods.methods(session, user)
 
 
+def _sign_out_everyone_uncovered(current_user: User, session: Session) -> bool:
+    """True when an active account holds a role the caller doesn't cover. The reserved
+    directory-sync role is skipped: no one can hold it, so it can't stand for a
+    privilege the caller is missing."""
+    role_ids = {
+        role_id
+        for (role_id,) in _not_deleted(session.query(User.role_id)).filter(
+            User.is_active.is_(True)
+        )
+    } - {directory_sync.ROLE_ID}
+    return any(
+        not _can_assign_role(current_user, role, session)
+        for role in session.query(Role).filter(Role.role_id.in_(role_ids))
+    )
+
+
+def _can_end_all_sign_ins(current_user: User, session: Session) -> bool:
+    """Whether end_everyones_sign_ins would pass its checks for this caller."""
+    held = AuthService.get_user_permissions(current_user.user_id, session)
+    return (
+        bool(held.get("users.write"))
+        and _acts_as_person(current_user, session)
+        and not _sign_out_everyone_uncovered(current_user, session)
+    )
+
+
 @router.post("/sign-ins/end-all", response_model=sign_ins.EndedSignIns)
 def end_everyones_sign_ins(
     request: Request,
@@ -1651,19 +1680,12 @@ def end_everyones_sign_ins(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Signing everyone out needs a person's own sign-in",
             )
-        role_ids = {
-            role_id
-            for (role_id,) in _not_deleted(session.query(User.role_id)).filter(
-                User.is_active.is_(True)
+        if _sign_out_everyone_uncovered(current_user, session):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cannot sign everyone out: an active account's role "
+                "grants privileges you do not have",
             )
-        }
-        for role in session.query(Role).filter(Role.role_id.in_(role_ids)):
-            if not _can_assign_role(current_user, role, session):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Cannot sign everyone out: an active account's role "
-                    "grants privileges you do not have",
-                )
     ended = _end_as_admin(
         request,
         session,

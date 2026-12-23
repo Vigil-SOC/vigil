@@ -13,6 +13,7 @@ from core.integrations._base import aws
 from core.integrations._base.descriptor import (
     IntegrationDescriptor,
     IntegrationField,
+    SourceBadge,
     register_descriptor,
 )
 from core.integrations.sqs_relay.fields import MAP_FIELDS
@@ -163,6 +164,9 @@ SQS_RELAY = register_descriptor(
         ),
         functionality_type="Detection Feed",
         docs_url="https://github.com/Vigil-SOC/vigil/blob/main/docs/sqs-relay.md",
+        # the base queue's findings; an instance's carry its own id
+        data_source="sqs-relay",
+        badge=SourceBadge("SQS Relay"),
     )
 )
 
