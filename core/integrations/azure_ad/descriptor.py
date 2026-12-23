@@ -12,9 +12,20 @@ AZURE_AD = register_descriptor(
         category="Identity & Access",
         mcp_server_names=("azure-ad",),
         fields=(
-            IntegrationField("tenant_id"),
-            IntegrationField("client_id"),
-            IntegrationField("client_secret", secret=True),
+            IntegrationField("tenant_id", label="Tenant ID", required=True),
+            IntegrationField("client_id", label="Client ID", required=True),
+            IntegrationField(
+                "client_secret", secret=True, label="Client Secret", required=True
+            ),
         ),
+        name="Azure Active Directory",
+        description=(
+            "Look up Microsoft Entra ID (Azure AD) users and apps, read sign-in "
+            "logs, and disable or enable a user. Sign-in logs and Test need "
+            "AuditLog.Read.All and Entra ID P1 or P2."
+        ),
+        functionality_type="Identity & Access Management",
+        docs_url="https://docs.microsoft.com/en-us/azure/active-directory/",
+        logo="microsoft-entra-id.svg",
     )
 )

@@ -12,8 +12,23 @@ OKTA = register_descriptor(
         category="Identity & Access",
         mcp_server_names=("okta",),
         fields=(
-            IntegrationField("domain"),
-            IntegrationField("api_token", secret=True),
+            IntegrationField(
+                "domain",
+                label="Okta Domain",
+                required=True,
+                placeholder="dev-123456.okta.com",
+            ),
+            IntegrationField(
+                "api_token", secret=True, label="API Token", required=True
+            ),
         ),
+        name="Okta",
+        description=(
+            "Query Okta for user authentication events, suspicious sign-ins, "
+            "and identity-based threat investigation."
+        ),
+        functionality_type="Identity & Access Management",
+        docs_url="https://developer.okta.com/docs/reference/",
+        logo="okta.svg",
     )
 )
