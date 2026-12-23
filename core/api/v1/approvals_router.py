@@ -34,6 +34,7 @@ from core.response.approval_service import (
     CarrierMismatch,
     FourEyesRefused,
     NotUndoable,
+    add_decision_answers,
     needs_you,
     on_case,
     screen_action,
@@ -313,6 +314,20 @@ class NeedsYouItem(BaseModel):
     )
 
 
+    can_approve: Optional[bool] = Field(
+        default=None,
+        description="A proposal: whether the caller may approve (or accept) it now. False under four-eyes for who proposed it, or without the permission.",
+    )
+    can_reject: Optional[bool] = Field(
+        default=None,
+        description="A proposal: whether the caller may reject it.",
+    )
+    blocked: Optional[Literal["permission", "four_eyes"]] = Field(
+        default=None,
+        description="Why can_approve is false: the caller lacks the permission to decide, or four-eyes refuses the proposer. None when nothing blocks.",
+    )
+
+
 class NeedsYouResponse(BaseModel):
     count: int
     items: List[NeedsYouItem] = Field(default_factory=list)
@@ -407,15 +422,23 @@ async def list_needs_you(
         description="Only items whose resolved case id is this one.",
     ),
     registry: MCPRegistry = Depends(provide_mcp_registry),
+    current_user: User = Depends(get_current_user),
 ):
     """Pending approvals and checkpoints that need a person, oldest first.
 
     Declared before ``/approvals/{action_id}`` so the literal path is not
     read as an action id. Uncapped: the decisions list stops at 500.
-    Containments are resolved, and requested ones read again, first.
+    Containments are resolved, and requested ones read again, first. Each
+    proposal says whether the caller may approve and reject it.
     """
     await containment.refresh_open(await containment.live_registry(registry))
-    return needs_you(case_id)
+    found = needs_you(case_id)
+    add_decision_answers(
+        found["items"],
+        current_user.user_id,
+        getattr(current_user, "principal_id", None) or current_user.user_id,
+    )
+    return found
 
 
 @router.get("/approvals/{action_id}", response_model=PendingActionResponse)

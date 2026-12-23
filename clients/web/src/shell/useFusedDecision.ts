@@ -14,10 +14,12 @@ export function useFusedDecision(failText: (err: unknown, sourceId: string) => s
   const { notifyUndoable } = useToast()
 
   const fuse = useCallback(
-    (item: DecisionTarget, verb: string, past: string, commit: () => Promise<unknown>) =>
+    (item: DecisionTarget, noun: string, past: string, commit: () => Promise<unknown>, onDone?: () => void) =>
       notifyUndoable({
         key: item.source_id,
-        text: `${verb}: ${item.title}`,
+        // Nothing is sent until the countdown ends: say so, so it never reads as done
+        text: `${noun} about to be sent: ${item.title}`,
+        onDone,
         commit,
         doneText: `${past}: ${item.title}`,
         failText: (err) => failText(err, item.source_id),
@@ -26,12 +28,14 @@ export function useFusedDecision(failText: (err: unknown, sourceId: string) => s
   )
 
   const approve = useCallback(
-    (item: DecisionTarget, candidate?: string) => fuse(item, 'Approving', 'Approved', () => approvalsApi.approve(item.source_id, candidate)),
+    (item: DecisionTarget, candidate?: string, onDone?: () => void) =>
+      fuse(item, 'Approval', 'Approved', () => approvalsApi.approve(item.source_id, candidate), onDone),
     [fuse],
   )
 
   const reject = useCallback(
-    (item: DecisionTarget, reason: string) => fuse(item, 'Rejecting', 'Rejected', () => approvalsApi.reject(item.source_id, reason)),
+    (item: DecisionTarget, reason: string, onDone?: () => void) =>
+      fuse(item, 'Rejection', 'Rejected', () => approvalsApi.reject(item.source_id, reason), onDone),
     [fuse],
   )
 

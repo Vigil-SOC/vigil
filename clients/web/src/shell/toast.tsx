@@ -30,6 +30,8 @@ interface UndoableOpts {
   doneText: string
   /** error toast text when the commit rejects */
   failText: (err: unknown) => string
+  /** runs once the commit has landed, never before */
+  onDone?: () => void
 }
 
 interface ToastCtx {
@@ -104,7 +106,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           dismiss(id)
           o.commit()
             .then(
-              () => notify('ok', o.doneText),
+              () => {
+                o.onDone?.()
+                notify('ok', o.doneText)
+              },
               (err: unknown) => notify('err', o.failText(err)),
             )
             .finally(() => {
