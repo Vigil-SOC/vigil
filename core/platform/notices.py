@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from core.audit import trail
 from core.platform.email_service import mail_is_configured, send_email
 from core.platform.user_agent import browser_of
+from core.run_ids import run_id_for
 from core.storage.connection import get_db_manager
 from core.storage.models import CaseNotification, SignIn, User
 from core.time import utcnow
@@ -372,41 +373,25 @@ def _mail_line(row: CaseNotification) -> str:
     return ""
 
 
-def run_link(
-    case_id: Optional[str],
-    investigation_id: Optional[str],
-    run_id: Optional[str] = None,
-) -> Optional[str]:
-    """Where a notice about a run opens in the console.
-
-    With a case: the case's Checked tab narrowed to that run (the Triage
-    queue's "What it checked" link). With no case: the run itself on
-    Workflows. With neither: None, and the notice shows no Open."""
-    if not run_id and investigation_id:
-        from core.storage.run_ids import run_id_for
-
-        run_id = run_id_for(investigation_id)
-    run = quote(run_id, safe="") if run_id else None
-    if case_id:
-        link = f"/cases?case={quote(case_id, safe='')}&tab=Checked"
-        return f"{link}&run={run}" if run else link
-    return f"/workflows?run={run}" if run else None
-
-
-# The orchestrator's notices about a run (``Orchestrator._send_notification``)
-RUN_NOTICE_KINDS = frozenset(
+# Run notices the orchestrator writes; their Open is worked out from the ids they hold.
+_RUN_KINDS = frozenset(
     {"investigation_complete", "approval_required", "run_paused", "agent_stuck"}
 )
 
 
-def _link_of(kind: str, meta: Dict[str, Any]) -> Optional[str]:
-    """The notice's stored link, or, for a notice about a run written before
-    run notices carried one, the link derived from its ids."""
-    if meta.get("link") or kind not in RUN_NOTICE_KINDS:
-        return meta.get("link")
-    return run_link(
-        meta.get("case_id"), meta.get("investigation_id"), meta.get("run_id")
+def run_link(meta: Dict[str, Any]) -> Optional[str]:
+    """Where a run notice opens: its case's Checked tab narrowed to the run, or
+    the run on Workflows when it has no case."""
+    # A non-string id (a hand-edited row) gives no link rather than failing the listing.
+    inv, run, case = (
+        v if isinstance(v, str) and v else None
+        for v in (meta.get(k) for k in ("investigation_id", "run_id", "case_id"))
     )
+    run = run or (run_id_for(inv) if inv else None)
+    if case:
+        link = f"/cases?case={quote(case, safe='')}&tab=Checked"
+        return f"{link}&run={quote(run, safe='')}" if run else link
+    return f"/workflows?run={quote(run, safe='')}" if run else None
 
 
 def _shape(session, row: CaseNotification) -> Dict[str, Any]:
@@ -418,12 +403,16 @@ def _shape(session, row: CaseNotification) -> Dict[str, Any]:
     line = _mail_line(row)
     if line:
         message = f"{message}\n{line}"
+    meta = row.notification_metadata or {}
+    link = meta.get("link")
+    if not link and row.notification_type in _RUN_KINDS:
+        link = run_link(meta)
     return {
         "id": row.notification_id,
         "kind": row.notification_type,
         "title": row.title,
         "message": message,
-        "link": _link_of(row.notification_type, row.notification_metadata or {}),
+        "link": link,
         "priority": row.priority,
         "read": row.is_read,
         "created_at": row.created_at.isoformat() + "Z",

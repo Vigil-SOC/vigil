@@ -914,13 +914,16 @@ export const configApi = {
   setDemoMode: (enabled: boolean) => api.post('/config/demo-mode', { enabled }),
   getSetupSteps: () =>
     coalesce('setup-steps', () => api.get<Schema<'SetupStepsResponse'>>('/config/setup-steps')),
+  /** Marks setup steps Not needed for the whole install, or brings them back (platform.write). */
+  putSetupNotNeeded: (ids: string[], notNeeded: boolean) =>
+    afterWrite(
+      'setup-steps',
+      api.put<Schema<'SetupNotNeeded'>>('/config/setup-steps/not-needed', { ids, not_needed: notNeeded }),
+    ),
   getInstallReadiness: () => api.get<Schema<'InstallReadiness'>>('/install-readiness'),
   getSetupState: () => api.get<Schema<'SetupState'>>('/config/setup-state'),
   putSetupState: (update: Schema<'SetupStateUpdate'>) =>
     afterWrite('setup-steps', api.put<Schema<'SetupState'>>('/config/setup-state', update)),
-  /** Replaces the install's Not needed list: every browser and sign-in then leaves those steps out. */
-  putSetupNotNeeded: (steps: string[]) =>
-    afterWrite('setup-steps', api.put<Schema<'SetupNotNeeded'>>('/config/setup-steps/not-needed', { steps })),
   resetDemoData: () => api.post('/config/demo-mode/reset'),
   
   getIntegrations: () => api.get('/config/integrations'),

@@ -10,8 +10,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from core.config import get_settings
+from core.run_ids import run_id_for  # noqa: F401  (re-exported for its callers)
 from core.secrets import get_secret
-from core.storage.run_ids import run_id_for  # noqa: F401 (callers import it from here)
 from core.telemetry import inject_traceparent
 from core.workflows.workflow_run_service import LIST_RUNS_MAX, WorkflowRunService
 

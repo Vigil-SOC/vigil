@@ -4443,7 +4443,8 @@ export interface paths {
         get?: never;
         /**
          * Put Setup Not Needed
-         * @description Replace the install's Not needed list. Audited like any system config.
+         * @description Mark setup steps Not needed for the install, or bring them back. Adds or
+         *     removes only the ids sent, so two admins do not undo each other.
          */
         put: operations["put_api_config_setup-steps_not-needed"];
         post?: never;
@@ -21624,14 +21625,17 @@ export interface components {
              */
             token_unused_days: number | null;
         };
-        /**
-         * SetupNotNeeded
-         * @description The whole list: sending it replaces the install's, so Bring back is an
-         *     empty or shorter list.
-         */
+        /** SetupNotNeeded */
         SetupNotNeeded: {
-            /** Steps */
-            steps?: string[];
+            /** Not Needed */
+            not_needed: string[];
+        };
+        /** SetupNotNeededUpdate */
+        SetupNotNeededUpdate: {
+            /** Ids */
+            ids: string[];
+            /** Not Needed */
+            not_needed: boolean;
         };
         /** SetupState */
         SetupState: {
@@ -21669,11 +21673,6 @@ export interface components {
             href: string;
             /** Id */
             id: string;
-            /**
-             * Not Needed
-             * @default false
-             */
-            not_needed: boolean;
             /** State Line */
             state_line: string;
             /** Title */
@@ -21686,6 +21685,8 @@ export interface components {
             /** Demo Enabled */
             demo_enabled: boolean;
             deployment_survey?: components["schemas"]["SurveyHelp"] | null;
+            /** Not Needed */
+            not_needed?: string[];
             /** Steps */
             steps: components["schemas"]["SetupStep"][];
         };
@@ -32130,7 +32131,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SetupNotNeeded"];
+                "application/json": components["schemas"]["SetupNotNeededUpdate"];
             };
         };
         responses: {

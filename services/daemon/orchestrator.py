@@ -4052,11 +4052,10 @@ class Orchestrator:
         run_id: Optional[str] = None,
     ):
         """Notify the holders of ``permission`` about the investigation, or, with no
-        ``inv_id``, about run ``run_id`` of ``case_id``. The notice links to the run on its
-        case (or to the run alone), so the bell offers Open as it does for a case."""
+        ``inv_id``, about a run of ``case_id``. The bell's Open link is worked out
+        from these ids when the notice is read (``notices.run_link``)."""
 
         def write() -> None:
-            from core.platform.notices import run_link
             from core.storage.models import Investigation
 
             nonlocal case_id
@@ -4082,7 +4081,6 @@ class Orchestrator:
                 priority,
                 metadata,
                 case_id,
-                link=run_link(case_id, inv_id, run_id),
             )
 
         try:
