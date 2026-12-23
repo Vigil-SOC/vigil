@@ -156,7 +156,12 @@ def merge_mitre_techniques(
 
 
 def link_finding(
-    service: DatabaseDataService, case_id: str, finding_id: str, *, wait=False
+    service: DatabaseDataService,
+    case_id: str,
+    finding_id: str,
+    *,
+    wait=False,
+    strict=False,
 ) -> Optional[bool]:
     """Attach a Finding to a Case. True if this call attached it, False if already on.
 
@@ -164,7 +169,8 @@ def link_finding(
     twice is not an error and writes nothing. An id that names no finding is
     not a missing case: nothing is written and this returns True, because the
     route turns None into a 404 or a 500. ``wait`` waits for a busy case
-    without a limit, for a link nothing would retry.
+    without a limit, for a link nothing would retry. ``strict`` raises
+    ``LookupError`` for such an id instead, for a caller that reports it.
     """
     result = service.add_finding_to_case(case_id, finding_id, wait=wait)
     if result is False or result is None:
@@ -172,6 +178,8 @@ def link_finding(
         return None
     if result.case_missing:
         return None
+    if result.finding_missing and strict:
+        raise LookupError(finding_id)
     if result.finding_missing or result.attached:
         return True
     return False

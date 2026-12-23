@@ -1546,7 +1546,6 @@ class DatabaseService:
                 session.expunge(case)
             return case
 
-    @default_on_error(list)
     def get_cases(
         self,
         status: Optional[str] = None,
