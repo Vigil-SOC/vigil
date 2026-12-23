@@ -2,8 +2,10 @@
 
 The sweep puts a due promotion to a person as an approval request; a manual
 deploy does the same unless the person deploying may approve. Approving carries
-the move out, declining leaves the rule where it is. Every step writes a config
-audit row naming who did it. Reuses the approvals queue: no table of its own.
+the move out, declining leaves the rule where it is. A switch-off the sweep
+proposes (#6785) is asked the same way; approving writes the off row, with no
+hold, the approver as actor. Every step writes a config audit row naming who
+did it. Reuses the approvals queue: no table of its own.
 """
 
 from __future__ import annotations
@@ -98,6 +100,48 @@ def request_promotion(copy: Any, reason: str, proof: Mapping[str, Any]) -> bool:
     return inserted
 
 
+def request_switch_off(
+    copy: Any, kind: str, reason: str, proof: Mapping[str, Any], key: str
+) -> bool:
+    """Ask a person to switch ``copy`` off (#6785): ``kind`` is no_evidence or
+    overlap, ``proof`` the listing's evidence or overlap entry, ``key`` its
+    idempotency key (the version and the miss, or both rules' versions), so a
+    decline stands for it. True only when this call asked."""
+    action, inserted = ApprovalService()._put_action(
+        action_type=ActionType.SWITCH_OFF_RULE,
+        title=f"Switch off {copy.name}",
+        description=(
+            f"Rule {copy.rule_id} v{copy.version} is in {copy.stage}. {reason} "
+            "Approving switches it off; switching it back on returns it to shadow."
+        ),
+        target=str(copy.rule_id),
+        reason=reason,
+        evidence=[],
+        parameters={
+            "rule_id": copy.rule_id,
+            "version": copy.version,
+            "kind": kind,
+            "stage": copy.stage,
+            "proof": dict(proof),
+        },
+        effect_class=REVERSIBLE,
+        idempotency_key=key,
+        human_only=True,
+        annotate_rule=False,
+    )
+    if inserted:
+        _audit(
+            "request",
+            copy.rule_id,
+            "system",
+            reason,
+            action_id=action.action_id,
+            kind=ActionType.SWITCH_OFF_RULE.value,
+            version=copy.version,
+        )
+    return inserted
+
+
 def request_deploy(
     copy: Any, requested_by: str, again_after: Optional[str] = None
 ) -> str:
@@ -178,11 +222,20 @@ def on_decided(action: PendingAction, who: str, reason: Optional[str] = None) ->
         carry_out(action, RolloutReport())
 
 
-def carry_out_approved(report: Any) -> None:
-    """Carry out every approved move not yet done: after Stop lifts, or a PR
-    that failed. One failing does not stop the rest."""
+ROLLOUT_TYPES = (
+    ActionType.PROMOTE_RULE,
+    ActionType.DEPLOY_RULE,
+    ActionType.SWITCH_OFF_RULE,
+)
+
+
+def carry_out_approved(
+    report: Any, types: Tuple[ActionType, ...] = ROLLOUT_TYPES
+) -> None:
+    """Carry out every approved move of ``types`` not yet done: after Stop lifts,
+    or a PR that failed. One failing does not stop the rest."""
     service = ApprovalService()
-    for action_type in (ActionType.PROMOTE_RULE, ActionType.DEPLOY_RULE):
+    for action_type in types:
         for action in service.list_actions(
             status=ActionStatus.APPROVED, action_type=action_type
         ):
@@ -349,6 +402,8 @@ def carry_out(action: PendingAction, report: Any) -> bool:
         promote = row.action_type == ActionType.PROMOTE_RULE.value
         # Read after the lock: an earlier carrier's commit is what this sees.
         copy = next((c for c in rollout._copies() if c.rule_id == rule_id), None)
+        if row.action_type == ActionType.SWITCH_OFF_RULE.value:
+            return _switch_off(session, row, copy, version, who, report)
         if copy is None or copy.version != version or copy.held:
             _close(
                 row,
@@ -410,6 +465,46 @@ def _promote(session: Any, copy: Any, action: Any, who: str, report: Any) -> Non
     _insert_stages(session, [row], {copy.rule_id: "shadow"})
     copy.stage = "live"
     report.moves.append(f"{copy.rule_id} v{copy.version}: shadow -> live")
+
+
+def _switch_off(
+    session: Any, action: Any, copy: Any, version: Any, who: str, report: Any
+) -> bool:
+    """Write an approved switch-off's off row, the approver as actor and no hold,
+    and close the approval, in the claim's transaction. The next sweep withdraws
+    a live copy's deploy PR (``rollout._left_live``)."""
+    from core.detections.inventory.sync import _insert_stages, _stage_row
+
+    rule_id = int(action.parameters["rule_id"])
+    if (
+        copy is None
+        or copy.version != version
+        or copy.stage not in ("shadow", "live")
+        or _latest_stage(session, rule_id) != copy.stage
+    ):
+        _close(
+            action,
+            ActionStatus.FAILED,
+            {"error": f"rule {rule_id} v{version} is no longer in shadow or live"},
+        )
+        return False
+    row = {
+        **_stage_row(rule_id, version, "off", f"approved by {who}: {action.reason}"),
+        "actor": who,
+        "proof": {
+            **((action.parameters or {}).get("proof") or {}),
+            "approval": action.action_id,
+        },
+    }
+    # A promotion still waiting has nothing left to promote. Its rows are locked
+    # before the stage's audit write, the order stages.switch_on takes.
+    withdraw_promotions(
+        session, rule_id, (who, action.approved_by_principal_id or who), action.reason
+    )
+    _insert_stages(session, [row], {rule_id: copy.stage})
+    _close(action, ActionStatus.EXECUTED, {"switched_off": True, "from": copy.stage})
+    report.moves.append(f"{rule_id} v{version}: {copy.stage} -> off")
+    return True
 
 
 def _open_pr(copy: Any, who: str, report: Any) -> bool:

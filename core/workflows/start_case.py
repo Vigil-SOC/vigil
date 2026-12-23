@@ -134,9 +134,9 @@ def _readers(
                     )
                 )
             ]
-            if not names and not teams:
-                raise case_readers.ReadersRefused(case_readers.NAME_ONE)
-            return names, [t for t in team_ids if t in teams], entry
+            teams = [t for t in team_ids if t in teams]
+            case_readers.require_person(session, names, teams)
+            return names, teams, entry
     except case_readers.ReadersRefused as exc:
         raise StartRefused(exc.status_code, exc.message) from None
 

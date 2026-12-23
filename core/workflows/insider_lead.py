@@ -531,6 +531,11 @@ def _check_row(session: Any, actor: Any, kind: str, new: Dict[str, List[str]]) -
             case_readers._checked_teams(session, new["teams"], actor)
         else:
             _live_teams(session, new["teams"])
+    elif new["teams"]:
+        # With no matchers the row still names who reads decoys (_is_reader).
+        added = [t for t in new["teams"] if t not in old["teams"]]
+        case_readers._checked_teams(session, added, actor)
+        _live_teams(session, [t for t in new["teams"] if t not in added])
 
 
 def save_lists(
@@ -651,7 +656,29 @@ def _is_reader(kind: str, row: Dict[str, List[str]]) -> bool:
         if reader.team_ids is not None
         else teams_of(reader.principal_id)
     )
-    return any(t in held for t in row["teams"])
+    named = [t for t in row["teams"] if t in held]
+    if not named:
+        return False
+    from sqlalchemy import select
+
+    from core.storage.models import Team
+    from core.storage.unit_of_work import unit_of_work
+
+    # As when a lead case opens: an archived team, or the default team every
+    # new account joins, names no reader even if saved on the list.
+    with unit_of_work() as session:
+        return (
+            session.scalar(
+                select(Team.team_id)
+                .where(
+                    Team.team_id.in_(named),
+                    Team.archived_at.is_(None),
+                    Team.is_default.is_(False),
+                )
+                .limit(1)
+            )
+            is not None
+        )
 
 
 def _fold(by: Any, value: Any) -> Tuple[str, str]:

@@ -1,6 +1,6 @@
 import type { ApprovalAction, NeedsYouItem } from '../../services/api'
 
-const ROLLOUT = new Set(['promote_rule', 'deploy_rule'])
+const ROLLOUT = new Set(['promote_rule', 'deploy_rule', 'switch_off_rule'])
 
 /** The decision rule `_put_action` appends after "; ", which needs-you already strips. */
 const DECISION_RULE = /[a-z_][a-z0-9_.]*=[^\s;=]+(?: (?:not )?met \([0-9.]+\))?$/

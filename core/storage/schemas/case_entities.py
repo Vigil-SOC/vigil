@@ -176,26 +176,6 @@ class CaseTaskSchema(ORMSchema):
     updated_at: OptDateTime = None
 
 
-class CaseTemplateSchema(ORMSchema):
-    """CaseTemplate."""
-
-    template_id: Optional[str] = None
-    name: Optional[str] = None
-    description: Optional[str] = None
-    template_type: Optional[str] = None
-    default_priority: Optional[str] = None
-    default_status: Optional[str] = None
-    default_sla_policy_id: Optional[str] = None
-    task_templates: JsonList = Field(default_factory=list)
-    playbook_steps: JsonList = Field(default_factory=list)
-    applicable_mitre_techniques: StrList = Field(default_factory=list)
-    tags: StrList = Field(default_factory=list)
-    is_active: Optional[bool] = None
-    usage_count: Optional[int] = None
-    created_at: OptDateTime = None
-    updated_at: OptDateTime = None
-
-
 class CaseRelationshipSchema(ORMSchema):
     """CaseRelationship."""
 

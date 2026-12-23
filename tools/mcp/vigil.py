@@ -513,6 +513,10 @@ def add_case_activity(
     try:
         from core.cases import case_journal_service
 
+        if case_journal_service.reserved_activity_type(activity_type):
+            return jdump(
+                {"error": f"activity_type {activity_type!r} is reserved for Vigil"}
+            )
         entry = case_journal_service.append_activity(
             get_data_service(),
             case_id,
@@ -2584,6 +2588,7 @@ def list_detection_rules(
         ]
     ] = None,
     overlaps: bool = False,
+    reads: Annotated[Optional[str], Field(max_length=200)] = None,
 ) -> str:
     """Every listed rule copy's health, stage and data source, as GET
     /api/detection-rules/rules returns it: a page from ``offset``, narrowed by
@@ -2606,7 +2611,12 @@ def list_detection_rules(
     steps, each with steps, runs and ``relation`` (inside: this rule's steps are
     all among the other's; contains: the reverse; same). ``evidence`` and
     ``overlaps`` filter on them; ``evidence_counts`` and ``overlap_count`` count
-    them. No SIEM search."""
+    them. ``reads`` (a field name, exact, any case) answers "which rules read
+    this field": the copies whose stored Sees recorded reading it, with their
+    stage and techniques, plus ``fields_unknown`` (copies in the view whose
+    fields are not known; never read as "reads no field") and ``would_lose``
+    (each technique whose every proven rule reads it, with those rules); see
+    ``limits`` for what each tool's field list leaves out. No SIEM search."""
     from core.detections.inventory import catalog
 
     return jdump(
@@ -2623,6 +2633,7 @@ def list_detection_rules(
             import_held=import_held,
             evidence=evidence,
             overlaps=overlaps,
+            reads=reads,
         )
     )
 
@@ -3708,10 +3719,11 @@ async def get_gaps_report(mine: bool = False) -> str:
 async def get_emulate_next() -> str:
     """The coverage map's techniques in the order to emulate next: no rule,
     unproven, proven with nothing caught, caught with every catch stale (each
-    caught rule's pass older than caught_max_days), then the rest. Each row
-    has technique, name, tactic, state, rules, caught, caught_stale and
-    caught_at (the newest pass). Says nothing about which tests an emulation
-    runner holds."""
+    caught rule's pass older than caught_max_days), caught with a fresh
+    variation result that missed one, then the rest. Each row has technique,
+    name, tactic, state, rules, caught, caught_stale, caught_at (the newest
+    pass) and caught_variations (the lowest fresh caught/total with a miss, and
+    its date). Says nothing about which tests an emulation runner holds."""
     from core.detections.tools import get_security_detection_tools
 
     return await _acall(get_security_detection_tools().emulate_next)

@@ -6,10 +6,10 @@ itself.
 
 The run remembers what it raised, not when it last ran: each missed run and each
 alert it raised (or held back because a rule for its technique is already being
-worked), by id, and each blind spot. A window re-read each day catches what a time
-marker would skip for good: evidence committed after a run started, an alert
-labelled after it was stored, and sightings that reach the floor only over several
-days."""
+worked), by id, each blind spot, and each likely field rename handed over. A window
+re-read each day catches what a time marker would skip for good: evidence committed
+after a run started, an alert labelled after it was stored, and sightings that reach
+the floor only over several days."""
 
 import logging
 from dataclasses import dataclass, field
@@ -60,6 +60,8 @@ INTEL_RELATED = 500
 INTEL_TIMEOUT = 30
 
 MISSED, PAPER, INTEL, KEV, BLIND = "missed", "paper", "intel", "kev", "blind"
+# A likely field rename (one candidate) Vigil's own copies read the old name of.
+RENAME = "rename"
 _LABEL = {
     MISSED: "runs no rule caught",
     PAPER: "covered on paper only",
@@ -85,6 +87,8 @@ class Raised:
     # KEV gaps raised, each with when: "T1190|CVE-2024-1234" for an exploitation
     # technique (one per CVE), the bare technique for any other.
     kev: Mapping[str, str] = field(default_factory=dict)
+    # Rename pairs raised and still open ("source|old|new"), each with when.
+    renames: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -104,8 +108,18 @@ class Gap:
     cve: str = ""
     exploitation: bool = False
     rank: Tuple[Any, ...] = ()
+    # A rename gap: (old field, new field) and the overlay copies to redraft.
+    renamed: Tuple[str, str] = ("", "")
+    copies: Tuple[int, ...] = ()
 
     def line(self) -> str:
+        if self.kind == RENAME:
+            old, new = self.renamed
+            ids = ", ".join(str(i) for i in self.copies)
+            return (
+                f"{self.subject} likely renamed field {old} → {new} "
+                f"(Vigil's copies reading {old}: rule_id {ids})"
+            )
         if self.kind == KEV:
             return f"{self.subject} {_LABEL[KEV]}: {self.cve}"
         if self.kind == BLIND:
@@ -129,6 +143,7 @@ def read_raised() -> Raised:
         frozenset(value.get("blind_spots") or ()),
         dict(value.get("intel") or {}),
         dict(value.get("kev") or {}),
+        dict(value.get("renames") or {}),
     )
 
 
@@ -140,6 +155,7 @@ def write_raised(raised: Raised) -> None:
         "blind_spots": sorted(raised.blind_spots),
         "intel": dict(raised.intel),
         "kev": dict(raised.kev),
+        "renames": dict(raised.renames),
     }
     with get_db_manager().session_scope() as session:
         row = session.get(SystemConfig, RAISED_KEY)
@@ -447,7 +463,90 @@ def gaps_in(
         name = spot["data_source"]
         blind[name] = blind.get(name, 0) + len(spot.get("rules") or ())
     gaps += [Gap(BLIND, name, rules) for name, rules in blind.items()]
-    return gaps
+    return gaps + rename_gaps(report["blind_spots"])
+
+
+def rename_key(source: str, old: str, new: str) -> str:
+    return f"{source}|{old}|{new}"
+
+
+def rename_gaps(spots: Iterable[Mapping[str, Any]]) -> List[Gap]:
+    """A rename gap per likely rename (one candidate) on a blind spot's ``renames``
+    that Vigil's own copies read: the overlay copies among its rules, and those a
+    SIEM rule among them runs in place of. None without a copy to redraft; a pair
+    two SIEMs share under one source name is one gap."""
+    from core.detections.inventory.readers import OVERLAY_SOURCE
+
+    pairs: Dict[str, Tuple[str, str, str, Set[int]]] = {}
+    for spot in spots:
+        for item in spot.get("renames") or ():
+            if len(item.get("to") or ()) != 1:
+                continue  # none or several candidates: shown, never claimed
+            ids = [r["rule_id"] for r in item.get("rules") or ()]
+            if not ids:
+                continue
+            source, old, new = spot["data_source"], item["field"], item["to"][0]
+            pair = pairs.setdefault(
+                rename_key(source, old, new), (source, old, new, set())
+            )
+            pair[3].update(_vigil_copies(ids, OVERLAY_SOURCE))
+    return [
+        Gap(
+            RENAME,
+            source,
+            len(ids),
+            evidence=(key,),
+            renamed=(old, new),
+            copies=tuple(sorted(ids)),
+        )
+        for key, (source, old, new, ids) in sorted(pairs.items())
+        if ids
+    ]
+
+
+def _vigil_copies(rule_ids: List[int], overlay: str) -> Set[int]:
+    """Of these rules, the overlay copies, plus each active overlay copy a SIEM rule
+    among them was handed off from (``rollout.handed_off``): linked to it, or to the
+    repo rule carrying its key (a Splunk one also by name)."""
+    from sqlalchemy import or_, select
+
+    from core.detections.inventory import rollout
+    from core.detections.inventory.catalog import REPO_PREFIX
+    from core.storage.models import DetectionRule
+
+    with get_db_manager().session_scope() as session:
+        rules = session.scalars(
+            select(DetectionRule).where(DetectionRule.id.in_(rule_ids))
+        ).all()
+        own = {r.id for r in rules if r.source == overlay}
+        origin_ids = {
+            r.origin_rule_id
+            for r in rules
+            if r.source != overlay and r.link_kind in rollout.HANDOFF_LINKS
+        }
+        origins = session.scalars(
+            select(DetectionRule).where(DetectionRule.id.in_(origin_ids - {None}))
+        ).all()
+        candidates = {
+            o.id for o in origins if o.source == overlay and o.status == "active"
+        }
+        for o in origins:
+            if not o.source.startswith(REPO_PREFIX):
+                continue
+            same = DetectionRule.native_key == o.native_key
+            if o.language == "splunk":
+                same = or_(same, DetectionRule.name == o.name)
+            candidates |= set(
+                session.scalars(
+                    select(DetectionRule.id).where(
+                        DetectionRule.source == overlay,
+                        DetectionRule.status == "active",
+                        DetectionRule.language == o.language,
+                        same,
+                    )
+                ).all()
+            )
+    return own | rollout.handed_off(sorted(candidates - own))
 
 
 def to_raise(
@@ -458,8 +557,8 @@ def to_raise(
     window_start: Optional[datetime] = None,
     covered_cves: Set[str] = frozenset(),
 ) -> Tuple[List[Gap], List[Gap]]:
-    """(the gaps to raise, in order; the technique gaps held back). Every blind spot,
-    and at most MAX_RULE_GAPS rule gaps: the rest are in neither list, so nothing of
+    """(the gaps to raise, in order; the technique gaps held back). Every blind spot
+    and rename gap not raised yet, and at most MAX_RULE_GAPS rule gaps: the rest are in neither list, so nothing of
     theirs is stamped and a later batch raises them.
 
     The rule gaps go in classes: evidence-backed (count, then kind, then technique),
@@ -480,11 +579,15 @@ def to_raise(
     def recent(stamps: Mapping[str, str], key: str) -> bool:
         return key in stamps and stamps[key] >= since
 
-    blind, evidence, kev, intel, held = [], [], [], [], []
+    blind, evidence, kev, intel, held, renames = [], [], [], [], [], []
     for gap in gaps:
         if gap.kind == BLIND:
             if gap.subject not in raised.blind_spots:
                 blind.append(gap)
+        elif gap.kind == RENAME:
+            # No technique: outside MAX_RULE_GAPS and the covered hold; once while open.
+            if gap.evidence[0] not in raised.renames:
+                renames.append(gap)
         elif gap.kind == INTEL and recent(raised.intel, gap.subject):
             continue  # raised within the window
         elif gap.kind == KEV and recent(raised.kev, gap.evidence[0]):
@@ -522,7 +625,7 @@ def to_raise(
     if ranked and not any(g.kind == KEV for g in taken):
         taken = rules[: MAX_RULE_GAPS - 1] + [ranked[0]]
     blind.sort(key=by_count)
-    return taken + blind, held
+    return taken + renames + blind, held
 
 
 def after_run(
@@ -536,7 +639,7 @@ def after_run(
     """What is remembered once the run succeeds: the evidence it raised, and what it
     held back (a rule for that technique is already being worked), at ``started``;
     what was raised before the window drops out (its evidence is older, so the window
-    can't hold it again); a blind spot stays while it is still open."""
+    can't hold it again); a blind spot or rename pair stays while it is still open."""
     at = started.isoformat()
     start = window_start.isoformat()
     runs = {k: v for k, v in raised.runs.items() if v >= start}
@@ -555,10 +658,14 @@ def after_run(
     blind = (
         raised.blind_spots | {g.subject for g in to if g.kind == BLIND}
     ) & still_open
-    return Raised(runs, alerts, frozenset(blind), intel, kev)
+    open_pairs = {g.evidence[0] for g in gaps if g.kind == RENAME}
+    renames = {k: v for k, v in raised.renames.items() if k in open_pairs}
+    renames.update({g.evidence[0]: at for g in to if g.kind == RENAME})
+    return Raised(runs, alerts, frozenset(blind), intel, kev, renames)
 
 
 def rule_gaps(raised: Iterable[Gap]) -> List[Gap]:
-    """The raised gaps the run is handed, in order: all but blind spots. A blind spot
+    """The raised gaps the run is handed, in order: all but blind spots (rename gaps
+    too: the run redrafts Vigil's copies). A blind spot
     is a missing data source no rule answers; the Detections page shows it."""
     return [g for g in raised if g.kind != BLIND]

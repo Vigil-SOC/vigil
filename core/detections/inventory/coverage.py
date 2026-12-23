@@ -30,9 +30,12 @@ attack step, #3803). ``caught`` is a detail beside the state; it does
 not change what proven means. ``caught_stale`` says every caught rule's pass
 is older than ``rollout_limits.caught_max_days`` (``caught.stale``), with
 ``caught_at`` its newest pass; stale is a detail too, not a state.
-``emulate_next`` lists the techniques in the order to emulate next: no rule,
-then unproven, then proven with nothing caught, then caught with every catch
-stale, then the rest; most alerts seen first within each. It says nothing
+``caught_variations`` is the lowest fresh variation result (``checks.resilience``,
+#6788) a caught rule holds for the technique (parent level) with a variation
+missed. ``emulate_next`` lists the techniques in the order to emulate next: no
+rule, then unproven, then proven with nothing caught, then caught with every
+catch stale, then caught with a fresh result that missed a variation, then the
+rest; most alerts seen first within each. It says nothing
 about which tests an emulation runner holds (#5050).
 
 Ported from Alex Margaris's heat map on the 1.x line (vigil-1.x d0a56ef6 and
@@ -101,6 +104,7 @@ def _copies(session: Any) -> List[Any]:
             catalog.SEES.label("sees"),
             catalog.CAUGHT.label("caught"),
             DetectionRuleVersion.checks["caught"]["at"].astext.label("caught_at"),
+            DetectionRuleVersion.checks[catalog.RESILIENCE_CHECK].label("resilience"),
             catalog.CREDITED.label("credited"),
             catalog.HELD.label("held"),
             catalog.OFF.label("off"),
@@ -167,17 +171,28 @@ def _siem_of(source: str) -> Optional[str]:
 
 def emulate_next(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The rows in the order to emulate next: no rule, unproven, proven with
-    nothing caught, caught with every catch stale, then the rest; within each,
-    most alerts seen first, then the map's order."""
+    nothing caught, caught with every catch stale, caught with a fresh result
+    that missed a variation, then the rest; within each, most alerts seen
+    first, then the map's order."""
 
     def group(row: Dict[str, Any]) -> int:
         if row["state"] != "proven":
             return 0 if row["state"] == "no_rule" else 1
         if not row["caught"]:
             return 2
-        return 3 if row.get("caught_stale") else 4
+        if row.get("caught_stale"):
+            return 3
+        return 4 if row.get("caught_variations") else 5
 
     return sorted(rows, key=lambda r: (group(r), -r["seen"], r["technique"]))
+
+
+def _share(result: Optional[Dict[str, Any]]) -> float:
+    """A variation result's caught/total for ordering: none read as 2 (past any)."""
+    if not result:
+        return 2.0
+    total = result.get("total")
+    return result["caught"] / total if total else 1.5
 
 
 def coverage() -> Dict[str, Any]:
@@ -203,6 +218,8 @@ def coverage() -> Dict[str, Any]:
     # Caught rules with a pass no older than caught_max_days, and the newest pass.
     fresh: Dict[str, Set[Any]] = {}
     caught_at: Dict[str, datetime] = {}
+    # The lowest fresh variation result with a miss, by technique (#6788).
+    narrow: Dict[str, Dict[str, Any]] = {}
     siems: Dict[str, Dict[str, Dict[str, int]]] = {}
     declared: Dict[str, str] = {}
     for copy in copies:
@@ -238,6 +255,20 @@ def coverage() -> Dict[str, Any]:
                 at = catalog._when(copy.caught_at)
                 if at and (technique not in caught_at or at > caught_at[technique]):
                     caught_at[technique] = at
+                result = copy.resilience
+                if (
+                    isinstance(result, dict)
+                    and result.get("missed")
+                    and technique_parent(str(result.get("technique") or ""))
+                    == technique_parent(technique)
+                    and not caught_check.stale(
+                        {"result": "pass", "at": result.get("at")}, max_days
+                    )
+                    and _share(result) < _share(narrow.get(technique))
+                ):
+                    narrow[technique] = {
+                        k: result.get(k) for k in ("caught", "total", "at")
+                    }
             if siem is None:
                 continue
             tally = siems.setdefault(technique, {}).setdefault(
@@ -282,6 +313,8 @@ def coverage() -> Dict[str, Any]:
                 "caught_at": (
                     caught_at[technique].isoformat() if technique in caught_at else None
                 ),
+                # A caught rule's fresh result that missed a variation: the lowest.
+                "caught_variations": narrow.get(technique),
                 "siems": {
                     siem: {
                         **split[siem],
@@ -318,9 +351,13 @@ def coverage() -> Dict[str, Any]:
             "and Sees. Caught: an active rule's latest version passed the caught "
             "check (it alerted on a real attack step: a scored run, or a proven "
             "hunt or Case). Caught stale: every caught rule's pass is older than "
-            "caught_max_days (the rollout limit), still counted as caught. The "
+            "caught_max_days (the rollout limit), still counted as caught. Caught "
+            "variations: the lowest share of labelled variations a caught rule "
+            "caught in its newest compose run (checks.resilience), when it missed "
+            "one and is no older than caught_max_days. The "
             "emulate-next order is no rule, then unproven, then proven with nothing "
-            "caught, then caught with every catch stale, then the rest, most alerts "
+            "caught, then caught with every catch stale, then caught with a fresh "
+            "result that missed a variation, then the rest, most alerts "
             "seen first; it "
             "says nothing about which tests an emulation runner holds. A disabled "
             "rule, one failing lint, one held by the import check (a new repo "

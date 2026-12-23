@@ -187,7 +187,7 @@ SECURITY_DETECTION_TOOLS = [
                 },
                 "rule_id": {
                     "type": "integer",
-                    "description": "Optional: return this one rule and a page of its judged-false determinations, instead of a list. A hit's rule_id.",
+                    "description": "Optional: return this one rule with its latest version's query and parsed content, and a page of its judged-false determinations, instead of a list. A hit's rule_id.",
                 },
                 "offset": {
                     "type": "integer",

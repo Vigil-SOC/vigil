@@ -1016,6 +1016,7 @@ export const configApi = {
     loop_interval: number
     stale_threshold: number
     storm_threshold: number
+    case_review_threshold: number
     workdir_base: string
   }) => {
     // GET also carries profiles, defaults and bounds; none are stored
@@ -1638,6 +1639,8 @@ export interface CoverageCell {
   caught_stale: boolean
   /** The newest caught pass, or null. */
   caught_at: string | null
+  /** The lowest fresh variation result a caught rule holds with a miss (null when none); caught/total null under 2 decided. */
+  caught_variations?: { caught: number | null; total: number | null; at: string } | null
   siems: Partial<Record<CoverageSiemName, CoverageSiem>>
 }
 
@@ -2196,7 +2199,7 @@ export interface DetectionCoverage {
   caught_stale_techniques: number
   /** Days a Caught pass counts as fresh (the rollout limit in force). */
   caught_max_days: number
-  /** Technique ids in the order to emulate next: no rule, unproven, proven with nothing caught, caught with every catch stale, then the rest. */
+  /** Technique ids in the order to emulate next: no rule, unproven, proven with nothing caught, caught with every catch stale, caught with a fresh result that missed a variation, then the rest. */
   emulate_next: string[]
   rule_total: number
   mapped: number
@@ -2541,7 +2544,7 @@ export const detectionRulesApi = {
   listSources: () => api.get('/detection-rules/sources'),
 
   /** Every listed rule copy's health and its reason, worst first; one health's when given. */
-  rules: (params: { health?: string; tool?: string; q?: string; offset?: number; sort?: string; flag?: string; rules?: string; has_exceptions?: boolean; stage?: 'shadow' | 'live' | 'off'; evidence?: string; overlaps?: boolean } = {}) =>
+  rules: (params: { health?: string; tool?: string; q?: string; offset?: number; sort?: string; flag?: string; rules?: string; has_exceptions?: boolean; stage?: 'shadow' | 'live' | 'off'; evidence?: string; overlaps?: boolean; reads?: string } = {}) =>
     api.get('/detection-rules/rules', { params }),
 
   /** The findings a rule copy raised in the fires window, newest first, as the rules list counts them. */
@@ -3557,6 +3560,12 @@ export interface OverviewAgent {
   rate: number | null
   level: 'good' | 'fair' | 'poor' | null
   current_step: string | null
+  /** Runs left out of the level: the provider, gateway or worker stopped them. By stop cause, most first. */
+  platform_faults: { cause: string; count: number }[]
+  /** In the sample but not completed: stopped at the budget, or without its data. */
+  stopped_short: { budget: number; no_data: number }
+  /** Verdicts against people's closures, last 30 days; null with none scored. */
+  agreement: { rate: number; agreed: number; disagreed: number } | null
 }
 
 export interface OverviewFeedItem {
@@ -3596,6 +3605,8 @@ export interface OverviewPayload {
   agents: OverviewAgent[]
   feed: OverviewFeedItem[]
   feed_limit: number
+  /** Set while the model budget is spent: investigations wait for it (core/cases/run_retry.py) */
+  budget?: { state: 'spent'; reset_at: string | null; waiting: number; message: string } | null
   // Set when the role lacks a read: that part is empty and this names it.
   missing?: string[]
 }
