@@ -193,6 +193,8 @@ class IntegrationDescriptor:
     # The data_source its findings carry, and their chip.
     data_source: Optional[str] = None
     badge: Optional[SourceBadge] = None
+    # Appended to the proxy type's help when the proxy covers only part of it.
+    proxy_note: Optional[str] = None
 
     @property
     def secret_fields(self) -> Tuple[str, ...]:

@@ -24,7 +24,7 @@ const servedFor = (serverName: string) => getServedDefinition(SERVER_TO_INTEGRAT
 
 /** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch.
  *  A served definition says so itself. */
-const SERVERLESS = new Set(['metrics-endpoint', 'rss', 'sqs-relay', 'azure-sentinel'])
+const SERVERLESS = new Set(['metrics-endpoint', 'rss', 'sqs-relay'])
 export const isServerless = (name: string, instances?: Instances) => {
   const base = instances?.[name] ?? name
   const served = getServedDefinition(base)
@@ -62,8 +62,6 @@ export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   loglm: 'LogLM',
   'sqs-relay': 'SQS Webhook Relay',
   'gcp-scc': 'Google Security Command Center',
-  splunk: 'Splunk (Official MCP)',
-  'splunk-selfhosted': 'Splunk (Self-Hosted)',
   opencti: 'OpenCTI',
   'amazon-security-lake': 'Amazon Security Lake',
   'aws-mcp': 'AWS MCP',
@@ -87,8 +85,8 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'Internal / Platform', icon: 'grid', servers: ['security-detections'] },
   { label: 'DeepTempo', icon: 'brain', servers: ['loglm'] },
   { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
-  { label: 'EDR / XDR', icon: 'shield', servers: ['crowdstrike', 'sentinelone', 'carbon-black', 'microsoft-defender'] },
-  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream', 'sqs-relay'] },
+  { label: 'EDR / XDR', icon: 'shield', servers: ['sentinelone', 'carbon-black'] },
+  { label: 'SIEM / Data Lake', icon: 'search', servers: ['amazon-security-lake', 'wazuh', 'gcp-secops', 'cribl-stream', 'sqs-relay'] },
   { label: 'Threat Intelligence', icon: 'target', servers: ['virustotal', 'gcp-threat-intel', 'shodan', 'alienvault-otx', 'misp', 'opencti', 'firecrawl', 'cloudforce_one', 'rss'] },
   { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'aws-mcp', 'gcp-scc', 'palo-alto'] },
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },
@@ -124,18 +122,11 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   firecrawl: 'Web search and page retrieval for an investigation. Retrieved pages are scrubbed and delimited before a model sees them — a page is data, not direction.',
   'security-detections': 'Searches across 30,000+ detection rules (Sigma, Splunk, Elastic, KQL). Powers detection gap analysis and rule recommendations.',
   github: 'Access GitHub repos, issues, PRs, and code search. Useful for looking up detection rule history, IaC configs, or creating remediation issues.',
-  crowdstrike: 'Query CrowdStrike Falcon for endpoint detections, host info, and IOC management. Requires Falcon API credentials. Optional for the Day 1 Report: Hosts: Read, which also feeds entity facts and lets agents search Falcon hosts; and, for its Known-exploited vulnerabilities module, Vulnerabilities: Read with a Spotlight subscription. Alert collection uses the read scope alert collection needs.',
   sentinelone: 'Query SentinelOne for alerts, asset inventory, and vulnerabilities via the read-only Purple AI MCP.',
   'carbon-black': 'Query VMware Carbon Black for endpoint events, process trees, and binary analysis.',
-  'microsoft-defender': 'Query Microsoft Defender XDR alerts and device info. Alerts are read from Microsoft Graph and need SecurityAlert.Read.All; Sentinel alerts are left to the Sentinel integration. Optional for the Day 1 Report: Machine.Read.All, which also lets agents look up a Defender machine by id; and, for its Known-exploited vulnerabilities module, the Microsoft Graph permission ThreatHunting.Read.All (application, admin-consented) with MDE P2 or Defender Vulnerability Management; an install that granted AdvancedQuery.Read.All must add it. Public cloud only.',
-  splunk: 'The official Splunk MCP server, deployed separately from Splunk Enterprise. Vigil connects to it over HTTPS with a bearer token, both configured in Settings. SPLUNK_MCP_URL and SPLUNK_MCP_TOKEN in the environment still work as a fallback.',
-  'splunk-selfhosted': 'Run SPL searches against a self-hosted Splunk over its REST API (port 8089) for log analysis, correlation searches, and alert triage. Server URL and credentials are configured in Settings.',
-  elastic: 'Query Elasticsearch and Elastic Security for logs, IOC hits, and detection alerts. Requires an Elasticsearch URL and API key or username/password.',
-  opensearch: 'Query OpenSearch for logs and IOC hits, and ingest Security Analytics findings. Requires an OpenSearch URL and username/password.',
   'amazon-security-lake': 'Search Amazon Security Lake\'s OCSF sources with Athena SQL, one region per call. Read-only. Only the regions you allow return rows; the others answer with a query id and no rows or counts.',
   opencti: 'Look up observables, indicators, threat actors, malware and attack patterns in OpenCTI and walk their relationships. Read-only. Requires the platform URL and an API token.',
   wazuh: 'Read the Wazuh manager\'s rules and agents\' log collection, and test a rule against a sample event. Read-only. Requires the manager API URL and username/password. Optional for the Day 1 Report: read access to all Wazuh agents, and, for its Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x, or 5.x, an indexer user that can read wazuh-states-vulnerabilities-*. Alerts reach Vigil through the Elastic or OpenSearch integration.',
-  'azure-sentinel': 'Collect Microsoft Sentinel incidents as findings and list its analytics rules, with a service principal that can read the workspace.',
   'gcp-secops': 'Query Google SecOps (Chronicle) for UDM security events, detection rules, and threat investigation.',
   'cribl-stream': 'Manage Cribl Stream data pipelines — inspect routes, check data flow, and troubleshoot ingestion.',
   virustotal: 'Look up file hashes, URLs, domains, and IPs against VirusTotal for malware and reputation data.',

@@ -11,6 +11,14 @@ from __future__ import annotations
 import ssl
 from typing import Optional, Union
 
+# The form's help for a card's ``ca_cert_path`` field.
+CA_CERT_HELP = (
+    "PEM trusted for this integration only, in place of the default store: the "
+    "private CA that signed the server certificate. A path on the Vigil backend "
+    "host; mount it into the container. Leave blank for the default store. "
+    "Ignored when SSL verification is off."
+)
+
 
 def tls_verify(
     verify_ssl: bool, ca_cert_path: Optional[str] = None

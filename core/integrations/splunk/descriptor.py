@@ -3,34 +3,135 @@
 from core.integrations._base.descriptor import (
     IntegrationDescriptor,
     IntegrationField,
+    SourceBadge,
     register_descriptor,
 )
+from core.integrations._base.tls import CA_CERT_HELP
 
 # What the self-hosted tool needs to log in; the MCP credential gate reads it too.
 SPLUNK_SELFHOSTED_REQUIRED = ("server_url", "username", "password")
 
+_DOCS = "https://docs.splunk.com/Documentation/Splunk/latest/RESTREF/RESTprolog"
+
+
+def _number(name: str, label: str, default: int, help: str) -> IntegrationField:
+    """A number the form shows its default for, as the placeholder too."""
+    return IntegrationField(
+        name,
+        value_type="int",
+        default=default,
+        label=label,
+        placeholder=str(default),
+        help=help,
+    )
+
+
 SPLUNK = register_descriptor(
     IntegrationDescriptor(
         id="splunk",
-        category="SIEM",
+        category="SIEM / Data Lake",
         # The self-hosted REST server Vigil ships; the official one is SPLUNK_MCP.
         mcp_server_names=("splunk-selfhosted",),
         fields=(
-            IntegrationField("server_url"),
-            IntegrationField("username"),
-            IntegrationField("password", secret=True),
+            IntegrationField(
+                "server_url",
+                kind="url",
+                label="Splunk Server URL",
+                required=True,
+                placeholder="https://splunk.example.com:8089",
+                help="Splunk management port (usually 8089)",
+            ),
+            IntegrationField(
+                "username", label="Username", required=True, placeholder="admin"
+            ),
+            IntegrationField("password", secret=True, label="Password", required=True),
             # Unset verifies: skipping it sends the login password to whoever answers.
-            IntegrationField("verify_ssl", value_type="bool", default=True),
-            IntegrationField("ca_cert_path"),
-            IntegrationField("lookback_hours", value_type="int"),
+            IntegrationField(
+                "verify_ssl",
+                value_type="bool",
+                default=True,
+                label="Verify SSL Certificate",
+                help=(
+                    "Leave on. For a private CA, set the CA Certificate Path instead "
+                    "of turning this off."
+                ),
+            ),
+            IntegrationField(
+                "ca_cert_path",
+                label="CA Certificate Path",
+                placeholder="/etc/vigil/certs/root-ca.pem",
+                help=CA_CERT_HELP,
+            ),
+            # Read nowhere yet, so its default changes no behaviour.
+            _number(
+                "lookback_hours",
+                "Lookback Hours",
+                168,
+                "Default time range for queries (in hours, default: 168 = 7 days)",
+            ),
             # Every search the rule checks send (Runs, Quiet, Sees) spends one.
-            IntegrationField("max_searches_per_hour", value_type="int", default=30),
-            IntegrationField("quiet_max_alerts_per_day", value_type="int", default=50),
+            _number(
+                "max_searches_per_hour",
+                "Max Rule-Check Searches per Hour",
+                30,
+                "How many searches Vigil's detection rule checks (Runs, Quiet, Sees) "
+                "may send this Splunk per hour. 0 sends none. Work over the budget "
+                "waits for the next sync.",
+            ),
+            _number(
+                "quiet_max_alerts_per_day",
+                "Quiet: Max Alerts per Day",
+                50,
+                "A saved search averaging more triggered alerts (or Enterprise "
+                "Security notables) per day than this (over up to 30 days) fails its "
+                "Quiet check.",
+            ),
             # Noisy and Silent thresholds; defaults are quiet.DEFAULTS.
-            IntegrationField("noisy_min_alerts", value_type="int", default=100),
-            IntegrationField("noisy_multiple", value_type="int", default=10),
-            IntegrationField("silent_days", value_type="int", default=7),
-            IntegrationField("silent_min_active_days", value_type="int", default=5),
+            _number(
+                "noisy_min_alerts",
+                "Noisy: Min Alerts Today",
+                100,
+                "A Splunk saved search fails its Noisy check when today (UTC, so far) "
+                "has at least this many alerts and the multiple below of its daily "
+                "mean over the 29 days before.",
+            ),
+            _number(
+                "noisy_multiple",
+                "Noisy: Multiple of Daily Mean",
+                10,
+                "How many times its own daily mean a Splunk saved search's alerts "
+                "today must reach to fail Noisy.",
+            ),
+            _number(
+                "silent_days",
+                "Silent: Days Without Alerts",
+                7,
+                "A Splunk saved search with no alert in this many days fails its "
+                "Silent check, if it fired on enough days of the rest of the 30.",
+            ),
+            _number(
+                "silent_min_active_days",
+                "Silent: Min Active Days Before",
+                5,
+                "How many distinct days with alerts, before the silent days, a Splunk "
+                "saved search needs to fail Silent. A rule that rarely fires is never "
+                "silent.",
+            ),
+        ),
+        name="Splunk (Self-Hosted)",
+        description=(
+            "Run SPL searches against a self-hosted Splunk over its REST API (port "
+            "8089) for log analysis, correlation searches, and alert triage. Server "
+            "URL and credentials are configured in Settings."
+        ),
+        functionality_type="Log Analysis & SIEM",
+        docs_url=_DOCS,
+        logo="splunk.svg",
+        data_source="splunk",
+        badge=SourceBadge("Splunk", "#65a637", "search"),
+        proxy_note=(
+            "Applies to the self-hosted REST client only, not the Splunk (Official "
+            "MCP) card, which uses the deployment egress proxy."
         ),
     )
 )
@@ -40,14 +141,44 @@ SPLUNK = register_descriptor(
 # ${SPLUNK_MCP_TOKEN} remote_target reads from these fields at each connect, so a
 # save is used with no restart. The URL is an ordinary field; one saved earlier
 # as the secret SPLUNK_MCP_URL, or set in the environment, still resolves.
+# No adapter polls it, so it names no data_source.
 SPLUNK_MCP = register_descriptor(
     IntegrationDescriptor(
         id="splunk-mcp",
-        category="SIEM",
+        category="SIEM / Data Lake",
         mcp_server_names=("splunk",),
         fields=(
-            IntegrationField("url"),
-            IntegrationField("token", secret=True),
+            IntegrationField(
+                "url",
+                kind="url",
+                label="MCP Server URL",
+                required=True,
+                placeholder="https://splunk-mcp.example.com/mcp",
+                help="The server's streamable-HTTP endpoint; https only.",
+            ),
+            IntegrationField(
+                "token",
+                secret=True,
+                label="Bearer Token",
+                required=True,
+                help=(
+                    "Sent as Authorization: Bearer <token>. Stored encrypted "
+                    "server-side; never sent to the browser."
+                ),
+            ),
         ),
+        name="Splunk (Official MCP)",
+        description=(
+            "The official Splunk MCP server, deployed separately from Splunk "
+            "Enterprise. Vigil connects to it over HTTPS with a bearer token, both "
+            "configured in Settings. SPLUNK_MCP_URL and SPLUNK_MCP_TOKEN in the "
+            "environment still work as a fallback."
+        ),
+        functionality_type="Log Analysis & SIEM",
+        docs_url=(
+            "https://www.splunk.com/en_us/blog/artificial-intelligence/"
+            "unlocking-ai-driven-operations-with-splunk-mcp-server-on-azure-marketplace.html"
+        ),
+        logo="splunk.svg",
     )
 )

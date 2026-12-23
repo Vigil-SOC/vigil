@@ -25,7 +25,9 @@ interface IntegrationsConfig {
 // the board's tile icons, from the shared set (no vendor logos)
 const CATEGORY_ICON: Record<string, IconName> = {
   SIEM: 'chart',
+  'SIEM / Data Lake': 'chart',
   'EDR/XDR': 'shield',
+  'EDR / XDR': 'shield',
   'Cloud Security': 'lock',
   'Network Security': 'graph',
   'Data Pipeline': 'flow',

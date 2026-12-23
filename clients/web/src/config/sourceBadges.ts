@@ -14,12 +14,6 @@ export interface SourceBadge {
 // whose descriptor names its data_source and badge is served with them (useSourceBadge).
 const SOURCE_BADGES: Record<string, SourceBadge> = {
   loglm: { label: 'LogLM', color: '#8a90a6', icon: 'brain' },
-  splunk: { label: 'Splunk', color: '#65a637', icon: 'search' },
-  crowdstrike: { label: 'CrowdStrike', color: '#e2705f', icon: 'shield' },
-  microsoft_defender: { label: 'Defender', color: '#2a7de1', icon: 'shield' },
-  azure_sentinel: { label: 'Sentinel', color: '#2a7de1', icon: 'shield' },
-  elastic: { label: 'Elastic', color: '#f0bf1a', icon: 'bolt' },
-  opensearch: { label: 'OpenSearch', color: '#005eb8', icon: 'search' },
   aws_security_hub: { label: 'Security Hub', color: '#e88b1a', icon: 'shield' },
   darktrace: { label: 'Darktrace', color: '#8a90a6', icon: 'eye' },
   cloudflare_cloudy: { label: 'Cloudflare', color: '#8a90a6', icon: 'shield' },
@@ -39,13 +33,7 @@ const SOURCE_BADGES: Record<string, SourceBadge> = {
 
 // integration catalog id -> stored data_source / federation source_id, for the catalog entries that have a collector
 export const CATALOG_TO_SOURCE: Record<string, string> = {
-  crowdstrike: 'crowdstrike',
-  splunk: 'splunk',
-  'elastic-siem': 'elastic',
-  'azure-sentinel': 'azure_sentinel',
   'aws-security-hub': 'aws_security_hub',
-  'microsoft-defender': 'microsoft_defender',
-  opensearch: 'opensearch',
 }
 
 /** An integration's data_source: its served definition's, else CATALOG_TO_SOURCE. */
