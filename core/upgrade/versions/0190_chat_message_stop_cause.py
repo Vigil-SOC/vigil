@@ -1,12 +1,12 @@
 """A chat answer the provider cut off keeps why (#6815).
 
-Chains after ``0188_finding_emulation``.
+Chains after ``0189_atomic_list_tests_class``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0189_chat_message_stop_cause"
-down_revision = "0188_finding_emulation"
+revision = "0190_chat_message_stop_cause"
+down_revision = "0189_atomic_list_tests_class"
 
 
 def upgrade() -> None:
