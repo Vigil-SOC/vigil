@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { casesApi, notesApi, type Note } from '../../services/api'
 import { slaLevel } from '../../shared/LevelBadge'
+import { EmulationMark } from '../../shared/EmulationMark'
 import { StatePill } from '../../shared/StatePill'
 import { useNoSideways } from '../../shared/useNoSideways'
 import { utcDay } from '../../shared/utc'
@@ -181,6 +182,7 @@ function Alerts({ caseId, items }: { caseId: string; items: CaseLinkedFinding[] 
           return (
             <li key={item.finding_id}>
               <span className="side-clamp" title={text}>{text}</span>
+              {item.emulation && <EmulationMark mark={item.emulation} />}
               {data?.[item.finding_id] && <RuleLineView card={data[item.finding_id]} />}
               {item.source_link && <a href={item.source_link} target="_blank" rel="noreferrer">Open in source</a>}
             </li>

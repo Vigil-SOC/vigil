@@ -11,6 +11,8 @@ needs:
   - read_skill
   # Every tool bound as an emulator (its row under Settings → Limits & autonomy).
   - emulation
+  # The tests an emulator holds for a technique, to run several variations.
+  - emulation_tests
   - identify_gaps
   - emulate_next
   - analyze_coverage

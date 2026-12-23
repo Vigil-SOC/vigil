@@ -550,6 +550,7 @@ def _load(
                 "rescued_at": finding.rescued_at,
                 "rescued_by": finding.rescued_by,
                 "rescue_reason": finding.rescue_reason,
+                "emulation": finding.emulation,
             }
     # A rescue names who by username, as the audit trail does.
     rescuers = {f["rescued_by"] for f in findings.values() if f["rescued_by"]}
@@ -891,6 +892,8 @@ def _present(
         "threat_intel_check": (
             _threat_intel_check(finding) if kind == "detection" else None
         ),
+        # The emulated step that explains the alert (#6773), as stored.
+        "emulation": finding.get("emulation") if finding else None,
         "finding_id": row.get("finding_id"),
         "created_at": _iso(created if isinstance(created, datetime) else None),
         "decided_at": _iso(decided if isinstance(decided, datetime) else None),

@@ -28,7 +28,7 @@ import type { SectionProps } from './types'
 import IntentReportCard from './IntentReportCard'
 import SiteContextCard from './SiteContextCard'
 import RolloutLimitsCard from './RolloutLimitsCard'
-import EmulatorsBlock from './EmulatorsBlock'
+import EmulatorsBlock, { CEILING_CARD_ID } from './EmulatorsBlock'
 import {
   aiConfigApi,
   approvalsApi,
@@ -796,6 +796,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
   const [floor, setFloor] = useState('')
   const outsideTools = useOutsideTools()
   const emulation = useEmulation()
+  const { reload: reloadEmulation } = emulation
   const [allTools, setAllTools] = useState(false)
   const { hasPermission, user } = useAuth()
   const machine = Boolean(user?.service_account)
@@ -862,6 +863,13 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
       cancelled = true
     }
   }, [intentRevision])
+  // A scheduled run's blocked reason follows the ceiling and the tools' classes; skip the first reads.
+  const emulationSeen = useRef(false)
+  useEffect(() => {
+    if (!ceiling.ceiling || !outsideTools.tools) return
+    if (emulationSeen.current) void reloadEmulation()
+    emulationSeen.current = true
+  }, [ceiling.ceiling, outsideTools.tools, reloadEmulation])
   // Opens Advanced, then scrolls once the site card has rendered.
   const [toSite, setToSite] = useState(0)
   const showSite = () => {
@@ -1961,6 +1969,7 @@ export default function AutoInvestigateSection({ notify, openChat }: SectionProp
 
       <SettingsCard
         wide
+        id={CEILING_CARD_ID}
         title="What tools may do on their own"
         desc="Applies at once, to cases already running. Each workflow’s own tool permissions are shown in Agents & workflows."
         actions={
