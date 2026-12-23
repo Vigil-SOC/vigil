@@ -137,7 +137,6 @@ export interface IntegrationMetadata {
   category: string
   description: string
   functionality_type?: string
-  has_ui?: boolean
   icon?: string
   /** Vendor logo from the design package (assets/vendors); without one the
    *  console shows the category icon. */
@@ -148,7 +147,7 @@ export interface IntegrationMetadata {
   // ``fields`` and renders it under the "Network / Proxy" section.
   proxy_supported?: boolean
   // Appended to the proxy type help text when the proxy covers only part of
-  // the integration (e.g. one of its servers).
+  // the integration (e.g. one of its servers). Served from the descriptor's proxy_note.
   proxy_note?: string
   // Set on a definition served from its descriptor (GET /api/config/integration-definitions):
   // the data_source its findings carry and their chip, and whether it launches no server.

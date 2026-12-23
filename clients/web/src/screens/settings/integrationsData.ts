@@ -24,7 +24,7 @@ const servedFor = (serverName: string) => getServedDefinition(SERVER_TO_INTEGRAT
 
 /** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch.
  *  A served definition says so itself. */
-const SERVERLESS = new Set(['sqs-relay', 'azure-sentinel'])
+const SERVERLESS = new Set(['sqs-relay'])
 export const isServerless = (name: string, instances?: Instances) => {
   const base = instances?.[name] ?? name
   const served = getServedDefinition(base)
@@ -61,8 +61,6 @@ export const logoForServer = (serverName: string) =>
 export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   loglm: 'LogLM',
   'sqs-relay': 'SQS Webhook Relay',
-  splunk: 'Splunk (Official MCP)',
-  'splunk-selfhosted': 'Splunk (Self-Hosted)',
   'amazon-security-lake': 'Amazon Security Lake',
   'aws-mcp': 'AWS MCP',
 }))
@@ -81,8 +79,8 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'Internal / Platform', icon: 'grid', servers: ['security-detections'] },
   { label: 'DeepTempo', icon: 'brain', servers: ['loglm'] },
   { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
-  { label: 'EDR / XDR', icon: 'shield', servers: ['crowdstrike', 'microsoft-defender'] },
-  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'azure-sentinel', 'sqs-relay'] },
+  { label: 'EDR / XDR', icon: 'shield', servers: [] },
+  { label: 'SIEM / Data Lake', icon: 'search', servers: ['amazon-security-lake', 'sqs-relay'] },
   { label: 'Threat Intelligence', icon: 'target', servers: ['gcp-threat-intel', 'firecrawl'] },
   { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'aws-mcp'] },
   { label: 'Identity & Access', icon: 'user', servers: [] },
@@ -119,14 +117,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   firecrawl: 'Web search and page retrieval for an investigation. Retrieved pages are scrubbed and delimited before a model sees them — a page is data, not direction.',
   'security-detections': 'Searches across 30,000+ detection rules (Sigma, Splunk, Elastic, KQL). Powers detection gap analysis and rule recommendations.',
   github: 'Access GitHub repos, issues, PRs, and code search. Useful for looking up detection rule history, IaC configs, or creating remediation issues.',
-  crowdstrike: 'Query CrowdStrike Falcon for endpoint detections, host info, and IOC management. Requires Falcon API credentials. Optional for the Day 1 Report: Hosts: Read, which also feeds entity facts and lets agents search Falcon hosts; and, for its Known-exploited vulnerabilities module, Vulnerabilities: Read with a Spotlight subscription. Alert collection uses the read scope alert collection needs.',
-  'microsoft-defender': 'Query Microsoft Defender XDR alerts and device info. Alerts are read from Microsoft Graph and need SecurityAlert.Read.All; Sentinel alerts are left to the Sentinel integration. Optional for the Day 1 Report: Machine.Read.All, which also lets agents look up a Defender machine by id; and, for its Known-exploited vulnerabilities module, the Microsoft Graph permission ThreatHunting.Read.All (application, admin-consented) with MDE P2 or Defender Vulnerability Management; an install that granted AdvancedQuery.Read.All must add it. Public cloud only.',
-  splunk: 'The official Splunk MCP server, deployed separately from Splunk Enterprise. Vigil connects to it over HTTPS with a bearer token, both configured in Settings. SPLUNK_MCP_URL and SPLUNK_MCP_TOKEN in the environment still work as a fallback.',
-  'splunk-selfhosted': 'Run SPL searches against a self-hosted Splunk over its REST API (port 8089) for log analysis, correlation searches, and alert triage. Server URL and credentials are configured in Settings.',
-  elastic: 'Query Elasticsearch and Elastic Security for logs, IOC hits, and detection alerts. Requires an Elasticsearch URL and API key or username/password.',
-  opensearch: 'Query OpenSearch for logs and IOC hits, and ingest Security Analytics findings. Requires an OpenSearch URL and username/password.',
   'amazon-security-lake': 'Search Amazon Security Lake\'s OCSF sources with Athena SQL, one region per call. Read-only. Only the regions you allow return rows; the others answer with a query id and no rows or counts.',
-  'azure-sentinel': 'Collect Microsoft Sentinel incidents as findings and list its analytics rules, with a service principal that can read the workspace.',
   'gcp-threat-intel': 'Google Threat Intelligence (Mandiant + VirusTotal) for threat actor profiles, campaigns, and IOC enrichment.',
   'aws-mcp': 'The AWS-managed MCP Server: AWS documentation, skills and Region availability, and run_script for AWS API calls as the AWS MCP card\'s IAM identity, with whatever its policy allows.',
   'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',

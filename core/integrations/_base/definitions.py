@@ -3,7 +3,8 @@
 Built from the descriptor registry alone: a definition never holds a saved
 value, so this module reads no config row and no secret. The shape is the
 console's ``IntegrationMetadata`` (``clients/web/src/config/integrationSchema.ts``)
-plus ``data_source``, ``polled``, ``badge``, ``serverless`` and ``proxy_supported``.
+plus ``data_source``, ``polled``, ``badge``, ``serverless``, ``proxy_supported``
+and ``proxy_note``.
 """
 
 from __future__ import annotations
@@ -62,7 +63,6 @@ def definition(d: IntegrationDescriptor) -> Optional[Dict[str, Any]]:
     """One descriptor's card and form; None when it carries no display data."""
     if not d.name:
         return None
-    from core.integrations.integration_bridge_service import serverless
     from core.integrations.integration_secrets import PROXY_SUPPORTED
 
     out: Dict[str, Any] = {
@@ -71,7 +71,9 @@ def definition(d: IntegrationDescriptor) -> Optional[Dict[str, Any]]:
         "category": d.category,
         "description": d.description or "",
         "fields": [_field(f) for f in d.fields if f.label],
-        "serverless": serverless(d.id),
+        # Launches no server: a row per saved config, with no MCP switch. Wider
+        # than serverless(), which also asks for instances (Sentinel has none).
+        "serverless": not d.mcp_server_names,
         "proxy_supported": d.id in PROXY_SUPPORTED,
     }
     optional = {
@@ -80,6 +82,7 @@ def definition(d: IntegrationDescriptor) -> Optional[Dict[str, Any]]:
         "functionality_type": d.functionality_type,
         "logo": logo_url(d.id) if d.logo else None,
         "data_source": d.data_source,
+        "proxy_note": d.proxy_note,
     }
     out.update({k: v for k, v in optional.items() if v is not None})
     if d.data_source:
