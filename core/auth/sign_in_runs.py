@@ -40,6 +40,27 @@ def live_runs(sign_in_ids: Iterable[str]) -> dict[str, str]:
     return _tree("sign_in_id = ANY(:sids) AND ", {"sids": list(sign_in_ids)})
 
 
+def case_runs(case_id: str) -> dict[str, str]:
+    """As ``live_runs``, for the runs filed under this case, minus the ones already
+    asked to stop (an ``abort`` directive is queued; ``escalate_overdue`` makes sure)."""
+    runs = _tree("trigger_context->>'case_id' = :case_id AND ", {"case_id": case_id})
+    if not runs:
+        return runs
+    from core.storage.connection import get_db_session
+
+    with get_db_session() as session:
+        asked = set(
+            session.execute(
+                text(
+                    "SELECT CAST(run_id AS text) FROM agent_directives"
+                    " WHERE kind = 'abort' AND CAST(run_id AS text) = ANY(:ids)"
+                ),
+                {"ids": list(runs)},
+            ).scalars()
+        )
+    return {run_id: label for run_id, label in runs.items() if run_id not in asked}
+
+
 def in_flight_runs() -> dict[str, str]:
     """As ``live_runs``, for every in-flight run whatever started it."""
     return _tree("", {})
@@ -89,8 +110,14 @@ def _reject_pending(run_id: str) -> None:
                 pass
 
 
-def _stop(runs: dict[str, str]) -> dict[str, str]:
-    """Stop each run; the ones that were stopped, with their labels."""
+def _stop(
+    runs: dict[str, str],
+    reason: str = STOP_REASON,
+    actor: str = _ACTOR,
+    settle=_reject_pending,
+) -> dict[str, str]:
+    """Stop each run, then ``settle`` its open asks; the ones that were stopped,
+    with their labels."""
     from core.workflows.run_cancel import stop_run
     from core.workflows.workflow_run_service import WorkflowRunService
 
@@ -98,12 +125,12 @@ def _stop(runs: dict[str, str]) -> dict[str, str]:
     stopped: dict[str, str] = {}
     for run_id, label in runs.items():
         try:
-            answer = stop_run(run_id, STOP_REASON, _ACTOR)
-            _reject_pending(run_id)
+            answer = stop_run(run_id, reason, actor)
+            settle(run_id)
             # The row finishes when the run's ending is delivered; only a run with no
             # record to follow is finished here.
             finalized = not answer["recorded"] and service.finalize_run(
-                run_id, status="cancelled", error=STOP_REASON
+                run_id, status="cancelled", error=reason
             )
         except Exception:  # noqa: BLE001 - one run must not keep the rest running
             logger.exception("could not stop run %s of an ended sign-in", run_id)
