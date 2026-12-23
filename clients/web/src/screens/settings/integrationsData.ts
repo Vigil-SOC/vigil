@@ -23,13 +23,14 @@ export const baseServerOf = (serverName: string, instances?: Instances) =>
 const servedFor = (serverName: string) => getServedDefinition(SERVER_TO_INTEGRATION.get(serverName) ?? serverName)
 
 /** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch.
- *  A served definition says so itself. */
-export const isServerless = (name: string, instances?: Instances) => !!getServedDefinition(instances?.[name] ?? name)?.serverless
+ *  A served definition says so itself. LogLM's launches nothing either, but its row is its intake switch (withLoglm). */
+export const isServerless = (name: string, instances?: Instances) =>
+  name !== 'loglm' && !!getServedDefinition(instances?.[name] ?? name)?.serverless
 
 /** A row's title; an instance reads `<integration> · <label>`. */
 export function serverTitle(serverName: string, instances?: Instances): string {
   const base = instances?.[serverName]
-  const title = (s: string) => servedFor(s)?.name ?? SERVER_DISPLAY_NAMES.get(s) ?? prettyServerName(s)
+  const title = (s: string) => servedFor(s)?.name ?? prettyServerName(s)
   return base ? `${title(serverForIntegration(base))} · ${serverName.slice(base.length + 1)}` : title(serverName)
 }
 
@@ -50,39 +51,30 @@ export function getIntegrationForServer(serverName: string, instances?: Instance
 export const logoForServer = (serverName: string) =>
   getAllIntegrations().find((i) => i.id === (SERVER_TO_INTEGRATION.get(serverName) ?? serverName))?.logo
 
-/** Card-title overrides for `prettyServerName`. Fix casing/branding here rather
- *  than renaming the server id, which is load-bearing (mcp-config.json, backend
- *  registration, persisted enabled-state store). */
-export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
-  loglm: 'LogLM',
-}))
-
 interface McpCategory {
   label: string
   /** the neutral mark of a vendor with no logo */
   icon: IconName
-  servers: string[]
 }
 
-/** Display categories, in order. A server matches its served definition's category, else the first
-    category whose `servers` list contains it; anything unmatched lands in "Other". A row stays when
-    its list empties: categoryIcon and categoryRank read it for served definitions. */
+/** Display categories and their icons, in order. A server's category is its served definition's;
+    anything else lands in "Other". */
 export const MCP_CATEGORIES: McpCategory[] = [
-  { label: 'Internal / Platform', icon: 'grid', servers: ['security-detections'] },
-  { label: 'DeepTempo', icon: 'brain', servers: ['loglm'] },
-  { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
-  { label: 'EDR / XDR', icon: 'shield', servers: [] },
-  { label: 'SIEM / Data Lake', icon: 'search', servers: [] },
-  { label: 'Threat Intelligence', icon: 'target', servers: ['gcp-threat-intel', 'firecrawl'] },
-  { label: 'Cloud Security', icon: 'cloud', servers: [] },
-  { label: 'Identity & Access', icon: 'user', servers: [] },
-  { label: 'Asset & CMDB', icon: 'folder', servers: [] },
-  { label: 'Network Security', icon: 'globe', servers: [] },
-  { label: 'Observability', icon: 'chart', servers: [] },
-  { label: 'Incident Management', icon: 'alert', servers: [] },
-  { label: 'Communications', icon: 'comment', servers: [] },
-  { label: 'Sandbox / Analysis', icon: 'eye', servers: [] },
-  { label: 'Adversary Emulation', icon: 'bolt', servers: [] },
+  { label: 'Internal / Platform', icon: 'grid' },
+  { label: 'DeepTempo', icon: 'brain' },
+  { label: 'Reference Servers', icon: 'doc' },
+  { label: 'EDR / XDR', icon: 'shield' },
+  { label: 'SIEM / Data Lake', icon: 'search' },
+  { label: 'Threat Intelligence', icon: 'target' },
+  { label: 'Cloud Security', icon: 'cloud' },
+  { label: 'Identity & Access', icon: 'user' },
+  { label: 'Asset & CMDB', icon: 'folder' },
+  { label: 'Network Security', icon: 'globe' },
+  { label: 'Observability', icon: 'chart' },
+  { label: 'Incident Management', icon: 'alert' },
+  { label: 'Communications', icon: 'comment' },
+  { label: 'Sandbox / Analysis', icon: 'eye' },
+  { label: 'Adversary Emulation', icon: 'bolt' },
 ]
 
 /** The neutral icon for a category; anything unlisted ("Other") gets a plain link. */
@@ -90,9 +82,8 @@ export const categoryIcon = (label: string): IconName => MCP_CATEGORIES.find((c)
 
 export const OTHER_CATEGORY = 'Other'
 
-/** A server's category label: its served definition's, else the first MCP_CATEGORIES list naming it. */
-export const categoryOf = (server: string): string =>
-  servedFor(server)?.category ?? MCP_CATEGORIES.find((c) => c.servers.includes(server))?.label ?? OTHER_CATEGORY
+/** A server's category label: its served definition's, else "Other". */
+export const categoryOf = (server: string): string => servedFor(server)?.category ?? OTHER_CATEGORY
 
 /** A category's place in MCP_CATEGORIES; an unlisted one sorts last. */
 export const categoryRank = (server: string): number => {
@@ -100,17 +91,9 @@ export const categoryRank = (server: string): number => {
   return i < 0 ? MCP_CATEGORIES.length : i
 }
 
-/** A server's card description: its served definition's summary or description, else SERVER_DESCRIPTIONS. */
+/** A server's card description: its served definition's summary or description. */
 export const serverDescription = (server: string): string | undefined =>
-  servedFor(server)?.summary || servedFor(server)?.description || SERVER_DESCRIPTIONS.get(server)
-
-export const SERVER_DESCRIPTIONS = new Map(Object.entries({
-  loglm: 'DeepTempo LogLM anomaly findings pushed to Vigil. The switch accepts or refuses them.',
-  firecrawl: 'Web search and page retrieval for an investigation. Retrieved pages are scrubbed and delimited before a model sees them — a page is data, not direction.',
-  'security-detections': 'Searches across 30,000+ detection rules (Sigma, Splunk, Elastic, KQL). Powers detection gap analysis and rule recommendations.',
-  github: 'Access GitHub repos, issues, PRs, and code search. Useful for looking up detection rule history, IaC configs, or creating remediation issues.',
-  'gcp-threat-intel': 'Google Threat Intelligence (Mandiant + VirusTotal) for threat actor profiles, campaigns, and IOC enrichment.',
-}))
+  servedFor(server)?.summary || servedFor(server)?.description
 
 /** An instance label: 1 to 12 lowercase letters and digits, starting with a letter, not `tmp`. Same as valid_label on the server. */
 export const LABEL_RULE = '1 to 12 lowercase letters and digits, starting with a letter; not tmp.'
