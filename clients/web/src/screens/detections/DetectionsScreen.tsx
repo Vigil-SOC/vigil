@@ -942,7 +942,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                   )}
                 </div>
                 <div className="de-right">
-                  <button type="button" className="btn ghost de-act" onClick={() => (r.worst === 'kept' ? setOpen({ id: r.rule_id, what: 'exceptions' }) : openChat(prompt(r, days)))}>{h.action}</button>
+                  {(r.worst === 'kept' || openChat) && <button type="button" className="btn ghost de-act" onClick={() => (r.worst === 'kept' ? setOpen({ id: r.rule_id, what: 'exceptions' }) : openChat?.(prompt(r, days)))}>{h.action}</button>}
                 </div>
                 {excOpen && <RuleExceptions ruleId={r.rule_id} onChanged={() => refreshRule(r.rule_id)} />}
                 {fdOpen && <RuleFindings ruleId={r.rule_id} onOpen={setFinding} />}

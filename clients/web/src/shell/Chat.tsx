@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type DragEvent,
   type KeyboardEvent,
 } from 'react'
@@ -293,7 +294,12 @@ function VigilMessage({
   )
 }
 
-export default function Chat({
+/** No chat access, no dock and no case composer: the route's own gate decides, so a custom role follows it. */
+export default function Chat(props: ComponentProps<typeof ChatPanel>) {
+  return useAuth().can('post /api/claude/chat/stream') ? <ChatPanel {...props} /> : null
+}
+
+function ChatPanel({
   open,
   onClose,
   seed,
@@ -340,7 +346,9 @@ export default function Chat({
 }) {
   const auth = useAuth()
   const userId = auth.user?.user_id ?? null
-  const canBuild = auth.hasPermission('automation.write')
+  // past conversations are their own route: refused, the list says so rather than "none yet"
+  const canHistory = auth.can('get /api/conversations/')
+  const can = auth.can
   const [messages, setMessages] = useState<ChatMsg[]>([])
   const [draft, setDraft] = useState('')
   const [loading, setLoading] = useState(false)
@@ -358,7 +366,7 @@ export default function Chat({
     phase: histPhase,
     reload: reloadHistory,
     offline: historyOffline,
-  } = useConversations(showArchived, histQuery, userId)
+  } = useConversations(showArchived, histQuery, userId, canHistory)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   // null: the field is omitted. "" clears a case already stored on the row.
@@ -616,7 +624,7 @@ export default function Chat({
   const typed = pinned ? null : parseLine(draft)
   const command = typed?.kind === 'command' && DOCK_COMMANDS.includes(typed.command.id) ? typed : null
   const attachment = attachmentOf(file)
-  const binding = command ? bindLine(command, null, { openCaseId: caseId || null, jira: NO_JIRA, attachment, canBuild }) : null
+  const binding = command ? bindLine(command, null, { openCaseId: caseId || null, jira: NO_JIRA, attachment, can }) : null
 
   // With no hypothesis typed, the coverage check proposes one from the file, as in the command bar.
   const needsProposal = command?.command.id === 'hunt' && !command.word && file?.status === 'ready' && !!file.file && file.proposal === null
@@ -656,7 +664,7 @@ export default function Chat({
         openCaseId: caseId || null,
         jira: NO_JIRA,
         attachment,
-        canBuild,
+        can,
         notify,
         // the conversation follows the run's case once it has started; the drawer stays as it is
         onOpenCase: (id) => { started = id },
@@ -1401,7 +1409,7 @@ export default function Chat({
             aria-label="Search conversations"
             placeholder="Search conversations…"
             value={histQuery}
-            disabled={offline}
+            disabled={offline || !canHistory}
             autoFocus
             onChange={(e) => setHistQuery(e.target.value)}
           />
@@ -1411,14 +1419,16 @@ export default function Chat({
             type="checkbox"
             checked={showArchived}
             onChange={(e) => setShowArchived(e.target.checked)}
-            disabled={offline}
+            disabled={offline || !canHistory}
           />
           Show archived
         </label>
         {offline && <span className="chist-note">Offline — showing cached conversations.</span>}
       </div>
       <div className="chist-list">
-        {histPhase === 'loading' ? (
+        {!canHistory ? (
+          <div className="chist-empty">Viewing past conversations needs chat access, which your account does not have.</div>
+        ) : histPhase === 'loading' ? (
           <div className="chist-empty">Loading…</div>
         ) : histRows.length === 0 ? (
           <div className="chist-empty">
