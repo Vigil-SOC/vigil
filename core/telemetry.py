@@ -3,8 +3,7 @@ core/telemetry.py — OpenTelemetry bootstrap for Vigil SOC.
 
 Metrics are always on: the Prometheus reader behind /metrics is a local pull.
 Traces and OTLP metric export start only when OTEL_EXPORTER_OTLP_ENDPOINT is
-set; otherwise the tracer helpers are no-ops. If the SDK cannot be imported
-every public function returns a no-op object. Telemetry failures never crash
+set; otherwise the tracer helpers are no-ops. Telemetry failures never crash
 the application. Span schema: docs/telemetry.md.
 
 Environment variables:
@@ -19,6 +18,9 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
+
+from opentelemetry import trace
+from opentelemetry.metrics import NoOpMeter
 
 from core.config import get_settings, vigil_path
 
@@ -44,95 +46,6 @@ def otlp_endpoint() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Fallback no-op classes (used when OTEL is disabled or SDK missing)
-# ---------------------------------------------------------------------------
-
-
-class _NoOpSpan:
-    """No-op span satisfying the OpenTelemetry Span interface."""
-
-    def set_attribute(self, key: str, value: Any) -> None:
-        pass
-
-    def set_status(self, status: Any, description: Optional[str] = None) -> None:
-        pass
-
-    def record_exception(
-        self,
-        exception: BaseException,
-        attributes: Any = None,
-        timestamp: Any = None,
-        escaped: bool = False,
-    ) -> None:
-        pass
-
-    def add_event(
-        self, name: str, attributes: Any = None, timestamp: Any = None
-    ) -> None:
-        pass
-
-    def end(self, end_time: Any = None) -> None:
-        pass
-
-    def is_recording(self) -> bool:
-        """OTEL SDK defines is_recording as a callable method, not a property."""
-        return False
-
-    def get_span_context(self) -> Any:
-        return None
-
-    def __enter__(self) -> "_NoOpSpan":
-        return self
-
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
-        return False
-
-
-class _FallbackNoOpTracer:
-    """No-op tracer returned when OTEL is disabled or unavailable."""
-
-    def start_span(self, name: str, **kwargs: Any) -> _NoOpSpan:
-        return _NoOpSpan()
-
-    def start_as_current_span(self, name: str, **kwargs: Any) -> _NoOpSpan:
-        return _NoOpSpan()
-
-
-class _NoOpInstrument:
-    """No-op metric instrument (counter, histogram, gauge, etc.)."""
-
-    def add(self, amount: Any, attributes: Any = None) -> None:
-        pass
-
-    def record(self, amount: Any, attributes: Any = None) -> None:
-        pass
-
-
-class _FallbackNoOpMeter:
-    """No-op meter returned when OTEL is disabled or unavailable."""
-
-    def create_counter(self, name: str, **kwargs: Any) -> _NoOpInstrument:
-        return _NoOpInstrument()
-
-    def create_histogram(self, name: str, **kwargs: Any) -> _NoOpInstrument:
-        return _NoOpInstrument()
-
-    def create_observable_gauge(self, name: str, **kwargs: Any) -> _NoOpInstrument:
-        return _NoOpInstrument()
-
-    def create_up_down_counter(self, name: str, **kwargs: Any) -> _NoOpInstrument:
-        return _NoOpInstrument()
-
-    def create_observable_counter(self, name: str, **kwargs: Any) -> _NoOpInstrument:
-        return _NoOpInstrument()
-
-    def create_observable_up_down_counter(
-        self, name: str, **kwargs: Any
-    ) -> _NoOpInstrument:
-        return _NoOpInstrument()
-
-
-# ---------------------------------------------------------------------------
 # Internal initialization
 # ---------------------------------------------------------------------------
 
@@ -153,7 +66,6 @@ def _resource(service_name: str) -> Any:
 
 def _init_tracing(service_name: str, endpoint: str) -> None:
     """Install the TracerProvider exporting to *endpoint*. Raises on any failure."""
-    from opentelemetry import trace
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
@@ -281,7 +193,7 @@ def get_tracer(name: str) -> Any:
             return _tracer_provider.get_tracer(name)
         except Exception:
             pass
-    return _FallbackNoOpTracer()
+    return trace.NoOpTracer()
 
 
 def get_meter(name: str) -> Any:
@@ -291,7 +203,7 @@ def get_meter(name: str) -> Any:
             return _meter_provider.get_meter(name)
         except Exception:
             pass
-    return _FallbackNoOpMeter()
+    return NoOpMeter(name)
 
 
 def inject_traceparent(carrier: Optional[dict] = None) -> dict:
@@ -330,13 +242,20 @@ def extract_traceparent(carrier: dict) -> Any:
     return None
 
 
-def create_genai_metrics(meter: Any) -> dict:
-    """
-    Create and return the GenAI metric instruments used for LLM observability.
+# GenAI instruments, created on first record. Only cached once the real
+# MeterProvider is installed: get_meter() before init_telemetry() returns
+# a NoOpMeter, and caching that would silence the counters for the
+# life of the process.
+_genai_metrics: Optional[dict] = None
 
-    Keys: llm_calls, llm_duration, llm_tokens, llm_cost_usd, llm_budget_unenforced
-    """
-    return {
+
+def _genai() -> dict:
+    """The GenAI metric instruments used for LLM observability."""
+    global _genai_metrics
+    if _genai_metrics is not None:
+        return _genai_metrics
+    meter = get_meter("vigil.llm")
+    found = {
         "llm_calls": meter.create_counter(
             "vigil.llm.calls.total",
             description="Total LLM API calls",
@@ -358,13 +277,9 @@ def create_genai_metrics(meter: Any) -> dict:
             description="LLM dispatches sent without a Bifrost virtual key (x-bf-vk)",
         ),
     }
-
-
-# GenAI instruments, created on first record. Only cached once the real
-# MeterProvider is installed: get_meter() before init_telemetry() returns
-# _FallbackNoOpMeter, and caching that would silence the counters for the
-# life of the process.
-_genai_metrics: Optional[dict] = None
+    if not isinstance(meter, NoOpMeter):
+        _genai_metrics = found
+    return found
 
 
 def record_llm_call(
@@ -389,7 +304,6 @@ def record_llm_call(
     disabled. An unpriced call (``cost_usd is None``) is still counted, but
     adds nothing to the cost instrument rather than a guessed $0.
     """
-    global _genai_metrics
     try:
         # Normalise everything before touching any instrument so a bad value
         # skips the whole record rather than leaving the four out of step.
@@ -407,13 +321,7 @@ def record_llm_call(
             "outcome": outcome,
         }
 
-        metrics = _genai_metrics
-        if metrics is None:
-            meter = get_meter("vigil.llm")
-            metrics = create_genai_metrics(meter)
-            if _metrics_initialized and not isinstance(meter, _FallbackNoOpMeter):
-                _genai_metrics = metrics
-
+        metrics = _genai()
         metrics["llm_calls"].add(1, attrs)
         metrics["llm_duration"].record(duration, attrs)
         if cost is not None:
@@ -433,20 +341,13 @@ def record_budget_unenforced(reason: str) -> None:
     ``not_configured``, ``dev_mode``, ``unlimited``). Never raises; a no-op when
     OTEL is disabled.
     """
-    global _genai_metrics
     try:
-        metrics = _genai_metrics
-        if metrics is None:
-            meter = get_meter("vigil.llm")
-            metrics = create_genai_metrics(meter)
-            if _metrics_initialized and not isinstance(meter, _FallbackNoOpMeter):
-                _genai_metrics = metrics
-        metrics["llm_budget_unenforced"].add(1, {"reason": reason})
+        _genai()["llm_budget_unenforced"].add(1, {"reason": reason})
     except Exception:
         pass
 
 
-def shutdown() -> None:
+def shutdown_telemetry() -> None:
     """
     Flush and shut down all telemetry providers.
 
@@ -478,10 +379,6 @@ def shutdown() -> None:
     _tracing_initialized = False
 
 
-# Alias used in the plan and by callers that prefer the longer name
-shutdown_telemetry = shutdown
-
-
 # ---------------------------------------------------------------------------
 # Structured JSON logging with OTEL trace correlation (#59)
 # ---------------------------------------------------------------------------
@@ -490,8 +387,6 @@ shutdown_telemetry = shutdown
 def current_trace_ids() -> tuple[str, str]:
     """Hex (trace_id, span_id) of the active OTEL span, or empty strings."""
     try:
-        from opentelemetry import trace
-
         ctx = trace.get_current_span().get_span_context()
         if ctx and ctx.is_valid:
             return format(ctx.trace_id, "032x"), format(ctx.span_id, "016x")
