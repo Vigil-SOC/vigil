@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import type { ConsoleScreenProps } from '../../shared/types'
@@ -149,9 +149,19 @@ interface RulesReport {
   offset: number
   rules: RuleRow[]
   by_siem: Partial<Record<Siem, SiemTally>>
-  blind_spots: { data_source: string; tool: string; rules: number }[]
+  blind_spots: { data_source: string; tool: string; rules: number; renames?: Rename[] }[]
   fires_window_days: number
   limits: string
+}
+
+/** A field the source's events stopped holding, and the names that arrive in its place. */
+interface Rename {
+  field: string
+  /** One: a likely rename; two or more: ambiguous; none: no name match found. */
+  to: string[]
+  /** When a Sees check last recorded events holding the old field. */
+  last_held: string | null
+  rule_ids: number[]
 }
 
 const HEALTH: Record<RuleHealth, { label: string; tone: string; note: string; action: string }> = {
@@ -297,6 +307,33 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
         />
       )}
       {section === 'rules' ? <RulesTab goSettings={goSettings} openChat={openChat} onImport={canImport ? () => setImporting(true) : undefined} /> : section === 'coverage' ? <CoverageMap goSettings={goSettings} /> : section === 'engagements' ? <Engagements /> : <ProposedRules />}
+    </div>
+  )
+}
+
+const heldDay = (iso: string | null) => {
+  const at = iso ? new Date(iso) : null
+  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : null
+}
+
+/** One old field under its blind spot: the name that replaced it, the candidates, or none. */
+function RenameItem({ r, open }: { r: Rename; open: (ids: number[]) => void }) {
+  const day = heldDay(r.last_held)
+  const label = r.to.length === 1 ? 'Likely rename' : r.to.length > 1 ? 'Ambiguous' : 'Missing field'
+  return (
+    <div className={`de-rename ${r.to.length === 1 ? 'likely' : ''}`}>
+      <div className="de-rename-names">
+        <b>{label}</b>
+        <code title={r.field}>{r.field}</code>
+        <span aria-label="to">→</span>
+        {r.to.length === 0 ? <em>no name match found</em> : r.to.map((t, i) => <Fragment key={t}>{i > 0 && <span>or</span>}<code title={t}>{t}</code></Fragment>)}
+      </div>
+      <div className="de-rename-note">
+        {r.to.length > 1 && <>{r.to.length} matching names, so none is claimed · </>}
+        {day ? <>Events last held <code>{r.field}</code> on {day}</> : <>No event holds <code>{r.field}</code></>}
+        {' · '}
+        <button type="button" className="de-link" onClick={() => open(r.rule_ids)}>{plural(r.rule_ids.length, 'rule reads it', 'rules read it')}</button>
+      </div>
     </div>
   )
 }
@@ -585,8 +622,11 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                 <ul className="de-spots">
                   {spots.map((b) => (
                     <li key={b.data_source}>
-                      <code title={b.data_source}>{b.data_source}</code>
-                      <span>{plural(b.rules, 'rule', 'rules')}</span>
+                      <div className="de-spot">
+                        <code title={b.data_source}>{b.data_source}</code>
+                        <span>{plural(b.rules, 'rule', 'rules')}</span>
+                      </div>
+                      {b.renames?.map((r) => <RenameItem key={r.field} r={r} open={(ids) => navigate(`/detections?rules=${ids.join(',')}`)} />)}
                     </li>
                   ))}
                 </ul>

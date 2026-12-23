@@ -1150,7 +1150,11 @@ def siem_rules_by_technique() -> Dict[str, Set[int]]:
 
 def blind_spots() -> List[Dict[str, Any]]:
     """Each data source an active SIEM rule fails Sees on, and the rules it starves:
-    one per ``source_key`` (SIEM and source), as the bell's source items are."""
+    one per ``source_key`` (SIEM and source), as the bell's source items are. Its
+    ``renames``: one item per old field its failing rules' Sees paired with new
+    names (``renamed``), with the candidates, when events last held it, and the
+    rules reading it. One candidate is a likely rename; two or more are shown,
+    none claimed; none reads "no name match found"."""
     with get_db_manager().session_scope() as session:
         rows = session.execute(
             select(DetectionRule, DetectionRuleVersion.checks["sees"])
@@ -1159,6 +1163,7 @@ def blind_spots() -> List[Dict[str, Any]]:
             .order_by(DetectionRule.id)
         ).all()
         spots: Dict[tuple, List[Dict[str, Any]]] = {}
+        renames: Dict[tuple, Dict[str, Dict[str, Any]]] = {}
         for rule, sees in rows:
             key = source_key(
                 siem_of(rule.source, rule.language), sees.get("data_source")
@@ -1173,8 +1178,28 @@ def blind_spots() -> List[Dict[str, Any]]:
                     "checked_at": sees.get("checked_at"),
                 }
             )
+            for old, pair in (sees.get("renamed") or {}).items():
+                item = renames.setdefault(key, {}).setdefault(
+                    old, {"field": old, "to": [], "last_held": None, "rules": []}
+                )
+                item["to"] += [n for n in pair.get("to") or [] if n not in item["to"]]
+                held = pair.get("last_held")
+                if held and (not item["last_held"] or held > item["last_held"]):
+                    item["last_held"] = held  # the latest any rule's Sees recorded
+                item["rules"].append(
+                    {
+                        "rule_id": rule.id,
+                        "title": rule.name,
+                        "tool": tool_of(rule.source),
+                    }
+                )
     return [
-        {"siem": siem, "data_source": source, "rules": rules}
+        {
+            "siem": siem,
+            "data_source": source,
+            "rules": rules,
+            "renames": list(renames.get((siem, source), {}).values()),
+        }
         for (siem, source), rules in sorted(spots.items(), key=lambda kv: -len(kv[1]))
     ]
 
@@ -1805,14 +1830,32 @@ def _copies_listed(session: Any) -> Dict[str, Any]:
 
 def _blind_by_tool() -> List[Dict[str, Any]]:
     """Each blind spot's rules per tool, one row per (source, tool): an overlay
-    copy's spots on two SIEMs under one source name count as one row."""
+    copy's spots on two SIEMs under one source name count as one row. A spot's
+    rename items go on its SIEM's row, naming every rule that reads the old
+    field, Vigil's own copies too."""
     rows: Dict[tuple, int] = {}
+    renames: Dict[tuple, List[Dict[str, Any]]] = {}
     for spot in blind_spots():
         for rule in spot["rules"]:
             key = (spot["data_source"], rule["tool"])
             rows[key] = rows.get(key, 0) + 1
+        for item in spot["renames"]:
+            renames.setdefault((spot["data_source"], spot["siem"]), []).append(
+                {
+                    **{k: item[k] for k in ("field", "to", "last_held")},
+                    "rule_ids": [r["rule_id"] for r in item["rules"]],
+                }
+            )
+    for (source, siem), items in list(renames.items()):
+        if (source, siem) not in rows:  # only Vigil's copies fail there: on their row
+            renames[(source, OVERLAY)] = items
     return [
-        {"data_source": source, "tool": tool, "rules": count}
+        {
+            "data_source": source,
+            "tool": tool,
+            "rules": count,
+            "renames": renames.get((source, tool), []),
+        }
         for (source, tool), count in rows.items()
     ]
 
