@@ -268,6 +268,11 @@ SECURITY_DETECTION_TOOLS = [
                     "items": {"type": "string"},
                     "description": "ATT&CK or MITRE ATLAS technique ids (T1059, AML.T0051) from any source, e.g. the attack patterns (x_mitre_id) a threat intel intrusion set uses or a report names. Each is listed in techniques_checked.rows with its bucket: proven (an active SIEM rule passes both Runs and Sees on the same rule), siem_unproven (SIEM rules exist, none passes both), repo_only (only repo or overlay rules declare it) or none. related_rules counts rules on its parent or subtechniques; they never make it proven. techniques_checked.gaps lists every active technique that is not proven. A well-formed id that is not an active technique in the pinned ATT&CK or ATLAS release (made up, revoked or deprecated) is in techniques_checked.unknown with a reason (a revoked id names its replacement); it is never a gap and is not counted in by_bucket or answer. Ids that are not technique ids are in rejected and the report's unknown.",
                 },
+                "mine": {
+                    "type": "boolean",
+                    "description": "rule_health lists only the source and field items a team of the person this run is for owns (from the site's owners); with no person, none. Default false: every item.",
+                    "default": False,
+                },
             },
             "required": [],
         },

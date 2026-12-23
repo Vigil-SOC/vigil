@@ -361,6 +361,8 @@ class SecurityDetectionsTools:
         since_days: int = 30,
         techniques: Any = None,
         since: Optional[datetime] = None,
+        mine: bool = False,
+        principal_id: Optional[str] = None,
         **_kwargs: object,
     ) -> Dict:
         """Techniques seen on stored alerts that no active rule declares, with what it cannot say,
@@ -379,6 +381,9 @@ class SecurityDetectionsTools:
                 its reason, never as a gap.
             since: The daily gaps run's marker: only alerts stored, and proven
                 Verdicts concluded, at or after it are counted. Not offered to the model.
+            mine: rule_health lists only the source and field items a team of the
+                caller (the tool principal's person, or ``principal_id``) owns; with
+                no caller, none.
         """
         # A model may send "30"; keep the window within what timedelta can hold.
         since_days = min(max(int(since_days), 0), 3650)
@@ -431,7 +436,14 @@ class SecurityDetectionsTools:
             since,
             await _readable_emulations(since_days, since),
         )
-        report["rule_health"] = catalog.rule_health()
+        if mine and principal_id is None:
+            from core.auth.tool_principal import current_claims
+
+            claims = current_claims()
+            principal_id = claims.person_id if claims else None
+        report["rule_health"] = catalog.rule_health(
+            mine=(principal_id or "") if mine else None
+        )
         return report
 
     async def get_coverage_stats(self, source_type: Optional[str] = None) -> Dict:

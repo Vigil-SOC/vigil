@@ -43,6 +43,8 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   // Read entries sit under a closed "Earlier" row; it closes again with the panel.
   const [earlierOpen, setEarlierOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  // Rule health narrowed to the source and field items the person's teams own.
+  const [mine, setMine] = useState(false)
   const { hasPermission } = useAuth()
   const canWrite = hasPermission('detections.write')
   // Rule health is for those who may read detections; notices and conditions are for everyone.
@@ -54,19 +56,22 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   const [reverted, setReverted] = useState<Set<number>>(new Set())
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
+  // Only the latest rule health read lands: a poll sent before a toggle is dropped.
+  const healthSeq = useRef(0)
   const btnRef = useRef<HTMLButtonElement>(null)
   const popRef = useRef<HTMLDivElement>(null)
 
   const load = useCallback(() => {
     if (canHealth) {
-      detectionRulesApi.healthInbox()
-        .then((res) => { setBox(res.data); setError(null) })
+      const seq = ++healthSeq.current
+      detectionRulesApi.healthInbox(mine)
+        .then((res) => { if (seq === healthSeq.current) { setBox(res.data); setError(null) } })
         .catch((e) => setError(errorText(e, 'Rule health did not load.')))
     }
     noticesApi.list()
       .then((res) => { setNotes(res.data); setError(null) })
       .catch((e) => setError(errorText(e, 'Notices did not load.')))
-  }, [canHealth])
+  }, [canHealth, mine])
 
   useEffect(() => {
     load()
@@ -81,7 +86,8 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   }, [])
 
   useEffect(() => {
-    if (!open) { setEarlierOpen(false); setExpanded(new Set()); return }
+    // My teams is a look inside the panel: closed, the badge counts everything again.
+    if (!open) { setEarlierOpen(false); setExpanded(new Set()); setMine(false); return }
     place()
     load()
     const onDoc = (e: MouseEvent) => {
@@ -106,8 +112,9 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
 
   const markRead = (ids: number[] | 'all') => {
     setBusy(true)
-    detectionRulesApi.markHealthRead(ids)
-      .then((res) => { setBox(res.data); setError(null) })
+    const seq = ++healthSeq.current
+    detectionRulesApi.markHealthRead(ids, mine)
+      .then((res) => { if (seq === healthSeq.current) { setBox(res.data); setError(null) } })
       .catch((e) => setError(errorText(e, 'Could not mark it read.')))
       .finally(() => setBusy(false))
   }
@@ -121,7 +128,8 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
       .finally(() => setBusy(false))
   }
   const markAll = () => {
-    if (canHealth && (box?.unread ?? 0) > 0) markRead('all')
+    // My teams: only the items listed, not every open flag.
+    if (canHealth && (box?.unread ?? 0) > 0) markRead(mine ? (box?.entries ?? []).flatMap((e) => e.change_ids) : 'all')
     if ((notes?.unread ?? 0) > 0) markNotices('all')
   }
 
@@ -241,6 +249,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
             {g.read ? '' : <span className="rh-sr"> (unread)</span>}
           </div>
           <div className="rh-source" title={g.data_source}>{g.data_source}</div>
+          <Owners g={g} />
           {/* What Sees knows, less its stored "fail: " lead. */}
           <div className="rh-why">{g.reason ? `${g.reason.replace(/^fail:\s*/i, '')}. ` : ''}Blinds {rules}.</div>
           <div className="rh-meta">
@@ -289,11 +298,17 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
         <span className="rh-titles">
           <span className="rh-title">Notifications{unread ? <span className="rh-count"> · {unread.toLocaleString()} unread</span> : null}</span>
         </span>
-        <button type="button" className="rh-link" disabled={!(unread - conditions.length) || busy} onClick={markAll}>Mark all read</button>
+        <span className="rh-head-acts">
+          {canHealth && (
+            <button type="button" className={`rh-mine${mine ? ' on' : ''}`} aria-pressed={mine} title="Only the data sources your teams own" onClick={() => setMine((m) => !m)}>My teams</button>
+          )}
+          <button type="button" className="rh-link" disabled={!(unread - conditions.length) || busy} onClick={markAll}>Mark all read</button>
+        </span>
       </div>
       {error && <p className="rh-error" role="alert">{error}</p>}
       {!notes && !(canHealth && box) && !error && <p className="rh-empty">Reading notifications…</p>}
-      {notes && (box || !canHealth) && total === 0 && (
+      {mine && box && box.total === 0 && <p className="rh-empty">No data source your teams own has rules blind.</p>}
+      {!mine && notes && (box || !canHealth) && total === 0 && (
         <p className="rh-empty">Nothing needs you. Notices addressed to you, a warning about the system, and a live rule that stops running, loses its data, goes noisy or silent, or changes outside its repo show here.</p>
       )}
       {conditions.length > 0 && (
@@ -376,6 +391,30 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
         {unread > 0 && <span className="vg-bell-badge" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
       </button>
       {pop && (root ? createPortal(pop, root) : pop)}
+    </div>
+  )
+}
+
+/** Who owns a source or field item, from the site's owners; with none, the selector line that would declare one. */
+function Owners({ g }: { g: HealthGroup }) {
+  const owners = g.owners ?? []
+  if (!owners.length) {
+    return (
+      <div className="rh-owner">
+        No owner declared. Add under the site's <code className="rh-code">owners</code>:
+        {g.declare && <code className="rh-declare">{g.declare}</code>}
+      </div>
+    )
+  }
+  return (
+    <div className="rh-owner">
+      Owner: {owners.map((o, i) => (
+        <span key={`${o.team}${i}`}>
+          {i ? ', ' : ''}
+          {o.resolved ?? o.team}
+          {o.unassigned && <span className="rh-unassigned"> ({o.unassigned})</span>}
+        </span>
+      ))}
     </div>
   )
 }
