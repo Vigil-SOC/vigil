@@ -49,6 +49,8 @@ _SENSITIVE_KEY_SUBSTRINGS: frozenset[str] = frozenset(
         "bearer",
         "jwt",
         "x-api-key",
+        "default_vk",
+        "x-bf-vk",
     }
 )
 
@@ -77,6 +79,7 @@ _CONTENT_KEY_SUBSTRINGS: frozenset[str] = frozenset(
 # refused on any of them (core/response/open_fix.py, #6587).
 SECRET_SHAPES: dict[str, re.Pattern[str]] = {
     "an Anthropic API key": re.compile(r"sk-ant-", re.IGNORECASE),
+    "a Bifrost virtual key": re.compile(r"sk-bf-", re.IGNORECASE),
     "a JWT": re.compile(r"eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+"),
     "a connection string with credentials": re.compile(
         r"(postgresql|postgres|redis|mysql|mongodb)://[^\s]+:[^\s]+@",
