@@ -125,7 +125,7 @@ SECURITY_DETECTION_TOOLS = [
             "import), each a result and reason. Filter by tool, source_type or "
             "a check: tool='elastic' with runs='fail' for rules that do not "
             "run, flagged=true for broken ones, held=true for those held from "
-            "coverage. rule_id returns one rule with its text (query, content) and its judged-false page. "
+            "coverage. rule_id returns one rule and its judged-false page. "
             "Full reference: "
             'read_skill("detection-evaluation", '
             'file="references/search_detections.md").'
