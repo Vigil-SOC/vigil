@@ -8169,7 +8169,8 @@ export interface paths {
          *     (``window_start``/``window_end`` name it), or not at all.
          *
          *     A missing read leaves that part empty and names the permission. The keys
-         *     stay arrays: the console calls ``feed.find``.
+         *     stay arrays: the console calls ``feed.find``. The open-now line is not
+         *     bounded by ``range``.
          */
         get: operations["get_api_overview"];
         put?: never;
