@@ -45,6 +45,12 @@ def get_overview(
     if missing_permission(user.user_id, "automation.read"):
         payload["agents"] = []
         missing.append("automation.read")
+    # Agreement scores case closures: the same reads as the analytics agreement block.
+    elif missing_permission(user.user_id, "cases.read") or missing_permission(
+        user.user_id, "platform.read"
+    ):
+        for agent in payload["agents"]:
+            agent["agreement"] = None
     if missing:
         payload["missing"] = missing
     return payload

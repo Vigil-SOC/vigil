@@ -3,14 +3,18 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { basePath } from '../config/basePath'
 import { useAuth } from '../contexts/AuthContext'
 import { requestErrorMessage } from '../screens/login/requestErrorMessage'
-import { confirmApi, mfaApi } from '../services/api'
+import api, { confirmApi, mfaApi } from '../services/api'
+import { reportSignInEnded } from '../services/signInEnd'
 import { cancelPrompt, confirmWithKey, KeyProblem, keysSupported, NoKeyUsed } from '../services/webauthn'
 import { CONFIRMATION_REQUIRED, registerStepUp, STEP_UP_MFA_SETUP, type StepUpDetail } from '../services/stepUp'
 import { Icon } from '../shared/icons'
 import { Field, PasswordInput, Popup } from '../shared/ui'
 import TwoStepDialog from './TwoStepDialog'
+import { returningFromProvider } from './providerProof'
 import { useToast } from './toast'
 import { KEY_AFTER_CONTINUE, KeyWaiting } from './SecurityKeyParts'
+
+const SSO_CHANNEL = 'vigil.sso-confirm'
 
 type Pending = { detail: StepUpDetail; resolve: () => void; reject: (reason?: unknown) => void }
 
@@ -58,6 +62,8 @@ export default function ConfirmItHost() {
   const told = useRef<string | null>(null)
   // the provider confirmed who, but not a second factor: set up Vigil's own (#4757)
   const [factorFirst, setFactorFirst] = useState(false)
+  // Method-change return: setup reopens on whichever of the three pages it left (#6831).
+  const [setupBack, setSetupBack] = useState(returningFromProvider)
   useEffect(() => {
     if (!ssoOutcome || told.current === location.key) return
     told.current = location.key
@@ -72,22 +78,46 @@ export default function ConfirmItHost() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ssoOutcome])
 
-  if (factorFirst)
+  if (factorFirst || setupBack)
     return (
       <TwoStepDialog
         open
-        note="Set up two-step sign-in before changes like this. Your SSO provider didn't confirm a second factor, and privileged actions usually need a Vigil one."
-        onClose={() => setFactorFirst(false)}
+        loseTypedText={factorFirst}
+        note={
+          factorFirst
+            ? "Set up two-step sign-in before changes like this. Your SSO provider didn't confirm a second factor, and privileged actions usually need a Vigil one."
+            : undefined
+        }
+        onClose={() => {
+          setFactorFirst(false)
+          setSetupBack(false)
+        }}
       />
     )
   if (!pending) return null
-  if (pending.detail.variant === 'sso') return <ConfirmAtProvider detail={pending.detail} onCancel={() => finish(false)} />
+  if (pending.detail.variant === 'sso')
+    return (
+      <ConfirmAtProvider
+        detail={pending.detail}
+        onCancel={() => finish(false)}
+        onConfirmed={() => finish(true)}
+        onMfaFirst={() => {
+          finish(false)
+          setFactorFirst(true)
+        }}
+        onEnded={() => {
+          reportSignInEnded('too_many_confirmations')
+          finish(false)
+        }}
+      />
+    )
   return pending.detail.code === CONFIRMATION_REQUIRED ? (
     <ConfirmIt detail={pending.detail} onDone={finish} />
   ) : (
     // No two-step sign-in yet: set it up (that starts the window), then the change goes through.
     <TwoStepDialog
       open
+      loseTypedText
       note={`Two-step sign-in is needed to ${pending.detail.action}.`}
       onClose={() => finish(mfaOn.current)}
     />
@@ -99,30 +129,168 @@ const SSO_OUTCOME = 'sso_confirm'
 // with "locked": the lock's message, as the server words it
 const SSO_MESSAGE = 'sso_message'
 
-/** No password and no Vigil MFA: confirm by signing in again at the provider, then come back here (#4285). */
-function ConfirmAtProvider({ detail, onCancel }: { detail: StepUpDetail; onCancel: () => void }) {
-  const [busy, setBusy] = useState(false)
-  const go = () => {
-    setBusy(true)
-    // a plain navigation: the server answers with the provider's redirect, and the callback returns here
-    const back = window.location.pathname + window.location.search
-    window.location.assign(`${basePath}/api/auth/sso/start?confirm=${encodeURIComponent(back)}`)
+const newAttempt = () =>
+  (crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80)
+
+const startUrl = (attempt: string | null) => {
+  const back = window.location.pathname + window.location.search
+  const q = new URLSearchParams({ confirm: back })
+  if (attempt) {
+    q.set('tab', '1')
+    q.set('attempt', attempt)
   }
+  return `${basePath}/api/auth/sso/start?${q}`
+}
+
+/** Keep the access cookie alive: start needs it, and setup/consent do not poll (#6831). */
+const renewAccess = () => api.post('/auth/refresh').catch(() => {})
+
+type TabNote = { attempt: string; outcome: string; message: string }
+
+/** No password and no Vigil MFA: confirm at the provider in a new tab; this page stays (#6831). */
+function ConfirmAtProvider({
+  detail,
+  onCancel,
+  onConfirmed,
+  onMfaFirst,
+  onEnded,
+}: {
+  detail: StepUpDetail
+  onCancel: () => void
+  onConfirmed: () => void
+  onMfaFirst: () => void
+  onEnded: () => void
+}) {
+  const [waiting, setWaiting] = useState(false)
+  const [blocked, setBlocked] = useState(false)
+  const [sameTabWarn, setSameTabWarn] = useState(false)
+  const [note, setNote] = useState<string | null>(null)
+  const attempt = useRef<string | null>(null)
+  const done = useRef({ onConfirmed, onMfaFirst, onEnded })
+  done.current = { onConfirmed, onMfaFirst, onEnded }
+  const provider = detail.provider || 'your SSO provider'
+
+  useEffect(() => {
+    void renewAccess()
+    const tick = setInterval(() => void renewAccess(), 60_000)
+    return () => clearInterval(tick)
+  }, [])
+
+  const take = async (msg: TabNote) => {
+    if (!attempt.current || msg.attempt !== attempt.current) return
+    if (msg.outcome === 'ok') {
+      try {
+        const { data } = await api.get('/auth/me')
+        if (data?.sign_in?.confirmation_open) return done.current.onConfirmed()
+      } catch {
+        // the retry below is the server's check; a closed window leaves the dialog
+      }
+      setNote("Vigil couldn't confirm it's you. Try again.")
+      setWaiting(false)
+      return
+    }
+    if (msg.outcome === 'mfa' || msg.outcome === STEP_UP_MFA_SETUP) return done.current.onMfaFirst()
+    if (msg.outcome === 'ended') return done.current.onEnded()
+    setNote(msg.message || "Vigil couldn't confirm it's you. Try again.")
+    setWaiting(false)
+  }
+
+  useEffect(() => {
+    const onMsg = (msg: TabNote) => {
+      if (msg && typeof msg.attempt === 'string') void take(msg)
+    }
+    let close = () => {}
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(SSO_CHANNEL)
+      ch.onmessage = (e) => onMsg(e.data)
+      close = () => ch.close()
+    }
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== SSO_CHANNEL || !e.newValue) return
+      try {
+        onMsg(JSON.parse(e.newValue) as TabNote)
+      } catch {
+        /* ignore a torn write */
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => {
+      close()
+      window.removeEventListener('storage', onStorage)
+    }
+    // take closes over the latest callbacks
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const openTab = () => {
+    const id = newAttempt()
+    attempt.current = id
+    setNote(null)
+    setBlocked(false)
+    setSameTabWarn(false)
+    // Vigil's own origin, so the desktop app keeps the window.
+    const tab = window.open(startUrl(id), 'vigil-sso-confirm')
+    if (!tab) {
+      attempt.current = null
+      setBlocked(true)
+      setWaiting(false)
+      return
+    }
+    setWaiting(true)
+  }
+
+  const sameTab = () => {
+    window.location.assign(startUrl(null))
+  }
+
   return (
-    <Popup open onClose={() => !busy && onCancel()} title={`Confirm it's you to ${detail.action}`} width={480}>
+    <Popup open onClose={onCancel} title={`Confirm it's you to ${detail.action}`} width={480}>
       <div className="flex flex-col gap-3.5">
         <p className="m-0 text-sm text-tx-2 leading-relaxed">
           You haven't confirmed in the last {detail.window_minutes ?? 10} minutes. You sign in through SSO, so
-          you confirm by signing in there again. You'll come back to this page; then make the change again.
+          you confirm by signing in there again. {provider} opens in a new tab; this page stays as it is, and
+          the change goes through once you're confirmed.
         </p>
-        {/* wraps: a provider's host can be long */}
+        {waiting && (
+          <p className="m-0 text-sm text-tx-2 leading-relaxed" role="status">
+            Waiting for you to confirm at {provider}. You can cancel or try again at any time.
+          </p>
+        )}
+        {blocked && (
+          <p className="m-0 text-sm text-tx-2 leading-relaxed" role="alert">
+            Vigil couldn't open a new tab. Try again, or confirm in this tab. Confirming in this tab loses
+            what you typed on this page.
+          </p>
+        )}
+        {sameTabWarn && (
+          <p className="m-0 text-sm text-tx-2 leading-relaxed" role="alert">
+            Confirming in this tab leaves this page. What you typed here will be lost, and you'll need to make
+            the change again when you come back.
+          </p>
+        )}
+        {note && (
+          <span className="field-hint err flex items-start gap-1.5" role="alert" style={{ fontSize: 12 }}>
+            <Icon name="alert" size={12} className="flex-none mt-0.5" /> {note}
+          </span>
+        )}
         <div className="flex flex-wrap justify-end gap-2.5 mt-1">
-          <button type="button" className="btn ghost" disabled={busy} onClick={onCancel}>
+          <button type="button" className="btn ghost" onClick={onCancel}>
             Cancel
           </button>
-          <button type="button" className="btn primary" disabled={busy} autoFocus onClick={go}>
-            {busy ? 'Opening…' : `Confirm at ${detail.provider || 'your SSO provider'}`}
-          </button>
+          {blocked && !sameTabWarn && (
+            <button type="button" className="btn ghost" onClick={() => setSameTabWarn(true)}>
+              Confirm in this tab
+            </button>
+          )}
+          {sameTabWarn ? (
+            <button type="button" className="btn primary" autoFocus onClick={sameTab}>
+              Continue in this tab
+            </button>
+          ) : (
+            <button type="button" className="btn primary" autoFocus onClick={openTab}>
+              {waiting || blocked ? 'Try again' : `Confirm at ${provider}`}
+            </button>
+          )}
         </div>
       </div>
     </Popup>

@@ -7,14 +7,15 @@ import { LevelBadge } from '../../shared/LevelBadge'
 import { ConfirmDialog, EmptyState, Toggle } from '../../shared/ui'
 import { extractApiError } from '../../shared/formKit'
 import { useExtensions } from '../../extensions/ExtensionProvider'
-import { getAllIntegrations } from '../../config/integrations'
+import { useIntegrations } from '../../shared/useIntegrations'
 import { configApi, detectionRulesApi, mcpApi, type DeclaredIntegrations } from '../../services/api'
 import {
-  MCP_CATEGORIES,
-  SERVER_DESCRIPTIONS,
   baseServerOf,
+  categoryOf,
+  categoryRank,
   isServerless,
   logoForServer,
+  serverDescription,
   serverForIntegration,
   serverTitle,
   INTEGRATIONS_DESC,
@@ -39,11 +40,6 @@ import type { IntegrationMetadata } from '../../config/integrationSchema'
 import type { InstanceCreated } from './useSettings'
 import type { SectionProps } from './types'
 
-const categoryOf = (name: string) => MCP_CATEGORIES.find((c) => c.servers.includes(name))?.label ?? 'Other'
-const categoryRank = (name: string) => {
-  const i = MCP_CATEGORIES.findIndex((c) => c.servers.includes(name))
-  return i < 0 ? MCP_CATEGORIES.length : i
-}
 const canConfigure = (r: ServerRow) => !!r.integration?.fields?.length
 /** security-detections' one setup action: fetch its rule repositories */
 const FETCH_RULES = 'fetch_detection_rules'
@@ -201,7 +197,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3]
       })
   }, [rows, instances])
-  const catalog = getAllIntegrations()
+  const catalog = useIntegrations()
   const connectedIds = useMemo(
     () => new Set([...intCfg.enabled_integrations, ...connected.flatMap((r) => (r.integration ? [r.integration.id] : []))]),
     [intCfg.enabled_integrations, connected],
@@ -291,14 +287,13 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error.replace(/\.$/, '')}` : ''}.`)
   }
 
-  // LogLM's one switch (#6089): finding intake, then agent tools when set up
+  // LogLM's one switch (#6089): finding intake
   const onToggleLoglm = async (want: boolean) => {
     setBusy('loglm')
     try {
-      const res = await setLoglm(want)
+      await setLoglm(want)
       reloadExtensions()
-      if (res.ok) notify('ok', want ? 'LogLM switched on: its findings are accepted again.' : 'LogLM switched off: its findings are refused and held by the sender until you switch it on.')
-      else notify('err', `LogLM intake is ${want ? 'on' : 'off'}, but its agent tools could not be switched${res.error ? `: ${res.error.replace(/\.$/, '')}` : ''}.`)
+      notify('ok', want ? 'LogLM switched on: its findings are accepted again.' : 'LogLM switched off: its findings are refused and held by the sender until you switch it on.')
     } catch {
       notify('err', `Could not switch LogLM ${want ? 'on' : 'off'}.`)
     }
@@ -367,7 +362,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
 
   // management: one filter bar over the configured rows
   const describe = (r: ServerRow) =>
-    SERVER_DESCRIPTIONS.get(base(r.name)) ||
+    serverDescription(base(r.name)) ||
     r.integration?.description ||
     (r.judgement?.kind === 'mcp_source' ? 'Remote MCP source: its settings are under Advanced, in Declared sources.' : 'Custom MCP integration.')
   const mineCategories = categoryLabels(connected.map((r) => ({ category: categoryOf(base(r.name)) })))
@@ -800,19 +795,13 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   )
 }
 
-/** What LogLM's one switch covers, each part's state on its own line. */
+/** What LogLM's one switch covers: finding intake. */
 function LoglmLines({ row }: { row: ServerRow }) {
   const s = row.loglm!
-  const panel = !s.connector.url_set ? 'not set up' : row.configured ? 'on' : 'off'
-  const tools = !s.mcp.configured ? 'not set up' : row.isEnabled ? 'on' : 'off'
   return (
-    <>
-      <span className="int-sub">
-        Finding intake: {s.intake_enabled ? `on · ${loglmReceiving(s)}` : `off · ${s.rejected_while_off ?? '—'} refused`}
-      </span>
-      <span className="int-sub">Agent tools: {tools}</span>
-      <span className="int-sub">Admin panel: {panel}</span>
-    </>
+    <span className="int-sub">
+      Finding intake: {s.intake_enabled ? `on · ${loglmReceiving(s)}` : `off · ${s.rejected_while_off ?? '—'} refused`}
+    </span>
   )
 }
 
@@ -833,7 +822,7 @@ function RowToggle({ row, busy, onMcp, onMaster, onIntegration, onLoglm }: {
   onLoglm: (want: boolean) => void
 }) {
   const { name, integration, isEnabled, masterOn, masterMixed, extConfigured, collects, saved } = row
-  // LogLM's switch is its finding intake, so it works with no connector saved
+  // LogLM's switch is its finding intake, so it works with no row saved
   if (row.loglm) {
     return <Toggle checked={masterOn} label="Toggle LogLM" disabled={busy === name} onChange={onLoglm} />
   }

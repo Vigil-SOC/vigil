@@ -352,10 +352,14 @@ class ElasticService:
         return out
 
     async def counts_since(
-        self, index: str, queries: Dict[str, Dict[str, Any]], days: int
+        self,
+        index: str,
+        queries: Dict[str, Dict[str, Any]],
+        days: int,
+        timestamp_field: str = "@timestamp",
     ) -> Dict[str, Any]:
-        """One size-0 search over the last ``days`` of ``index`` (on @timestamp)
-        counting the events each named query matches: ``{"total": hits, "failed":
+        """One size-0 search over the last ``days`` of ``index`` (on
+        ``timestamp_field``) counting the events each named query matches: ``{"total": hits, "failed":
         as :meth:`terms_since`'s, "counts": {name: events}}``. A missing index reads
         as no events; a time-out, or every shard failing, raises."""
         resp = await self.es_client.post(
@@ -364,7 +368,7 @@ class ElasticService:
             json={
                 "size": 0,
                 "track_total_hits": 1,
-                "query": {"range": {"@timestamp": {"gte": f"now-{int(days)}d"}}},
+                "query": {"range": {timestamp_field: {"gte": f"now-{int(days)}d"}}},
                 "aggs": {"held": {"filters": {"filters": queries}}},
             },
         )

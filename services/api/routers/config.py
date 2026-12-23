@@ -8,7 +8,17 @@ import os
 import re
 import time
 from contextlib import contextmanager
-from typing import Any, Dict, Iterable, List, Literal, Optional, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    NamedTuple,
+    Optional,
+    Union,
+)
 from urllib.parse import urlsplit
 
 import httpx
@@ -45,7 +55,12 @@ from core.detections.detection_rules_service import DetectionRulesService
 from core.integrations import health as source_health
 from core.integrations import loglm_status
 from core.integrations._base import aws
-from core.integrations._base.descriptor import iter_descriptors
+from core.integrations._base.definitions import LOGO_NAME, definitions
+from core.integrations._base.descriptor import (
+    descriptor_folder,
+    get_descriptor,
+    iter_descriptors,
+)
 from core.integrations.amazon_security_lake.descriptor import AMAZON_SECURITY_LAKE
 from core.integrations.aws_mcp.descriptor import AWS_MCP
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
@@ -1489,11 +1504,91 @@ def get_integrations_config():
         }
 
 
+class Refusal(NamedTuple):
+    """Why a save is refused: the field it names (None for the whole form),
+    the reason as that field shows it, and the save's 400 detail."""
+
+    field: Optional[str]
+    reason: str
+    detail: str
+
+
+def integration_refusal(
+    integration_id: str, asked: Dict[str, Any], saved: Dict[str, Any]
+) -> Optional[Refusal]:
+    """The per-integration rules a save applies, for the save and the draft check.
+
+    ``asked`` is the config to be saved, ``saved`` the stored one: some rules
+    check only a changed value, since a toggle re-saves every row.
+    """
+    base = base_of(integration_id)
+
+    def on(card: Any) -> bool:
+        return card.id in (integration_id, base)
+
+    def per_field(
+        label: str,
+        rule: Callable[..., Optional[str]],
+        fields: Dict[str, Any],
+        *args: Any,
+    ) -> Optional[Refusal]:
+        for field, value in fields.items():
+            if why := rule(field, value, *args):
+                return Refusal(field, why, f"{label}: {field} {why}.")
+        return None
+
+    if on(METRICS_ENDPOINT):
+        token = secret_fields_for(integration_id)["token"]
+        if asked.get("token") or any(
+            asked.get(f) != saved.get(f)
+            for f in ("url", "interval_seconds", "metric_names")
+        ):
+            if r := metrics_client.refusal(asked, stored_token=bool(get_secret(token))):
+                return Refusal(r[0], r[1], r[1])
+    if on(RSS):
+        # Public https only.
+        if any(asked.get(f) != saved.get(f) for f in ("url", "interval_seconds")):
+            if r := rss_client.refusal(asked):
+                return Refusal(r[0], r[1], r[1])
+    if on(HTTP_PUSH):
+        if r := per_field("HTTP Push", field_refusal, asked):
+            return r
+    if on(SQS_RELAY):
+        if r := per_field("SQS Webhook Relay", relay_refusal, asked):
+            return r
+        if why := aws.role_refusal(asked):
+            return Refusal(None, why, f"SQS Webhook Relay: {why}.")
+    for card, label in ((AWS_SECURITY_HUB, "AWS Security Hub"), (AWS_MCP, "AWS MCP")):
+        if on(card):
+            if r := per_field(label, aws.field_refusal, asked):
+                return r
+            if why := aws.role_refusal(asked):
+                return Refusal(None, why, f"{label}: {why}.")
+    # Only a change is checked for these: a row saved before their rules
+    # existed must not block a toggle. basic is OpenSearch's own mode, beside
+    # the shared AWS ones.
+    changed = {f: v for f, v in asked.items() if v != saved.get(f)}
+    if on(AMAZON_SECURITY_LAKE):
+        label = "Amazon Security Lake"
+        if r := per_field(label, aws.field_refusal, changed, aws.ROLE_MODES):
+            return r
+        if changed and (why := aws.role_refusal(asked)):
+            return Refusal(None, why, f"{label}: {why}.")
+    if on(OPENSEARCH):
+        if r := per_field("OpenSearch", opensearch_refusal, changed):
+            return r
+        if changed and (why := aws.role_refusal(asked)):
+            return Refusal(None, why, f"OpenSearch: {why}.")
+    if on(JIRA):
+        if why := resolution_map_refusal(RESOLUTION_MAP, asked.get(RESOLUTION_MAP)):
+            return Refusal(RESOLUTION_MAP, why, f"Jira: {RESOLUTION_MAP} {why}.")
+    return None
+
+
 @router.post("/integrations", dependencies=_INTEGRATIONS_WRITE)
 def set_integrations_config(
     config: IntegrationsConfig,
     current_user: User = Depends(get_current_active_user),
-    bridge: IntegrationBridgeService = Depends(provide_integration_bridge),
     registry: Any = Depends(provide_mcp_registry),
 ):
     """
@@ -1603,93 +1698,10 @@ def set_integrations_config(
             declared_row,
         ):
             raise HTTPException(status_code=409, detail=refused)
-        if METRICS_ENDPOINT.id in (integration_id, base_of(integration_id)):
-            # Only a change is checked: a toggle re-saves every row, and an
-            # endpoint that has gone away must not block that.
-            saved = stored.get("config") or {}
-            asked = raw_config or {}
-            token = secret_fields_for(integration_id)["token"]
-            if asked.get("token") or any(
-                asked.get(f) != saved.get(f)
-                for f in ("url", "interval_seconds", "metric_names")
-            ):
-                reason = metrics_client.refusal(
-                    asked, stored_token=bool(get_secret(token))
-                )
-                if reason:
-                    raise HTTPException(status_code=400, detail=reason)
-        if RSS.id in (integration_id, base_of(integration_id)):
-            # Public https only; only a change is checked, as for metrics above.
-            saved = stored.get("config") or {}
-            asked = raw_config or {}
-            if any(asked.get(f) != saved.get(f) for f in ("url", "interval_seconds")):
-                if reason := rss_client.refusal(asked):
-                    raise HTTPException(status_code=400, detail=reason)
-        if HTTP_PUSH.id in (integration_id, base_of(integration_id)):
-            for field, value in (raw_config or {}).items():
-                if why := field_refusal(field, value):
-                    raise HTTPException(
-                        status_code=400, detail=f"HTTP Push: {field} {why}."
-                    )
-        if SQS_RELAY.id in (integration_id, base_of(integration_id)):
-            for field, value in (raw_config or {}).items():
-                if why := relay_refusal(field, value):
-                    raise HTTPException(
-                        status_code=400, detail=f"SQS Webhook Relay: {field} {why}."
-                    )
-            if why := aws.role_refusal(raw_config or {}):
-                raise HTTPException(
-                    status_code=400, detail=f"SQS Webhook Relay: {why}."
-                )
-        for card, label in (
-            (AWS_SECURITY_HUB, "AWS Security Hub"),
-            (AWS_MCP, "AWS MCP"),
+        if refusal := integration_refusal(
+            integration_id, raw_config or {}, stored.get("config") or {}
         ):
-            if card.id not in (integration_id, base_of(integration_id)):
-                continue
-            for field, value in (raw_config or {}).items():
-                if why := aws.field_refusal(field, value):
-                    raise HTTPException(
-                        status_code=400, detail=f"{label}: {field} {why}."
-                    )
-            if why := aws.role_refusal(raw_config or {}):
-                raise HTTPException(status_code=400, detail=f"{label}: {why}.")
-        if AMAZON_SECURITY_LAKE.id in (integration_id, base_of(integration_id)):
-            # Only a change is checked: a row saved before these rules existed
-            # must not block a toggle, which re-saves every row.
-            saved = stored.get("config") or {}
-            asked = raw_config or {}
-            changed = {f: v for f, v in asked.items() if v != saved.get(f)}
-            for field, value in changed.items():
-                if why := aws.field_refusal(field, value, aws.ROLE_MODES):
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Amazon Security Lake: {field} {why}.",
-                    )
-            if changed and (why := aws.role_refusal(asked)):
-                raise HTTPException(
-                    status_code=400, detail=f"Amazon Security Lake: {why}."
-                )
-        if OPENSEARCH.id in (integration_id, base_of(integration_id)):
-            # Only a change is checked, as for Security Lake above. basic is
-            # OpenSearch's own mode, beside the shared AWS ones.
-            saved = stored.get("config") or {}
-            asked = raw_config or {}
-            changed = {f: v for f, v in asked.items() if v != saved.get(f)}
-            for field, value in changed.items():
-                if why := opensearch_refusal(field, value):
-                    raise HTTPException(
-                        status_code=400, detail=f"OpenSearch: {field} {why}."
-                    )
-            if changed and (why := aws.role_refusal(asked)):
-                raise HTTPException(status_code=400, detail=f"OpenSearch: {why}.")
-        if JIRA.id in (integration_id, base_of(integration_id)):
-            if why := resolution_map_refusal(
-                RESOLUTION_MAP, (raw_config or {}).get(RESOLUTION_MAP)
-            ):
-                raise HTTPException(
-                    status_code=400, detail=f"Jira: {RESOLUTION_MAP} {why}."
-                )
+            raise HTTPException(status_code=400, detail=refusal.detail)
         missing = credentials_to_resupply(
             integration_id, stored.get("config") or {}, raw_config or {}
         )
@@ -1804,14 +1816,6 @@ def set_integrations_config(
         },
     )
 
-    # Derive <ID>_MCP_URL env vars (e.g. LOGLM_MCP_URL) from any
-    # connectorUrl just saved, so static mcp-config.json remote-MCP
-    # entries resolve without a separately-set env var. Best-effort.
-    try:
-        bridge.derive_remote_mcp_env()
-    except Exception as e:
-        logger.warning(f"Could not derive remote MCP env vars: {e}")
-
     if kev_changed:
         try:
             kev_hosts.request(kev_changed)  # starts the pass in its own thread
@@ -1835,19 +1839,72 @@ def set_integrations_config(
     return result
 
 
+@router.get("/integration-definitions", dependencies=_INTEGRATIONS_READ)
+def get_integration_definitions() -> Dict[str, Any]:
+    """Each descriptor's card and form (``core.integrations._base.definitions``).
+
+    Definitions only: no saved value, so no config row or secret is read.
+    """
+    return {"definitions": definitions()}
+
+
+@router.get(
+    "/integration-definitions/{integration_id}/logo",
+    dependencies=_INTEGRATIONS_READ,
+)
+def get_integration_logo(integration_id: str) -> Response:
+    """The SVG a descriptor names, read from that descriptor's own folder."""
+    descriptor = get_descriptor(integration_id)
+    folder = descriptor_folder(integration_id)
+    name = descriptor.logo if descriptor else None
+    if not (name and folder and LOGO_NAME.fullmatch(name)):
+        raise HTTPException(status_code=404, detail="No logo")
+    path = (folder / name).resolve()
+    if path.parent != folder or not path.is_file():
+        raise HTTPException(status_code=404, detail="No logo")
+    return Response(
+        content=path.read_bytes(),
+        media_type="image/svg+xml",
+        headers={
+            # An SVG can carry script: opened on its own it runs none of it.
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "public, max-age=86400",
+        },
+    )
+
+
+class DraftConfig(BaseModel):
+    config: Dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/integrations/{integration_id}/check", dependencies=_INTEGRATIONS_WRITE)
+def check_integration_draft(integration_id: str, draft: DraftConfig) -> Dict[str, Any]:
+    """The refusal a save of ``draft`` would answer, without saving it.
+
+    Compared against the stored config as the save does, so a rule that checks
+    only a changed value is held to the same here.
+    """
+    # integrations.write: a draft check only helps someone who can save, and
+    # the metrics and RSS rules resolve addresses. Only an integration with a
+    # field the form asks about.
+    descriptor = get_descriptor(base_of(integration_id) or integration_id)
+    if not (descriptor and any(f.server_checked for f in descriptor.fields)):
+        raise HTTPException(status_code=404, detail="No draft check")
+    stored = get_config_service().get_integration_config(integration_id) or {}
+    refusal = integration_refusal(
+        integration_id, draft.config, stored.get("config") or {}
+    )
+    return {"refusal": refusal._asdict() if refusal else None}
+
+
 @router.get("/integrations/loglm/status", dependencies=_INTEGRATIONS_READ)
 async def get_loglm_status() -> Dict[str, Any]:
     """LogLM's one status (#6089): intake on/off (the ``loglm`` row's
-    ``enabled``), findings received, pushes refused while off, and the
-    connector, agent-tools and admin-panel facts."""
+    ``enabled``), findings received, and pushes refused while off."""
     refused = await loglm_status.rejected_while_off()
-
-    def read() -> Dict[str, Any]:
-        last_test = _last_tests({"loglm": {}}).get("loglm")
-        return loglm_status.read(refused, last_test)
-
     try:
-        return await run_in_threadpool(read)
+        return await run_in_threadpool(loglm_status.read, refused)
     except Exception:
         logger.exception("LogLM status read failed")
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None

@@ -39,11 +39,61 @@ CLOUDFORCE_ONE = register_descriptor(
         id="cloudforce_one",
         category="Threat Intelligence",
         fields=(
-            IntegrationField("api_token", secret=True),
-            IntegrationField("taxii_server_url"),
-            IntegrationField("collection_ids"),
-            IntegrationField("poll_interval_seconds", value_type="int"),
+            IntegrationField(
+                "api_token",
+                secret=True,
+                label="API Token",
+                required=True,
+                help="Cloudflare API token with Account:Cloudforce One:Read scope.",
+            ),
+            # Form defaults only: Test names an unset URL as missing, and an
+            # unset interval leaves the poller's own.
+            IntegrationField(
+                "taxii_server_url",
+                kind="url",
+                form_default=(
+                    "https://api.cloudflare.com/client/v4/accounts/{account_id}"
+                    "/cloudforce-one/threat-events/taxii2/"
+                ),
+                label="TAXII 2.1 Discovery URL",
+                required=True,
+                placeholder="https://api.cloudflare.com/.../taxii2/",
+                help=(
+                    "TAXII 2.1 discovery endpoint. Substitute {account_id} with your "
+                    "Cloudflare account ID."
+                ),
+            ),
+            IntegrationField(
+                "collection_ids",
+                label="Collection IDs",
+                required=True,
+                placeholder="collection-uuid-1,collection-uuid-2",
+                help=(
+                    "Comma-separated list of TAXII collection IDs to poll. Leave empty "
+                    "to skip polling."
+                ),
+            ),
+            IntegrationField(
+                "poll_interval_seconds",
+                value_type="int",
+                form_default=900,
+                label="Poll Interval (seconds)",
+                help=(
+                    "How often Vigil pulls the latest indicators. Default 900 (15 min); "
+                    "minimum enforced server-side is 60."
+                ),
+            ),
         ),
         taxii_feed=_taxii_feed,
+        name="Cloudflare Cloudforce One",
+        description=(
+            "Cloudforce One STIX/TAXII 2.1 threat-intel feeds. Vigil polls configured "
+            "collections, normalizes indicators, and enriches findings whose IOCs "
+            "match. Operates independently of the Cloudflare WAF/Zero Trust "
+            "integration so customers can subscribe to either or both."
+        ),
+        functionality_type="Data Enrichment",
+        docs_url="https://developers.cloudflare.com/security-center/cloudforce-one/",
+        logo="cloudflare.svg",
     )
 )

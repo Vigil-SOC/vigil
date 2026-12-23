@@ -147,6 +147,11 @@ async def add_case_activity(case_id: str, activity: ActivityAdd):
     """
     if not data_service.get_case(case_id):
         raise HTTPException(status_code=404, detail="Case not found")
+    if case_journal_service.reserved_activity_type(activity.activity_type):
+        raise HTTPException(
+            status_code=400,
+            detail=f"activity_type {activity.activity_type!r} is reserved for Vigil",
+        )
 
     added = case_journal_service.append_activity(
         data_service,

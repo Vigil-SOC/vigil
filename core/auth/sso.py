@@ -39,6 +39,10 @@ logger = logging.getLogger(__name__)
 
 COOKIE = "vigil_sso"
 LIFE = timedelta(minutes=5)
+# Confirmation states carry this prefix so a callback can be recognised as
+# Vigil's own attempt after the cookie is gone or replaced (#6831). token_urlsafe
+# never yields ".", so an ordinary sign-in state cannot collide.
+CONFIRM_STATE = "c."
 TIMEOUT = 5.0
 # Clock skew allowed on exp and iat.
 LEEWAY = 30
@@ -175,7 +179,8 @@ def begin(
     the provider repeats one older than that. ``back``: the console path a
     sign-in returns to (#4789), already checked by the caller.
     """
-    state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
+    nonce, verifier = (secrets.token_urlsafe(32) for _ in range(2))
+    state = (CONFIRM_STATE if confirm else "") + secrets.token_urlsafe(32)
     held = {
         "state": state,
         "nonce": nonce,
@@ -208,6 +213,11 @@ def begin(
     )
     sep = "&" if "?" in p.authorization_endpoint else "?"
     return f"{p.authorization_endpoint}{sep}{query}", cookie
+
+
+def is_confirm_state(state: Optional[str]) -> bool:
+    """Whether ``state`` is one Vigil issued for Confirm it's you (or a method change)."""
+    return bool(state) and str(state).startswith(CONFIRM_STATE)
 
 
 def binding(raw: Optional[str], state: Optional[str]) -> dict:

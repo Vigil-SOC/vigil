@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icon } from '../../shared/icons'
 import { analyticsApi, caseSearchApi, casesApi, workflowApi, type AgreementTally } from '../../services/api'
@@ -42,6 +42,7 @@ import { NotMeasured } from '../../shared/NotMeasured'
 import { falseCloseText } from '../../shared/autonomy'
 import { withDrawer } from '../../shell/drawerCase'
 import { NeedsYouGroup, needsYouGroupWord } from '../../shared/NeedsYouGroup'
+import { SavedViews } from '../../shared/SavedViews'
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
@@ -241,6 +242,60 @@ function originOf(state: unknown): { pathname: string; search: string } | null {
   return typeof o?.pathname === 'string' ? { pathname: o.pathname, search: typeof o.search === 'string' ? o.search : '' } : null
 }
 
+const SPANS = ['24h', 'today', 'all'] as const
+const span = (v: string | null) => (SPANS as readonly (string | null)[]).includes(v) ? (v as (typeof SPANS)[number]) : ''
+// URL param per filter; the first nine are linked to from Overview and notices, so their names are fixed
+const PARAMS = {
+  state: 'state', needsYou: 'needs_you', working: 'working', idle: 'idle', closedBy: 'closed_by',
+  alertsFrom: 'alerts_from', alertsOrNewFrom: 'alerts_or_new_from', assignee: 'owner', unassigned: 'unassigned',
+  query: 'q', kind: 'kind', priority: 'priority', sla: 'sla', workflow: 'workflow', dataSource: 'source',
+} as const satisfies Record<keyof Omit<CaseFilters, 'limit' | 'offset'>, string>
+
+/** Every CaseFilters field but the page, from the URL; a missing param is the default. */
+function readCaseFilters(params: URLSearchParams): Omit<CaseFilters, 'limit' | 'offset'> {
+  const get = (key: keyof typeof PARAMS) => params.get(PARAMS[key]) ?? ''
+  const closedBy = get('closedBy')
+  const state = get('state')
+  return {
+    query: get('query'),
+    // a closed_by link is about closed cases, whatever ?state says
+    state: isClosedBy(closedBy) ? 'closed' : /^[a-z_]+$/.test(state) ? state : '',
+    needsYou: get('needsYou') === '1',
+    working: get('working') === '1',
+    idle: get('idle') === '1',
+    closedBy: isClosedBy(closedBy) ? closedBy : '',
+    alertsFrom: span(get('alertsFrom')),
+    alertsOrNewFrom: span(get('alertsOrNewFrom')),
+    kind: get('kind'),
+    priority: get('priority') || 'any',
+    sla: get('sla') === 'risk' ? 'risk' : '',
+    assignee: get('assignee'),
+    unassigned: get('unassigned') === '1',
+    workflow: get('workflow'),
+    dataSource: get('dataSource'),
+  }
+}
+
+// 'mine' is My teams (the whole queue for someone on no team), 'all' Everyone's, else one team's id.
+// With no ?team, a ?owner= link opens on Everyone's, so the list matches the count of that owner's cases that linked to it.
+const teamDefault = (params: URLSearchParams) => (params.get(PARAMS.assignee) ? 'all' : 'mine')
+const readTeam = (params: URLSearchParams) => params.get('team') || teamDefault(params)
+
+/** The URL with these filters and team pick written in one update; a default value drops its param. */
+function writeCaseFilters(prev: URLSearchParams, filters: CaseFilters, team: string): URLSearchParams {
+  const next = new URLSearchParams(prev)
+  for (const [field, key] of Object.entries(PARAMS) as [keyof typeof PARAMS, string][]) {
+    const value = filters[field]
+    const text = typeof value === 'boolean' ? (value ? '1' : '') : field === 'priority' && value === 'any' ? '' : value
+    if (text) next.set(key, text)
+    else next.delete(key)
+  }
+  // the pick is written whenever it differs from what the URL would default to, so setting an owner doesn't move it
+  if (team === teamDefault(next)) next.delete('team')
+  else next.set('team', team)
+  return next
+}
+
 // the chip for the cases Overview counts: alerts from the span, or opened in it with none
 const COUNTED_CHIP = {
   all: 'Holds alerts, or opened with none, any day',
@@ -252,31 +307,43 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
   // the full page is a ?case=<id> param, so it is deep-linkable; rows open the drawer instead
   const [searchParams, setSearchParams] = useSearchParams()
   const selected = searchParams.get('case')
+  // the filters and team pick live only in the URL, so a reload, bookmark or pasted link gives the same list.
   // ?state=closed, ?needs_you=1, ?working=1 and ?idle=1 open the list on that chip, and ?closed_by and
   // ?alerts_from and ?alerts_or_new_from narrow it, so an Overview count can link to the cases its alerts are in; ?owner opens
-  // it on one assignee's cases (?unassigned=1 on cases with none), as a notice about an account's open work links
-  const [filters, setFilters] = useState<CaseFilters>(() => {
-    const closedBy = searchParams.get('closed_by')
-    const alertsFrom = searchParams.get('alerts_from')
-    const alertsOrNewFrom = searchParams.get('alerts_or_new_from')
-    return {
-      ...INITIAL_CASE_FILTERS,
-      state: searchParams.get('state') === 'closed' || isClosedBy(closedBy) ? 'closed' : '',
-      needsYou: searchParams.get('needs_you') === '1',
-      working: searchParams.get('working') === '1',
-      idle: searchParams.get('idle') === '1',
-      closedBy: isClosedBy(closedBy) ? closedBy : '',
-      alertsFrom: alertsFrom === '24h' || alertsFrom === 'today' || alertsFrom === 'all' ? alertsFrom : '',
-      alertsOrNewFrom: alertsOrNewFrom === '24h' || alertsOrNewFrom === 'today' || alertsOrNewFrom === 'all' ? alertsOrNewFrom : '',
-      assignee: searchParams.get('owner') ?? '',
-      unassigned: searchParams.get('unassigned') === '1',
-    }
-  })
-  const backToList = useCallback(() => setSearchParams({}), [setSearchParams])
+  // it on one assignee's cases (?unassigned=1 on cases with none), as a notice about an account's open work links.
+  // The page (size and offset) stays in component state.
+  const [page, setPage] = useState({ limit: CASE_PAGE_LIMIT, offset: 0 })
+  // keyed on the filter values, so a drawer or detail param does not refetch the list
+  const filterKey = JSON.stringify(readCaseFilters(searchParams))
+  const team = readTeam(searchParams)
+  // a list changed from outside (the nav, a link, Back) starts on its first page
+  const [listKey, setListKey] = useState(filterKey + team)
+  if (listKey !== filterKey + team) {
+    setListKey(filterKey + team)
+    if (page.offset) setPage({ ...page, offset: 0 })
+  }
+  const filters = useMemo<CaseFilters>(() => ({ ...JSON.parse(filterKey), ...page }), [filterKey, page])
+  const writeFilters = useCallback(
+    (next: CaseFilters, pick: string) => {
+      // in a transition, like the router's URL update, so both land in one render
+      startTransition(() => setPage((prev) => (prev.limit === next.limit && prev.offset === next.offset ? prev : { limit: next.limit, offset: next.offset })))
+      setSearchParams((prev) => writeCaseFilters(prev, next, pick), { replace: true })
+    },
+    [setSearchParams],
+  )
   // Expand from the drawer leaves the page it was open on in the entry's state; a link or new tab has none
   const navigate = useNavigate()
   const { state } = useLocation()
   const origin = originOf(state)
+  // the Cases button lands on the filtered list: the one Expand left, else this URL less the case params
+  const backToList = useCallback(() => {
+    if (origin?.pathname === '/cases') return navigate(origin)
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      for (const key of ['case', 'tab', 'run', 'drawer']) next.delete(key)
+      return next
+    })
+  }, [origin, navigate, setSearchParams])
   const leave = useCallback(() => (origin ? navigate(origin) : backToList()), [origin, navigate, backToList])
   const collapse = useCallback(
     // the drawer reopens over the page Expand left; it counts no pushes, so closing it replaces back to that page
@@ -294,8 +361,20 @@ export default function CasesScreen({ setViewFull, viewFull, openCase, caseSeed,
   return selected ? (
     <CasesDetail id={selected} openTab={searchParams.get('tab')} openRun={searchParams.get('run')} onBack={backToList} onClose={leave} onCollapse={collapse} pageKey="cases" seed={caseSeed} onSeedConsumed={onCaseSeedConsumed} />
   ) : (
-    <CasesTable filters={filters} onFilters={setFilters} onSelect={openCase} />
+    <CasesTable filters={filters} team={team} onFilters={writeFilters} onSelect={openCase} />
   )
+}
+
+/** A text box for a filter kept in the URL. The URL lands a render behind each keystroke (router updates are
+ *  transitions), so a controlled box would drop typed characters; this one keeps its own text while focused
+ *  and follows the URL otherwise (a clear, Back, or a link). */
+function UrlInput({ value, onValue, ...rest }: { value: string; onValue: (value: string) => void } & Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'>) {
+  const box = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const el = box.current
+    if (el && document.activeElement !== el && el.value !== value) el.value = value
+  }, [value])
+  return <input {...rest} ref={box} defaultValue={value} onChange={(e) => onValue(e.target.value)} />
 }
 
 /* small state row spanning the whole grid */
@@ -309,11 +388,13 @@ function StateRow({ children }: { children: ReactNode }) {
 
 function CasesTable({
   filters,
+  team: pickedTeam,
   onFilters,
   onSelect,
 }: {
   filters: CaseFilters
-  onFilters: (next: CaseFilters) => void
+  team: string
+  onFilters: (next: CaseFilters, team: string) => void
   onSelect: (id: string) => void
 }) {
   const { kinds, names: workflowNames } = useWorkflowCatalog()
@@ -323,9 +404,6 @@ function CasesTable({
   const { names: readerNames } = useReaderNames()
   const myTeams = people.find((person) => person.username === me)?.teams ?? []
   const mineKey = myTeams.map((team) => team.id).join('\n')
-  // 'mine' is My teams (the whole queue for someone on no team), 'all' Everyone's, else one team's id.
-  // A ?owner= link opens on Everyone's, so the list matches the count of that owner's cases that linked to it.
-  const [pickedTeam, setTeamPick] = useState(() => (filters.assignee ? 'all' : 'mine'))
   // "Assigned to me" spans every team the person owns cases on, so it overrides the My teams default
   // (an explicitly chosen team still narrows it); the select then says Everyone's, as the list shows.
   const teamPick = pickedTeam === 'mine' && me && filters.assignee === me ? 'all' : pickedTeam
@@ -377,11 +455,14 @@ function CasesTable({
   }, [])
 
   const setFilters = (partial: Partial<CaseFilters>) =>
-    onFilters({
-      ...filters,
-      ...partial,
-      offset: 'offset' in partial ? partial.offset ?? 0 : 0,
-    })
+    onFilters(
+      {
+        ...filters,
+        ...partial,
+        offset: 'offset' in partial ? partial.offset ?? 0 : 0,
+      },
+      pickedTeam,
+    )
 
   // what the Filters panel holds; the chips own state, needs-you, kind and SLA
   const panelFilters =
@@ -489,11 +570,11 @@ function CasesTable({
             <>
               <div className="search">
                 <span><Icon name="search" /></span>
-                <input
+                <UrlInput
                   aria-label="Search cases"
                   placeholder="Search cases by title, ID, owner…"
                   value={filters.query}
-                  onChange={(e) => setFilters({ query: e.target.value })}
+                  onValue={(query) => setFilters({ query })}
                 />
               </div>
               <FilterButton
@@ -512,11 +593,11 @@ function CasesTable({
                 </div>
                 <label className="filter-grp">
                   <span className="filter-grp-label">Workflow</span>
-                  <input aria-label="Workflow filter" className={inputCls} value={filters.workflow} onChange={(e) => setFilters({ workflow: e.target.value })} />
+                  <UrlInput aria-label="Workflow filter" className={inputCls} value={filters.workflow} onValue={(workflow) => setFilters({ workflow })} />
                 </label>
                 <label className="filter-grp">
                   <span className="filter-grp-label">Data source</span>
-                  <input aria-label="Data source filter" className={inputCls} value={filters.dataSource} onChange={(e) => setFilters({ dataSource: e.target.value })} />
+                  <UrlInput aria-label="Data source filter" className={inputCls} value={filters.dataSource} onValue={(dataSource) => setFilters({ dataSource })} />
                 </label>
               </FilterButton>
               <button className="btn ghost" aria-pressed={showAdvanced} onClick={() => setShowAdvanced((v) => !v)}>
@@ -572,6 +653,7 @@ function CasesTable({
         </StatCards>
         <div className="filter-row" role="group" aria-label="Filters">
           <div className="filter-row-picks">
+            <SavedViews screen="cases" />
             {(myTeams.length > 0 || teamChoices.length > 0) && (
               <Select
                 name="Team"
@@ -582,7 +664,7 @@ function CasesTable({
                   { value: 'all', label: 'Everyone’s' },
                   ...teamChoices.map((team) => ({ value: team.id, label: team.name })),
                 ]}
-                onSelect={(value) => { setTeamPick(value); setFilters({}) }}
+                onSelect={(value) => onFilters({ ...filters, offset: 0 }, value)}
               />
             )}
             <Select name="State" value={stateValue} options={stateOptions} onSelect={pickState} />
@@ -673,7 +755,7 @@ function CasesTable({
                   icon={showingSearch || activeFilters || filters.query ? 'filter' : 'folder'}
                   title={showingSearch ? 'No cases match this search' : activeFilters || filters.query ? 'No cases match these filters' : 'No cases yet'}
                   body={showingSearch || activeFilters || filters.query ? 'Clear the search and filters to return to the open queue.' : 'Create a case manually or link findings from the dashboard to start an investigation record.'}
-                  primary={showingSearch || activeFilters || filters.query ? { label: 'Clear filters', onClick: () => { setResults(null); onFilters({ ...INITIAL_CASE_FILTERS, limit: filters.limit }) }, icon: 'close' } : { label: 'New case', onClick: () => setNewOpen(true), icon: 'plus' }}
+                  primary={showingSearch || activeFilters || filters.query ? { label: 'Clear filters', onClick: () => { setResults(null); onFilters({ ...INITIAL_CASE_FILTERS, limit: filters.limit }, pickedTeam) }, icon: 'close' } : { label: 'New case', onClick: () => setNewOpen(true), icon: 'plus' }}
                 />
               </StateRow>
             )}

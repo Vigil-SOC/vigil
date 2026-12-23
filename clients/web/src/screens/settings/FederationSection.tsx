@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { getAllIntegrations } from '../../config/integrations'
-import { CATALOG_TO_SOURCE } from '../../config/sourceBadges'
+import { sourceOf } from '../../config/sourceBadges'
 import { CopyButton } from '../../shared/CopyButton'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
@@ -31,7 +31,7 @@ const SEVERITY_OPTIONS = [
 ]
 
 function nameOf(id: string): string {
-  return getAllIntegrations().find((i) => CATALOG_TO_SOURCE[i.id] === id)?.name ?? id
+  return getAllIntegrations().find((i) => sourceOf(i) === id)?.name ?? id
 }
 
 function formatDuration(sec: number): string {
@@ -403,9 +403,8 @@ export default function FederationSection({ notify }: SectionProps) {
   const onLoglm = async (want: boolean) => {
     setLoglmBusy(true)
     try {
-      const res = await setLoglm(want)
-      if (res.ok) notify('ok', `LogLM findings ${want ? 'accepted again' : 'refused until you switch it on'}.`)
-      else notify('err', `LogLM intake is ${want ? 'on' : 'off'}, but its agent tools could not be switched.`)
+      await setLoglm(want)
+      notify('ok', `LogLM findings ${want ? 'accepted again' : 'refused until you switch it on'}.`)
     } catch {
       notify('err', `Could not switch LogLM ${want ? 'on' : 'off'}.`)
     }

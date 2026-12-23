@@ -9,13 +9,60 @@ from core.integrations._base.descriptor import (
 PALO_ALTO = register_descriptor(
     IntegrationDescriptor(
         id="palo-alto",
-        category="Network Security",
-        mcp_server_names=("palo-alto",),
+        category="Cloud Security",
+        mcp_servers={
+            # Kept as custom tool. Prisma AIRS MCP (official, Jan 2026) focuses on
+            # securing AI agents, not PAN-OS firewall management. Evaluate if it covers
+            # block_ip/get_threats use cases.
+            "palo-alto": {
+                "command": "python3",
+                "args": ["core/integrations/palo_alto/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
-            IntegrationField("hostname"),
-            IntegrationField("api_key", secret=True),
-            IntegrationField("verify_ssl", value_type="bool"),
-            IntegrationField("ca_cert_path"),
+            IntegrationField(
+                "hostname",
+                label="Firewall Hostname",
+                required=True,
+                placeholder="firewall.example.com",
+            ),
+            IntegrationField("api_key", secret=True, label="API Key", required=True),
+            # Unset verifies: the tool reads None as True.
+            IntegrationField(
+                "verify_ssl",
+                value_type="bool",
+                default=True,
+                label="Verify SSL Certificate",
+            ),
+            IntegrationField(
+                "ca_cert_path",
+                label="CA Certificate Path",
+                placeholder="/etc/vigil/certs/root-ca.pem",
+                help=(
+                    "PEM trusted for this integration only, in place of the default "
+                    "store: the private CA that signed the server certificate. A path "
+                    "on the Vigil backend host; mount it into the container. Leave "
+                    "blank for the default store. Ignored when SSL verification is off."
+                ),
+            ),
         ),
+        name="Palo Alto Networks",
+        description=(
+            "One PAN-OS firewall, vsys1: reads threat logs and blocks or "
+            "unblocks single IPv4/IPv6 addresses by registering them under the "
+            "User-ID tag 'vigil-block' (no commit, no expiry). One-time setup "
+            "on the firewall: a dynamic address group filtered on "
+            "'vigil-block', used by an enabled deny or drop security rule, and "
+            "an API key with User-ID and configuration read rights. Test fails "
+            "until that group and rule exist."
+        ),
+        summary=(
+            "Read threat logs from one Palo Alto firewall (vsys1) and block single "
+            "IPs via the 'vigil-block' tag."
+        ),
+        functionality_type="Network Protection",
+        docs_url="https://docs.paloaltonetworks.com/pan-os/10-0/pan-os-panorama-api",
+        logo="paloalto.svg",
     )
 )

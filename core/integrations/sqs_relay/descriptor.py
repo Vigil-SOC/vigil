@@ -9,7 +9,7 @@ from it. A queue in ``auth_mode`` ``roles_anywhere`` instead exchanges its saved
 certificate and key for ``role_arn``'s credentials. The envelope a relay writes is in ``docs/sqs-relay.md``.
 """
 
-from core.integrations._base.aws import roles_anywhere_fields
+from core.integrations._base import aws
 from core.integrations._base.descriptor import (
     IntegrationDescriptor,
     IntegrationField,
@@ -17,24 +17,152 @@ from core.integrations._base.descriptor import (
 )
 from core.integrations.sqs_relay.fields import MAP_FIELDS
 
+_AS_TIME = "A path, as for Time Path."
+_ONE_ITEM = "A single value becomes a one-item list."
+# Each map field's label and help; the order is the form's.
+_PATH_FORM = {
+    "time_path": (
+        "Time Path",
+        "A path into the envelope's payload, to an ISO-8601 time: dot-separated "
+        "keys, a digit indexing a list (additional_data.src_ip, metadata.agents.0). "
+        "Unset: the envelope's received_at. A time that does not parse leaves the "
+        "message on the queue for its dead-letter queue.",
+    ),
+    "title_path": ("Title Path", _AS_TIME),
+    "description_path": ("Description Path", _AS_TIME),
+    "severity_path": (
+        "Severity Path",
+        f"{_AS_TIME} A value other than low, medium, high or critical, or a number "
+        "Severity Bands does not map, is stored as no severity.",
+    ),
+    "agents_path": (
+        "Agents Path",
+        f"{_AS_TIME} Agent keys a hunt can take. {_ONE_ITEM}",
+    ),
+    "users_path": ("Users Path", f"{_AS_TIME} Account keys. {_ONE_ITEM}"),
+    "src_ips_path": ("Source IPs Path", f"{_AS_TIME} {_ONE_ITEM}"),
+    "hostnames_path": ("Hostnames Path", f"{_AS_TIME} {_ONE_ITEM}"),
+    "arns_path": (
+        "ARNs Path",
+        "A path, as for Time Path, to AWS ARNs (EventBridge resources, a GuardDuty "
+        "finding's detail.arn). Findings that share an ARN are linked. " + _ONE_ITEM,
+    ),
+    "gcp_resources_path": (
+        "Google Cloud Resources Path",
+        "A path, as for Time Path, to Google Cloud full resource names "
+        "(//storage.googleapis.com/projects/_/buckets/b). Findings that share one "
+        "are linked. " + _ONE_ITEM,
+    ),
+    "azure_resources_path": (
+        "Azure Resources Path",
+        "A path, as for Time Path, to Azure resource IDs "
+        "(/subscriptions/<id>/resourceGroups/rg/providers/...), compared without "
+        "case. Findings that share one are linked. " + _ONE_ITEM,
+    ),
+}
+
 SQS_RELAY = register_descriptor(
     IntegrationDescriptor(
         id="sqs-relay",
-        category="SIEM",  # findings, as HTTP Push's
+        category="SIEM / Data Lake",  # findings, as HTTP Push's
+        # Field order is the form's.
         fields=(
-            IntegrationField("queue_url"),
-            IntegrationField("auth_mode"),
-            IntegrationField("role_arn"),
-            IntegrationField("external_id"),
+            IntegrationField(
+                "queue_url",
+                label="Queue URL",
+                required=True,
+                placeholder="https://sqs.us-east-1.amazonaws.com/123456789012/vigil-webhooks",
+                help=(
+                    "An SQS Standard queue (not FIFO) that carries the relay envelope "
+                    "(docs/sqs-relay.md). Vigil does not create the queue: give it a "
+                    "dead-letter queue (redrive policy) and a visibility timeout well "
+                    "above processing time. Authentication is per queue, below."
+                ),
+            ),
             # Read in-process by the daemon and the backend: no file_env.
-            *roles_anywhere_fields(),
-            IntegrationField("region"),
-            IntegrationField("endpoint_url"),
-            *(IntegrationField(f) for f in MAP_FIELDS),
-            IntegrationField("min_severity"),
-            IntegrationField("severity_bands"),
+            *aws.auth_fields(
+                options=((aws.IAM_ROLE, "IAM Role"),),
+                help=(
+                    "IAM Role: the default AWS credential chain (instance or pod role, "
+                    "a mounted shared config, environment), optionally assuming a "
+                    "queue-specific role. IAM Roles Anywhere: a certificate and key "
+                    "saved here, exchanged for the role's credentials. There are no "
+                    "access keys. See docs/aws-credentials.md."
+                ),
+                role_placeholder="arn:aws:iam::123456789012:role/vigil-sqs-relay",
+                role_help=(
+                    "IAM Role: optional, a role to assume for this queue from the "
+                    "default AWS credentials; unset, those credentials read the queue "
+                    "themselves. The daemon and the Vigil backend must share that "
+                    "credential source: the daemon polls, the backend runs Test, which "
+                    "reads only the queue's attributes."
+                ),
+            ),
+            IntegrationField(
+                "region",
+                label="AWS Region",
+                placeholder="us-east-1",
+                help="Unset: the region in the queue URL.",
+            ),
+            IntegrationField(
+                "endpoint_url",
+                label="Endpoint Override",
+                help=(
+                    "Only for an SQS VPC endpoint or an SQS-compatible emulator; unset, "
+                    "the regional SQS endpoint."
+                ),
+            ),
+            IntegrationField(
+                "min_severity",
+                kind="select",
+                label="Severity Floor",
+                form_default="",
+                options=(
+                    ("", "None"),
+                    ("low", "Low"),
+                    ("medium", "Medium"),
+                    ("high", "High"),
+                    ("critical", "Critical"),
+                ),
+                help=(
+                    "Findings below it, or with no severity, are deleted from the "
+                    "queue unstored and counted."
+                ),
+            ),
+            IntegrationField(
+                "severity_bands",
+                label="Severity Bands",
+                placeholder="4,7,9",
+                server_checked=True,
+                help=(
+                    "Three rising numbers where medium, high and critical begin, e.g. "
+                    "4,7,9 (GuardDuty's bands). Set: a numeric severity, or text that "
+                    "reads as a number, maps through them; below the first is low. "
+                    "Unset: only low, medium, high or critical are kept."
+                ),
+            ),
+            *(
+                IntegrationField(
+                    f,
+                    label=_PATH_FORM[f][0],
+                    help=_PATH_FORM[f][1],
+                    section="Field map",
+                    server_checked=True,
+                )
+                for f in MAP_FIELDS
+            ),
         ),
         instances=True,
+        name="SQS Webhook Relay",
+        description=(
+            "Webhooks a relay in your AWS account writes to an SQS Standard queue. The "
+            "daemon long-polls the queue over an outbound connection, so Vigil needs no "
+            "public endpoint; a field map turns each payload into a finding, and a "
+            "message is deleted only once its finding is stored. Add another instance "
+            "for each further queue."
+        ),
+        functionality_type="Detection Feed",
+        docs_url="https://github.com/Vigil-SOC/vigil/blob/main/docs/sqs-relay.md",
     )
 )
 

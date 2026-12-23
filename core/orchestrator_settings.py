@@ -45,4 +45,7 @@ class OrchestratorSettingsConfig(BaseModel):
     )
     # Findings of one detection per UTC hour that launch alone; 0 turns storms off.
     storm_threshold: int = Field(20, ge=0, le=1000, json_schema_extra={"step": 1})
+    # Alerts since a Case's last run that, once the Case has doubled, queue
+    # another look; 0 turns it off.
+    case_review_threshold: int = Field(50, ge=0, le=1000, json_schema_extra={"step": 1})
     workdir_base: str = Field("data/investigations", min_length=1)

@@ -1,6 +1,6 @@
 """LLM Gateway -- enqueues stateless completions onto the ARQ ``arq:llm`` queue.
 
-The daemon's triage and the AI-insights refresh call through here; the
+The daemon's triage calls through here; the
 llm-worker drains the queue under a shared cap on calls in flight, with ARQ's
 job persistence and retries. A job no worker has started within its timeout is
 dropped by the worker, not run late: ``submit`` sets the job's expiry to it. A
@@ -149,11 +149,13 @@ class LLMGateway:
         provider_id: Optional[str] = None,
         caller: str = "gateway",
         served: Optional[str] = None,
+        fallback: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """Enqueue one stateless completion and wait for its result.
 
         ``caller`` and ``served`` (e.g. ``finding:<id>``) go on the call's
-        ``llm_interaction_logs`` row.
+        ``llm_interaction_logs`` row. ``fallback`` is the component's
+        ``target.fallback_route``, for the gateway to try when the call fails.
 
         The job expires after ``timeout`` seconds. A worker that picks it up
         later skips it without a model call, so a caller that gave up leaves
@@ -177,6 +179,8 @@ class LLMGateway:
             provider_id=provider_id,
             caller=caller,
             served=served,
+            # Only when set, so a worker older than the field still takes the job.
+            **({"fallback": fallback} if fallback else {}),
             traceparent=self._get_traceparent(),
             _queue_name=QUEUE_NAME,
             _expires=timeout,

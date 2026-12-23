@@ -68,6 +68,20 @@ def _bifrost_url() -> str:
     return get_settings().bifrost_url.rstrip("/")
 
 
+def served_by(extra: Any) -> Optional[Tuple[str, str]]:
+    """``(provider_type, model)`` that answered when Bifrost fell back, from a
+    reply's ``extra_fields``; None when it did not (or does not say)."""
+    if not isinstance(extra, dict):
+        return None
+    routing = extra.get("routing_info") or {}
+    # Only Bifrost's own flag: a resolved alias or dated id is not a fallback.
+    if routing.get("is_fallback") is not True:
+        return None
+    provider = extra.get("provider") or routing.get("provider")
+    model = extra.get("resolved_model_used") or routing.get("model")
+    return (str(provider), str(model)) if provider and model else None
+
+
 def _block_on_injection() -> bool:
     return get_settings().prompt_injection_block
 
@@ -145,11 +159,13 @@ def _record_call(
     ``dispatch`` held after ``_pre_dispatch_sanitize`` (already masked, never masked
     again). Every other caller, and no reply, keeps ``[]`` and NULL.
 
-    Priced on the requested bare ``model``: the catalog is keyed by it, and
-    Bifrost may echo a ``provider/model`` string. A call whose provider reported
-    no usage is unpriced (NULL), never a priced zero.
+    Priced on the bare model that answered (the requested one, unless the
+    gateway fell back), as the catalog is keyed by it. A call whose provider
+    reported no usage is unpriced (NULL), never a priced zero.
     """
     result = result or {}
+    provider_type = result.get("served_provider") or provider.provider_type
+    model = result.get("served_model") or model
     reported = bool(result.get("usage_reported"))
     tokens = {
         k: int(result.get(k) or 0)
@@ -164,10 +180,10 @@ def _record_call(
     quote = CallQuote.unpriced()
     try:
         if reported:
-            quote = quote_call(model, provider.provider_type, **tokens)
+            quote = quote_call(model, provider_type, **tokens)
         record_llm_call(
             model=model,
-            provider=provider.provider_type,
+            provider=provider_type,
             duration_s=duration_s,
             cost_usd=quote.cost_usd,
             outcome=outcome,
@@ -181,7 +197,7 @@ def _record_call(
         row = call_row(
             interaction_id=interaction_id,
             model=model,
-            provider_type=provider.provider_type,
+            provider_type=provider_type,
             caller=caller,
             served=served,
             outcome=outcome,
@@ -436,8 +452,13 @@ class LLMRouter:
         effort: Optional[str] = None,
         caller: str = "unknown",
         served: Optional[str] = None,
+        fallback: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Send a chat completion through Bifrost's OpenAI-format ``/v1``.
+
+        ``fallback`` (``<provider_type>/<model>``, ``target.fallback_route``) is
+        handed to Bifrost as the request's ``fallbacks``: the gateway tries it
+        when this call fails, and the row records whichever answered.
 
         ``interaction_id`` (a fresh UUID when unset) rides the
         ``x-bf-lh-vigil-interaction-id`` header, so Bifrost's log entry and
@@ -485,6 +506,7 @@ class LLMRouter:
                     enable_thinking=enable_thinking,
                     extra_headers=extra_headers,
                     effort=effort,
+                    fallback=fallback,
                 ),
                 log=attempts,
             )
@@ -533,6 +555,7 @@ class LLMRouter:
         enable_thinking: bool = False,
         extra_headers: Optional[Dict[str, str]] = None,
         effort: Optional[str] = None,
+        fallback: Optional[str] = None,
     ) -> Dict[str, Any]:
         from openai import AsyncOpenAI  # lazy — avoids hard dep for tests
 
@@ -564,6 +587,12 @@ class LLMRouter:
                 route_profile(provider.provider_type, model), enable_thinking, effort
             )
         )
+        if fallback:
+            # Bifrost's own field, so it rides in extra_body with any effort.
+            kwargs["extra_body"] = {
+                **kwargs.get("extra_body", {}),
+                "fallbacks": [fallback],
+            }
         if temperature is not None:
             kwargs["temperature"] = temperature
         if tools:
@@ -592,6 +621,8 @@ class LLMRouter:
                     cache_read = getattr(details, "cached_tokens", 0) or 0
             prompt_tokens = getattr(usage, "prompt_tokens", None)
             completion_tokens = getattr(usage, "completion_tokens", None)
+            # Who answered: the fallback's provider and model when Bifrost fell back.
+            answered = served_by((resp.model_extra or {}).get("extra_fields"))
             result = {
                 "content": choice.content or "",
                 "finish_reason": finish_reason,
@@ -610,9 +641,16 @@ class LLMRouter:
                 # False when a count is missing: the call is then left unpriced.
                 "usage_reported": prompt_tokens is not None
                 and completion_tokens is not None,
-                "provider": provider.provider_type,
+                "provider": answered[0] if answered else provider.provider_type,
                 "path": "bifrost",
             }
+            if answered and answered != (provider.provider_type, model):
+                result["served_provider"], result["served_model"] = answered
+                from core.llm.target import note_fallback
+
+                note_fallback(
+                    "gateway", f"{provider.provider_type}/{model}", "/".join(answered)
+                )
             return result
         finally:
             # AsyncOpenAI holds an httpx connection pool; close it so file
