@@ -19870,6 +19870,8 @@ export interface components {
          * @description One current person, as a picker shows them.
          */
         Person: {
+            /** Can Own Case */
+            can_own_case: boolean;
             /** Display Name */
             display_name?: string | null;
             /** Principal Id */
