@@ -42,7 +42,8 @@ def live_runs(sign_in_ids: Iterable[str]) -> dict[str, str]:
 
 def case_runs(case_id: str) -> dict[str, str]:
     """As ``live_runs``, for the runs filed under this case, minus the ones already
-    asked to stop (an ``abort`` directive is queued; ``escalate_overdue`` makes sure)."""
+    asked to stop (an ``abort`` directive is queued; ``escalate_overdue`` makes sure).
+    """
     runs = _tree("trigger_context->>'case_id' = :case_id AND ", {"case_id": case_id})
     if not runs:
         return runs
