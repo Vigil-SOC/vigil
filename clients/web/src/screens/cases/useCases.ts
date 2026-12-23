@@ -5,6 +5,8 @@ import { mapApiCase, mapQueueCase } from '../../data/mappers'
 import type { CaseRecord, CaseRow } from '../../data/data'
 import type { Schema } from '../../services/apiTypes'
 import { ruleGuideOf, type RuleGuideView } from '../../shared/ruleGuideOf'
+import { emulationOf } from '../../shared/emulationOf'
+import type { FindingEmulation } from '../../services/api'
 
 export type Phase = 'loading' | 'ready' | 'error'
 
@@ -60,6 +62,8 @@ export interface CaseLinkedFinding {
   entity_keys: string[]
   /** The rule's investigation guide; null when it has none. */
   rule_guide: RuleGuideView | null
+  /** The emulated step that explains this alert (#6773); null when none does. */
+  emulation: FindingEmulation | null
 }
 
 /** Matches ``CaseRepository`` page size. */
@@ -257,6 +261,7 @@ function asLinkedFindings(raw: unknown): CaseLinkedFinding[] {
       entities: Array.isArray(o.entities) ? o.entities.filter((e): e is string => typeof e === 'string') : [],
       entity_keys: Array.isArray(o.entity_keys) ? o.entity_keys.filter((e): e is string => typeof e === 'string') : [],
       rule_guide: ruleGuideOf(o.rule_guide),
+      emulation: emulationOf(o.emulation),
     }]
   })
 }

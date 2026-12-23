@@ -741,6 +741,7 @@ def _linked_findings(session, finding_ids: object) -> List[CaseLinkedFinding]:
                     [{"entity_context": row.entity_context}]
                 ),
                 rule_guide=stored_rule_guide(row.entity_context),
+                emulation=row.emulation,
                 source_link=resolve_source_link(
                     {
                         "evidence_links": list(row.evidence_links or []),

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { SettingsCard, ToggleRow } from '../../shared/ui'
 import { localServicesApi } from '../../services/api'
+import { stepUpDetailOf } from '../../services/stepUp'
 import type { SectionProps } from './types'
 
 interface ServiceRow {
@@ -63,8 +64,9 @@ export default function ServicesSection({ notify }: SectionProps) {
       }
       await load()
     } catch (e) {
-      const msg = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-      notify('err', msg || `Couldn't ${action} ${name}`)
+      if (stepUpDetailOf(e)) return
+      const msg = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      notify('err', typeof msg === 'string' && msg ? msg : `Couldn't ${action} ${name}`)
     } finally {
       setBusy(null)
     }
@@ -79,8 +81,9 @@ export default function ServicesSection({ notify }: SectionProps) {
       setAutostart(data.services)
     } catch (e) {
       setAutostart(previous)
-      const msg = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-      notify('err', msg || "Couldn't save the autostart list")
+      if (stepUpDetailOf(e)) return
+      const msg = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      notify('err', typeof msg === 'string' && msg ? msg : "Couldn't save the autostart list")
     }
   }
 

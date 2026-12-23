@@ -137,13 +137,23 @@ def free_identifiers(session, principal_id: str) -> None:
 
 
 def drop_personal_rows(session, user_id: str) -> None:
-    """Delete the account's preferences row and blank the label of each token it
-    owns, revoked or not: a label is free text and may name the person. Plain
-    SQL: an upgrade step runs it on its own connection too."""
+    """Delete the account's preferences row and its private saved views (a
+    person's principal_id is its user_id; team views stay with the team), and
+    blank the label of each token it owns, revoked or not: a label is free text
+    and may name the person. Plain SQL: an upgrade step runs it on its own
+    connection too."""
     params = {"user_id": user_id, "label": ERASED_LABEL}
     if _table(session, "user_preferences"):
         session.execute(
             text("DELETE FROM public.user_preferences WHERE user_id = :user_id"),
+            params,
+        )
+    if _table(session, "saved_views"):
+        session.execute(
+            text(
+                "DELETE FROM public.saved_views"
+                " WHERE principal_id = :user_id AND team_id IS NULL"
+            ),
             params,
         )
     if _table(session, "mcp_credentials"):

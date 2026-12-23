@@ -324,6 +324,13 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
         </div>
       )}
 
+      {data?.budget && (
+        <div className="settings-banner warn" role="status">
+          <Icon name="alert" size={14} />
+          <span>{data.budget.message}</span>
+        </div>
+      )}
+
       {phase === 'loading' && <EmptyState loading icon="graph" title="Loading overview…" />}
       {phase === 'error' && (
         <EmptyState error icon="alert" title="Couldn’t load overview" body={error} primary={{ label: 'Retry', onClick: load, icon: 'refresh' }} />

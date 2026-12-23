@@ -4,6 +4,7 @@ import inspect
 import json
 import logging
 import re
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Annotated, Any, Awaitable, Callable, Literal, Optional
 
@@ -116,6 +117,10 @@ def jdump(obj, indent=2):
     return json.dumps(obj, cls=_JsonEncoder, indent=indent)
 
 
+# Set while a tool runs, so a tool another tool calls is not checked again.
+_in_tool: ContextVar[bool] = ContextVar("vigil_mcp_in_tool", default=False)
+
+
 def requires(permission: str, *also: str):
     """Refuse a bound principal whose live role lacks ``permission`` or any of ``also``.
 
@@ -125,27 +130,51 @@ def requires(permission: str, *also: str):
     """
 
     def deco(fn):
-        def refused():
+        # A case write names its case as case_id; a run may name only its own.
+        signature = inspect.signature(fn)
+        own_case_only = (
+            "cases.write" in (permission, *also) and "case_id" in signature.parameters
+        )
+
+        def refused(args, kwargs):
             for name in (permission, *also):
                 if (refusal := permission_refusal(name)) is not None:
                     return jdump(refusal)
+            # Checked at the outermost tool only: a tool writing to the case it
+            # just created (create_case_from_killchain) calls others itself.
+            if own_case_only and not _in_tool.get():
+                bound = signature.bind_partial(*args, **kwargs)
+                case_id = bound.arguments.get("case_id")
+                if (
+                    case_id is not None
+                    and (failure := _own_case_refusal(case_id)) is not None
+                ):
+                    return failure
             return None
 
         if inspect.iscoroutinefunction(fn):
 
             @functools.wraps(fn)
             async def wrapped(*args, **kwargs):
-                if (refusal := refused()) is not None:
+                if (refusal := refused(args, kwargs)) is not None:
                     return refusal
-                return await fn(*args, **kwargs)
+                token = _in_tool.set(True)
+                try:
+                    return await fn(*args, **kwargs)
+                finally:
+                    _in_tool.reset(token)
 
         else:
 
             @functools.wraps(fn)
             def wrapped(*args, **kwargs):
-                if (refusal := refused()) is not None:
+                if (refusal := refused(args, kwargs)) is not None:
                     return refusal
-                return fn(*args, **kwargs)
+                token = _in_tool.set(True)
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    _in_tool.reset(token)
 
         wrapped.permission = permission
         return wrapped
@@ -432,24 +461,14 @@ def _not_found(case_id: str) -> Any:
         return _failed(e)
 
 
-def _not_own_case(case_id: str) -> Any:
+def _own_case_refusal(case_id: str) -> Any:
     """A run started on a case writes to that case only (#6686). /mcp callers and
     people carry no run, so this never refuses them."""
-    from core.auth.tool_principal import current_claims
-    from core.memory.recall import _run_case
-
     try:
-        own = _run_case(current_claims())
+        failure = tool_registry.not_own_case(case_id)
     except Exception as e:
         return _failed(e)
-    if own and case_id != own:
-        return _failed(
-            MCPFailure(
-                "denied",
-                f"case_id {case_id} is not this run's own case; this run's case is {own}",
-            )
-        )
-    return None
+    return None if failure is None else _failed(failure)
 
 
 @tool("Add finding to case")
@@ -513,6 +532,10 @@ def add_case_activity(
     try:
         from core.cases import case_journal_service
 
+        if case_journal_service.reserved_activity_type(activity_type):
+            return jdump(
+                {"error": f"activity_type {activity_type!r} is reserved for Vigil"}
+            )
         entry = case_journal_service.append_activity(
             get_data_service(),
             case_id,
@@ -959,8 +982,6 @@ def add_case_ioc(
     """
     if (refused := _not_found(case_id)) is not None:
         return refused
-    if (refused := _not_own_case(case_id)) is not None:
-        return refused
     try:
         from core.cases.case_ioc_service import CaseIOCService
 
@@ -1233,6 +1254,8 @@ def update_case_task(
             held = session.get(CaseTask, task_id)
             if held is None or not readable(held.case_id):
                 raise tool_registry.no_such("task", task_id)
+            if (failure := tool_registry.not_own_case(held.case_id)) is not None:
+                raise failure
             task = case_records_service.update_task(
                 session, task_id, updates, signed_in=actor()
             )
@@ -2578,6 +2601,13 @@ def list_detection_rules(
     has_exceptions: bool = False,
     stage: Optional[Literal["shadow", "live", "off"]] = None,
     import_held: bool = False,
+    evidence: Optional[
+        Literal[
+            "unable_to_fire", "has_evidence", "not_tested", "unknown", "no_evidence"
+        ]
+    ] = None,
+    overlaps: bool = False,
+    reads: Annotated[Optional[str], Field(max_length=200)] = None,
 ) -> str:
     """Every listed rule copy's health, stage and data source, as GET
     /api/detection-rules/rules returns it: a page from ``offset``, narrowed by
@@ -2590,7 +2620,22 @@ def list_detection_rules(
     caught_max_days, read on each call): stale is shown beside a pass, not a
     state or filter. ``import_held`` keeps only copies the import check holds
     from coverage (``import_result`` pending, flagged or failed; approve one
-    with approve_detection_rule), not a row's ``held``, a person's shadow hold."""
+    with approve_detection_rule), not a row's ``held``, a person's shadow hold.
+    Each row carries ``evidence`` ({state, reason, facts}) read from stored facts
+    over the proof age (caught_max_days): unable_to_fire, has_evidence (an
+    alert, hit, fresh Caught pass or SIEM replay pass), not_tested (no stored
+    miss and no Caught pass), unknown (the version or its last-alert/last-hit
+    count is younger than the proof age, or a Sentinel, Defender or repo rule),
+    else no_evidence; and ``overlaps``, the rules cited on the same emulated
+    steps, each with steps, runs and ``relation`` (inside: this rule's steps are
+    all among the other's; contains: the reverse; same). ``evidence`` and
+    ``overlaps`` filter on them; ``evidence_counts`` and ``overlap_count`` count
+    them. ``reads`` (a field name, exact, any case) answers "which rules read
+    this field": the copies whose stored Sees recorded reading it, with their
+    stage and techniques, plus ``fields_unknown`` (copies in the view whose
+    fields are not known; never read as "reads no field") and ``would_lose``
+    (each technique whose every proven rule reads it, with those rules); see
+    ``limits`` for what each tool's field list leaves out. No SIEM search."""
     from core.detections.inventory import catalog
 
     return jdump(
@@ -2605,6 +2650,9 @@ def list_detection_rules(
             has_exceptions=has_exceptions,
             stage=stage,
             import_held=import_held,
+            evidence=evidence,
+            overlaps=overlaps,
+            reads=reads,
         )
     )
 
@@ -2644,8 +2692,9 @@ async def get_detection_coverage(
 ) -> str:
     """ATT&CK and ATLAS coverage by technique and SIEM (one map; an ATLAS row sits
     in its tactic's column): each technique an active rule declares or an alert shows, proven (an active SIEM copy passes Runs and
-    Sees), unproven or with no rule. A rule failing lint, or a repo rule the
-    import check holds (``held`` on each row counts those), is no coverage.
+    Sees), unproven or with no rule. A rule failing lint, a repo rule the
+    import check holds (``held`` on each row counts those), or a switched-off
+    overlay copy (``off`` counts those rules) is no coverage.
 
     ``by_layer`` adds ``by_layer``: which detection layer catches each technique,
     shown by attack. Rows are layers (each SIEM with rules, each alert source
@@ -2807,10 +2856,10 @@ def switch_off_detection_rule(
     rule_id: int, reason: Annotated[str, Field(min_length=1, max_length=2000)]
 ) -> str:
     """Switches a shadow or live rule off and holds it there; a promotion still
-    waiting is declined, and a live rule's open deploy PR is closed by the next
+    waiting is declined, and a live copy's deploy PR is closed by the next
     rollout sweep. A later version waits in shadow until a person releases the
-    hold; a person's release switches it back on into shadow. A rule already off
-    is refused."""
+    hold; switch_on_detection_rule turns it back on. A rule neither shadow nor
+    live is refused."""
     from core.detections.inventory import stages
 
     if not reason.strip():
@@ -2819,6 +2868,30 @@ def switch_off_detection_rule(
     try:
         return jdump(
             stages.switch_off(
+                rule_id, (username, acting_principal() or username), reason.strip()
+            )
+        )
+    except (LookupError, ValueError) as exc:
+        return jdump({"error": str(exc)})
+
+
+@tool("Switch an off rule back on")
+@requires("detections.write")
+def switch_on_detection_rule(
+    rule_id: int, reason: Annotated[str, Field(min_length=1, max_length=2000)]
+) -> str:
+    """Switches an off rule back on, whoever turned it off: it returns to shadow
+    with no hold, its failed-run count reset, and the normal rollout applies.
+    Refused when it is not off, its source was removed, or its latest version
+    fails lint."""
+    from core.detections.inventory import stages
+
+    if not reason.strip():
+        return jdump({"error": "reason must not be blank"})
+    username = actor()
+    try:
+        return jdump(
+            stages.switch_on(
                 rule_id, (username, acting_principal() or username), reason.strip()
             )
         )
@@ -3639,16 +3712,20 @@ def _counted(missed: dict) -> dict:
 
 @tool("Detection gaps report", reads=True)
 @requires("detections.read")
-async def get_gaps_report() -> str:
+async def get_gaps_report(mine: bool = False) -> str:
     """What Vigil cannot see, as its own agents read it: techniques on stored
     alerts no active rule declares, blind spots, proven runs no rule alerted on
     over 30 days (``runs_rules_missed``) and rules that broke (``rule_health``).
+    With ``mine``, rule_health lists only the source and field items your teams
+    own (the site's ``owners``).
     The hunts and cases behind a missed run are named only to a caller who may
     read cases; others get counts. A case the caller can't read is left out."""
     from core.detections.tools import get_security_detection_tools
 
     async def read() -> dict:
-        report = await get_security_detection_tools().identify_gaps()
+        report = await get_security_detection_tools().identify_gaps(
+            mine=mine, principal_id=(_person()[0] or "") if mine else None
+        )
         if permission_refusal("cases.read") is not None:
             report["runs_rules_missed"] = _counted(report["runs_rules_missed"])
         return report
@@ -3661,10 +3738,11 @@ async def get_gaps_report() -> str:
 async def get_emulate_next() -> str:
     """The coverage map's techniques in the order to emulate next: no rule,
     unproven, proven with nothing caught, caught with every catch stale (each
-    caught rule's pass older than caught_max_days), then the rest. Each row
-    has technique, name, tactic, state, rules, caught, caught_stale and
-    caught_at (the newest pass). Says nothing about which tests an emulation
-    runner holds."""
+    caught rule's pass older than caught_max_days), caught with a fresh
+    variation result that missed one, then the rest. Each row has technique,
+    name, tactic, state, rules, caught, caught_stale, caught_at (the newest
+    pass) and caught_variations (the lowest fresh caught/total with a miss, and
+    its date). Says nothing about which tests an emulation runner holds."""
     from core.detections.tools import get_security_detection_tools
 
     return await _acall(get_security_detection_tools().emulate_next)

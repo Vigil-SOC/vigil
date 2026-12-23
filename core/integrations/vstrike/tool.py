@@ -237,9 +237,7 @@ async def handle_list_tools():
             description=(
                 "Open the right-hand details panel in the VStrike iframe. "
                 "Takes no parameters; the panel opens for whatever node is "
-                "currently selected in the active session. Pair with "
-                "vstrike_ui_camera_node or other selection tools first if "
-                "you want the panel to target a specific node."
+                "currently selected in the active session."
             ),
             inputSchema={
                 "type": "object",

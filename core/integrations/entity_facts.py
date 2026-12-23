@@ -130,7 +130,7 @@ def read_limits() -> FactLimits:
 
 @dataclass(frozen=True)
 class Source:
-    server: str  # as mcp-config.json names it; rows keep it as ``source``
+    server: str  # as the MCP catalog names it; rows keep it as ``source``
     label: str  # how the prompt names it, from the fact read
     tool: str  # the bound tool's bare name
     facts: Dict[str, Any]  # the validated fact read (``bindings.fact_read``)
@@ -500,7 +500,7 @@ async def _connect(server: str, deadline: float) -> Tuple[Optional[Any], Reason]
     if client is None:
         return None, ("no_client", "no MCP client in this process")
     if server not in client.mcp_service.servers:
-        return None, ("not_configured", "not in mcp-config.json")
+        return None, ("not_configured", "not in the MCP catalog")
     if not client.mcp_service.is_server_enabled(server):
         return None, ("not_enabled", "not enabled")
     # Shielded: a cold start that outlasts this read finishes for the next one
@@ -892,7 +892,7 @@ SHOWN = 10  # controls per resource
 @dataclass(frozen=True)
 class ControlsSource:
     tool: str  # the bound tool's catalogue name
-    server: str  # as mcp-config.json names it, or "vigil" for Vigil's own
+    server: str  # as the MCP catalog names it, or "vigil" for Vigil's own
     label: str  # the fact read's label: how a row and a weak point name it
     part: Dict[str, Any]  # the validated controls part (``bindings.fact_read``)
     shipped: bool  # the shipped fact read: reads through a tool nobody classed

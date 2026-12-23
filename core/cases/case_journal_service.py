@@ -35,6 +35,32 @@ from core.time import utcnow
 logger = logging.getLogger(__name__)
 
 
+# Entry types Vigil writes for itself and later reads back as its own record
+# (run reports, close decisions, proposals, joins, leads, merges). A caller's
+# activity may not use one, or it would be read as Vigil's.
+RESERVED_PREFIX = "agent_run_"
+RESERVED_TYPES = frozenset(
+    {
+        "actions_proposed",
+        "action_already_requested",
+        "proposal_rejected",
+        "case_left_open",
+        "case_merged",
+        "case_title_edited",
+        "alert_added",
+        "intake_failure",
+        "lead",
+        "run_retried",
+    }
+)
+
+
+def reserved_activity_type(activity_type: str) -> bool:
+    """Whether ``activity_type`` is one only Vigil may write."""
+    kind = (activity_type or "").strip().lower()
+    return kind.startswith(RESERVED_PREFIX) or kind in RESERVED_TYPES
+
+
 def _now() -> str:
     return utcnow().isoformat() + "Z"
 

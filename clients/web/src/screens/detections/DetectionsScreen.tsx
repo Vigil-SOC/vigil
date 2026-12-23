@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import type { ConsoleScreenProps } from '../../shared/types'
@@ -35,7 +35,7 @@ type RuleHealth =
   | 'disabled'
   | 'no_fire_data'
 type View = RuleHealth | 'attention' | 'all'
-type Flag = 'noisy' | 'quiet' | 'accurate' | 'silent' | 'drift'
+type Flag = 'noisy' | 'quiet' | 'accurate' | 'silent' | 'drift' | 'kept'
 type FlagView = Flag | 'caught'
 type Sort = 'worst' | 'most_fires' | 'fewest_fires' | 'name'
 const SORTS: { key: Sort; label: string }[] = [
@@ -45,6 +45,16 @@ const SORTS: { key: Sort; label: string }[] = [
   { key: 'name', label: 'Name A–Z' },
 ]
 type Siem = 'elastic' | 'splunk' | 'wazuh'
+type EvidenceState = 'unable_to_fire' | 'has_evidence' | 'not_tested' | 'unknown' | 'no_evidence'
+/** Another rule cited on the same emulated steps: this rule's steps sit inside its, its sit inside this rule's, or they are the same. */
+interface Overlap {
+  rule_id: number
+  name: string | null
+  tool: string | null
+  steps: number
+  runs: number
+  relation: 'inside' | 'contains' | 'same'
+}
 
 interface RuleRow extends StageFields {
   rule_id: number
@@ -64,6 +74,8 @@ interface RuleRow extends StageFields {
   /** Its stored Caught result's time, and whether that pass is older than the rollout limit. */
   caught_at?: string | null
   stale?: boolean
+  /** Its newest compose run's labelled variations (checks.resilience): caught/total null under 2 decided. */
+  resilience?: Variations | null
   /** Its worst problem across every check: a health state, a flag, or caught. */
   worst: RuleHealth | Flag | 'caught'
   why: string
@@ -88,6 +100,32 @@ interface RuleRow extends StageFields {
   /** The import check on a repo rule's latest version (checks.import); null before the hold. */
   import_result?: keyof typeof IMPORT_STATE | null
   import_reason?: string | null
+  /** Its evidence within the proof age, read from stored facts, with the reason and the facts it read. */
+  evidence?: { state: EvidenceState; reason: string; facts: Record<string, string> }
+  overlaps?: Overlap[]
+}
+
+interface Variations {
+  technique: string
+  caught: number | null
+  total: number | null
+  unknown: number
+  not_separable: number
+  missed: string[]
+  at: string
+  stale: boolean
+}
+
+/** "caught N of M · <date>" beside the Caught chip, as its staleness is shown; nothing without a ratio. */
+function VariationsLine({ v }: { v?: Variations | null }) {
+  if (!v || v.total == null || v.caught == null) return null
+  const more = [v.unknown && `${v.unknown} unknown`, v.not_separable && `${v.not_separable} not separable`].filter(Boolean).join(', ')
+  const title = `${v.technique}: caught ${v.caught} of ${v.total} variations in its newest emulation${v.missed.length ? `; missed ${v.missed.join(', ')}` : ''}${more ? `; ${more} left out` : ''}`
+  return (
+    <span className="de-stale" title={title}>
+      caught <span>{v.caught} of {v.total}</span> <span>· {v.at.slice(0, 10)}</span>{v.stale && <> <span>· stale</span></>}
+    </span>
+  )
 }
 
 interface FalseSplit {
@@ -128,12 +166,31 @@ interface RulesReport {
   exceptions_elsewhere?: number
   /** Vigil's own rules at each rollout stage. */
   stage_counts?: Partial<Record<Stage, number>>
+  /** Rules in each evidence state, and rules with an overlap, for this SIEM (or all). */
+  evidence_counts?: Partial<Record<EvidenceState, number>>
+  overlap_count?: number
+  /** rollout_limits.caught_max_days: how old evidence may be. */
+  proof_age_days?: number
+  /** With a reads field: the field asked, the rules in this view whose fields aren't known, and each technique whose every proven rule reads it. */
+  reads?: string
+  fields_unknown?: number
+  would_lose?: { technique: string; rules: { rule_id: number; name: string; tool: string; stage: Stage | null }[] }[]
   offset: number
   rules: RuleRow[]
   by_siem: Partial<Record<Siem, SiemTally>>
-  blind_spots: { data_source: string; tool: string; rules: number }[]
+  blind_spots: { data_source: string; tool: string; rules: number; renames?: Rename[] }[]
   fires_window_days: number
   limits: string
+}
+
+/** A field the source's events stopped holding, and the names that arrive in its place. */
+interface Rename {
+  field: string
+  /** One: a likely rename; two or more: ambiguous; none: no name match found. */
+  to: string[]
+  /** When a Sees check last recorded events holding the old field. */
+  last_held: string | null
+  rule_ids: number[]
 }
 
 const HEALTH: Record<RuleHealth, { label: string; tone: string; note: string; action: string }> = {
@@ -152,9 +209,10 @@ const FLAG: Record<FlagView, { label: string; tone: string; note: string; action
   accurate: { label: 'False positives', tone: 'fair', note: 'most of its judged alerts were not real', action: 'Tune with Vigil' },
   silent: { label: 'Went silent', tone: 'ac', note: 'fired regularly, then stopped', action: 'Check source' },
   drift: { label: 'Drifted', tone: 'ac', note: 'changed in the SIEM, not in its repo', action: 'Compare with repo' },
+  kept: { label: 'Lost its proof', tone: 'poor', note: 'its exceptions drop every event that proved it', action: 'Open exceptions' },
   caught: { label: 'Caught an attack', tone: 'good', note: 'alerted on a real or replayed attack', action: 'View proof' },
 }
-const FLAGS: FlagView[] = ['noisy', 'quiet', 'accurate', 'silent', 'drift', 'caught']
+const FLAGS: FlagView[] = ['noisy', 'quiet', 'accurate', 'silent', 'drift', 'kept', 'caught']
 const isFlag = (k: string): k is FlagView => k in FLAG
 const labelOf = (k: RuleRow['worst']) => (isFlag(k) ? FLAG[k] : HEALTH[k])
 const ATTENTION: RuleHealth[] = ['fails_to_run', 'data_silent', 'missing_field', 'never_fired']
@@ -166,6 +224,20 @@ const STAGE: Record<Stage, { label: string; note: string }> = {
   off: { label: 'Switched off', note: 'Vigil stopped running these' },
 }
 const STAGES: Stage[] = ['shadow', 'live', 'off']
+/** Evidence within the proof age: a group in More views, a pill and its reason on each row. */
+const EVIDENCE: Record<EvidenceState, { label: string; tone: string; note: string }> = {
+  unable_to_fire: { label: 'Can’t fire', tone: 'poor', note: 'off, handed off, or failing Runs or Sees' },
+  has_evidence: { label: 'Has evidence', tone: 'good', note: 'an alert, hit, Caught pass or SIEM replay pass within the proof age' },
+  not_tested: { label: 'Not tested', tone: 'idle', note: 'no emulated step on its technique was scored against it' },
+  unknown: { label: 'Evidence unknown', tone: 'none', note: 'too young, or its SIEM keeps no last-alert fact, to rule evidence out' },
+  no_evidence: { label: 'No evidence', tone: 'fair', note: 'no alert, hit, Caught pass or SIEM replay pass within the proof age' },
+}
+const EVIDENCE_STATES = Object.keys(EVIDENCE) as EvidenceState[]
+const RELATION: Record<Overlap['relation'], string> = {
+  inside: 'every step this rule caught, it caught too',
+  contains: 'every step it caught, this rule caught too',
+  same: 'they caught the same steps',
+}
 const SIEMS: Siem[] = ['elastic', 'splunk', 'wazuh']
 const SIEM_NAME: Record<string, string> = { elastic: 'Elastic', splunk: 'Splunk', wazuh: 'Wazuh', repo: 'Repo', overlay: 'Vigil', azure_sentinel: 'Sentinel', microsoft_defender: 'Defender' }
 
@@ -209,6 +281,7 @@ function prompt(r: RuleRow, days: number): string {
     case 'accurate': return `Most of the rule "${r.name}" (${SIEM_NAME[r.tool] ?? r.tool}, rule id ${r.rule_id})'s judged alerts were false positives. Find the pattern and suggest an exception or a fix.`
     case 'silent': return `The ${rule} used to fire regularly and has gone silent. Check whether its data still arrives, and why it stopped.`
     case 'drift': return `The ${rule} was changed in the SIEM but not in its repo. Show the difference and which copy should win.`
+    case 'kept': return `The ${rule} lost its proof: its exceptions drop every event kept from its save. Show which exception drops them and whether it is too broad.`
     case 'caught': return `Show me the proof that the ${rule} caught an attack: the case, the alert and its checks.`
   }
   switch (r.health) {
@@ -267,12 +340,74 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
   )
 }
 
+const heldDay = (iso: string | null) => {
+  const at = iso ? new Date(iso) : null
+  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : null
+}
+
+/** One old field under its blind spot: the name that replaced it, the candidates, or none. */
+function RenameItem({ r, open }: { r: Rename; open: (ids: number[]) => void }) {
+  const day = heldDay(r.last_held)
+  const label = r.to.length === 1 ? 'Likely rename' : r.to.length > 1 ? 'Ambiguous' : 'Missing field'
+  return (
+    <div className={`de-rename ${r.to.length === 1 ? 'likely' : ''}`}>
+      <div className="de-rename-names">
+        <b>{label}</b>
+        <code title={r.field}>{r.field}</code>
+        <span aria-label="to">→</span>
+        {r.to.length === 0 ? <em>no name match found</em> : r.to.map((t, i) => <Fragment key={t}>{i > 0 && <span>or</span>}<code title={t}>{t}</code></Fragment>)}
+      </div>
+      <div className="de-rename-note">
+        {r.to.length > 1 && <>{r.to.length} matching names, so none is claimed · </>}
+        {day ? <>Events last held <code>{r.field}</code> on {day}</> : <>No event holds <code>{r.field}</code></>}
+        {' · '}
+        <button type="button" className="de-link" onClick={() => open(r.rule_ids)}>{plural(r.rule_ids.length, 'rule reads it', 'rules read it')}</button>
+      </div>
+    </div>
+  )
+}
+
+/** With a reads field: the rules whose fields aren't known, and the techniques that would lose their proof. */
+function ReadsImpact({ report, field, siem }: { report: RulesReport; field: string; siem: string | null }) {
+  const unknown = report.fields_unknown ?? 0
+  const lose = report.would_lose ?? []
+  return (
+    <div className="de-reads-impact de-pad" role="status">
+      <p>
+        <b>Fields not known · {n(unknown)}</b>{' '}
+        {unknown
+          ? `${unknown === 1 ? 'rule' : 'rules'} in this view whose Sees recorded no fields (Sentinel, Defender and repo rules, ML rules, rules declaring no fields, data-model or unchecked searches): ${unknown === 1 ? 'it' : 'they'} may read “${field}” too.`
+          : 'every rule in this view has its fields recorded.'}
+      </p>
+      <p>
+        <b>Would lose proof · {n(lose.length)}</b>{' '}
+        {lose.length
+          ? `ATT&CK ${lose.length === 1 ? 'technique' : 'techniques'} whose every proven rule, on any SIEM${siem ? ` (not only ${siem})` : ''}, reads “${field}”:`
+          : `no ATT&CK technique has only rules that read “${field}” among its proven rules.`}
+      </p>
+      {lose.length > 0 && (
+        <ul className="de-lose">
+          {lose.map((t) => (
+            <li key={t.technique}>
+              <code>{t.technique}</code>
+              <span title={t.rules.map((r) => r.name).join(', ')}>{t.rules.map((r) => `${r.name} (${SIEM_NAME[r.tool] ?? r.tool})`).join(', ')}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 /** Rule health across every SIEM: the KPI strip, health by SIEM, blind spots and the inventory. */
 function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, 'goSettings' | 'openChat'> & { onImport?: () => void }) {
   const [view, setView] = useState<View>('attention')
   const [siem, setSiem] = useState<Siem | 'all'>('all')
   const [typed, setTyped] = useState('')
   const [q, setQ] = useState('')
+  // A field name: the rules whose Sees recorded reading it, and what they prove.
+  const [typedField, setTypedField] = useState('')
+  const [field, setField] = useState('')
   const [sort, setSort] = useState<Sort>('worst')
   // A flag chip filters on top of All rules; a health chip clears it.
   const [flag, setFlag] = useState<FlagView | null>(null)
@@ -280,10 +415,16 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
   const [excepted, setExcepted] = useState(false)
   // A rollout stage from More views: Vigil's rules at that stage, whatever their health.
   const [stage, setStage] = useState<Stage | null>(null)
-  const pickView = (v: View) => { setFlag(null); setExcepted(false); setStage(null); setView(v) }
-  const pickFlag = (f: FlagView) => { setView('all'); setExcepted(false); setStage(null); setFlag(flag === f ? null : f) }
-  const pickExcepted = () => { setFlag(null); setView('all'); setStage(null); setExcepted(!excepted) }
-  const pickStage = (st: Stage) => { setFlag(null); setExcepted(false); setView('all'); setStage(st) }
+  // An evidence state, or rules that overlap another, from More views: on top of All rules.
+  const [evidence, setEvidence] = useState<EvidenceState | null>(null)
+  const [overlapping, setOverlapping] = useState(false)
+  const clear = () => { setFlag(null); setExcepted(false); setStage(null); setEvidence(null); setOverlapping(false) }
+  const pickView = (v: View) => { clear(); setView(v) }
+  const pickFlag = (f: FlagView) => { clear(); setView('all'); setFlag(flag === f ? null : f) }
+  const pickExcepted = () => { clear(); setView('all'); setExcepted(!excepted) }
+  const pickStage = (st: Stage) => { clear(); setView('all'); setStage(st) }
+  const pickEvidence = (e: EvidenceState) => { clear(); setView('all'); setEvidence(e) }
+  const pickOverlapping = () => { clear(); setView('all'); setOverlapping(true) }
   const [report, setReport] = useState<RulesReport | null>(null)
   const [rows, setRows] = useState<RuleRow[]>([])
   // Rules a Revert or Release moved out of this Rollout view: their rows stay (with the
@@ -314,8 +455,12 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
     const t = window.setTimeout(() => setQ(typed.trim()), 250)
     return () => window.clearTimeout(t)
   }, [typed])
+  useEffect(() => {
+    const t = window.setTimeout(() => setField(typedField.trim()), 250)
+    return () => window.clearTimeout(t)
+  }, [typedField])
 
-  const params = { health: view === 'all' ? undefined : view, tool: siem === 'all' ? undefined : siem, q: q || undefined, sort: sort === 'worst' ? undefined : sort, flag: flag ?? undefined, rules: picked || undefined, has_exceptions: excepted || undefined, stage: stage ?? undefined }
+  const params = { health: view === 'all' ? undefined : view, tool: siem === 'all' ? undefined : siem, q: q || undefined, sort: sort === 'worst' ? undefined : sort, flag: flag ?? undefined, rules: picked || undefined, has_exceptions: excepted || undefined, stage: stage ?? undefined, evidence: evidence ?? undefined, overlaps: overlapping || undefined, reads: field || undefined }
 
   // Each view, SIEM and search asks the server: the listing is capped, so narrowing capped rows here would miss rules.
   useEffect(() => {
@@ -337,9 +482,9 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
       .catch((e) => { if (live) setError(errorText(e, 'Rule health did not load.')) })
       .finally(() => { if (live) setLoading(false) })
     return () => { live = false }
-    // params follows view, siem, q, sort, flag, picked, excepted and stage
+    // params follows view, siem, q, sort, flag, picked, excepted, stage, evidence, overlapping and field
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, siem, q, sort, flag, picked, excepted, stage])
+  }, [view, siem, q, sort, flag, picked, excepted, stage, evidence, overlapping, field])
 
   const matched = report?.matched ?? 0
   const inView = rows.length - moved.size
@@ -407,7 +552,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
   const siems = SIEMS.filter((s) => report.by_siem[s])
   const cantFire = siems.reduce((a, s) => a + (report.by_siem[s]?.cant_fire ?? 0), 0)
   const of = viewCount(report, view)
-  const viewName = stage ? STAGE[stage].label : excepted ? 'Has exceptions' : flag ? FLAG[flag].label : view === 'attention' ? 'Needs attention' : view === 'all' ? 'All rules' : HEALTH[view].label
+  const viewName = stage ? STAGE[stage].label : evidence ? EVIDENCE[evidence].label : overlapping ? 'Overlaps another rule' : excepted ? 'Has exceptions' : flag ? FLAG[flag].label : view === 'attention' ? 'Needs attention' : view === 'all' ? 'All rules' : HEALTH[view].label
   // A search that misses here may hit in a view the chips leave out (a healthy rule
   // under Needs attention): say how many and where, one click from all of them.
   const elsewhere = Object.entries(report.matched_elsewhere ?? {}) as [RuleHealth, number][]
@@ -415,8 +560,15 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
   const elsewhereText = elsewhere.map(([h, c]) => `${n(c)} in ${HEALTH[h].label}`).join(', ')
   const showAll = () => { setView('all'); setOpen(null) }
   // More views holds the quieter health views and the rollout stages.
-  const moreValue = stage ? `stage:${stage}` : !flag && !excepted && MORE.includes(view) ? view : ''
-  const pickMore = (v: string) => (v.startsWith('stage:') ? pickStage(v.slice(6) as Stage) : pickView((v || 'attention') as View))
+  const moreValue = stage ? `stage:${stage}` : evidence ? `evidence:${evidence}` : overlapping ? 'overlaps' : !flag && !excepted && MORE.includes(view) ? view : ''
+  const pickMore = (v: string) => (
+    v.startsWith('stage:') ? pickStage(v.slice(6) as Stage)
+    : v.startsWith('evidence:') ? pickEvidence(v.slice(9) as EvidenceState)
+    : v === 'overlaps' ? pickOverlapping()
+    : pickView((v || 'attention') as View))
+  // An overlap's link: the pair's rows, in every health state.
+  const showPair = (a: number, b: number) => { clear(); setView('all'); setTyped(''); setQ(''); navigate(`/detections?rules=${a},${b}`) }
+  const proofDays = report.proof_age_days ?? 90
   // The view's rule copies for a proof card: the pages listed so far, then the rest.
   // A rule a Revert or Release moved out of the view is left out, and the next page
   // starts after the rules still in it.
@@ -429,13 +581,19 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
     }
     return ids
   }
-  const exportName = [viewName, siem === 'all' ? null : SIEM_NAME[siem], q ? `“${q}”` : null].filter(Boolean).join(' · ')
+  const exportName = [viewName, siem === 'all' ? null : SIEM_NAME[siem], q ? `“${q}”` : null, field ? `reads ${field}` : null].filter(Boolean).join(' · ')
   const order = sort === 'worst' ? 'worst first' : sort === 'name' ? 'by name' : sort === 'most_fires' ? 'most fires first' : 'fewest fires first'
   // Rules with active exceptions this view leaves out (a healthy one under Needs
   // attention): say so, one click from all of them, so what's silenced stays in sight.
   const excElsewhere = excepted ? 0 : report.exceptions_elsewhere ?? 0
-  const note = stage && !q
+  const note = field
+    ? `${plural(report.matched, 'rule reads', 'rules read')} “${report.reads ?? field}” in ${viewName}${q ? ` matching “${q}”` : ''}${elsewhereN ? ` · ${n(elsewhereN)} more in other views` : ''}, ${order}`
+    : stage && !q
     ? `${plural(report.matched, 'rule', 'rules')} · ${STAGE[stage].note}, ${order}`
+    : evidence && !q
+    ? `${plural(report.matched, 'rule', 'rules')} · ${EVIDENCE[evidence].note} (${proofDays} days), ${order}`
+    : overlapping && !q
+    ? `${plural(report.matched, 'rule shares', 'rules share')} every emulated step ${report.matched === 1 ? 'it was' : 'they were'} caught on with another rule of ${report.matched === 1 ? 'its' : 'their'} SIEM, ${order}`
     : excepted && !q
     ? `${plural(report.matched, 'rule has', 'rules have')} active exceptions, whatever ${report.matched === 1 ? 'its' : 'their'} health, ${order}`
     : flag && !q
@@ -534,8 +692,11 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                 <ul className="de-spots">
                   {spots.map((b) => (
                     <li key={b.data_source}>
-                      <code title={b.data_source}>{b.data_source}</code>
-                      <span>{plural(b.rules, 'rule', 'rules')}</span>
+                      <div className="de-spot">
+                        <code title={b.data_source}>{b.data_source}</code>
+                        <span>{plural(b.rules, 'rule', 'rules')}</span>
+                      </div>
+                      {b.renames?.map((r) => <RenameItem key={r.field} r={r} open={(ids) => navigate(`/detections?rules=${ids.join(',')}`)} />)}
                     </li>
                   ))}
                 </ul>
@@ -563,6 +724,10 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
               <input type="search" aria-label="Search rules" placeholder="Search name, index, technique or reason" value={typed} onChange={(e) => setTyped(e.target.value)} />
             </label>
+            <label className="de-search de-reads" title="An exact field name, any case: the rules whose Sees check recorded reading it">
+              <span aria-hidden="true">Reads</span>
+              <input type="search" aria-label="Rules that read field" placeholder="field, e.g. src_ip" value={typedField} onChange={(e) => { if (!typedField && e.target.value) showAll(); setTypedField(e.target.value) }} spellCheck={false} />
+            </label>
             <select aria-label="Sort rules" className="de-sort" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
               {SORTS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
             </select>
@@ -580,6 +745,8 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
             <button type="button" className="de-link" onClick={() => navigate('/detections')}>Show all rules</button>
           </div>
         )}
+
+        {field && report.reads && <ReadsImpact report={report} field={report.reads} siem={siem === 'all' ? null : SIEM_NAME[siem]} />}
 
         <div className="de-chips-row">
           <div className="de-chips" role="group" aria-label="Health">
@@ -607,6 +774,12 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
               {STAGES.map((st) => (
                 <option key={st} value={`stage:${st}`}>{STAGE[st].label}{report.stage_counts ? ` · ${n(report.stage_counts[st] ?? 0)}` : ''}</option>
               ))}
+            </optgroup>
+            <optgroup label={`Evidence · ${proofDays} days`}>
+              {EVIDENCE_STATES.map((e) => (
+                <option key={e} value={`evidence:${e}`}>{EVIDENCE[e].label}{report.evidence_counts ? ` · ${n(report.evidence_counts[e] ?? 0)}` : ''}</option>
+              ))}
+              <option value="overlaps">Overlaps another rule · {n(report.overlap_count ?? 0)}</option>
             </optgroup>
           </select>
         </div>
@@ -653,6 +826,26 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                       </span>
                     </div>
                   )}
+                  {r.evidence && (
+                    <div className="de-flags">
+                      <span className="de-flag-line">
+                        <span className={`de-flag ${EVIDENCE[r.evidence.state].tone}`} title={EVIDENCE[r.evidence.state].note}>{EVIDENCE[r.evidence.state].label}</span>
+                        <span className="de-split de-held-why" title={r.evidence.reason}>{r.evidence.reason}</span>
+                      </span>
+                    </div>
+                  )}
+                  {(r.overlaps?.length ?? 0) > 0 && (
+                    <div className="de-overlaps">
+                      Overlaps{' '}
+                      {r.overlaps!.map((o, i) => (
+                        <span key={o.rule_id}>
+                          {i > 0 && '; '}
+                          <button type="button" className="de-link" title="Show both rules" onClick={() => showPair(r.rule_id, o.rule_id)}>{o.name ?? `rule ${o.rule_id}`}</button>
+                          {' '}({RELATION[o.relation]}: {plural(o.steps, 'step', 'steps')}, {plural(o.runs, 'run', 'runs')})
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   {others.length > 0 && (
                     <div className="de-flags">
                       {others.map((f) => (
@@ -660,6 +853,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                           <span className={`de-flag ${FLAG[f].tone}`} title={FLAG[f].note}>{FLAG[f].label}</span>
                           {f === 'accurate' && split && <span className="de-split">{split}</span>}
                           {f === 'caught' && staleSince && <span className="de-stale">stale since <span>{staleSince}</span></span>}
+                          {f === 'caught' && <VariationsLine v={r.resilience} />}
                         </span>
                       ))}
                     </div>
@@ -735,6 +929,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                   <span className={`de-health ${h.tone}`}><i />{h.label}</span>
                   {/* the chip stays one line in a narrow column: its staleness wraps under it */}
                   {r.worst === 'caught' && staleSince && <span className="de-stale">stale since <span>{staleSince}</span></span>}
+                  {r.worst === 'caught' && <VariationsLine v={r.resilience} />}
                   {r.worst === 'accurate' && split && <span className="de-split">{split}</span>}
                 </div>
                 <div className={`de-right de-fires${r.fires > 0 ? ' de-fired' : ''}`}>
@@ -747,9 +942,9 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                   )}
                 </div>
                 <div className="de-right">
-                  <button type="button" className="btn ghost de-act" onClick={() => openChat(prompt(r, days))}>{h.action}</button>
+                  <button type="button" className="btn ghost de-act" onClick={() => (r.worst === 'kept' ? setOpen({ id: r.rule_id, what: 'exceptions' }) : openChat(prompt(r, days)))}>{h.action}</button>
                 </div>
-                {excOpen && <RuleExceptions ruleId={r.rule_id} />}
+                {excOpen && <RuleExceptions ruleId={r.rule_id} onChanged={() => refreshRule(r.rule_id)} />}
                 {fdOpen && <RuleFindings ruleId={r.rule_id} onOpen={setFinding} />}
                 {imOpen && <RuleImport ruleId={r.rule_id} onChanged={() => refreshRule(r.rule_id)} />}
                 {stOpen && (

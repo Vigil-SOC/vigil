@@ -10,7 +10,8 @@ only changes the list. The caller has already loaded the case through that rule
   person acting directly. Naming a team also needs ``users.read`` (teams come
   from the teams list), and the default team is never named.
 - A service account is named only by itself, when it is the restricter.
-- A list left empty is refused (decision D on #4352).
+- A list left empty, or naming only service accounts and no team, is refused
+  (decision D on #4352): it leaves no person who can open or lift it (#6818).
 
 Each change is one trail entry naming the actor and the change.
 """
@@ -37,6 +38,10 @@ PERSON_MUST = "A person must do this: adding readers or lifting a restriction wi
 PERSON_MUST_MERGE = "A person must do this: merging two restricted cases with different readers widens who can read each"
 PERSON_MUST_TEAM = "A person must do this: naming a team widens who can read the case"
 NAME_ONE = "Name at least one reader or team"
+NAME_PERSON = (
+    "Name at least one person or team: a service account alone leaves no one "
+    "who can open the case"
+)
 DEFAULT_TEAM = (
     "The default team can't be named: every new account joins it with no "
     "person present"
@@ -165,6 +170,27 @@ def _checked_teams(
     return ids
 
 
+def require_person(
+    session: Session, names: Sequence[str], teams: Sequence[str]
+) -> None:
+    """Refuse a list with no team and no live person on it (#6818)."""
+    if teams:
+        return
+    if not names:
+        raise ReadersRefused(NAME_ONE)
+    person = session.scalar(
+        select(Principal.principal_id)
+        .where(
+            Principal.principal_id.in_(list(names)),
+            Principal.kind == principals.PERSON,
+            Principal.deleted_at.is_(None),
+        )
+        .limit(1)
+    )
+    if person is None:
+        raise ReadersRefused(NAME_PERSON)
+
+
 def _initial(
     session: Session,
     case: Optional[Case],
@@ -181,8 +207,7 @@ def _initial(
         )
     else:
         names = _checked(session, readers, actor)
-    if not names and not named_teams:
-        raise ReadersRefused(NAME_ONE)
+    require_person(session, names, named_teams)
     return names, named_teams
 
 
@@ -264,10 +289,9 @@ def change_readers(
     _checked_teams(session, added_teams, actor)
     result = [n for n in current if n not in removed] + added
     teams = [t for t in current_teams if t not in removed_teams] + added_teams
-    if not result and not teams:
-        raise ReadersRefused(NAME_ONE)
     if not (added or removed or added_teams or removed_teams):
         return result
+    require_person(session, result, teams)
     _stamp(case, result, teams)
     session.flush()
     if added or added_teams:
@@ -390,16 +414,19 @@ def merge_readers(
 def no_active_reader():
     """SQL clause on ``cases``: restricted, with no one left who can read it (#4363).
 
-    A reader is active when a person or service account on the list is live
-    (principal undeleted, account active), or a live person is on a team the
-    list names. Erasure deactivates the account, so an erased reader counts
-    for nothing. Callers count or list with it outside the read rule.
+    A reader is active when a person on the list is live (principal
+    undeleted, account active), or a live person is on a team the list names.
+    A service account can't widen the list or lift it, so a case only service
+    accounts can read counts here too (#6818). Erasure deactivates the account,
+    so an erased reader counts for nothing. Callers count or list with it
+    outside the read rule.
     """
     from sqlalchemy import and_, exists, func, not_, or_
 
     from core.storage.models import TeamMembership
 
     live = and_(
+        Principal.kind == principals.PERSON,
         Principal.deleted_at.is_(None),
         User.principal_id == Principal.principal_id,
         User.is_active.is_(True),

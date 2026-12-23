@@ -22,7 +22,7 @@ from core.llm.oneshot import NoProviderConfigured, ReplyCutShort
 from core.llm.providers.registry import get_registry
 from core.llm.router.router import LLMRouter, get_provider_spec
 from core.llm.security import PromptInjectionBlocked
-from core.llm.target import component_fallback, model_for
+from core.llm.target import component_fallback, fallback_route, model_for
 from core.routing import Auth, RouterMeta
 from core.skills import skill_sources
 from core.skills.skill_ai_generator import SkillDraft, generate_skill_draft
@@ -910,6 +910,7 @@ async def test_skill(name: str):
             model=model,
             cases=cases,
             caller="skill_test",
+            fallback=fallback_route("chat_default", provider.provider_type, model),
         )
     except PromptInjectionBlocked as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

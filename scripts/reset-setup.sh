@@ -467,7 +467,7 @@ echo
 
 # --- reset actions --------------------------------------------------------
 # Clear assignments BEFORE deleting providers: ai_model_configs.provider_id is a
-# FK to llm_provider_configs with ON DELETE RESTRICT (infra/database/init/10_ai_model_configs.sql),
+# FK to llm_provider_configs with ON DELETE RESTRICT (core/upgrade/versions/0001_baseline.sql),
 # so deleting a provider an assignment still points at 500s. Order matters here.
 if [ "$do_assignments" = true ]; then
   comps=$(get /ai/config | python3 -c "import sys,json;[print(k) for k in json.load(sys.stdin).get('assignments',{})]")

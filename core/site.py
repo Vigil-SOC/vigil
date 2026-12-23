@@ -13,7 +13,10 @@ Each file's YAML front matter may hold these lists:
   and who administers it, as selectors. Read only by :func:`jewel_relations`,
   for ranking and Declared rows; :func:`match`, :func:`crown_jewel` and the
   hold read ``selectors`` alone.
-- ``owners``: ``selectors``, ``team``
+- ``owners``: ``selectors``, ``team``. Here alone a selector may also be
+  ``data_source:<siem>:<source>`` (#6776): a SIEM data source as Sees stores it
+  (``elastic``, ``splunk`` or ``wazuh``), so a stopped source's rule health item
+  names its team (``docs/site-owners.md``).
 - ``blind_spots``: ``selectors``, ``what`` (what Vigil cannot see there)
 - ``telemetry``: ``name``, ``covers`` (#5291) -- telemetry this site carries
   beyond the shipped hunt ``data_domains``. Hunts may file evidence under the
@@ -55,6 +58,8 @@ A Selector is ``cidr:<range>`` (matches ``ip:`` keys) or an Entity Key whose
 type is in ``ENTITY_KEY_TYPES``, normalised as ``normalise_key`` mints it,
 where ``*`` in the value matches any run of characters. No other wildcard and
 no regex. Anything else refuses the whole revision with file and line.
+``data_source:`` is no Entity Key: it never matches or overlaps one, and outside
+``owners.selectors`` it is refused.
 """
 
 from __future__ import annotations
@@ -152,6 +157,9 @@ TELEMETRY_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 NOTHING_DECLARED = "Nothing is declared: VIGIL_INTENT_DIR is not set"
 
+# The SIEMs a data_source: selector may name: the ones Sees searches.
+DATA_SOURCE_SIEMS = ("elastic", "splunk", "wazuh")
+
 SiteRejected = IntentRejected  # same shape: file, line, reason
 
 _EMPTY_FRONT = re.compile(r"\A---[ \t]*\r?\n---[ \t]*(\r?\n|\Z)")
@@ -164,12 +172,32 @@ def empty_items() -> Dict[str, List[Dict[str, Any]]]:
 # --- Selectors ---------------------------------------------------------------
 
 
-def parse_selector(raw: str) -> str:
-    """The stored form of a selector; ``ValueError`` names why it is refused."""
+def data_source_key(siem: str, source: str) -> str:
+    """``data_source:<siem>:<source>``, trimmed and case-folded: a data_source:
+    selector's stored form, and the key a source's owners are matched on."""
+    return f"data_source:{siem.strip().lower()}:{source.strip().lower()}"
+
+
+def parse_selector(raw: str, *, data_source: bool = False) -> str:
+    """The stored form of a selector; ``ValueError`` names why it is refused.
+    ``data_source:`` is refused unless ``data_source`` (owners.selectors alone)."""
     kind, sep, value = raw.strip().partition(":")
     kind = kind.strip().lower()
     if not sep or not value.strip():
         raise ValueError(f"selector {raw!r} is not <kind>:<value>")
+    if kind == "data_source":
+        if not data_source:
+            raise ValueError(
+                f"selector {raw!r}: data_source: is allowed only in owners.selectors"
+            )
+        # Split on the first colon only: a source may hold colons, spaces, commas.
+        siem, sep, source = value.partition(":")
+        if siem.strip().lower() not in DATA_SOURCE_SIEMS or not source.strip():
+            raise ValueError(
+                f"selector {raw!r} is not data_source:<siem>:<source>, <siem> one "
+                f"of {', '.join(DATA_SOURCE_SIEMS)}"
+            )
+        return data_source_key(siem, source)
     if kind == "cidr":
         try:
             return f"cidr:{ipaddress.ip_network(value.strip(), strict=False)}"
@@ -334,7 +362,10 @@ def _parse_file(name: str, content: str) -> Dict[str, List[Dict[str, Any]]]:
                                 name, sel_at, f"selector {raw!r} is not a string"
                             )
                         try:
-                            parsed = parse_selector(raw)
+                            parsed = parse_selector(
+                                raw,
+                                data_source=(kind, field) == ("owners", "selectors"),
+                            )
                         except ValueError as exc:
                             raise SiteRejected(name, sel_at, str(exc)) from None
                         if kind == "subjects" and (
@@ -647,8 +678,8 @@ def match(
     revision = row.get("revision")
     found: List[Dict[str, Any]] = []
     for key in dict.fromkeys(normalise_key(str(k)) for k in keys):
-        if not key:
-            continue
+        if not key or key.startswith("data_source:"):
+            continue  # a data source is no entity: its owners are health_inbox's
         for kind in KINDS:
             if kind == "subjects":
                 continue  # read by entity_links.linked alone

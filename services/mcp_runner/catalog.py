@@ -1,7 +1,8 @@
 """Launch resolution and per-server identities for the runner's catalog.
 
-``command``/``args``/``cwd``/``env`` come from the runner's own
-``mcp-config.json``, read raw: ``MCPService.servers`` has already substituted
+``command``/``args``/``cwd``/``env`` come from the runner's own catalogue
+(``catalog_entries``: the image's descriptors plus its ``mcp-config.json``),
+read raw: ``MCPService.servers`` has already substituted
 ``${VAR}`` against this process's environment, which here holds the runner's
 token and none of the server's credentials. MCPService supplies only the
 interpreter, the substitution and the baked-launch rewrite.
@@ -24,6 +25,7 @@ from typing import Dict, List
 
 import core.integrations.mcp.service as _service
 from core.integrations._base.aws_profile import PYTHON
+from core.integrations.integration_bridge_service import catalog_entries
 from core.integrations.mcp.child_env import (
     PROXY_ENV_NAMES,
     aws_pointer_env,
@@ -57,12 +59,14 @@ def _no_secret_fallback():
     Its fallback, ``get_secret``, would read this process's own environment
     (the runner's token) and probe a secret store the runner must not have.
     """
-    saved = _service.get_secret
+    saved = _service.get_secret, _service.owned_values
     _service.get_secret = lambda key, default=None: None
+    # Nor the integrations' settings: those reach the runner in request_env.
+    _service.owned_values = lambda name, instance_of=None: {}
     try:
         yield
     finally:
-        _service.get_secret = saved
+        _service.get_secret, _service.owned_values = saved
 
 
 @dataclass(frozen=True)
@@ -74,19 +78,15 @@ class Launch:
 
 
 def read_entries(root: Path) -> Dict[str, dict]:
-    raw = json.loads((Path(root) / "mcp-config.json").read_text())["mcpServers"]
-    # String values are the file's _comment_* section headers. A url entry is
-    # reached by the backend itself: nothing to launch, no uid.
-    return {k: v for k, v in raw.items() if isinstance(v, dict) and "url" not in v}
+    # A url entry is reached by the backend itself: nothing to launch, no uid.
+    return {k: v for k, v in catalog_entries(Path(root)).items() if "url" not in v}
 
 
 class Catalog:
     def __init__(self, root: Path):
         self.root = Path(root)
         self.entries = read_entries(self.root)
-        stub = SimpleNamespace(
-            derive_remote_mcp_env=lambda: {}, get_mcp_env_vars=lambda: {}
-        )
+        stub = SimpleNamespace(get_mcp_env_vars=lambda: {})
         with _no_secret_fallback():
             self._service = MCPService(
                 project_root=self.root,

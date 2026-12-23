@@ -15,6 +15,7 @@ const PROBLEM: Record<string, string> = {
   accurate: 'most of its judged alerts weren’t real',
   silent: 'it fired regularly, then went silent',
   drift: 'it was changed in the SIEM, not in its repo',
+  kept: 'its exceptions drop every event that proved it',
 }
 
 const CHECK_NAMES: Record<string, string> = {

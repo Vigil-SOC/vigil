@@ -1587,11 +1587,12 @@ def preview_model_change(component: str, provider_id: str, model_id: str) -> dic
     from core.llm import target
     from core.llm.providers.registry import (
         FALLBACK_KEY,
+        FALLBACK_PROVIDER_KEY,
         ComponentAssignment,
+        fallback_of,
         get_registry,
         is_valid_component,
     )
-    from core.llm.target import blank_model
     from core.storage.models import LLMProviderConfig
 
     if not is_valid_component(component):
@@ -1604,17 +1605,12 @@ def preview_model_change(component: str, provider_id: str, model_id: str) -> dic
     assignments = dict(get_registry().get_all_assignments())
     stored = assignments.get(component)
     settings: dict = {}
-    # The save keeps a stored fallback on the same provider, unless it is the model.
-    fallback = (
-        blank_model((stored.settings or {}).get(FALLBACK_KEY)) if stored else None
-    )
-    if (
-        stored
-        and stored.provider_id == provider_id
-        and fallback
-        and fallback != model_id
-    ):
-        settings[FALLBACK_KEY] = fallback
+    # The save keeps a stored fallback, on its provider, unless it is the model.
+    fallback = fallback_of(stored.provider_id, stored.settings) if stored else None
+    if fallback and fallback != (provider_id, model_id):
+        settings[FALLBACK_KEY] = fallback[1]
+        if fallback[0] != provider_id:
+            settings[FALLBACK_PROVIDER_KEY] = fallback[0]
     assignments[component] = ComponentAssignment(
         component, provider_id, model_id, settings
     )

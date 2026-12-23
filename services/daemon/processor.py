@@ -1329,14 +1329,19 @@ REASONING: one sentence summing up the verdict
                 self._llm_gateway = None
 
     @staticmethod
-    def _resolve_triage_target() -> Optional[Tuple[str, str]]:
-        """(provider_id, model) for the ``triage`` component, the same chain chat
+    def _resolve_triage_target() -> Optional[Tuple[str, str, Optional[str]]]:
+        """(provider_id, model, fallback route) for the ``triage`` component, the same chain chat
         uses (#965): ai_model_configs → chat_default → the default active
         provider of any type, then provider_for() falls back to that same
         default when the resolved row is inactive or missing. None when no provider is
         configured at all."""
         from core.llm.providers.registry import get_registry
-        from core.llm.target import component_fallback, model_for, provider_for
+        from core.llm.target import (
+            component_fallback,
+            fallback_route,
+            model_for,
+            provider_for,
+        )
 
         provider_id, model = None, None
         try:
@@ -1349,8 +1354,11 @@ REASONING: one sentence summing up the verdict
         provider = provider_for(provider_id)
         if provider is None:
             return None
-        return provider.provider_id, model_for(
-            provider, model, component_fallback("triage"), "triage"
+        model = model_for(provider, model, component_fallback("triage"), "triage")
+        return (
+            provider.provider_id,
+            model,
+            fallback_route("triage", provider.provider_type, model),
         )
 
     async def _get_ai_triage(
@@ -1374,7 +1382,7 @@ REASONING: one sentence summing up the verdict
             )
             return None, "no LLM provider configured"
         report_recovered(logger, _PROVIDER_OUTAGE, "LLM provider configured")
-        provider_id, model = target
+        provider_id, model, fallback = target
         try:
             # The gateway's own default (90s) would otherwise cap the wait.
             result = await self._llm_gateway.submit(
@@ -1385,6 +1393,7 @@ REASONING: one sentence summing up the verdict
                 max_tokens=TRIAGE_MAX_TOKENS,
                 caller="triage",
                 served=f"finding:{finding_id}" if finding_id else None,
+                fallback=fallback,
             )
         except asyncio.TimeoutError:
             raise  # _triage_finding names the limit: LLMJobTimeout is LLM_JOB_TIMEOUT, a plain one DAEMON_TRIAGE_TIMEOUT

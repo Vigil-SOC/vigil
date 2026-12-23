@@ -1,13 +1,20 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import type { Emulation } from '../../services/api'
 import { errorText } from '../../shared/errorText'
 import { Icon } from '../../shared/icons'
-import { ConfirmDialog, TextInput } from '../../shared/ui'
+import { ConfirmDialog, NumberInput, TextInput, Toggle } from '../../shared/ui'
 import type { SectionProps } from './types'
 import type { useEmulation } from './useSettings'
 
 // As core/response/emulation.py: one hostname, nothing a runner could read as a flag
 const validHost = (h: string) => h.length > 0 && h.length <= 253 && !h.startsWith('-') && !/\s/.test(h)
 const STOPPED_LOOSEN = 'Stopped: resume first'
+// The autonomy ceiling's card, which a blocked scheduled run points to
+export const CEILING_CARD_ID = 'lim-ceiling'
+// As SCHEDULE_BOUNDS in core/response/emulation.py
+const DAYS = { min: 1, max: 30 }
+const TECHNIQUES = { min: 1, max: 10 }
+type ScheduleBody = { on?: boolean; every_days?: number; techniques?: number }
 
 // As core/detections/reconstruction.normal_address: one IPv4 or IPv6 address, said why not when it isn't
 const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
@@ -49,7 +56,7 @@ export default function EmulatorsBlock({
   const [pending, setPending] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const run = (body: { hosts?: string[]; addresses?: Record<string, string[]> }, ok: string) => {
+  const run = (body: Parameters<typeof save>[0], ok: string) => {
     setBusy(true)
     save(body)
       .then(() => notify('ok', ok))
@@ -156,6 +163,7 @@ export default function EmulatorsBlock({
               save={(next, ok) => run({ addresses: { ...data.addresses, [h]: next } }, ok)}
             />
           ))}
+          <Schedule data={data} stopped={stopped} canRaise={canRaise} canLower={canLower} busy={busy} save={run} />
         </>
       )}
       <ConfirmDialog
@@ -250,5 +258,157 @@ function HostAddresses({
         </span>
       )}
     </div>
+  )
+}
+
+const scheduleText = (d: Emulation) =>
+  d.on
+    ? `On: every ${d.every_days} ${d.every_days === 1 ? 'day' : 'days'}, ${d.techniques} ${d.techniques === 1 ? 'technique' : 'techniques'}`
+    : 'Off'
+
+/** The scheduled emulation (#6771): on, how often, how many techniques. On, a shorter interval or more techniques
+ * loosens (ai_autonomy.write, refused while stopped); the reverse tightens (ai_autonomy.stop). Only changed fields go. */
+function Schedule({
+  data,
+  stopped,
+  canRaise,
+  canLower,
+  busy,
+  save,
+}: {
+  data: Emulation
+  stopped: boolean
+  canRaise: boolean
+  canLower: boolean
+  busy: boolean
+  save: (body: ScheduleBody, ok: string) => void
+}) {
+  const [days, setDays] = useState(String(data.every_days))
+  const [count, setCount] = useState(String(data.techniques))
+  // A stored change resets the fields; a re-read that changes neither keeps what was typed.
+  useEffect(() => setDays(String(data.every_days)), [data.every_days])
+  useEffect(() => setCount(String(data.techniques)), [data.techniques])
+  const loosenRefusal = !canRaise
+    ? 'Your role can turn this off, lengthen the interval or lower the count. The reverse needs permission to loosen autonomy.'
+    : stopped
+      ? STOPPED_LOOSEN
+      : null
+  const parse = (v: string, b: { min: number; max: number }) => {
+    const n = Number(v)
+    return v.trim() !== '' && Number.isInteger(n) && n >= b.min && n <= b.max ? n : null
+  }
+  const nDays = parse(days, DAYS)
+  const nCount = parse(count, TECHNIQUES)
+  const body: ScheduleBody = {}
+  if (nDays != null && nDays !== data.every_days) body.every_days = nDays
+  if (nCount != null && nCount !== data.techniques) body.techniques = nCount
+  const loosens = (body.every_days ?? data.every_days) < data.every_days || (body.techniques ?? data.techniques) > data.techniques
+  const invalid = nDays == null || nCount == null
+  const changed = Object.keys(body).length > 0
+  const why = invalid
+    ? `Enter whole numbers: ${DAYS.min}–${DAYS.max} days and ${TECHNIQUES.min}–${TECHNIQUES.max} techniques.`
+    : changed && loosens
+      ? loosenRefusal
+      : null
+  const commit = () => changed && !why && save(body, 'Schedule saved.')
+  const toggle = (on: boolean) =>
+    save({ on }, on ? 'Scheduled emulation is on.' : 'Scheduled emulation is off. No run starts on its own.')
+  const mayEdit = canLower
+  return (
+    <>
+      <div className="lim-row lim-emu-wide">
+        <span className="lim-row-title">
+          Scheduled emulation
+          <span>
+            Every interval, Vigil runs the detection-gaps workflow on the listed hosts with up to this many techniques,
+            those whose Caught proof is oldest first, as a run no person started.
+          </span>
+        </span>
+        <span className="lim-row-tag">{scheduleText(data)}</span>
+        <span className="lim-row-ctl">
+          {canRaise ? (
+            <Toggle
+              label="Scheduled emulation"
+              checked={data.on}
+              disabled={busy || (!data.on && stopped)}
+              title={!data.on && stopped ? STOPPED_LOOSEN : undefined}
+              onChange={toggle}
+            />
+          ) : canLower && data.on ? (
+            <Toggle label="Scheduled emulation" checked onChange={() => toggle(false)} disabled={busy} />
+          ) : (
+            <span className="text-sm text-tx-2">{data.on ? 'On' : 'Off'}</span>
+          )}
+        </span>
+        {data.blocked && (
+          <span className="lim-class-note lim-emu-blocked">
+            <Icon name="alert" size={13} className="shrink-0" />
+            <span>
+              {data.on ? 'Scheduled runs are not starting: ' : 'Turned on, a run would not start: '}
+              {data.blocked}.{' '}
+              <button
+                type="button"
+                className="stop-link"
+                onClick={() => document.getElementById(CEILING_CARD_ID)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+              >
+                Autonomy ceiling
+              </button>
+            </span>
+          </span>
+        )}
+      </div>
+      <div className="lim-row lim-emu-wide lim-emu-addr">
+        <span className="lim-row-title">
+          How often, and how much
+          <span>
+            Every {DAYS.min}–{DAYS.max} days; {TECHNIQUES.min}–{TECHNIQUES.max} techniques a run, since one run has 24
+            turns.
+          </span>
+        </span>
+        <span className="lim-row-tag">
+          Defaults: every {data.defaults.every_days} days, {data.defaults.techniques} techniques
+        </span>
+        <span className="lim-row-ctl lim-emu-sched">
+          {mayEdit ? (
+            <>
+              <NumberInput
+                id="lim-emu-days"
+                aria-label="Days between runs"
+                style={{ width: 56 }}
+                min={DAYS.min}
+                max={DAYS.max}
+                step={1}
+                value={days}
+                disabled={busy}
+                onChange={(e) => setDays(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && commit()}
+              />
+              <label htmlFor="lim-emu-days">days,</label>
+              <NumberInput
+                id="lim-emu-techniques"
+                aria-label="Techniques per run"
+                style={{ width: 56 }}
+                min={TECHNIQUES.min}
+                max={TECHNIQUES.max}
+                step={1}
+                value={count}
+                disabled={busy}
+                onChange={(e) => setCount(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && commit()}
+              />
+              <label htmlFor="lim-emu-techniques">techniques</label>
+              <button type="button" className="btn" disabled={busy || !changed || !!why} onClick={commit}>
+                Save
+              </button>
+            </>
+          ) : (
+            <span className="text-sm text-tx-2">
+              Every {data.every_days} days, {data.techniques} techniques
+            </span>
+          )}
+        </span>
+        {mayEdit && why && (changed || invalid) && <span className="lim-emu-err">{why}</span>}
+      </div>
+    </>
   )
 }

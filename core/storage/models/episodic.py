@@ -9,8 +9,8 @@ No column is nullable (coverage entries aside, see there). An empty list means
 known-to-be-none, and there is no unknown state to represent.
 
 The domains these columns range over are stated once, in
-infra/database/init/26_episodic_memory.sql, as every other table in that
-directory states them. They are not restated here: `core/memory` owns the
+core/upgrade/versions/0001_baseline.sql, as every other table in that
+file states them. They are not restated here: `core/memory` owns the
 vocabularies and `core/storage` is the tier underneath it, so mirroring them
 would mean the shared-infrastructure tier importing a capability domain
 (CONTEXT.md, and the `tiers` contract in .importlinter). These models carry
@@ -311,8 +311,8 @@ class EpisodicDistilMarker(Base):
 class EpisodicDistilFailure(Base):
     """One subject a Distil could not write, and when it may be tried again.
 
-    Why it is keyed by run and case rather than by investigation is stated once,
-    in ``infra/database/init/29_episodic_distil_failures.sql``; what the retry
+    It is keyed by run and case rather than by investigation because the
+    commonest failures happen before an investigation id is known; what the retry
     schedule is and why it paces rather than gives up belongs to the code that
     decides it, ``core/memory/distil.py``. A successful write deletes the row in
     the transaction that writes the marker.
@@ -344,7 +344,7 @@ class EpisodicReadLog(Base):
     """One row per read of episodic memory, for audit rather than replay.
 
     Why it exists and why it alone is retained is stated once, in
-    ``infra/database/init/27_episodic_read_log.sql``.
+    ``core/upgrade/versions/0001_baseline.sql``.
     """
 
     __tablename__ = "episodic_read_log"

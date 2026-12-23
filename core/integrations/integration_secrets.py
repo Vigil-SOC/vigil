@@ -63,10 +63,6 @@ def default_env_var(integration_id: str, field_name: str) -> str:
 # plaintext to the DB / JSON file.
 _CATALOG_ONLY_SECRET_FIELDS: Mapping[str, tuple[str, ...]] = {
     "github": ("token",),
-    # mint_secret: bearer secret for minting session tokens
-    # (core/integrations/extension/session_service.py).
-    # mcp_token: static bearer the LogLM MCP tools present to the connector.
-    "loglm": ("mint_secret", "mcp_token"),
     "gcp-threat-intel": ("api_key",),
     "firecrawl": ("api_key",),
 }
@@ -455,7 +451,7 @@ def destination_moved(
 
     One test for the Settings save and the declared ``integrations/`` applier.
     """
-    # A destination held as a secret (splunk-mcp's url) is compared with the
+    # A destination held as a secret is compared with the
     # stored value, so retyping the same one is not a move and a new one is.
     secrets = secret_fields_for(integration_id)
     stored = {

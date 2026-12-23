@@ -54,8 +54,11 @@ async def handle_list_tools():
             name="opencti_search_observable",
             description=(
                 "Look up an observable (IP, domain, URL, file hash) in OpenCTI. Returns "
-                "matching observables with score, labels and linked indicators; "
-                "exact_match marks results equal to the value asked for."
+                "matching observables with score, labels, linked indicators, the analyst's "
+                "x_opencti_description and the newest notes (content, author, created, "
+                "confidence; note_count is how many exist), which often say why it was "
+                "scored benign or malicious; exact_match marks results equal to the value "
+                "asked for. *_truncated flags mark text or notes that were cut."
             ),
             inputSchema={
                 "type": "object",
@@ -65,7 +68,12 @@ async def handle_list_tools():
         ),
         types.Tool(
             name="opencti_get_indicator",
-            description="Get one OpenCTI indicator: STIX pattern, validity window, score, labels, kill-chain phases.",
+            description=(
+                "Get one OpenCTI indicator: STIX pattern, validity window, score, labels, "
+                "kill-chain phases, description and the newest notes (content, author, "
+                "created, confidence; note_count is how many exist), which often explain "
+                "the verdict. *_truncated flags mark text or notes that were cut."
+            ),
             inputSchema={
                 "type": "object",
                 "properties": {"indicator_id": {"type": "string"}},

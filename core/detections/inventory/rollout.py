@@ -79,6 +79,17 @@ not replaced: same branch, same file, and the review thread with Vigil's close
 comment stays in one place. A failed close is retried next sweep; none is closed
 while Stop is set.
 
+The sweep also proposes switching off a Splunk or Elastic copy in shadow or
+live, not held, whose listing row reads no_evidence with a stored miss inside
+the proof age, or a live one another running rule covers (its overlaps: the
+copy inside the other, or on ``same`` the one with the lower share judged real;
+the kept rule can fire and declares every technique, and no finding of the
+proposed one was judged real in the proof age) (#6785). Under Assist, or for a
+copy declaring a crown-jewel path technique while the crown-jewel hold is on,
+it is a ``switch_off_rule`` approval request; otherwise Vigil writes the off
+row itself (actor 'system', the evidence as proof, no hold). At most
+``SWITCH_OFF_PER_DAY`` a day, asked and applied together.
+
 While Stop is set (or the ceiling cannot be read) no copy is run: no search,
 no checks written, no findings. Its last successful run stays put, so the stopped
 period is searched on the first run after Stop lifts.
@@ -519,6 +530,10 @@ def _ran(
         hits = dict(block.get("days") or {})
         hits[day] = int(hits.get(day) or 0) + int(total or 0)
         block["days"] = _trimmed(hits, day)
+        # Kept past KEEP_DAYS: when a run last saw a hit, and since when that is counted.
+        block.setdefault("last_hit_counted_since", end.isoformat())
+        if total:
+            block["last_hit_at"] = end.isoformat()
         if stage == "shadow" and docs:
             block["sample"] = [_sample(d) for d in docs[:SAMPLE]]
         out[stage] = block
@@ -956,6 +971,279 @@ def _due(
     return None
 
 
+# Switch-offs Vigil proposes (#6785): at most this many a day, asked and applied
+# together. Vigil's own off rows carry SWITCH_OFF in their proof, so they count.
+SWITCH_OFF_PER_DAY = 5
+SWITCH_OFF = "switch_off"
+
+
+@dataclass
+class SwitchOff:
+    copy: Copy
+    kind: str  # "no_evidence" or "overlap"
+    reason: str
+    proof: Dict[str, Any]
+    key: str  # the approval's idempotency key
+    techniques: List[str]
+
+
+def _jewel_paths_held() -> bool:
+    """Whether a switch-off of a copy declaring a crown-jewel path technique
+    waits for a person even above Assist: the crown-jewel hold is on and the
+    declared site has a crown jewel with ``administered_by``. A site that can't
+    be read holds."""
+    from core import site
+    from core.response.ceiling import try_read_stored_ceiling
+
+    held = try_read_stored_ceiling()
+    if held is None or not held[0].hold_crown_jewels:
+        return held is None
+    try:
+        row = site.applied_site(strict=True)
+    except Exception:  # noqa: BLE001 -- no answer is not permission
+        return True
+    jewels = (row.get("items") or {}).get("crown_jewels") or []
+    return site.declared(row) and any(j.get("administered_by") for j in jewels)
+
+
+def _real_share(
+    session: Any, rule_id: int, version: Any, checks: Mapping[str, Any]
+) -> Optional[float]:
+    """The share of the version's findings judged real, emulated findings left
+    out: Accurate's stored counts, which it keeps for SIEM rules only, else
+    judged as Accurate judges (``accurate.verdicts``) from the findings naming
+    an overlay copy's version. None while fewer than ``accurate.MIN_JUDGED``."""
+    acc = checks.get("accurate") or {}
+    if "judged" in acc:
+        real, judged = acc.get("real"), acc.get("judged")
+    else:
+        found = accurate.verdicts(
+            session,
+            Finding.entity_context["detection_rule"].contains(
+                {"rule_id": rule_id, "version": version}
+            ),
+            Finding.emulation.is_(None),
+        )
+        said = [v[0] for v in found.values() if v is not None]
+        real, judged = sum(said), len(said)
+    if type(real) is not int or type(judged) is not int:
+        return None
+    return real / judged if judged >= accurate.MIN_JUDGED else None
+
+
+def _judged_real(session: Any, copy: Copy, since: datetime) -> bool:
+    """Whether a finding of the version, not explained by an emulated step, was
+    judged real since ``since``."""
+    found = accurate.verdicts(
+        session,
+        Finding.entity_context["detection_rule"].contains(
+            {"rule_id": copy.rule_id, "version": copy.version}
+        ),
+        Finding.created_at >= since.astimezone(timezone.utc).replace(tzinfo=None),
+        Finding.emulation.is_(None),
+    )
+    return any(v is not None and v[0] for v in found.values())
+
+
+def _listing_rows(max_days: int) -> Dict[int, Dict[str, Any]]:
+    """Every listed copy's health row by rule id, from the listing's own builder."""
+    from core.detections.inventory import catalog
+
+    built = catalog._listing_now(max_days)
+    return {
+        row["rule_id"]: row
+        for rows in built["by_state"].values()
+        for _tool, _hay, row in rows
+    }
+
+
+def _switch_off_history(session: Any) -> Tuple[List[Any], List[Any]]:
+    """(every switch_off_rule request, every off row tagged SWITCH_OFF): what was
+    asked, declined or applied before, and what the daily cap counts."""
+    from core.response.approval_service import ActionType
+    from core.storage.models import ApprovalAction
+
+    requests = session.execute(
+        select(
+            ApprovalAction.target,
+            ApprovalAction.status,
+            ApprovalAction.idempotency_key,
+            ApprovalAction.parameters,
+            ApprovalAction.created_at,
+            ApprovalAction.approved_at,
+        ).where(ApprovalAction.action_type == ActionType.SWITCH_OFF_RULE.value)
+    ).all()
+    s = DetectionRuleStage
+    offs = session.execute(
+        select(s.rule_id, s.version, s.actor, s.proof, s.at).where(
+            s.stage == "off", s.proof.has_key(SWITCH_OFF)
+        )
+    ).all()
+    return requests, offs
+
+
+def _switched_on(session: Any, offs: List[Any]) -> Dict[Tuple[int, Any], Any]:
+    """When each of Vigil's switch-off rows was undone: the first stage row of
+    its rule after it (a person switching it back on); absent while still off."""
+    s = DetectionRuleStage
+    later: Dict[int, List[Any]] = {}
+    for rid, at in session.execute(
+        select(s.rule_id, s.at).where(s.rule_id.in_({o.rule_id for o in offs}))
+    ):
+        later.setdefault(rid, []).append(at)
+    return {
+        (o.rule_id, o.at): min(at for at in later.get(o.rule_id, []) if at > o.at)
+        for o in offs
+        if any(at > o.at for at in later.get(o.rule_id, []))
+    }
+
+
+def _switch_offs(
+    session: Any,
+    copies: List[Copy],
+    listing: Mapping[int, Mapping[str, Any]],
+    checks_of: Mapping[int, Mapping[str, Any]],
+    now: datetime,
+    max_days: int,
+) -> List[SwitchOff]:
+    """The switch-offs due, in rule order, no more than today's cap allows: a Splunk or Elastic copy in shadow or live, not held, whose listing
+    row reads no_evidence with a miss inside the proof age, or a live one whose
+    steps another running rule caught too (epic #6762, decision 4)."""
+    from core.detections.inventory.catalog import CANT_FIRE, OVERLAY, _when
+
+    requests, offs = _switch_off_history(session)
+    day = now - timedelta(hours=24)
+    used = sum(1 for r in requests if _when(r.created_at) >= day) + sum(
+        1 for o in offs if o.actor == "system" and _when(o.at) >= day
+    )
+    left = max(SWITCH_OFF_PER_DAY - used, 0)
+    if not left:
+        return []
+    since = now - timedelta(days=max_days)
+    asked = {r.idempotency_key for r in requests if r.status != "failed"} | {
+        (o.proof or {}).get("key") for o in offs
+    }
+    waiting = {r.target for r in requests if r.status in ("pending", "approved")}
+    # When each version's no-evidence switch-off was last declined: a person's
+    # no, or a person switching it back on after Vigil's own off.
+    declined: Dict[Tuple[int, Any], datetime] = {}
+
+    def saw(rule_id: int, version: Any, at: Any) -> None:
+        when = _when(at)
+        if when and when > declined.get((rule_id, version), NO_STAGE_AT):
+            declined[(rule_id, version)] = when
+
+    for r in requests:
+        params = r.parameters or {}
+        if r.status == "rejected" and params.get("kind") == "no_evidence":
+            saw(int(r.target), params.get("version"), r.approved_at or r.created_at)
+    # Vigil's own off stands as the decline once a person switches it back on.
+    undone = _switched_on(session, offs)
+    for o in offs:
+        if (o.proof or {}).get(SWITCH_OFF) == "no_evidence":
+            saw(o.rule_id, o.version, undone.get((o.rule_id, o.at)) or o.at)
+
+    out: List[SwitchOff] = []
+    kept: Set[int] = set()
+    for copy in copies:
+        row = listing.get(copy.rule_id)
+        if (
+            copy.language not in VIGIL_RUNS
+            or copy.stage not in ("shadow", "live")
+            or copy.held
+            or copy.rule_id in kept
+            or str(copy.rule_id) in waiting
+            or row is None
+            or row.get("version") != copy.version  # the listing is a sync behind
+        ):
+            continue
+        techniques = list(row.get("techniques") or [])
+        found = None
+        evidence = row.get("evidence") or {}
+        facts = evidence.get("facts") or {}
+        miss = _when(facts.get("miss_at"))
+        if evidence.get("state") == "no_evidence" and miss and miss >= since:
+            key = f"switch-off-rule:{copy.rule_id}:v{copy.version}:miss:{facts['miss_at']}"
+            no = declined.get((copy.rule_id, copy.version))
+            if key not in asked and (
+                no is None or (miss > no and now - no >= timedelta(days=max_days))
+            ):
+                found = SwitchOff(
+                    copy,
+                    "no_evidence",
+                    # The listing's own words: what it lacks, then the miss.
+                    str(evidence.get("reason") or "No evidence in the proof age."),
+                    {SWITCH_OFF: "no_evidence", "key": key, "evidence": evidence},
+                    key,
+                    techniques,
+                )
+        # A shadow copy cites nothing, so only a live one overlaps.
+        pairs = row.get("overlaps") or [] if copy.stage == "live" else []
+        for entry in pairs if found is None else []:
+            other = listing.get(entry.get("rule_id"))
+            relation = entry.get("relation")
+            if other is None or relation not in ("inside", "same"):
+                continue
+            if (
+                other["rule_id"] in {o.copy.rule_id for o in out}
+                or other.get("status") != "active"
+                or other.get("stage") == "off"
+                or str(other["rule_id"]) in waiting  # its own switch-off is asked
+                or other.get("health") in CANT_FIRE
+                or not set(techniques) <= set(other.get("techniques") or [])
+            ):
+                continue
+            judged = ""
+            if relation == "same":
+                mine = _real_share(session, copy.rule_id, copy.version, copy.checks)
+                theirs = _real_share(
+                    session,
+                    other["rule_id"],
+                    other.get("version"),
+                    checks_of.get(other["rule_id"]) or {},
+                )
+                if mine is None or theirs is None or mine >= theirs:
+                    continue
+                judged = (
+                    f", and a lower share of its findings judged real "
+                    f"({mine:.0%} against {theirs:.0%})"
+                )
+            key = (
+                f"switch-off-rule:{copy.rule_id}:v{copy.version}:overlap:"
+                f"{other['rule_id']}:v{other.get('version')}"
+            )
+            if key in asked:
+                continue
+            if _judged_real(session, copy, since):
+                break  # it found something real on its own: keep it
+            found = SwitchOff(
+                copy,
+                "overlap",
+                f"Covered by {other.get('name')} (rule {other['rule_id']} "
+                f"v{other.get('version')}"
+                f"{', a Vigil copy' if other.get('tool') == OVERLAY else ''}): it was "
+                f"cited on every emulated step this rule was ({entry.get('steps')} "
+                f"steps over {entry.get('runs')} runs) and declares all its "
+                f"techniques{judged}. No finding of this rule was judged real within "
+                f"{max_days} days.",
+                {
+                    SWITCH_OFF: "overlap",
+                    "key": key,
+                    "overlap": {**entry, "version": other.get("version")},
+                },
+                key,
+                techniques,
+            )
+            break
+        if found is not None:
+            out.append(found)
+            if found.kind == "overlap":
+                kept.add(found.proof["overlap"]["rule_id"])
+            if len(out) >= left:
+                break
+    return out
+
+
 def _stopped() -> bool:
     from core.response.ceiling import try_read_stored_ceiling
 
@@ -975,15 +1263,25 @@ def _asks_first() -> bool:
 def sweep(now: datetime, report: RolloutReport) -> None:
     """Write a stage row for each move due, unless Stop is set. Under Assist a
     promotion to live is put to a person instead, and no deploy PR opens."""
+    from core.detections.inventory import coverage
+    from core.detections.inventory.rollout_approval import withdraw_promotions
     from core.detections.inventory.sync import _insert_stages, _stage_row
 
-    copies = [c for c in _copies() if c.stage in ("shadow", "live")]
+    every = _copies()
+    copies = [c for c in every if c.stage in ("shadow", "live")]
     # A handed-off copy keeps its stage: Vigil no longer runs it.
     skip = handed_off([c.rule_id for c in copies])
     copies = [c for c in copies if c.rule_id not in skip]
     stopped = _stopped()
     asks = not stopped and _asks_first()
     limits = read_limits()  # every run, so an edit shows at the next sweep
+    # The listing's rows, evidence and overlaps as the Rules page reads them:
+    # outside the transaction, as the listing takes its own session.
+    try:
+        listing = {} if stopped else _listing_rows(limits.caught_max_days)
+    except Exception as exc:  # noqa: BLE001 -- only switch-offs wait for it
+        logger.warning("detection rules: listing unread, no switch-offs: %s", exc)
+        listing = {}
     targets = _deploy_targets()
     if targets.get("splunk"):
         # Off disk before the transaction: a read must not roll back stage rows.
@@ -1024,9 +1322,49 @@ def sweep(now: datetime, report: RolloutReport) -> None:
                 live.append(copy)
             elif copy.stage == "live":
                 live.remove(copy)
+        switching: List[SwitchOff] = []
+        if not stopped:
+            moved = {r["rule_id"] for r in rows} | {c.rule_id for c, _r, _p in asking}
+            due_offs = _switch_offs(
+                session,
+                [c for c in copies if c.rule_id not in moved],
+                listing,
+                {c.rule_id: c.checks for c in every},
+                now,
+                limits.caught_max_days,
+            )
+            jewels = None
+            for off in due_offs:
+                if not asks and jewels is None:
+                    jewels = _jewel_paths_held()
+                path = set(off.techniques) & set(coverage.PATH_TECHNIQUES)
+                if asks or (jewels and path):
+                    if not asks:
+                        off.reason += (
+                            f" Asked because it declares {', '.join(sorted(path))}, "
+                            "a way in to a declared crown jewel, and the crown-jewel "
+                            "hold is on."
+                        )
+                    switching.append(off)
+                    continue
+                copy = off.copy
+                rows.append(
+                    {
+                        **_stage_row(copy.rule_id, copy.version, "off", off.reason),
+                        "proof": off.proof,  # no hold: switching it on undoes it
+                    }
+                )
+                withdraw_promotions(
+                    session, copy.rule_id, ("system", "system"), off.reason
+                )
+                report.moves.append(
+                    f"{copy.rule_id} v{copy.version}: {copy.stage} -> off"
+                )
+                if copy.stage == "live":
+                    live.remove(copy)
         if rows:
             _insert_stages(session, rows, {c.rule_id: c.stage for c in copies})
-    if asking:
+    if asking or switching:
         # After the transaction: a request writes the audit trail in sessions of
         # its own, which must not wait on this one's trail lock.
         from core.detections.inventory import rollout_approval
@@ -1034,6 +1372,13 @@ def sweep(now: datetime, report: RolloutReport) -> None:
         for copy, reason, proof in asking:
             if rollout_approval.request_promotion(copy, reason, proof):
                 report.asked.append(f"{copy.rule_id} v{copy.version}")
+        for off in switching:
+            if rollout_approval.request_switch_off(
+                off.copy, off.kind, off.reason, off.proof, off.key
+            ):
+                report.asked.append(
+                    f"{off.copy.rule_id} v{off.copy.version}: switch off"
+                )
     # After the stage rows commit: a PR that fails leaves the promotion standing,
     # and the next sweep is its retry.
     if stopped:
@@ -1045,6 +1390,11 @@ def sweep(now: datetime, report: RolloutReport) -> None:
 
         rollout_approval.carry_out_approved(report)
     else:
+        from core.detections.inventory import rollout_approval
+        from core.response.approval_service import ActionType
+
+        # A crown-jewel switch-off is still asked above Assist: carry out its yes.
+        rollout_approval.carry_out_approved(report, (ActionType.SWITCH_OFF_RULE,))
         # A live copy promoted before lint gated it waits for a lint pass.
         _deploy([c for c in live if _linted(c)], targets, now, report)
     try:  # its own step: a failure here leaves the promotions and deploys

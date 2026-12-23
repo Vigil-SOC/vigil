@@ -5,8 +5,10 @@ Handles login, logout, token refresh, password management, and MFA.
 """
 
 import asyncio
+import html
 import logging
 import re
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, List, NamedTuple, Optional, Union
@@ -22,7 +24,7 @@ from fastapi import (
     Response,
     status,
 )
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import func, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -1406,9 +1408,7 @@ def _sso_cookie_path() -> str:
     return f"{context_path_prefix()}/api/auth/sso/"
 
 
-def _sso_redirect(location: str) -> RedirectResponse:
-    """A 302 that also clears the attempt's cookie: it is good for one callback."""
-    res = RedirectResponse(location, status_code=status.HTTP_302_FOUND)
+def _clear_sso_cookie(res: Response) -> None:
     res.delete_cookie(
         sso.COOKIE,
         path=_sso_cookie_path(),
@@ -1416,7 +1416,104 @@ def _sso_redirect(location: str) -> RedirectResponse:
         httponly=True,
         samesite="lax",
     )
+
+
+def _sso_redirect(location: str) -> RedirectResponse:
+    """A 302 that also clears the attempt's cookie: it is good for one callback."""
+    res = RedirectResponse(location, status_code=status.HTTP_302_FOUND)
+    _clear_sso_cookie(res)
     return res
+
+
+# What the provider tab shows. Readable without a sign-in; never the console.
+_TAB_BACK = " Go back to the Vigil page you were on."
+_TAB_MESSAGES = {
+    "ok": (
+        "You're confirmed. Go back to the Vigil page you were on; "
+        "if you had already closed it, the change wasn't made."
+    ),
+    "stale": "This confirmation is no longer current. Go back to Vigil and try again.",
+    "cancelled": "Confirmation was cancelled at your SSO provider." + _TAB_BACK,
+    "failed": "Your SSO provider couldn't confirm it's you."
+    + _TAB_BACK
+    + " Try again.",
+    "unreachable": "Vigil couldn't reach your SSO provider."
+    + _TAB_BACK
+    + " Try again.",
+    "other_person": "That sign-in was a different person."
+    + _TAB_BACK
+    + " Sign in as yourself.",
+    "locked": "This account is locked." + _TAB_BACK,
+    "mfa": (
+        "Your SSO provider didn't confirm a second factor."
+        + _TAB_BACK
+        + " Set up two-step sign-in there."
+    ),
+    "ended": "Too many failed confirmations. This sign-in has ended. Go back to Vigil.",
+    "couldnt_start": "This confirmation couldn't start." + _TAB_BACK + " Try again.",
+}
+
+_ATTEMPT = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+
+
+def _sso_tab_page(
+    outcome: str,
+    attempt: str = "",
+    message: Optional[str] = None,
+    *,
+    clear_cookie: bool = False,
+) -> HTMLResponse:
+    """One short message in the provider tab, plus a same-origin note to the opener."""
+    text = message or _TAB_MESSAGES.get(outcome) or _TAB_MESSAGES["failed"]
+    prefix = context_path_prefix()
+    body = (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        "<title>Confirm it's you</title></head>"
+        "<body style='margin:0;font:16px/1.5 system-ui,sans-serif;background:#111;color:#eee'>"
+        "<main style='max-width:36rem;margin:12vh auto;padding:0 1.25rem'>"
+        f"<p id='vigil-sso-confirm' data-attempt='{html.escape(attempt, quote=True)}' "
+        f"data-outcome='{html.escape(outcome, quote=True)}' "
+        f"data-message='{html.escape(text, quote=True)}'>{html.escape(text)}</p>"
+        "</main>"
+        f"<script src='{html.escape(prefix, quote=True)}/sso-confirm-tab.js'></script>"
+        "</body></html>"
+    )
+    res = HTMLResponse(body)
+    if clear_cookie:
+        _clear_sso_cookie(res)
+    return res
+
+
+def _tab_attempt(held: Optional[dict]) -> Optional[str]:
+    confirm = held.get("confirm") if isinstance(held, dict) else None
+    if isinstance(confirm, dict) and confirm.get("tab"):
+        return str(confirm.get("attempt") or "")
+    return None
+
+
+def _sso_answer(
+    held: dict,
+    outcome: str,
+    *,
+    changing: bool = False,
+    message: Optional[str] = None,
+    extra: Optional[dict] = None,
+) -> Response:
+    """Same-tab: back to the page. New tab: the message page, never the console."""
+    c = held.get("confirm") if isinstance(held.get("confirm"), dict) else held
+    attempt = _tab_attempt({"confirm": c} if "tab" in c or "attempt" in c else held)
+    if attempt is not None and not changing:
+        tab_outcome = "mfa" if outcome == step_up.MFA_FIRST else outcome
+        lock_text = message
+        if tab_outcome == "locked" and message:
+            lock_text = message + _TAB_BACK
+        return _sso_tab_page(tab_outcome, attempt, lock_text, clear_cookie=True)
+    back = _safe_return(c.get("return") if isinstance(c, dict) else None)
+    extra = extra or {}
+    if message and outcome == "locked":
+        extra = {**extra, "sso_message": message}
+    return _sso_redirect(_with_outcome(back, outcome, changing, **extra))
 
 
 def _sso_failed(
@@ -1490,17 +1587,15 @@ def _confirming(request: Request, method: bool = False) -> Optional[dict]:
     }
 
 
-def _confirm_refused_locked(back: str, pid: str) -> Optional[RedirectResponse]:
-    """Confirm it's you at the provider is refused while the account is locked:
-    back to the page with the lock's message, nothing opened or counted."""
+def _confirm_refused_locked(pid: str) -> Optional[str]:
+    """The lock's message when Confirm it's you is refused; nothing opened or counted."""
     with unit_of_work() as session:
         user = session.query(User).filter(User.principal_id == pid).first()
         try:
             if user is not None:
                 raise_if_locked(user)
         except AccountLockedError as exc:
-            message = account_locked_detail(exc.locked_until)
-            return _sso_redirect(_with_outcome(back, "locked", sso_message=message))
+            return account_locked_detail(exc.locked_until)
     return None
 
 
@@ -1511,6 +1606,8 @@ def sso_start(
     confirm: Optional[str] = None,
     method: Optional[str] = None,
     next: Optional[str] = None,
+    tab: Optional[str] = None,
+    attempt: Optional[str] = None,
 ):
     """Send the browser to the provider: code flow with PKCE, state and nonce,
     bound to this browser by a signed cookie that lives five minutes.
@@ -1519,22 +1616,28 @@ def sso_start(
     (#4285), for the sign-in this browser already holds. With ``method``, it is for
     a method change instead: the return carries a proof in place of the password
     (#4756). ``next``: for a sign-in, the console path to land on afterwards,
-    such as an app's consent page (#4789)."""
+    such as an app's consent page (#4789). ``tab``: the confirmation runs in a
+    new tab; the callback ends on a message page (#6831)."""
     held = None
+    in_tab = bool(tab) and not method
+    attempt_id = attempt if attempt and _ATTEMPT.match(attempt) else ""
     if confirm is not None:
         changing = bool(method)
         held = _confirming(request, changing)
         if held is None:
-            # Back with "failed": the console's next request refreshes or signs out as it should.
+            # Couldn't start: not "signed in as someone else".
+            if in_tab:
+                return _sso_tab_page("couldnt_start", attempt_id)
             return _sso_redirect(
                 _with_outcome(_safe_return(confirm), "failed", changing)
             )
         held["return"] = _safe_return(confirm)
+        if in_tab:
+            held["tab"] = True
+            held["attempt"] = attempt_id or secrets.token_urlsafe(16)
         # Before the provider is asked for anything.
-        if not changing and (
-            locked := _confirm_refused_locked(held["return"], held["principal"])
-        ):
-            return locked
+        if not changing and (locked := _confirm_refused_locked(held["principal"])):
+            return _sso_answer(held, "locked", changing=changing, message=locked)
     try:
         # A normal sign-in asks the provider to repeat one older than the
         # sign-in length: a claim counts only with an auth_time inside it.
@@ -1544,9 +1647,13 @@ def sso_start(
     except (sso.Refused, key_ring.KeyRingError) as exc:
         if held is not None:
             logger.info("Confirm it's you through SSO did not start: %s", exc)
-            return _sso_redirect(
-                _with_outcome(held["return"], "failed", bool(held.get("method")))
+            reason = getattr(exc, "reason", "")
+            outcome = (
+                "unreachable"
+                if reason in ("discovery_unreachable", "sso_off")
+                else "couldnt_start"
             )
+            return _sso_answer(held, outcome, changing=bool(held.get("method")))
         refusal = (
             exc if isinstance(exc, sso.Refused) else sso.Refused("key_ring_unavailable")
         )
@@ -1588,6 +1695,16 @@ def sso_callback(
     held: dict = {}
     try:
         held = sso.binding(request.cookies.get(sso.COOKIE), state)
+    except sso.Refused as refusal:
+        # A replaced or expired confirmation is still Vigil's own attempt: not a
+        # failed sign-in, and the current cookie (if any) stays (#6831).
+        if sso.is_confirm_state(state):
+            logger.info(
+                "Confirm it's you through SSO is no longer current: %s", refusal.reason
+            )
+            return _sso_tab_page("stale")
+        return _sso_failed(source, refusal)
+    try:
         if isinstance(held.get("confirm"), dict):
             return _sso_confirm(held, code, error, source)
         if error or not code:
@@ -1608,6 +1725,10 @@ def sso_callback(
         Exception
     ):  # noqa: BLE001 - e.g. a concurrent first sign-in's link: never a 500
         logger.exception("Single sign-on callback failed")
+        if isinstance(held.get("confirm"), dict):
+            return _sso_answer(
+                held["confirm"], "failed", changing=bool(held["confirm"].get("method"))
+            )
         return _sso_failed(
             source, sso.Refused("unexpected"), seen.get("email", ""), held.get("return")
         )
@@ -1630,12 +1751,12 @@ def sso_callback(
     return res
 
 
-def _sso_confirm(held: dict, code, error, source: Optional[str]) -> RedirectResponse:
+def _sso_confirm(held: dict, code, error, source: Optional[str]) -> Response:
     """Confirm it's you at the provider (#4285, epic decision 2): the same subject,
     signed in again just now, reopens the window on the sign-in already open. No
     sign-in, cookie, account, link or role is touched."""
     c = held["confirm"]
-    back, sid, pid = _safe_return(c.get("return")), c["sid"], c["principal"]
+    sid, pid = c["sid"], c["principal"]
     changing = bool(c.get("method"))
     try:
         if error or not code:
@@ -1647,7 +1768,8 @@ def _sso_confirm(held: dict, code, error, source: Optional[str]) -> RedirectResp
     except sso.Refused as refusal:
         # Nothing was answered (a cancel, a provider fault): not a failed confirmation.
         logger.info("Confirm it's you through SSO refused: %s", refusal.reason)
-        return _sso_redirect(_with_outcome(back, "failed", changing))
+        cancelled = error in ("access_denied", "login_required", "consent_required")
+        return _sso_answer(c, "cancelled" if cancelled else "failed", changing=changing)
     auth_time = claims.get("auth_time")
     problem = None
     if link is None or link.principal_id != pid:
@@ -1661,8 +1783,11 @@ def _sso_confirm(held: dict, code, error, source: Optional[str]) -> RedirectResp
     if problem:
         logger.info("Confirm it's you through SSO failed: %s", problem)
         # The third in a row ends the sign-in; the console's next request shows it.
-        step_up._fail(sid, pid, source)
-        return _sso_redirect(_with_outcome(back, "failed", changing))
+        ended = step_up._fail(sid, pid, source)
+        if ended:
+            return _sso_answer(c, "ended", changing=changing)
+        outcome = "other_person" if problem == "subject_mismatch" else "failed"
+        return _sso_answer(c, outcome, changing=changing)
     if changing:
         # A proof for the method change, never the window: a person who holds a
         # Vigil factor must still use it (epic #4751 decisions 7 and 10).
@@ -1677,12 +1802,16 @@ def _sso_confirm(held: dict, code, error, source: Optional[str]) -> RedirectResp
                 and sso.sso_only(session, user)
             )
         if not still:
-            return _sso_redirect(_with_outcome(back, "failed", True))
+            return _sso_redirect(
+                _with_outcome(_safe_return(c.get("return")), "failed", True)
+            )
         proof = sso.issue_proof(sid, pid)
-        return _sso_redirect(_with_outcome(back, "ok", True, sso_proof=proof))
+        return _sso_redirect(
+            _with_outcome(_safe_return(c.get("return")), "ok", True, sso_proof=proof)
+        )
     # A lock that began while they were at the provider.
-    if locked := _confirm_refused_locked(back, pid):
-        return locked
+    if locked := _confirm_refused_locked(pid):
+        return _sso_answer(c, "locked", message=locked)
     if (
         sso.judged(claims, _sso_absolute())[0] is None
         and session_policy.policy().require_mfa != "off"
@@ -1691,7 +1820,7 @@ def _sso_confirm(held: dict, code, error, source: Optional[str]) -> RedirectResp
         # Require MFA off does not assume a Vigil factor, so the round-trip below
         # opens the window. Any other setting still sends them to set one up.
         logger.info("Confirm it's you through SSO: no qualifying MFA claim")
-        return _sso_redirect(_with_outcome(back, step_up.MFA_FIRST))
+        return _sso_answer(c, step_up.MFA_FIRST)
     with unit_of_work() as session:
         # Still the person who confirms at the provider, with the sign-in still open.
         # Under off, that person has no Vigil factor to set up, so a password
@@ -1717,7 +1846,7 @@ def _sso_confirm(held: dict, code, error, source: Optional[str]) -> RedirectResp
             done = bool(holds) and step_up.confirmed(
                 session, pid, sid, source, factor=step_up.PROVIDER
             )
-    return _sso_redirect(_with_outcome(back, "ok" if done else "failed"))
+    return _sso_answer(c, "ok" if done else "failed")
 
 
 def _sso_username(session: Session, claims: dict) -> str:
@@ -2684,6 +2813,9 @@ def _sign_in_timing(request: Request, user: User, session: Session) -> Optional[
         "ends_in_seconds": int(
             (sign_ins.end_of(row, limit.absolute) - now).total_seconds()
         ),
+        # The confirmation dialog retries only after this attempt succeeded and
+        # the server still holds the window (#6831).
+        "confirmation_open": step_up.window_end(row.confirmed_at) is not None,
     }
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -99,37 +99,6 @@ def techniques(doc: Dict[str, Any]) -> List[str]:
         return []
     found = (_TECHNIQUE_TAG.fullmatch(str(tag)) for tag in tags)
     return list(dict.fromkeys(m.group(m.lastindex).upper() for m in found if m))
-
-
-def names_every_field(doc: Dict[str, Any]) -> bool:
-    """Whether every selection is field maps. A keyword selection reads the whole event."""
-    detection = doc.get("detection")
-    if not isinstance(detection, dict):
-        return False
-    return all(
-        all(
-            isinstance(item, dict)
-            for item in (body if isinstance(body, list) else [body])
-        )
-        for key, body in detection.items()
-        if key != "condition"
-    )
-
-
-def fields_read(doc: Dict[str, Any]) -> Set[str]:
-    """Every event field the rule's detection names, without modifiers."""
-    detection = doc.get("detection")
-    if not isinstance(detection, dict):
-        return set()
-    names: Set[str] = set()
-    for key, body in detection.items():
-        if key == "condition":
-            continue
-        for item in body if isinstance(body, list) else [body]:
-            if isinstance(item, dict):
-                names.update(str(k).split("|", 1)[0] for k in item)
-    names.discard("")
-    return names
 
 
 def fill_in(text: str, technique: Optional[str]) -> Tuple[str, List[str]]:

@@ -9,6 +9,7 @@ from typing import Optional
 
 from sqlalchemy.orm import noload
 
+from core.auth.permissions import case_read_clause
 from core.findings.alert_outcomes import (
     TERMINAL_LABELS,
     alertless_case_exists,
@@ -27,6 +28,7 @@ from core.findings.arrival_counts import (
 )
 from core.findings.source_evidence import project_finding_source_evidence_for_list
 from core.findings.source_link import resolve_source_link
+from core.reporting.analytics_service import agent_agreement
 from core.storage.connection import get_db_manager
 from core.storage.ip_exclusion_repository import exclusion_view_filter
 from core.storage.models import FederationSource, Finding, WorkflowRun, WorkflowRunPhase
@@ -41,15 +43,31 @@ FEED_LIMIT = 50
 RATE_WINDOW = timedelta(days=30)
 GOOD_AT = 0.95
 FAIR_AT = 0.85
+# A stop the provider, the gateway, or the worker caused: the platform, not the agent.
+PLATFORM_CAUSES = frozenset(
+    {
+        "rate_limited",
+        "provider_auth_refused",
+        "model_unavailable",
+        "gateway_budget_refused",
+        "no_worker",
+        "runtime_backstop",
+    }
+)
 # budget_exhausted and data_starved are stored as completed (core/workflows/run_bridge_router.py).
 RATE_INFO = (
-    "Completed divided by completed, failed, and cancelled runs started in "
-    "the last 30 days. Good at or above 95%, fair from 85% up to 95%, poor "
-    "below that. A sample of zero has no level. Rows hidden from history "
-    "still count. A run that stopped at its budget, or answered without "
-    "being able to look at its data, counts as completed, because that is "
-    "how the row is stored. A run a person stopped by rejecting a step "
-    "is not counted."
+    "Completion: completed divided by completed, stopped-short, failed, and "
+    "cancelled runs started in the last 30 days. Good at or above 95%, fair "
+    "from 85% up to 95%, poor below that. A sample of zero has no level. Rows "
+    "hidden from history still count. A run that failed, or stopped at its "
+    "budget, because the model provider rate limited it, refused its key, did "
+    "not answer, or the AI gateway refused its spending, or no worker took it, "
+    "or it ran past its runtime limit, is a platform fault: it is left out and "
+    "shown with its cause. A run that stopped at its budget, or answered "
+    "without being able to look at its data, stopped short: it counts against "
+    "completion. A run a person stopped by rejecting a step is not counted. "
+    "Agreement is how often the agent's verdict matched a person's closure of "
+    "the case, over closures in the last 30 days."
 )
 ARRIVAL_SOURCE = {
     "today": "Findings created today (UTC) with this data source.",
@@ -212,13 +230,30 @@ def _agent_rows(now: datetime) -> list[dict]:
     db = get_db_manager()
     with db.session_scope() as session:
         grouped = (
-            session.query(WorkflowRun.workflow_id, RATED_STATUS)
+            session.query(
+                WorkflowRun.workflow_id,
+                RATED_STATUS,
+                WorkflowRun.outcome,
+                WorkflowRun.stop_cause,
+            )
             .filter(
                 WorkflowRun.started_at >= since,
                 WorkflowRun.status.in_(FINISHED_RUN_STATUSES),
             )
             .all()
         )
+        agreement = {
+            row["workflow_id"]: {
+                "rate": row["agreement_rate"],
+                "agreed": row["agreed"],
+                "disagreed": row["disagreed"],
+            }
+            # Shown to a person: closures of cases they may not read are not scored.
+            for row in agent_agreement(
+                session, since, now, readable=case_read_clause()
+            )["by_workflow"]
+            if row["agreement_rate"] is not None
+        }
         live = (
             session.query(WorkflowRun)
             .filter(
@@ -264,17 +299,32 @@ def _agent_rows(now: datetime) -> list[dict]:
                 workflows.append({"id": workflow_id, "name": run.workflow_name})
 
     by_status: dict[str, Counter[str]] = {}
-    for workflow_id, status in grouped:
-        by_status.setdefault(workflow_id, Counter())[status] += 1
+    faults: dict[str, Counter[str]] = {}
+    for workflow_id, status, outcome, cause in grouped:
+        tally = by_status.setdefault(workflow_id, Counter())
+        if cause in PLATFORM_CAUSES and (
+            status == "failed" or outcome == "budget_exhausted"
+        ):
+            faults.setdefault(workflow_id, Counter())[cause] += 1
+        elif status == "completed" and outcome == "budget_exhausted":
+            tally["budget"] += 1
+        elif status == "completed" and outcome == "data_starved":
+            tally["no_data"] += 1
+        else:
+            # Rows from before outcome and stop_cause existed land here, by status.
+            tally[status] += 1
 
     rows = []
     for workflow in workflows:
         workflow_id = workflow["id"]
         tally = by_status.get(workflow_id, Counter())
         completed = tally.get("completed", 0)
+        budget = tally.get("budget", 0)
+        no_data = tally.get("no_data", 0)
         failed = tally.get("failed", 0)
         cancelled = tally.get("cancelled", 0)
-        sample = completed + failed + cancelled
+        # Stopped-short runs stay in the sample but are not completed.
+        sample = completed + budget + no_data + failed + cancelled
         rows.append(
             {
                 "workflow_id": workflow_id,
@@ -284,6 +334,12 @@ def _agent_rows(now: datetime) -> list[dict]:
                 "rate": None if sample == 0 else completed / sample,
                 "level": completion_level(sample, completed),
                 "current_step": steps.get(workflow_id),
+                "platform_faults": [
+                    {"cause": cause, "count": count}
+                    for cause, count in faults.get(workflow_id, Counter()).most_common()
+                ],
+                "stopped_short": {"budget": budget, "no_data": no_data},
+                "agreement": agreement.get(workflow_id),
             }
         )
     rows.sort(key=lambda row: (row["name"] or "", row["workflow_id"]))
@@ -394,6 +450,9 @@ def _demo_agents() -> list[dict]:
                 "rate": None,
                 "level": None,
                 "current_step": None,
+                "platform_faults": [],
+                "stopped_short": {"budget": 0, "no_data": 0},
+                "agreement": None,
             }
         )
     rows.sort(key=lambda row: (row["name"] or "", row["workflow_id"]))
@@ -501,4 +560,20 @@ def overview_payload(
         "agents": _agent_rows(now),
         "feed": _feed(),
         "feed_limit": FEED_LIMIT,
+        "budget": _budget_spent(),
     }
+
+
+def _budget_spent() -> Optional[dict]:
+    """The key's budget warning while it is spent (core/cases/run_retry.py), else None."""
+    from core.cases.run_retry import budget_warning
+
+    try:
+        with get_db_manager().session_scope() as session:
+            found = budget_warning(session)
+    except Exception:  # noqa: BLE001 — the Overview reads without it
+        logger.warning(
+            "could not read the model budget for the Overview", exc_info=True
+        )
+        return None
+    return found if found and found["state"] == "spent" else None

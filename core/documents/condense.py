@@ -42,6 +42,7 @@ async def _condense_chunk(
     limit: int,
     effort: Optional[str] = None,
     served: Optional[str] = None,
+    fallback: Optional[str] = None,
 ) -> str:
     from core.llm.router.router import LLMRouter
 
@@ -60,6 +61,7 @@ async def _condense_chunk(
             effort=effort,
             caller="condense",
             served=served,
+            fallback=fallback,
         )
     except Exception as exc:  # noqa: BLE001 -- the reason is the operator's to read
         logger.warning("condensing with %s failed: %s", model, exc)
@@ -73,7 +75,7 @@ async def _condense_chunk(
 async def condense(text: str, pages: int, served: Optional[str] = None) -> str:
     """``text`` cut to the cap, headed by the line that says so. ``served``
     (``document:<name>``) goes on each call's ``llm_interaction_logs`` row."""
-    from core.llm.target import resolve_dispatch, resolve_effort
+    from core.llm.target import fallback_route, resolve_dispatch, resolve_effort
 
     resolved = resolve_dispatch(COMPONENT)
     if resolved is None:
@@ -85,6 +87,7 @@ async def condense(text: str, pages: int, served: Optional[str] = None) -> str:
         )
     provider, model = resolved
     effort = resolve_effort(COMPONENT)
+    fallback = fallback_route(COMPONENT, provider.provider_type, model)
     head = f"Condensed from {pages} page{'' if pages == 1 else 's'} by {model}\n\n"
     room = MAX_DOCUMENT_CHARS - len(head)
 
@@ -92,7 +95,9 @@ async def condense(text: str, pages: int, served: Optional[str] = None) -> str:
 
     async def one(chunk: str, limit: int) -> str:
         async with slots:
-            return await _condense_chunk(provider, model, chunk, limit, effort, served)
+            return await _condense_chunk(
+                provider, model, chunk, limit, effort, served, fallback
+            )
 
     body = text
     for _ in range(MAX_ROUNDS):

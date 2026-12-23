@@ -9,8 +9,26 @@ from core.integrations._base.descriptor import (
 ANYRUN = register_descriptor(
     IntegrationDescriptor(
         id="anyrun",
-        category="Sandbox Analysis",
-        mcp_server_names=("anyrun",),
-        fields=(IntegrationField("api_key", secret=True),),
+        category="Sandbox / Analysis",
+        mcp_servers={
+            "anyrun": {
+                "command": "python3",
+                "args": ["core/integrations/anyrun/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
+        fields=(
+            IntegrationField(
+                "api_key",
+                secret=True,
+                label="API Key",
+                required=True,
+                help="Get your API key from https://any.run/api-documentation/",
+            ),
+        ),
+        name="ANY.RUN",
+        description="Interactive malware analysis using ANY.RUN sandbox.",
+        functionality_type="Malware Analysis",
+        docs_url="https://any.run/api-documentation/",
     )
 )

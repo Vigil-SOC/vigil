@@ -10,6 +10,7 @@ import {
   type Message,
   type Provider,
   type ProviderEvent,
+  type Served,
   type ToolCall,
   type ToolSchema,
   type Turn,
@@ -37,6 +38,19 @@ const log = logger("agent.wire");
 // The requests one stream() call has made so far, so every retry path below records into
 // the same list without threading it through each rung. The limiter never sees it.
 const recording = new AsyncLocalStorage<ModelAttempt[]>();
+
+// Who answered the stream() call's last request, when the gateway fell back (#6816).
+const answering = new AsyncLocalStorage<{ served?: Served }>();
+
+// A Bifrost chunk's own account of a fallback: routing_info.is_fallback and who answered.
+function fellBack(chunk: unknown): Served | undefined {
+  const extra = (chunk as { extra_fields?: Record<string, unknown> } | undefined)?.extra_fields;
+  const routing = (extra?.["routing_info"] ?? {}) as Record<string, unknown>;
+  if (routing["is_fallback"] !== true) return undefined;
+  const provider_type = extra?.["provider"] ?? routing["provider"];
+  const model_id = extra?.["resolved_model_used"] ?? routing["model"];
+  return typeof provider_type === "string" && typeof model_id === "string" ? { model_id, provider_type } : undefined;
+}
 
 function attempted(entry: Omit<ModelAttempt, "attempt">): void {
   const held = recording.getStore();
@@ -383,8 +397,9 @@ export function openAiSurface(
   vk: VirtualKey = noVirtualKey,
   effort?: Effort,
   profile?: Profile,
+  fallback?: string,
 ): Provider {
-  return new OpenAiSurface(client, model, limiter, provider_type, wire_model, vk, effort, profile);
+  return new OpenAiSurface(client, model, limiter, provider_type, wire_model, vk, effort, profile, fallback);
 }
 
 // The one surface built. The gateway routes to either provider family behind a
@@ -407,6 +422,9 @@ class OpenAiSurface implements Provider {
     // The route's request shapes, resolved by the API. Absent (an older API) runs on the
     // default, and the frames carry no profile: not recorded.
     private readonly profile?: Profile,
+    // The assignment's fallback route ("<provider>/<model>"), handed to the gateway as
+    // `fallbacks` on every request: Bifrost tries it when this model fails, not Vigil.
+    private readonly fallback?: string,
   ) {}
 
   // What every call is sent with besides its messages. No temperature is set, so
@@ -417,6 +435,7 @@ class OpenAiSurface implements Provider {
       max_output_tokens: maxOutputTokens(),
       ...effortOf(this.profile, this.effort),
       ...(this.profile === undefined ? {} : { profile: this.profile }),
+      ...(this.fallback === undefined ? {} : { fallback: this.fallback }),
     };
   }
 
@@ -435,18 +454,20 @@ class OpenAiSurface implements Provider {
   }
 
   private async *answered(request: TurnRequest, attempts: ModelAttempt[]): AsyncGenerator<ProviderEvent> {
+    const held: { served?: Served } = {};
+    const record = <T>(work: () => Promise<T>): Promise<T> => answering.run(held, () => recording.run(attempts, work));
     if (request.emit !== undefined || request.live !== true) {
-      const turn = await recording.run(attempts, () => (request.emit === undefined ? this.ask(request) : this.emit(request, request.emit)));
+      const turn = await record(() => (request.emit === undefined ? this.ask(request) : this.emit(request, request.emit)));
       if (turn.content !== "") yield { type: "text_delta", text: turn.content };
       // Whole, after the answer: the run keeps it; a live reader was handed it as it came.
       if (turn.reasoning !== undefined && request.live !== true) yield { type: "reasoning_delta", text: turn.reasoning };
-      yield* this.ended(turn, attempts);
+      yield* this.ended(turn, attempts, held.served);
       return;
     }
     const heard: ProviderEvent[] = [];
     let wake = (): void => {};
     let over = false;
-    const asked = recording.run(attempts, () => this.ask(request, (piece) => {
+    const asked = record(() => this.ask(request, (piece) => {
       heard.push(piece);
       wake();
     })).finally(() => {
@@ -462,11 +483,11 @@ class OpenAiSurface implements Provider {
         wake = resolve;
       });
     }
-    yield* this.ended(await asked, attempts);
+    yield* this.ended(await asked, attempts, held.served);
   }
 
-  private *ended(turn: Turn, attempts: ModelAttempt[]): Generator<ProviderEvent> {
-    yield { type: "usage", tokens: turn.tokens, attempts };
+  private *ended(turn: Turn, attempts: ModelAttempt[], served?: Served): Generator<ProviderEvent> {
+    yield { type: "usage", tokens: turn.tokens, attempts, ...(served === undefined ? {} : { served }), ...(turn.cut === undefined ? {} : { cut: turn.cut }) };
     for (const call of turn.tool_calls) yield { type: "tool_call", call };
   }
 
@@ -773,7 +794,15 @@ class OpenAiSurface implements Provider {
         // run, and a key changed in Settings has to reach the next call.
         const vk = await this.vk();
         const stream = await this.client.chat.completions.create(
-          { ...limit, ...body, ...effortOf(this.profile, this.effort), stream: true, stream_options: { include_usage: true } },
+          {
+            ...limit,
+            ...body,
+            ...effortOf(this.profile, this.effort),
+            // Bifrost's request-level fallbacks; not in the OpenAI schema, so the SDK passes it through.
+            ...(this.fallback === undefined ? {} : { fallbacks: [this.fallback] }),
+            stream: true,
+            stream_options: { include_usage: true },
+          },
           // traceparent from this chat span, so the gateway can join its record to it; {} untraced.
           { ...(signal ? { signal } : {}), headers: { ...traceHeaders(), ...(vk === null ? {} : { "x-bf-vk": vk }) } },
         );
@@ -916,6 +945,13 @@ async function assemble(stream: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>, 
   }
 
   if (head === undefined) throw new ProviderError("the gateway closed the stream without sending anything", ZERO_TOKENS, "model_unavailable");
+  // Each answered request says who answered; the call's last one is what it is billed as.
+  const store = answering.getStore();
+  if (store !== undefined) {
+    const served = fellBack(head);
+    if (served === undefined) delete store.served;
+    else store.served = served;
+  }
   const tool_calls = [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
   return {
     id: head.id,
@@ -952,11 +988,13 @@ function turnOf(response: OpenAI.Chat.ChatCompletion): Turn {
   const message = response.choices[0]?.message;
   if (message === undefined) throw new ProviderError("the model returned no message", tokens);
   const reasoning = (message as { reasoning?: unknown }).reasoning;
+  const finish = response.choices[0]?.finish_reason;
   return {
     content: textOf(message.content),
     tool_calls: callsOf(message.tool_calls),
     tokens,
     ...(typeof reasoning === "string" && reasoning.trim() !== "" ? { reasoning } : {}),
+    ...(finish === "length" || finish === "content_filter" ? { cut: finish } : {}),
   };
 }
 

@@ -548,7 +548,8 @@ a.ov-out-l:focus-visible span {
 
 .ov-agents-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  /* six across while each card has 150px; fewer, wider cards below that */
+  grid-template-columns: repeat(auto-fill, minmax(max(150px, calc((100% - 50px) / 6)), 1fr));
   gap: 10px;
 }
 
@@ -622,6 +623,17 @@ a.ov-out-l:focus-visible span {
 
 .ov-agent-rate > span {
   position: relative;
+}
+
+/* secondary lines: platform faults, stopped short, agreement; above the link so their tooltips show */
+.ov-agent-note {
+  position: relative;
+  margin-top: -2px;
+  font-size: 11px;
+  color: var(--tx2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ov-agent-rate {

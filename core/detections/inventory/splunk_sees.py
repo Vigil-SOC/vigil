@@ -33,6 +33,17 @@ rules require; a field none holds fails the rule with ``missing_fields``, which
 the Rules page shows as Missing field. With Splunk's warnings on that search
 (a peer down, results cut), a field it didn't find stays unknown. Fields made
 later in the search (``eval``, ``rex``) and data-model searches are not asked.
+
+Each result on a parsed index/sourcetype search records ``reads``, every field
+its first clause names (OR'd and negated ones too, defaults left out), and, once
+its field search answers, ``held``: the fields asked that events hold. When a
+field the stored result recorded in ``held`` is now in no event, one search of
+that source's field names (keyed ``splunk:fieldnames:`` and its source, held
+24 h, on the same budget) looks for the new name, by ``sees.renamed_to``; the
+result gains ``renamed: {old: {"to": [names], "last_held": the stored
+checked_at}}``, kept while the old field stays missing. With that search
+waiting on the budget or failed, the rule keeps its fail with no ``renamed``,
+and the field stays in ``held`` so a later sweep still asks.
 """
 
 from __future__ import annotations
@@ -43,7 +54,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from sqlalchemy import and_, select
 
@@ -60,6 +71,9 @@ DAYS = sees.DAYS
 HOLD = timedelta(hours=24)
 RAW = "splunk:raw"
 FIELDS = "splunk:fields:"
+NAMES = "splunk:fieldnames:"
+# Events the field-names search reads, newest first: enough to see a new name.
+NAMES_SLICE = 10000
 MAX_DEPTH = 20
 # Every event has them, or they steer the search rather than match a field.
 DEFAULT_FIELDS = {
@@ -230,9 +244,12 @@ WORD = re.compile(r'[^\s()"]+')
 QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 
 
-def _required(clause: str, at: int = 0) -> Tuple[List[str], int]:
-    """(the fields a clause's matches all hold, where its group ends). Splunk joins
-    terms with AND except where OR, which binds first, links them."""
+def _required(
+    clause: str, at: int = 0, named: Optional[List[str]] = None
+) -> Tuple[List[str], int]:
+    """(the fields a clause's matches all hold, where its group ends); every field
+    it names goes in ``named``. Splunk joins terms with AND except where OR, which
+    binds first, links them."""
     items: List[Tuple[bool, List[str]]] = []  # (negated, fields it requires)
     ored: Set[int] = set()
     negate = link = False
@@ -247,14 +264,18 @@ def _required(clause: str, at: int = 0) -> Tuple[List[str], int]:
             break
         fields: List[str] = []
         if c == "(":
-            fields, i = _required(clause, i + 1)
+            fields, i = _required(clause, i + 1, named)
         elif c == '"':
             m = QUOTED.match(clause, i)
             i = m.end() if m else len(clause)
         elif m := FIELD_IN.match(clause, i):
             fields, i = [m.group(1)], _required(clause, m.end())[1]
+            if named is not None and m.group(1) not in named:
+                named.append(m.group(1))
         elif m := FIELD_TERM.match(clause, i):
             fields, i = [m.group(1)], m.end()
+            if named is not None and m.group(1) not in named:
+                named.append(m.group(1))
         else:
             m = WORD.match(clause, i)
             word = m.group(0) if m else c
@@ -280,19 +301,28 @@ def _required(clause: str, at: int = 0) -> Tuple[List[str], int]:
     return out, i
 
 
-def fields_of(search: str) -> List[str]:
+def _own(fields: List[str]) -> List[str]:
+    return [
+        f
+        for f in fields
+        if f.lower() not in DEFAULT_FIELDS
+        and not f.lower().startswith(("date_", "tag::"))
+    ]
+
+
+def fields_of(search: str, named: Optional[List[str]] = None) -> List[str]:
     """The fields an expanded search's first clause requires its events hold,
-    less the default ones; none for a search starting with a command."""
+    less the default ones; none for a search starting with a command. With
+    ``named``, every field the clause names (OR'd, negated) is added to it."""
     first = _split(search.strip(), "|")[0]
     if not first.strip():
         return []
     clause = re.sub(r"^\s*search\b", "", first, flags=re.I)
-    return [
-        f
-        for f in _required(clause)[0]
-        if f.lower() not in DEFAULT_FIELDS
-        and not f.lower().startswith(("date_", "tag::"))
-    ]
+    every: List[str] = []
+    required = _required(clause, named=every)[0]
+    if named is not None:
+        named.extend(f for f in _own(every) if f not in named)
+    return _own(required)
 
 
 def _match(value: str, pattern: str) -> bool:
@@ -322,13 +352,17 @@ def _key(need: Need) -> str:
     return RAW if need[0] == "raw" else f"splunk:dm:{need[1]}"
 
 
-def _rules() -> List[Tuple[RuleKey, Mapping[str, Any]]]:
+def _rules(
+    prior: Dict[RuleKey, Mapping[str, Any]],
+) -> List[Tuple[RuleKey, Mapping[str, Any]]]:
+    """The active saved searches; each one's stored Sees result goes in ``prior``."""
     with get_db_manager().session_scope() as session:
         rows = session.execute(
             select(
                 DetectionRule.id,
                 DetectionRule.latest_version,
                 DetectionRuleVersion.content,
+                DetectionRuleVersion.checks,
             )
             .join(
                 DetectionRuleVersion,
@@ -342,18 +376,21 @@ def _rules() -> List[Tuple[RuleKey, Mapping[str, Any]]]:
             )
             .order_by(DetectionRule.id)
         ).all()
-    return [((rid, ver), content or {}) for rid, ver, content in rows]
+    prior.update({(r[0], r[1]): (r[3] or {}).get("sees") or {} for r in rows})
+    return [((rid, ver), content or {}) for rid, ver, content, _ in rows]
 
 
-def _needs(
-    service: Any, rules: List[Tuple[RuleKey, Mapping[str, Any]]]
-) -> Tuple[
-    Dict[RuleKey, Need], Dict[RuleKey, Dict[str, Any]], Dict[RuleKey, List[str]]
+def _needs(service: Any, rules: List[Tuple[RuleKey, Mapping[str, Any]]]) -> Tuple[
+    Dict[RuleKey, Need],
+    Dict[RuleKey, Dict[str, Any]],
+    Dict[RuleKey, List[str]],
+    Dict[RuleKey, List[str]],
 ]:
-    """Each rule's data source, or its unknown result, and the fields its first
-    clause requires. REST reads only."""
+    """Each rule's data source, or its unknown result; the fields its first
+    clause requires; and every field that clause names. REST reads only."""
     needs: Dict[RuleKey, Need] = {}
     results: Dict[RuleKey, Dict[str, Any]] = {}
+    asked: Dict[RuleKey, List[str]] = {}
     reads: Dict[RuleKey, List[str]] = {}
     table: Optional[Dict[str, List[Mapping]]] = None
     macro_error: Optional[str] = None
@@ -378,7 +415,8 @@ def _needs(
             results[key] = _unknown(str(exc))
             continue
         if need[0] == "raw":
-            reads[key] = fields_of(search)
+            reads[key] = []
+            asked[key] = fields_of(search, reads[key])
         if need[0] == "raw" and not need[1]:
             owner = str(content.get("owner") or "")
             if owner not in owners:
@@ -397,7 +435,7 @@ def _needs(
             )
             need = ("raw", defaults or ["*"], need[2], note)
         needs[key] = need
-    return needs, results, reads
+    return needs, results, asked, reads
 
 
 def _internal(needs: List[Need]) -> bool:
@@ -479,17 +517,22 @@ def _any(field: str, values: List[str]) -> str:
     return terms[0] if len(terms) == 1 else f"({' OR '.join(terms)})"
 
 
-def _field_search(service: Any, need: Need, names: List[str]) -> Dict[str, Any]:
-    """Per field, True when an event of the source in 7 days holds it, False
-    when none does, None when Splunk warned and none it read did."""
+def _where(need: Need) -> str:
     _, indexes, sourcetypes, _ = need
-    where = " ".join(
+    return " ".join(
         [_any("index", indexes)]
         + ([_any("sourcetype", sourcetypes)] if sourcetypes else [])
     )
+
+
+def _field_search(service: Any, need: Need, names: List[str]) -> Dict[str, Any]:
+    """Per field, True when an event of the source in 7 days holds it, False
+    when none does, None when Splunk warned and none it read did."""
     counts = ", ".join(f'count("{n}") AS f{i}' for i, n in enumerate(names))
     found = service.search(
-        f"search {where} | stats {counts}", earliest_time=f"-{DAYS}d", max_count=1
+        f"search {_where(need)} | stats {counts}",
+        earliest_time=f"-{DAYS}d",
+        max_count=1,
     )
     row = (found.results or [{}])[0]
     absent = None if found.warnings else False
@@ -498,22 +541,35 @@ def _field_search(service: Any, need: Need, names: List[str]) -> Dict[str, Any]:
     }
 
 
-def _field_answers(
+def _names_search(service: Any, need: Need, _: Any = None) -> List[str]:
+    """The field names the source's newest events in 7 days hold."""
+    found = service.search(
+        f"search {_where(need)} | head {NAMES_SLICE} "
+        "| fieldsummary maxvals=1 | fields field",
+        earliest_time=f"-{DAYS}d",
+        max_count=0,
+    )
+    return sorted({str(r["field"]) for r in found.results or [] if r.get("field")})
+
+
+def _answers(
     service: Any,
     url: str,
     per_hour: int,
-    wanted: Dict[str, Tuple[Need, List[str]]],
+    wanted: Dict[str, Tuple[Need, Any]],
+    run: Callable[[Any, Need, Any], Any],
+    covers: Callable[[Any, Any], bool],
     report: SplunkSeesReport,
-) -> Dict[str, Dict[str, Any]]:
-    """Budget key -> its field answers: held here, else searched, least recently
-    searched first, as far as the budget goes."""
-    out: Dict[str, Dict[str, Any]] = {}
+) -> Dict[str, Any]:
+    """Budget key -> ``run``'s answer: held here (when ``covers(asked, held)``),
+    else searched, least recently searched first, as far as the budget goes."""
+    out: Dict[str, Any] = {}
     now = time.monotonic()
     due = []
-    for key, (_, names) in wanted.items():
+    for key, (_, ask) in wanted.items():
         hold = held.get((url, key))
         fresh = hold is not None and now - hold[0] < HOLD.total_seconds()
-        if hold is not None and fresh and set(names) <= set(hold[1]):
+        if hold is not None and fresh and covers(ask, hold[1]):
             out[key] = hold[1]
             continue
         due.append(key)
@@ -529,9 +585,9 @@ def _field_answers(
             break
         report.searched += 1
         try:
-            out[key] = _field_search(service, *wanted[key])
+            out[key] = run(service, *wanted[key])
         except Exception as exc:  # noqa: BLE001 -- its rules are left as they are
-            logger.warning("detection rules: Splunk field search failed: %s", exc)
+            logger.warning("detection rules: Splunk search %s failed: %s", key, exc)
             failed.add((url, key))
             continue
         held[(url, key)] = (time.monotonic(), out[key])
@@ -568,8 +624,10 @@ def _check(
     url: str,
     per_hour: int,
     report: SplunkSeesReport,
+    prior: Optional[Mapping[RuleKey, Mapping[str, Any]]] = None,
 ) -> Dict[RuleKey, Dict[str, Any]]:
-    needs, results, reads = _needs(service, rules)
+    prior = prior or {}
+    needs, results, asked, reads = _needs(service, rules)
     answers: Dict[str, Any] = {}
     by_key: Dict[str, List[Need]] = {}
     for need in needs.values():
@@ -642,22 +700,105 @@ def _check(
             continue
         verdicts[rule] = _verdict(need, answers[key], allowed)
 
-    wanted: Dict[str, Tuple[Need, List[str]]] = {}
-    for rule, verdict in verdicts.items():
-        fkey = _fields_key(needs[rule])
-        if fkey and reads.get(rule) and verdict["result"] == "pass":
-            names = wanted.setdefault(fkey, (needs[rule], []))[1]
-            names.extend(f for f in reads[rule] if f not in names)
-    found = _field_answers(service, url, per_hour, wanted, report) if wanted else {}
-    for rule, verdict in verdicts.items():
-        fkey = _fields_key(needs[rule])
-        after = _with_fields(
-            verdict, needs[rule], reads.get(rule) or [], found.get(fkey or "")
+    def fields_asked(rule: RuleKey) -> bool:
+        return bool(
+            _fields_key(needs[rule])
+            and asked.get(rule)
+            and verdicts[rule]["result"] == "pass"
         )
+
+    wanted: Dict[str, Tuple[Need, List[str]]] = {}
+    for rule in verdicts:
+        if fields_asked(rule):
+            names = wanted.setdefault(
+                _fields_key(needs[rule]) or "", (needs[rule], [])
+            )[1]
+            names.extend(f for f in asked[rule] if f not in names)
+    found = (
+        _answers(
+            service,
+            url,
+            per_hour,
+            wanted,
+            _field_search,
+            lambda ask, hold: set(ask) <= set(hold),
+            report,
+        )
+        if wanted
+        else {}
+    )
+
+    def answer_of(rule: RuleKey) -> Optional[Mapping[str, Any]]:
+        return found.get(_fields_key(needs[rule]) or "") if fields_asked(rule) else None
+
+    def newly_gone(rule: RuleKey) -> List[str]:
+        """Fields the stored result saw in events that none holds now, not yet paired.
+        Only a False answer: None (Splunk warned) leaves the field unknown."""
+        answer, old = answer_of(rule), prior.get(rule) or {}
+        if answer is None:
+            return []
+        paired = old.get("renamed") or {}
+        return [
+            f
+            for f in old.get("held") or []
+            if answer.get(f) is False and f not in paired
+        ]
+
+    # One field-names search per source with a newly missing field.
+    lookups = {
+        NAMES + _source(needs[rule]): (needs[rule], None)
+        for rule in verdicts
+        if newly_gone(rule)
+    }
+    seen_names = (
+        _answers(
+            service, url, per_hour, lookups, _names_search, lambda a, h: True, report
+        )
+        if lookups
+        else {}
+    )
+
+    for rule, verdict in verdicts.items():
+        answer = answer_of(rule)
+        after = _with_fields(verdict, needs[rule], asked.get(rule) or [], answer)
         if after is None:
             report.left += 1
+            continue
+        if rule in reads:
+            after["reads"] = reads[rule]
+        old = prior.get(rule) or {}
+        if answer is None:
+            # No field answer this sweep: the last recorded held stands.
+            if old.get("held") and rule in reads:
+                after["held"] = old["held"]
         else:
-            results[rule] = after
+            # A pair stays while its old field is asked and events don't hold it.
+            renamed = {
+                f: pair
+                for f, pair in (old.get("renamed") or {}).items()
+                if f in asked[rule] and answer.get(f) is not True
+            }
+            names = seen_names.get(NAMES + _source(needs[rule]))
+            waiting = []
+            for f in newly_gone(rule):
+                if names is None:  # no lookup yet: kept in held, so a later sweep asks
+                    waiting.append(f)
+                else:
+                    renamed[f] = {
+                        "to": sees.renamed_to(f, names),
+                        "last_held": old.get("checked_at"),
+                    }
+            # Unknown (Splunk warned) keeps what the stored result recorded.
+            after["held"] = [
+                f
+                for f in asked[rule]
+                if answer.get(f) is True
+                or f in waiting
+                or (answer.get(f) is None and f in (old.get("held") or []))
+            ]
+            if renamed:
+                after["renamed"] = renamed
+        results[rule] = after
     return results
 
 
@@ -666,9 +807,10 @@ def sweep(config: Mapping[str, Any]) -> SplunkSeesReport:
     overlay copies, as far as the hour's budget goes."""
     report = SplunkSeesReport()
     try:
-        rules = _rules()
+        prior: Dict[RuleKey, Mapping[str, Any]] = {}
+        rules = _rules(prior)
         try:
-            copies = sees.overlay_copies("splunk", splunk.SOURCE)
+            copies = sees.overlay_copies("splunk", splunk.SOURCE, prior)
         except Exception as exc:  # noqa: BLE001 -- the saved searches still get Sees
             logger.warning("detection rules: overlay copies unread for Sees: %s", exc)
             report.error = f"overlay: {type(exc).__name__}: {exc}"
@@ -683,6 +825,7 @@ def sweep(config: Mapping[str, Any]) -> SplunkSeesReport:
             service.server_url,
             splunk.per_hour_of(config),
             report,
+            prior,
         )
         report.written = sees.write_check(
             "sees",
