@@ -1193,11 +1193,13 @@ def _notify_holders(
     priority: str,
     metadata: Dict[str, Any],
     case_id: Optional[str] = None,
+    link: Optional[str] = None,
 ) -> None:
     """Write a notice for each active person holding ``permission``. A notice
     ``case_id`` is about goes only to that case's readers (``notify``'s
     ``about_case``). The case id stays in the metadata: a row with a case column
-    is hidden from the bell. Blocking: call from a thread."""
+    is hidden from the bell. ``link`` is the bell's Open. Blocking: call from a
+    thread."""
     from core.auth.permissions import holders
     from core.platform.notices import notify, send_notices
 
@@ -1208,6 +1210,7 @@ def _notify_holders(
                 kind,
                 title,
                 message,
+                link=link,
                 priority=priority,
                 metadata=metadata,
                 session=session,
@@ -3989,9 +3992,11 @@ class Orchestrator:
         case_id: Optional[str] = None,
     ):
         """Notify the holders of ``permission`` about the investigation, or, with no
-        ``inv_id``, about a run of ``case_id``."""
+        ``inv_id``, about a run of ``case_id``. The notice links to the run on its
+        case (or to the run alone), so the bell offers Open as it does for a case."""
 
         def write() -> None:
+            from core.platform.notices import run_link
             from core.storage.models import Investigation
 
             nonlocal case_id
@@ -4015,6 +4020,7 @@ class Orchestrator:
                 priority,
                 metadata,
                 case_id,
+                link=run_link(case_id, inv_id),
             )
 
         try:
