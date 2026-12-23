@@ -1012,6 +1012,7 @@ _CASE_VIEW_NAMES = (
     ("cases", "assignee"),
     ("case_tasks", "assignee"),
     ("case_evidence", "collected_by"),
+    ("case_comments", "author"),
     ("case_escalations", "escalated_from"),
     ("case_escalations", "escalated_to"),
 )

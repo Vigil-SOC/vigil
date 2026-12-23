@@ -370,6 +370,8 @@ function CommentNode({ c, onReply }: { c: Comment; onReply: (id: string) => void
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2">
             <span className="text-[13px] font-medium text-tx">{c.author}</span>
+            {/* The number an investigation's answer refers to the comment by. */}
+            <span className="text-xs text-tx-faint whitespace-nowrap" title="Comment number">#{c.id}</span>
             <span className="text-xs text-tx-faint whitespace-nowrap">{fmtDT(c.timestamp)}</span>
             {c.parent_comment_id && <span className="tag">reply</span>}
             {c.source && <span className="tag" title={`Read back from ${SOURCE_NAMES[c.source] ?? c.source}; not written in Vigil`}>from {SOURCE_NAMES[c.source] ?? c.source}</span>}
@@ -388,25 +390,37 @@ function CommentNode({ c, onReply }: { c: Comment; onReply: (id: string) => void
     </div>
   )
 }
+/** The comments, and whether runs have them withheld (off, a Parallel Run, or Vigil couldn't check). */
+export interface CommentsData {
+  list: Comment[]
+  withheld: NonNullable<Schema<'CaseCommentsResponse'>['withheld_from_runs']>
+}
 export function useComments(caseId: string) {
-  return useResource<Comment[]>(caseId, () =>
-    casesApi.getComments(caseId).then((r) =>
-      r.data.comments.map(normalizeComment).filter((c): c is Comment => c !== null),
-    ),
+  return useResource<CommentsData>(caseId, () =>
+    casesApi.getComments(caseId).then((r) => ({
+      list: r.data.comments.map(normalizeComment).filter((c): c is Comment => c !== null),
+      withheld: r.data.withheld_from_runs ?? 'off',
+    })),
   )
 }
 /** Comments shown for a case, replies included. */
-export const commentCount = (data: Comment[] | null) => flatten(data || []).length
-export function CommentsView({ caseId, resource: { data, phase, error, reload }, onWritten }: { caseId: string; resource: Resource<Comment[]>; onWritten?: () => void }) {
+export const commentCount = (data: CommentsData | null) => flatten(data?.list || []).length
+const RUN_NOTE = 'A comment doesn’t approve an action or start a run.'
+const COMMENT_USE: Record<CommentsData['withheld'], string> = {
+  off: `Investigations on this case can read comments as context. ${RUN_NOTE}`,
+  parallel_run: `Comments are withheld from runs while a Parallel Run is on. ${RUN_NOTE}`,
+  unchecked: `Comments are withheld from runs because Vigil couldn’t check for a Parallel Run. ${RUN_NOTE}`,
+}
+export function CommentsView({ caseId, resource: { data, phase, error, reload }, onWritten }: { caseId: string; resource: Resource<CommentsData>; onWritten?: () => void }) {
   const [text, setText] = useState('')
   const [replyTo, setReplyTo] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
   const [writeError, setWriteError] = useState<string | null>(null)
   // newest thread first; collapsed view shows only the most recent one
-  const tree = buildTree(data || []).sort(
+  const tree = buildTree(data?.list || []).sort(
     (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime(),
   )
-  const total = flatten(data || []).length
+  const total = commentCount(data)
   const visible = showAll ? tree : tree.slice(0, 1)
 
   const submit = async () => {
@@ -429,7 +443,7 @@ export function CommentsView({ caseId, resource: { data, phase, error, reload },
       <div className="pt-2 flex flex-col gap-4">
         {phase === 'loading' && <MiniLoading icon="note" title="Loading comments…" />}
         {phase === 'error' && <p className="muted">Couldn’t load comments: {error}</p>}
-        {phase === 'ready' && total === 0 && <MiniEmpty icon="note" title="No comments yet" body="Use comments to capture analyst notes, handoffs, and review decisions." />}
+        {phase === 'ready' && total === 0 && <MiniEmpty icon="note" title="No comments yet" body="Record what the team knows about this case, such as why activity is expected or who owns the asset." />}
         {visible.map((c) => <CommentNode key={c.id} c={c} onReply={setReplyTo} />)}
         {tree.length > 1 && (
           <button
@@ -446,6 +460,7 @@ export function CommentsView({ caseId, resource: { data, phase, error, reload },
               <button className="text-accent-2 hover:underline" onClick={() => setReplyTo(null)}>cancel</button>
             </div>
           )}
+          {data && <p className="muted mb-1.5">{COMMENT_USE[data.withheld]}</p>}
           <div className="flex gap-2.5 flex-col items-stretch">
             <textarea
               className={`${inputCls} resize-none`}
