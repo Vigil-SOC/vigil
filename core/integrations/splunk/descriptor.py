@@ -31,7 +31,19 @@ SPLUNK = register_descriptor(
         id="splunk",
         category="SIEM / Data Lake",
         # The self-hosted REST server Vigil ships; the official one is SPLUNK_MCP.
-        mcp_server_names=("splunk-selfhosted",),
+        mcp_servers={
+            # Self-hosted Splunk via REST API. Configure in Settings (server URL such as
+            # https://splunk.example.com:8089, username, password). The tool reads via
+            # resolve(), which also accepts SPLUNK_URL, SPLUNK_USERNAME and
+            # SPLUNK_PASSWORD from the environment; there is no required env
+            # placeholder, so the server stays dormant until server_url, username and
+            # password all resolve. Port 8089 uses HTTPS by default.
+            "splunk-selfhosted": {
+                "command": "python3",
+                "args": ["core/integrations/splunk/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
             IntegrationField(
                 "server_url",
@@ -146,7 +158,23 @@ SPLUNK_MCP = register_descriptor(
     IntegrationDescriptor(
         id="splunk-mcp",
         category="SIEM / Data Lake",
-        mcp_server_names=("splunk",),
+        mcp_servers={
+            # Splunk Official MCP Server. Deploy via Azure Marketplace (Splunk-hosted)
+            # or self-managed, then configure it in Settings on the Splunk (Official
+            # MCP) card: its URL (https), saved with the card, and the bearer it
+            # accepts, stored encrypted as SPLUNK_MCP_TOKEN; both are read at each
+            # connect, so no restart. Those environment variables still work as a
+            # fallback. Remote: the
+            # backend and daemon connect over streamable HTTP themselves, no process and
+            # no runner. See:
+            # https://www.splunk.com/en_us/blog/artificial-intelligence/unlocking-ai-driven-operations-with-splunk-mcp-server-on-azure-marketplace.html
+            "splunk": {
+                "url": "${SPLUNK_MCP_URL}",
+                "headers": {
+                    "Authorization": "Bearer ${SPLUNK_MCP_TOKEN}",
+                },
+            },
+        },
         fields=(
             IntegrationField(
                 "url",

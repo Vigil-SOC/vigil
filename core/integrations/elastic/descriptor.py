@@ -28,7 +28,17 @@ ELASTIC = register_descriptor(
     IntegrationDescriptor(
         id="elastic-siem",
         category="SIEM / Data Lake",
-        mcp_server_names=("elastic",),
+        mcp_servers={
+            # Elastic Security via Elasticsearch REST API. Configure in Settings
+            # (elasticsearch URL, API key or username/password, optional Kibana URL).
+            # The tool reads via resolve(); there is no required env placeholder, so the
+            # server stays dormant until the Elasticsearch URL resolves.
+            "elastic": {
+                "command": "python3",
+                "args": ["core/integrations/elastic/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
             IntegrationField(
                 "elasticsearch_url",

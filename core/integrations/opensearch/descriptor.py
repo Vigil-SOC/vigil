@@ -30,7 +30,17 @@ OPENSEARCH = register_descriptor(
     IntegrationDescriptor(
         id="opensearch",
         category="SIEM / Data Lake",
-        mcp_server_names=("opensearch",),
+        mcp_servers={
+            # OpenSearch SIEM via the OpenSearch REST API. Configure in Settings
+            # (OpenSearch URL, username/password, optional OpenSearch Dashboards URL).
+            # The tool reads via resolve(); there is no required env placeholder, so the
+            # server stays dormant until the OpenSearch URL resolves.
+            "opensearch": {
+                "command": "python3",
+                "args": ["core/integrations/opensearch/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         # Field order is the form's.
         fields=(
             IntegrationField(

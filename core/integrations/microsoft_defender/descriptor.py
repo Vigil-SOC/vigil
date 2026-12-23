@@ -11,7 +11,15 @@ MICROSOFT_DEFENDER = register_descriptor(
     IntegrationDescriptor(
         id="microsoft-defender",
         category="EDR / XDR",
-        mcp_server_names=("microsoft-defender",),
+        mcp_servers={
+            # Kept as custom tool: Defender XDR alerts and machines through Microsoft
+            # Graph and the Defender API, with the saved app registration.
+            "microsoft-defender": {
+                "command": "python3",
+                "args": ["core/integrations/microsoft_defender/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
             IntegrationField(
                 "tenant_id",

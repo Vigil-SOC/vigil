@@ -15,7 +15,22 @@ GCP_SCC = register_descriptor(
     IntegrationDescriptor(
         id="gcp-scc",
         category="Cloud Security",
-        mcp_server_names=("gcp-scc",),
+        mcp_servers={
+            # Git pin: PyPI stops at scc-mcp 0.1.1, which has no search_findings;
+            # upstream at this commit adds it, still versioned 0.1.1. Pin mcp 1.x: this
+            # server still uses the v1 mcp.server.fastmcp API, which mcp 2.x removed.
+            "gcp-scc": {
+                "command": "uvx",
+                "args": [
+                    "--with",
+                    "mcp==1.29.1",
+                    "--from",
+                    "git+https://github.com/google/mcp-security.git@7bc425808ec1ddcbe4e4863500aaceb2743519ca#subdirectory=server/scc",
+                    "scc_mcp",
+                ],
+                "env": {},
+            },
+        },
         fields=(
             IntegrationField(
                 "service_account_key",
