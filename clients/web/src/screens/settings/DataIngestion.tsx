@@ -145,6 +145,9 @@ export function DemoDataClear({ notify }: SectionProps) {
 
 export const SAMPLE_TRIAGE_NOTE = 'The daemon triages them like any other alert, within about five minutes.'
 
+// Said before loading, to someone whose role loads samples but can't remove them again.
+export const SAMPLE_CLEAR_NEEDS = 'Removing sample alerts takes access to delete cases, so someone with it has to clear them.'
+
 function errorDetail(e: unknown, fallback: string): string {
   return (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || fallback
 }
@@ -154,6 +157,9 @@ export function SampleAlertsCard({ notify }: SectionProps) {
   const [total, setTotal] = useState(0)
   const [busy, setBusy] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
+  const { can } = useAuth()
+  const canLoad = can('post /api/ingest/sample-alerts')
+  const canClear = can('delete /api/ingest/sample-alerts')
 
   useEffect(() => {
     let live = true
@@ -214,12 +220,12 @@ export function SampleAlertsCard({ notify }: SectionProps) {
       desc="A short set of example alerts, stored next to your real ones and marked vigil-sample, to watch triage work before a source is connected."
     >
       <div className="flex flex-wrap items-center gap-2.5">
-        {loaded < total && (
+        {canLoad && loaded < total && (
           <button className="btn primary" onClick={load} disabled={busy}>
             {busy ? 'Loading…' : 'Load sample alerts'}
           </button>
         )}
-        {loaded > 0 && (
+        {canClear && loaded > 0 && (
           <button className="btn ghost" onClick={() => setConfirmClear(true)} disabled={busy}>
             Clear sample alerts
           </button>
@@ -227,6 +233,7 @@ export function SampleAlertsCard({ notify }: SectionProps) {
         <span className="text-xs text-tx-3">
           {loaded ? `${loaded} of ${total} stored. ${SAMPLE_TRIAGE_NOTE}` : `${total} alerts across every severity.`}
         </span>
+        {canLoad && !canClear && <span className="text-xs text-tx-3 w-full">{SAMPLE_CLEAR_NEEDS}</span>}
       </div>
       <ConfirmDialog
         open={confirmClear}

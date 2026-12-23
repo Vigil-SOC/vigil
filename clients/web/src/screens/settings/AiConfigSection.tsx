@@ -20,6 +20,7 @@ import AiSpendPanel, { SPEND_CARD_ID } from './AiSpendPanel'
 import AiModelsOverview, { AGENT_MODEL_TABLE_ID } from './AiModelsOverview'
 import RouteProfilesCard from './RouteProfilesCard'
 import { AI_CONFIG_DESC } from '../../config/aiComponents'
+import { useAuth } from '../../contexts/AuthContext'
 import type { SectionProps } from './types'
 
 const SCROLLS_TO: Record<string, string | undefined> = {
@@ -35,6 +36,9 @@ const SCROLLS_TO: Record<string, string | undefined> = {
 // Any other value is ignored.
 export default function AiConfigSection({ notify }: SectionProps) {
   const [searchParams] = useSearchParams()
+  const { can } = useAuth()
+  // Keys, spending limits and the catalogue all go through the gateway, which answers only to the write.
+  const manage = can('post /api/llm/providers')
   const query = searchParams.get('tab')
   const [catalogue, setCatalogue] = useState(query === 'catalogue')
 
@@ -57,21 +61,25 @@ export default function AiConfigSection({ notify }: SectionProps) {
       <PageHead
         title="AI models"
         description={AI_CONFIG_DESC}
-        actions={<button className="btn primary" onClick={() => setAddProvider(true)}><Icon name="plus" /> Add provider</button>}
+        actions={manage ? <button className="btn primary" onClick={() => setAddProvider(true)}><Icon name="plus" /> Add provider</button> : undefined}
       />
       <div ref={page} className="settings-content-inner flex flex-col gap-4">
         <AiModelsOverview notify={notify} onManageKeys={setManageKeys} />
         <RouteProfilesCard notify={notify} />
-        <AiProvidersPanel
-          notify={notify}
-          addProviderRequested={addProvider}
-          onAddProviderOpened={opened}
-          manageKeysRequested={manageKeys}
-          onManageKeysOpened={keysOpened}
-        />
-        <AiBudgetsPanel notify={notify} />
+        {manage && (
+          <>
+            <AiProvidersPanel
+              notify={notify}
+              addProviderRequested={addProvider}
+              onAddProviderOpened={opened}
+              manageKeysRequested={manageKeys}
+              onManageKeysOpened={keysOpened}
+            />
+            <AiBudgetsPanel notify={notify} />
+          </>
+        )}
         <AiSpendPanel />
-        <AiModelsPanel open={catalogue} onToggle={() => setCatalogue((c) => !c)} />
+        {manage && <AiModelsPanel open={catalogue} onToggle={() => setCatalogue((c) => !c)} />}
       </div>
     </>
   )
