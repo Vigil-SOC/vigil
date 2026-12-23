@@ -1304,6 +1304,39 @@
               }
             ],
             "title": "Sampled At"
+          },
+          "standing_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standing Reason"
+          },
+          "standing_reason_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standing Reason By"
+          },
+          "standing_reason_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standing Reason State"
           }
         },
         "title": "CaseClosureInfoSchema",
@@ -1349,6 +1382,16 @@
           "verdict": {
             "default": "",
             "title": "Verdict",
+            "type": "string"
+          },
+          "verdict_by": {
+            "default": "",
+            "title": "Verdict By",
+            "type": "string"
+          },
+          "verdict_state": {
+            "default": "none",
+            "title": "Verdict State",
             "type": "string"
           }
         },

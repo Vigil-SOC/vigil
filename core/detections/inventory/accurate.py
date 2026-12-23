@@ -211,8 +211,7 @@ def _closes(
         category,
         channel,
         closed_at,
-        fp_reason,
-        notes,
+        reason,
         fp_cause,
     ) in session.execute(
         select(
@@ -220,8 +219,7 @@ def _closes(
             CaseClosureInfo.closure_category,
             CaseClosureInfo.close_channel,
             CaseClosureInfo.closed_at,
-            CaseClosureInfo.false_positive_reason,
-            CaseClosureInfo.closure_notes,
+            CaseClosureInfo.standing_reason,
             CaseClosureInfo.false_positive_cause,
         )
         .join(
@@ -241,7 +239,7 @@ def _closes(
                 real,
                 None if real else _known_cause(fp_cause),
                 True,
-                "" if real else _free_text(fp_reason, notes),
+                "" if real else _free_text(reason),
             )
         )
     for fid, rescued_at, reason in session.execute(

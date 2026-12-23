@@ -13865,6 +13865,12 @@ export interface components {
             root_cause?: string | null;
             /** Sampled At */
             sampled_at?: string | null;
+            /** Standing Reason */
+            standing_reason?: string | null;
+            /** Standing Reason By */
+            standing_reason_by?: string | null;
+            /** Standing Reason State */
+            standing_reason_state?: string | null;
         };
         /**
          * CaseClosureView
@@ -13886,6 +13892,16 @@ export interface components {
              * @default
              */
             verdict: string;
+            /**
+             * Verdict By
+             * @default
+             */
+            verdict_by: string;
+            /**
+             * Verdict State
+             * @default none
+             */
+            verdict_state: string;
         };
         /**
          * CaseCommentSchema

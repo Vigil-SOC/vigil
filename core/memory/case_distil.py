@@ -229,26 +229,6 @@ def _utc(value: Optional[datetime]) -> Optional[datetime]:
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
-def _rationale(closure: Optional[CaseClosureInfo]) -> str:
-    """Why the Case closed, in the order a reader would want it.
-
-    Empty is a known absence rather than a null: the Case was closed without a
-    stated reason, which is true, and worth recording as such. A Verdict that
-    refused to be written for want of prose would lose the determination too.
-    """
-    if closure is None:
-        return ""
-    for candidate in (
-        closure.false_positive_reason,
-        closure.root_cause,
-        closure.executive_summary,
-        closure.closure_notes,
-    ):
-        if candidate and candidate.strip():
-            return candidate.strip()
-    return ""
-
-
 def _ioc_keys(session: Session, case_id: str) -> List[Tuple[str, bool]]:
     """Every Entity Key the Case's IOCs name, uncapped, with its false-positive flag.
 
@@ -532,7 +512,11 @@ def write_case_distil(session: Session, case_id: str) -> Dict[str, int]:
             hypothesis_id=case_id,
             statement=bounded_prose(closed.case.title or ""),
             outcome=outcome.value,
-            rationale=bounded_prose(_rationale(closed.closure)),
+            # The standing close's own reason, empty when none was given (a
+            # known absence). Read as evidence, never as an instruction.
+            rationale=bounded_prose(
+                (closed.closure.standing_reason or "").strip() if closed.closure else ""
+            ),
             subject_entities=_subjects(case_id, keys, _agent_keys(session, case_id)),
             # A Case's evidence is its Findings, which are our own telemetry,
             # and a Case with none stands on an analyst's assertion. Neither is
