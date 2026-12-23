@@ -25,6 +25,8 @@ from core.cases.case_handoff import (
 from core.cases.closure import (
     CHANNEL_AGENT,
     CHANNEL_COOKIE,
+    REASON_GIVEN,
+    REASON_NONE,
     ClosureCategory,
     closed_by_person,
     false_positive_cause_value,
@@ -198,6 +200,16 @@ class CaseWorkflowService:
         omits the field leaves a standing cause. A value outside the set raises
         ``ValueError`` before anything is written.
 
+        **The reason that stands** is what the standing close itself stated,
+        kept on the row with who gave it. One rule picks it, from this call's
+        text only: false-positive reason (a false-positive close only), root
+        cause, executive summary, note; blank is not given. The recommendations
+        block never counts. A close with the standing close's category, no
+        reopen between and no text agrees with it and keeps the reason and its
+        giver. A close that leaves a standing determination (above) changes
+        nothing. A reopen clears the reason. The row is read under the case's
+        lock, so two closes never leave one's category beside the other's reason.
+
         **A person's determining close takes the case** (#4983), unless the
         same save named an owner (``take_ownership=False``). A closer who does
         not resolve, cannot read the case, or is off its team leaves the owner
@@ -213,7 +225,8 @@ class CaseWorkflowService:
         from core.cases.case_sla_service import CaseSLAService
         from core.storage.models import CaseClosureInfo
 
-        # Through the gate, so every closer, Jira's included, holds the row.
+        # Through the gate, so every closer, Jira's included, holds the row: a
+        # simultaneous close waits and then reads this one's closure.
         case = case_for_write(session, case_id)
         if not isinstance(case, Case):
             return None
@@ -233,12 +246,19 @@ class CaseWorkflowService:
         # Updated in place rather than merged over: merging a fresh row nulls
         # every field this call did not state, so a re-close would erase the
         # root cause and lessons learned of the close before it.
-        closure = session.get(CaseClosureInfo, case_id)
+        closure = session.get(CaseClosureInfo, case_id, populate_existing=True)
         # The branch that writes the category and the channel. An unspecified
         # status edit over a standing determination is not it.
         determining = closure is None or (
             category is not ClosureCategory.UNSPECIFIED
             or closure.closure_category == ClosureCategory.UNSPECIFIED.value
+        )
+        # Whether this close agrees with the one that stands: the same category
+        # and no reopen between (a reopen clears the state).
+        agrees = (
+            closure is not None
+            and closure.standing_reason_state is not None
+            and closure.closure_category == category.value
         )
         if closure is None:
             closure = CaseClosureInfo(
@@ -266,6 +286,31 @@ class CaseWorkflowService:
             closure.close_channel = channel
 
         if determining:
+            stated = next(
+                (
+                    text.strip()
+                    for text in (
+                        (
+                            false_positive_reason
+                            if category is ClosureCategory.FALSE_POSITIVE
+                            else None
+                        ),
+                        root_cause,
+                        executive_summary,
+                        closure_notes,
+                    )
+                    if text and text.strip()
+                ),
+                None,
+            )
+            if stated is not None:
+                closure.standing_reason = stated
+                closure.standing_reason_by = stored_by
+                closure.standing_reason_state = REASON_GIVEN
+            elif not agrees:
+                closure.standing_reason = None
+                closure.standing_reason_by = None
+                closure.standing_reason_state = REASON_NONE
             if (
                 channel == CHANNEL_AGENT
                 and category is ClosureCategory.FALSE_POSITIVE
@@ -395,6 +440,10 @@ class CaseWorkflowService:
 
         closure = session.get(CaseClosureInfo, case_id)
         if closure is not None:
+            # The reason went with the determination it explained.
+            closure.standing_reason = None
+            closure.standing_reason_by = None
+            closure.standing_reason_state = None
             closure.closure_category = ClosureCategory.UNSPECIFIED.value
             # The draw does not outlive the determination it was taken from.
             closure.sampled_at = None

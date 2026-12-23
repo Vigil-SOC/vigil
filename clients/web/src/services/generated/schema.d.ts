@@ -13865,6 +13865,12 @@ export interface components {
             root_cause?: string | null;
             /** Sampled At */
             sampled_at?: string | null;
+            /** Standing Reason */
+            standing_reason?: string | null;
+            /** Standing Reason By */
+            standing_reason_by?: string | null;
+            /** Standing Reason State */
+            standing_reason_state?: string | null;
         };
         /**
          * CaseClosureView
@@ -13886,6 +13892,16 @@ export interface components {
              * @default
              */
             verdict: string;
+            /**
+             * Verdict By
+             * @default
+             */
+            verdict_by: string;
+            /**
+             * Verdict State
+             * @default none
+             */
+            verdict_state: string;
         };
         /**
          * CaseCommentSchema
@@ -14223,6 +14239,8 @@ export interface components {
             content: unknown;
             /** Format */
             format: string;
+            /** Skipped */
+            skipped?: number | null;
         };
         /** CaseIOCListResponse */
         CaseIOCListResponse: {
@@ -19365,10 +19383,10 @@ export interface components {
             hypotheses?: components["schemas"]["NeedsYouHypothesis"][];
             /**
              * Kind
-             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
+             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
              * @enum {string}
              */
-            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "open_case";
+            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "blocked" | "open_case";
             /** Reason */
             reason: string;
             /**
