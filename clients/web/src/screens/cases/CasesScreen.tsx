@@ -35,6 +35,7 @@ import { inputCls } from './CaseSections'
 import { CasePage } from './CasePage'
 import { MoveCaseDialog, type MoveTeam } from './MoveCaseDialog'
 import { ReaderPicker, RestrictCaseDialog, RestrictHelp, RestrictedMark, useNamedTeams, useReaderNames } from './RestrictCase'
+import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue } from './CaseConflicts'
 import { caseConflicts, errorDetail, OWNER_CANNOT_READ_NOTE, STALE_OWNER_NOTE } from './caseFormat'
 import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, type ClosureCategory, type ClosureChoice } from './ClosureFields'
 import { LATER_RELEASE } from '../../shared/later'
@@ -46,13 +47,6 @@ import { SavedViews } from '../../shared/SavedViews'
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
-const CASE_PRIO_OPTIONS: { value: CaseRow['prio']; label: string }[] = [
-  { value: 'critical', label: 'Critical' },
-  { value: 'high', label: 'High' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'low', label: 'Low' },
-  { value: 'unknown', label: 'Unknown' },
-]
 const RATED_PRIO_OPTIONS = CASE_PRIO_OPTIONS.filter((o) => o.value !== 'unknown')
 
 const STATE_OPTIONS = [
@@ -1164,32 +1158,12 @@ function NewCaseDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
   )
 }
 
-type CaseConflict = Schema<'CaseFieldConflict'>
-
-const CASE_STATUS_OPTIONS = [
-  { value: 'open', label: 'Open' },
-  { value: 'investigating', label: 'Investigating' },
-  { value: 'closed', label: 'Closed' },
-]
+// Edit names only its own fields in `expected`, so a refusal names only those.
+type CaseConflict = Schema<'CaseFieldConflict'> & { field: CaseEditField }
 
 /** A stored value outside the menu still shows as itself rather than as an empty picker. */
 function withStored(options: { value: string; label: string }[], value: string) {
   return !value || options.some((o) => o.value === value) ? options : [{ value, label: value }, ...options]
-}
-
-const CONFLICT_NAME: Record<CaseEditField, string> = {
-  title: 'The title',
-  description: 'The description',
-  status: 'The status',
-  priority: 'The priority',
-  assignee: 'The assignee',
-}
-
-function conflictValue(field: CaseEditField, value: string): string {
-  if (field === 'status') return CASE_STATUS_OPTIONS.find((o) => o.value === value)?.label ?? (value || 'blank')
-  if (field === 'priority') return CASE_PRIO_OPTIONS.find((o) => o.value === value)?.label ?? (value || 'blank')
-  if (field === 'assignee') return value || 'Unassigned'
-  return value ? `“${value}”` : 'empty'
 }
 
 function EditCaseDialog({ open, c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }: {
@@ -1305,7 +1279,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
     } catch (e) {
       const moved = caseConflicts(e)
       if (moved) {
-        setConflicts(moved)
+        setConflicts(moved.filter((one): one is CaseConflict => one.field !== 'closed_at'))
         onStale()
       } else if (isOwnerNotCurrent(e)) {
         setStaleOwner(stored.assignee)
@@ -1369,21 +1343,17 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
         <textarea className={inputCls} rows={4} value={values.description} onChange={(e) => set('description')(e.target.value)} style={{ resize: 'vertical' }} />
       </label>
       {conflicts.length > 0 && (
-        <div role="alert" className="case-edit-conflicts">
-          <p>This case changed while you were editing. Your edits are still here.</p>
-          {conflicts.map((conflict) => (
-            <div key={conflict.field} className="case-edit-conflict">
-              <p>
-                {CONFLICT_NAME[conflict.field]} changed from {conflictValue(conflict.field, conflict.expected ?? '')} to{' '}
-                {conflictValue(conflict.field, conflict.current ?? '')}. Yours is {conflictValue(conflict.field, values[conflict.field])}.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button className="btn ghost" onClick={() => answer(conflict, 'current')} disabled={busy}>Use the current value</button>
-                <button className="btn" onClick={() => answer(conflict, 'mine')} disabled={busy}>Save mine anyway</button>
-              </div>
+        <CaseConflicts
+          conflicts={conflicts}
+          lead="This case changed while you were editing. Your edits are still here."
+          yours={(conflict) => conflictValue(conflict.field, values[conflict.field as CaseEditField])}
+          actions={(conflict) => (
+            <div className="flex flex-wrap gap-2">
+              <button className="btn ghost" onClick={() => answer(conflict as CaseConflict, 'current')} disabled={busy}>Use the current value</button>
+              <button className="btn" onClick={() => answer(conflict as CaseConflict, 'mine')} disabled={busy}>Save mine anyway</button>
             </div>
-          ))}
-        </div>
+          )}
+        />
       )}
       {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
       {closing && <ClosureDispositionNote caseId={c.id} active={closing} />}

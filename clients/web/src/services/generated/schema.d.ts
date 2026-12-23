@@ -14167,10 +14167,16 @@ export interface components {
          *     A field left out is not compared. Per field, not ``updated_at``: agents and
          *     runs touch a case throughout an investigation, so a whole-row version would
          *     refuse every edit made during a run.
+         *
+         *     ``closed_at`` names the close the caller saw (``closure.closed_at`` on the
+         *     case read). It is compared as a time with the standing close, so a second
+         *     close of a closed case, or a reopen, is caught where the status alone is not.
          */
         CaseExpected: {
             /** Assignee */
             assignee?: string | null;
+            /** Closed At */
+            closed_at?: string | null;
             /** Description */
             description?: string | null;
             /** Priority */
@@ -14183,6 +14189,11 @@ export interface components {
         /**
          * CaseFieldConflict
          * @description One field whose stored value is not what the caller last saw.
+         *
+         *     ``closed_at`` is the close the caller saw: ``current`` is the standing
+         *     close's time, or ``reopened`` when the case is no longer closed.
+         *     ``standing_close`` is who decided what and when, on a closure conflict and
+         *     on a status conflict over a case that is closed now.
          */
         CaseFieldConflict: {
             /** Current */
@@ -14193,7 +14204,8 @@ export interface components {
              * Field
              * @enum {string}
              */
-            field: "title" | "description" | "status" | "priority" | "assignee";
+            field: "title" | "description" | "status" | "priority" | "assignee" | "closed_at";
+            standing_close?: components["schemas"]["CaseClosureView"] | null;
         };
         /**
          * CaseHandoffView
