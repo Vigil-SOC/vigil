@@ -733,6 +733,9 @@ export interface paths {
         /**
          * Get Budget Settings
          * @description Return the persisted Bifrost VK config.
+         *
+         *     The key is a gateway credential: only a caller who may set it (and so may
+         *     list the gateway's keys) reads it whole; everyone else gets a mask.
          */
         get: operations["get_api_analytics_budget"];
         /**
@@ -4430,6 +4433,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/setup-steps/not-needed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Setup Not Needed
+         * @description Replace the install's Not needed list. Audited like any system config.
+         */
+        put: operations["put_api_config_setup-steps_not-needed"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/site": {
         parameters: {
             query?: never;
@@ -6461,6 +6484,28 @@ export interface paths {
          *         Updated finding
          */
         patch: operations["patch_api_findings_finding_id"];
+        trace?: never;
+    };
+    "/api/findings/{finding_id}/feed-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Feed Match Links
+         * @description What OpenCTI links to the indicator behind one of this finding's feed
+         *     matches, read on request. ``key`` names the saved match (``"<type>:<value>"``);
+         *     the OpenCTI id is only ever the one saved on it, never one the caller sends.
+         */
+        get: operations["get_api_findings_finding_id_feed-links"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/findings/{finding_id}/intake": {
@@ -9488,7 +9533,8 @@ export interface paths {
          * @description Put the setting back to its value before an apply, when nothing has
          *     changed it since. Returns the new history entry.
          *
-         *     The same change is not suggested again for 30 days.
+         *     The same change is not suggested again for 30 days; if its follow-up read
+         *     worse, not while the Vigil version and the function's model are the same.
          */
         post: operations["post_api_supervisory_history_history_id_undo"];
         delete?: never;
@@ -12131,8 +12177,9 @@ export interface paths {
          * Cancel Workflow Run
          * @description Cancel a paused or running workflow run (#128).
          *
-         *     Rejects any pending approval action on the run and finalises it
-         *     as ``cancelled`` with the supplied reason.
+         *     An approver, or whoever started the run, may stop it. Its waiting
+         *     questions are withdrawn, not answered, and the run finalises as
+         *     ``cancelled`` with the supplied reason.
          */
         post: operations["post_api_workflows_runs_run_id_cancel"];
         delete?: never;
@@ -17158,6 +17205,10 @@ export interface components {
             at: string;
             /** By Vigil */
             by_vigil?: boolean | null;
+            /** Context */
+            context?: {
+                [key: string]: unknown;
+            } | null;
             /** From */
             from: string;
             /** Id */
@@ -17173,6 +17224,10 @@ export interface components {
              * @enum {string}
              */
             outcome: "applied" | "dismissed" | "undone";
+            /** Result */
+            result?: {
+                [key: string]: unknown;
+            } | null;
             /** To */
             to: string;
             /** Undoable */
@@ -21539,6 +21594,15 @@ export interface components {
              */
             token_unused_days: number | null;
         };
+        /**
+         * SetupNotNeeded
+         * @description The whole list: sending it replaces the install's, so Bring back is an
+         *     empty or shorter list.
+         */
+        SetupNotNeeded: {
+            /** Steps */
+            steps?: string[];
+        };
         /** SetupState */
         SetupState: {
             /**
@@ -21575,6 +21639,11 @@ export interface components {
             href: string;
             /** Id */
             id: string;
+            /**
+             * Not Needed
+             * @default false
+             */
+            not_needed: boolean;
             /** State Line */
             state_line: string;
             /** Title */
@@ -32020,6 +32089,41 @@ export interface operations {
             };
         };
     };
+    "put_api_config_setup-steps_not-needed": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupNotNeeded"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupNotNeeded"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_config_site: {
         parameters: {
             query?: never;
@@ -35743,6 +35847,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FindingUpdateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_findings_finding_id_feed-links": {
+        parameters: {
+            query: {
+                key: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                finding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

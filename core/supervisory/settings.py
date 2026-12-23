@@ -203,6 +203,17 @@ def _model_rows(may_change: bool) -> list[dict[str, Any]]:
     return rows
 
 
+def model_in_force(fn: str) -> str | None:
+    """``model.<fn>``'s value now, as the settings list reads it; None for a
+    function with no model setting. Raises when the assignments can't be read."""
+    if fn not in _COMPONENTS:
+        return None
+    rows = _model_rows(True)
+    if not rows:
+        raise RuntimeError("model assignments not read")
+    return next(r["value"] for r in rows if r["key"] == f"model.{fn}")
+
+
 def _row(
     key: str, value: Any, source: str, possible: bool, reason: str | None
 ) -> dict[str, Any]:

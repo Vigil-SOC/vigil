@@ -2274,6 +2274,7 @@ def list_decisions(
     approvals: ApprovalService = Depends(provide_approvals),
 ) -> Decisions:
     from core.response.approval_service import ActionStatus
+    from core.workflows.run_cancel import STOPPED_PREFIX
 
     authorise_run(
         "run decisions", run_id, x_vigil_run_principal, authorization=authorization
@@ -2287,6 +2288,11 @@ def list_decisions(
         for action in approvals.list_actions(status=status, workflow_run_id=run_id):
             checkpoint = (action.parameters or {}).get("checkpoint_id")
             if not checkpoint:
+                continue
+            # A question a stop withdrew was never answered.
+            if action.approved_by == "system" and (
+                action.rejection_reason or ""
+            ).startswith(STOPPED_PREFIX):
                 continue
             decided.append(
                 Decision(

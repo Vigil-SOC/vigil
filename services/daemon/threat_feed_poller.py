@@ -54,9 +54,9 @@ class _IntelIntake(NamedTuple):
 # which is fine because indicator upserts are idempotent.
 _last_polled: Dict[str, datetime] = {}
 
-# How often each source gets a full read (no `added_after`), compared with
-# the table so rows the feed stopped serving expire. In memory like
-# _last_polled: the first poll after a restart is always a full read.
+# How often each source's collections are read in full and its table rows
+# reconciled with what they serve (#6951), tracked per source in memory. The
+# first poll after a restart is a full read too.
 FULL_READ_INTERVAL = timedelta(days=1)
 _last_full_read: Dict[str, datetime] = {}
 
@@ -338,25 +338,37 @@ def _intel_intake_state() -> _IntelIntake:
 def _poll_feed(source: str, declared: TaxiiFeed) -> Dict[str, Any]:
     """Fetch and upsert each collection of one feed; a failed one keeps its watermark.
 
-    When a full read is due, every collection is read in full and, only if all
-    of them read and stored completely, the source's rows the feed no longer
-    serves are expired (`feed.reconcile_source`).
+    Once per ``FULL_READ_INTERVAL`` every collection is read in full, and when
+    every one of them read completely, the source's rows are reconciled with
+    the union of what they served: unserved rows expire.
     """
     proxy = integration_proxy(source)
     proxies = {"http": proxy, "https": proxy} if proxy else None
     per_collection: Dict[str, Dict[str, Any]] = {}
-    totals = {"seen": 0, "inserted": 0, "updated": 0, "skipped": 0, "errors": 0}
-    started = utcnow()
+    totals = {
+        "seen": 0,
+        "inserted": 0,
+        "updated": 0,
+        "unchanged": 0,
+        "skipped": 0,
+        "errors": 0,
+    }
+    now = utcnow()
     last_full = _last_full_read.get(source)
-    full = last_full is None or started - last_full >= FULL_READ_INTERVAL
+    full = bool(declared.collection_ids) and (
+        last_full is None or now - last_full >= FULL_READ_INTERVAL
+    )
+    if full:
+        # Set on the attempt: a collection that keeps failing should not turn
+        # every poll into a full read.
+        _last_full_read[source] = now
     complete = full
-    # (type, normalized value) -> the collections serving it this full read.
-    served: Dict[Tuple[str, str], Set[str]] = {}
+    served: Dict[Tuple[str, str], List[str]] = {}
     for cid in declared.collection_ids:
         key = f"{source}::{cid}"
         since: Optional[datetime] = None if full else _last_polled.get(key)
         try:
-            indicators = feed.fetch_taxii_collection(
+            read = feed.fetch_taxii_collection(
                 server_url=str(declared.server_url),
                 collection_id=cid,
                 api_token=str(declared.api_token),
@@ -365,6 +377,7 @@ def _poll_feed(source: str, declared: TaxiiFeed) -> Dict[str, Any]:
                 verify=declared.requests_verify,
                 proxies=proxies,
             )
+            indicators = read.indicators
             counts = feed.upsert_indicators(indicators)
         except Exception as e:  # noqa: BLE001
             logger.error("%s poll failed for collection %s: %s", source, cid, e)
@@ -372,22 +385,27 @@ def _poll_feed(source: str, declared: TaxiiFeed) -> Dict[str, Any]:
             per_collection[cid] = {"error": str(e)}
             complete = False
             continue
-        malformed = getattr(indicators, "malformed", 0)
         per_collection[cid] = {
             "seen": len(indicators),
-            "malformed": malformed,
+            "malformed": read.malformed,
             **counts,
         }
         totals["seen"] += len(indicators)
-        for name in ("inserted", "updated", "skipped"):
+        for name in ("inserted", "updated", "unchanged", "skipped"):
             totals[name] += counts.get(name, 0)
+        if read.malformed or counts.get("skipped", 0):
+            complete = False
         if full:
-            complete = complete and not malformed and not counts.get("skipped")
             for ind in indicators:
-                value = feed.normalize_indicator_value(
-                    ind.indicator_type, ind.indicator_value
+                pair = (
+                    ind.indicator_type,
+                    feed.normalize_indicator_value(
+                        ind.indicator_type, ind.indicator_value
+                    ),
                 )
-                served.setdefault((ind.indicator_type, value), set()).add(cid)
+                serving = served.setdefault(pair, [])
+                if cid not in serving:
+                    serving.append(cid)
         # Upserts are idempotent, so holding the watermark re-pulls the
         # rejected indicators next poll instead of losing them.
         if counts.get("skipped", 0) == 0:
@@ -401,22 +419,20 @@ def _poll_feed(source: str, declared: TaxiiFeed) -> Dict[str, Any]:
                 counts["skipped"],
             )
     result: Dict[str, Any] = {"collections": per_collection, "totals": totals}
-    if full:
-        # Stamped on every attempt, so a failing collection costs one full
-        # read per interval rather than one per poll.
-        _last_full_read[source] = started
-        result["full_read"] = (
-            _reconcile(source, served) if complete else {"skipped": "incomplete_read"}
+    if not full:
+        return result
+    if not complete:
+        logger.warning(
+            "%s full read incomplete; expiring nothing until the next one", source
         )
-    return result
-
-
-def _reconcile(source: str, served: Dict[Tuple[str, str], Set[str]]) -> Dict[str, Any]:
+        result["reconciled"] = {"skipped": "incomplete_read"}
+        return result
     try:
-        swept = feed.reconcile_source(source, served)
-    except Exception as e:  # noqa: BLE001 — a failed sweep is retried next full read
-        logger.error("%s full-read sweep failed: %s", source, e)
-        return {"error": str(e)}
-    if swept["expired"] or swept["repointed"]:
-        logger.info("%s full read: %s", source, swept)
-    return swept
+        result["reconciled"] = feed.reconcile_source(source, served)
+    except Exception as e:  # noqa: BLE001 — the upserts above already committed
+        logger.error("%s reconcile failed: %s", source, e)
+        result["reconciled"] = {"error": str(e)}
+        return result
+    if result["reconciled"]["expired"] or result["reconciled"]["repointed"]:
+        logger.info("%s full read reconciled: %s", source, result["reconciled"])
+    return result

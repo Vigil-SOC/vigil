@@ -868,10 +868,9 @@ def capability_report(
 
 
 # Mirrors integrationsData.ts (serverTitle: a served descriptor's name, then
-# SERVER_DISPLAY_NAMES; SERVER_TO_INTEGRATION), so a blind spot names a source as
-# the Integrations row it links to is titled.
+# these; SERVER_TO_INTEGRATION), so a blind spot names a source as the
+# Integrations row it links to is titled.
 _SERVER_TITLES = {
-    "loglm": "LogLM",
     "gcp-scc": "Google Security Command Center",
     "opencti": "OpenCTI",
     "netbox": "NetBox",

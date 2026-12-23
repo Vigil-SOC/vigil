@@ -3,9 +3,10 @@ import { stepUpDetailOf } from '../../services/stepUp'
 import { factReadText } from '../../shared/factRead'
 import { Icon } from '../../shared/icons'
 import { utcDayClock } from '../../shared/utc'
-import { DISMISS_REASONS, type DismissReason, type HistoryEntry, type EvidenceCell, type EvidenceColumnKind, type HeldSuggestion, type Suggestion } from './supervisoryTypes'
+import { DISMISS_REASONS, type DismissReason, type HistoryEntry, type EvidenceCell, type EvidenceColumnKind, type HeldBackSuggestion, type HeldSuggestion, type Suggestion } from './supervisoryTypes'
+import { Attempts, Prediction } from './Record'
 import { useModelUndo } from './modelUndo'
-import { FN_LABEL, ago, changeWords, factRead, isFacts, keyWords, since } from './words'
+import { FN_LABEL, ago, changeWords, factRead, isFacts, keyWords, partWord, since } from './words'
 
 /** agent_need.<agent>.<need>: a need in an operator agent's manifest (an agent id holds no dot). */
 function agentNeed(key: string): { agent: string; need: string } | null {
@@ -126,7 +127,10 @@ export function SuggestionCard({
               <span className="spv-tag fair"><Icon name="alert" size={11} />Widens autonomy</span>
             )}
           </span>
-          <span className="spv-quiet" title={utcDayClock(s.suggested_at) ?? undefined}>Suggested {ago(s.suggested_at)}</span>
+          <span className="spv-quiet">
+            {s.found_at && <span title={utcDayClock(s.found_at) ?? undefined}>Found {ago(s.found_at)}{s.check_name ? ` by the ${partWord(s.check_name)}` : ''} · </span>}
+            <span title={utcDayClock(s.suggested_at) ?? undefined}>Suggested {ago(s.suggested_at)}</span>
+          </span>
         </div>
         <h3 className="spv-change">
           {need
@@ -149,6 +153,8 @@ export function SuggestionCard({
             </div>
           )}
         </div>
+        <Prediction prediction={s.prediction ?? null} reason={s.no_prediction ?? null} />
+        <Attempts attempts={s.attempts ?? []} />
         {dismissing ? (
           <div className="spv-dismiss" role="group" aria-label="Dismiss reason">
             <span>Why dismiss it? It uses your answer to stop suggesting things like this.</span>
@@ -230,6 +236,25 @@ export function HeldCard({ h, onOpenIncident }: { h: HeldSuggestion; onOpenIncid
         </span>
       </div>
       <button type="button" className="spv-link spv-link-strong" onClick={onOpenIncident}>View on Medic<Icon name="chevR" size={12} /></button>
+    </article>
+  )
+}
+
+/** A change that read worse and was undone, held until the Vigil version or the function's model differs. No Apply, no Dismiss. */
+export function HeldBackCard({ h }: { h: HeldBackSuggestion }) {
+  return (
+    <article className="spv-card spv-held spv-held-back" aria-label={`Held back: ${h.verb} ${keyWords(h.key)}`}>
+      <div className="spv-held-text">
+        <span className="spv-tags">
+          <span className="spv-fn">{FN_LABEL[h.fn]}</span>
+          <span className="spv-tag fair">Held back</span>
+          {h.found_at && <span className="spv-quiet" title={utcDayClock(h.found_at) ?? undefined}>Found again {ago(h.found_at)}{h.check_name ? ` by the ${partWord(h.check_name)}` : ''}</span>}
+        </span>
+        <span>{h.verb} <code>{keyWords(h.key)}</code> {changeWords(h.key, h.from, h.to)}</span>
+        <p className="spv-why">{h.held_because}</p>
+        <Attempts attempts={h.attempts ?? (h.attempt ? [h.attempt] : [])} marked={h.attempt?.id} />
+        <div className="spv-fact spv-releases"><span>What releases it</span><b>{h.releases}</b></div>
+      </div>
     </article>
   )
 }

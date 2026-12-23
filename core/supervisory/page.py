@@ -55,11 +55,27 @@ def page(
         "functions": read["functions"],
         "suggestions": stored["suggestions"],
         "held": stored["held"],
+        "held_back": stored["held_back"],
         "failures": failures(),
         "history": stored["history"],
+        "track_record": _track_record(stored["track_record"]),
         "settings": watched,
         "learns_from": {"days": read["history_days"], "items": read["learns_from"]},
     }
+
+
+def _track_record(counted: dict[str, dict[str, int]]) -> list[dict[str, Any]]:
+    """Each registered check's followed-up predictions: held, missed and not
+    enough to tell. A check that has never predicted says so, with no counts."""
+    names = worker.registered() + sorted(set(counted) - set(worker.registered()))
+    return [
+        (
+            {"check": name, "makes_predictions": True, **counted[name]}
+            if name in counted
+            else {"check": name, "makes_predictions": False}
+        )
+        for name in names
+    ]
 
 
 def validator(effective=None) -> store.Validate:

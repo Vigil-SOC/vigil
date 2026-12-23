@@ -1,49 +1,7 @@
 {
   "$schema": "https://github.com/anthropics/anthropic-quickstarts/blob/main/mcp/config-schema.json",
 
-  "_comment_overview": "Servers an integration owns are defined on its descriptor (mcp_servers in core/integrations/<x>/descriptor.py); this file holds only the ones no descriptor owns yet, and a name in both is refused. MCP Server Modernization: Official/community servers replace legacy tools/* where available. Tier 4 tools (no replacement) remain as custom implementations. Set env vars in .env or shell before starting. Runtime-fetched servers (npx/uvx) pin an exact version or git tag so launch does not resolve registry HEAD.",
+  "_comment_overview": "Servers an integration owns are defined on its descriptor (mcp_servers in core/integrations/<x>/descriptor.py); every shipped server now has one, so this file holds none; a server added here that a descriptor also defines is refused. MCP Server Modernization: Official/community servers replace legacy tools/* where available. Tier 4 tools (no replacement) remain as custom implementations. Set env vars in .env or shell before starting. Runtime-fetched servers (npx/uvx) pin an exact version or git tag so launch does not resolve registry HEAD.",
 
-  "mcpServers": {
-
-    "_comment_official_mcp": "--- Official MCP Reference Servers ---",
-
-    "github": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-github@2025.4.8"],
-      "env": {
-        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}"
-      }
-    },
-
-    "security-detections": {
-      "command": "npx",
-      "args": ["-y", "security-detections-mcp@3.3.4"],
-      "env": {
-        "SIGMA_PATHS": "${HOME}/security-detections/sigma/rules",
-        "SPLUNK_PATHS": "${HOME}/security-detections/security_content/detections",
-        "ELASTIC_PATHS": "${HOME}/security-detections/detection-rules/rules",
-        "KQL_PATHS": "${HOME}/security-detections/Hunting-Queries-Detection-Rules",
-        "STORY_PATHS": "${HOME}/security-detections/security_content/stories"
-      }
-    },
-
-    "_comment_tier2": "--- Tier 2: Community / Semi-Official MCP Servers ---",
-
-    "firecrawl": {
-      "command": "npx",
-      "args": ["-y", "firecrawl-mcp@3.45.0"],
-      "env": {
-        "FIRECRAWL_API_KEY": "${FIRECRAWL_API_KEY}"
-      }
-    },
-
-    "gcp-threat-intel": {
-      "command": "uvx",
-      "_comment": "Pin mcp 1.x: this server uses the v1 mcp.server.fastmcp API, which mcp 2.x removed.",
-      "args": ["--with", "mcp==1.29.1", "--from", "gti-mcp==0.1.3", "gti_mcp"],
-      "env": {
-        "VT_APIKEY": "${GCP_THREAT_INTEL_API_KEY:-${VIRUSTOTAL_API_KEY}}"
-      }
-    }
-  }
+  "mcpServers": {}
 }

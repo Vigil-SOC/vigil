@@ -135,7 +135,7 @@ export interface IntegrationMetadata {
   description: string
   functionality_type?: string
   icon?: string
-  /** Vendor logo from the design package (assets/vendors); without one the
+  /** Vendor logo served from the descriptor's folder; without one the
    *  console shows the category icon. */
   logo?: string
   fields: IntegrationField[]

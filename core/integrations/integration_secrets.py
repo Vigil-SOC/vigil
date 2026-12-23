@@ -22,11 +22,9 @@ uses it to:
 3. On read, redact the same fields from the response so secrets don't leak
    back to the frontend.
 
-When you add a new integration that has password-typed fields in
-``clients/web/src/config/integrations.ts``, mark those fields ``secret=True``
-on the vendor's descriptor; the map below derives itself from the descriptors,
-and only a Catalog Entry with no code behind it is listed literally in
-``_CATALOG_ONLY_SECRET_FIELDS``. The default ``<INTEGRATION_ID>_<FIELD>``
+When you add a new integration with password fields, mark those fields
+``secret=True`` on its descriptor; the map below derives itself from the
+descriptors. The default ``<INTEGRATION_ID>_<FIELD>``
 convention is built automatically; add an ``_ENV_VAR_OVERRIDES`` entry
 only when the consumer reads the value under a non-canonical name
 (e.g. CrowdStrike's official MCP server reads ``FALCON_*``).
@@ -55,17 +53,6 @@ def default_env_var(integration_id: str, field_name: str) -> str:
     prefix = integration_id.upper().replace("-", "_")
     suffix = field_name.upper()
     return f"{prefix}_{suffix}"
-
-
-# Form-field names per integration that are sensitive (mirrors `type:
-# 'password'` entries in ``clients/web/src/config/integrations.ts``). The
-# values get routed through the secrets manager rather than persisted
-# plaintext to the DB / JSON file.
-_CATALOG_ONLY_SECRET_FIELDS: Mapping[str, tuple[str, ...]] = {
-    "github": ("token",),
-    "gcp-threat-intel": ("api_key",),
-    "firecrawl": ("api_key",),
-}
 
 
 # Per-integration overrides where the consumer reads the secret under a
@@ -149,17 +136,8 @@ def env_var_for(integration_id: str, field_name: str) -> str:
 
 
 def _secret_fields() -> Dict[str, tuple[str, ...]]:
-    """Every integration's secret fields: descriptors first, catalog-only after.
-
-    A code-backed integration states its secret fields once, on its descriptor.
-    Only Catalog Entries — a credential form with no Vigil code behind it — are
-    listed literally above.
-    """
-    merged: Dict[str, tuple[str, ...]] = dict(_CATALOG_ONLY_SECRET_FIELDS)
-    for descriptor in iter_descriptors():
-        if descriptor.secret_fields:
-            merged[descriptor.id] = descriptor.secret_fields
-    return merged
+    """Every integration's secret fields, as its descriptor states them."""
+    return {d.id: d.secret_fields for d in iter_descriptors() if d.secret_fields}
 
 
 def _fields_for(integration_id: str) -> Iterable[str]:

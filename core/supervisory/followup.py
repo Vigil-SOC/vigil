@@ -62,6 +62,12 @@ fails the follow-up, to be tried again, rather than reading as no incidents.
 An apply is unjudged while its ``improved`` is null and its note empty: the
 apply path writes no note, so the note this module writes, "not enough to tell"
 included, marks it done.
+
+Beside ``improved`` and the note, ``result`` keeps the verdict as a word
+(``better``, ``worse``, ``no_clear_change``, ``not_enough``; a Medic incident
+makes it ``worse``), each measure before and after with the labelled counts,
+and, when the suggestion predicted, whether the prediction ``held``, ``missed``
+or there was ``not_enough`` to tell (:func:`held`). Incidents do not change that.
 """
 
 from __future__ import annotations
@@ -144,16 +150,20 @@ def follow_up(now: datetime | None = None) -> dict[str, int]:
             del _failed[history_id]
     with unit_of_work() as session:
         due = session.execute(_due(now, set(_failed))).all()
-    for history_id, key, fn, at in due:
+    for history_id, key, fn, at, prediction in due:
         try:
             with unit_of_work() as session:
                 measure = _MEASURES[fn]
                 before = measure(session, at - WINDOW, at, at + LABEL_LAG)
                 after = measure(session, at, at + WINDOW, at + WINDOW + LABEL_LAG)
-            improved, note = judge(before, after)
+            improved, note, result = judge(before, after)
+            if prediction:
+                result["held"] = held(prediction, before, after)
             if key.startswith("model."):
-                improved, note = _with_incidents(at, improved, note)
-            written = _write(history_id, key, improved, note)
+                improved, note, incidents = _with_incidents(at, improved, note)
+                if incidents:
+                    result["verdict"], result["incidents"] = "worse", incidents
+            written = _write(history_id, key, improved, note, result)
         except Exception:  # noqa: BLE001 - one apply must not hold up the rest
             logger.exception("could not follow up apply %s", history_id)
             _failed[history_id] = now + RETRY_AFTER
@@ -179,6 +189,7 @@ def _due(now: datetime, waiting: set[int]):
             SupervisoryHistory.setting_key,
             SupervisorySuggestion.fn,
             SupervisoryHistory.at,
+            SupervisorySuggestion.card["prediction"],
         )
         .join(
             SupervisorySuggestion,
@@ -204,7 +215,13 @@ def _unjudged():
     )
 
 
-def _write(history_id: int, key: str, improved: bool | None, note: str) -> bool:
+def _write(
+    history_id: int,
+    key: str,
+    improved: bool | None,
+    note: str,
+    result: dict[str, Any],
+) -> bool:
     """Under the setting's lock, write the verdict if the apply is still unjudged."""
     with unit_of_work() as session:
         _lock(session, key)
@@ -219,32 +236,47 @@ def _write(history_id: int, key: str, improved: bool | None, note: str) -> bool:
         ).scalar_one_or_none()
         if row is None:
             return False
-        row.improved, row.note = improved, note
+        row.improved, row.note, row.result = improved, note, result
         return True
 
 
 def _with_incidents(
     at: datetime, improved: bool | None, note: str
-) -> tuple[bool | None, str]:
+) -> tuple[bool | None, str, int]:
     """The verdict on a model change with Medic's ``llm`` incidents opened in its
-    after window: any makes it not improved, named first in the note."""
+    after window: any makes it not improved, named first in the note. Also how
+    many there were."""
     found = medic_hold.incidents_opened("llm", at, at + WINDOW)
     if found is None:
         raise RuntimeError("Medic could not be read for model incidents")
     if not found:
-        return improved, note
+        return improved, note, 0
     titles = "; ".join(i["title"] for i in found[:_NAMED])
     more = f" and {len(found) - _NAMED} more" if len(found) > _NAMED else ""
     word = "incident" if len(found) == 1 else "incidents"
-    return False, f"Medic model {word} after the change: {titles}{more}. {note}"
+    return (
+        False,
+        f"Medic model {word} after the change: {titles}{more}. {note}",
+        len(found),
+    )
 
 
-def judge(before: Measure, after: Measure) -> tuple[bool | None, str]:
-    """Better, worse or no clear change, first difference wins, and a short note."""
+def judge(before: Measure, after: Measure) -> tuple[bool | None, str, dict[str, Any]]:
+    """Better, worse or no clear change, first difference wins, a short note, and
+    the result: the verdict as a word and each measure before and after."""
+    measures = _measured(before, after)
+
+    def result(verdict: str) -> dict[str, Any]:
+        return {"verdict": verdict, "measures": measures}
+
     if before.labelled < FLOOR or after.labelled < FLOOR:
-        return None, (
-            f"Not enough judged to tell: {before.labelled} before and "
-            f"{after.labelled} after; {FLOOR} each needed"
+        return (
+            None,
+            (
+                f"Not enough judged to tell: {before.labelled} before and "
+                f"{after.labelled} after; {FLOOR} each needed"
+            ),
+            result("not_enough"),
         )
     scale = after.labelled / before.labelled
     for word, b, a in (
@@ -252,9 +284,14 @@ def judge(before: Measure, after: Measure) -> tuple[bool | None, str]:
         ("false alarms", before.false_alarms, after.false_alarms),
     ):
         if abs(a - b * scale) >= COUNT_MARGIN:
-            return a < b * scale, (
-                f"{'Fewer' if a < b * scale else 'More'} {word}: "
-                f"{b} of {before.labelled} → {a} of {after.labelled}"
+            better = a < b * scale
+            return (
+                better,
+                (
+                    f"{'Fewer' if better else 'More'} {word}: "
+                    f"{b} of {before.labelled} → {a} of {after.labelled}"
+                ),
+                result("better" if better else "worse"),
             )
     for word, b, a, unit in (
         ("cost per run", *_means(before, after, 0, before.cost, after.cost), "$"),
@@ -263,15 +300,88 @@ def judge(before: Measure, after: Measure) -> tuple[bool | None, str]:
         if b is None or a is None or b <= 0:
             continue
         if abs(a - b) >= SHARE_MARGIN * b:
-            return a < b, (
-                f"{'Lower' if a < b else 'Higher'} {word}: "
-                f"{_amount(b, unit)} → {_amount(a, unit)}"
+            return (
+                a < b,
+                (
+                    f"{'Lower' if a < b else 'Higher'} {word}: "
+                    f"{_amount(b, unit)} → {_amount(a, unit)}"
+                ),
+                result("better" if a < b else "worse"),
             )
-    return False, (
-        f"{NO_CLEAR_CHANGE}: missed attacks {before.missed} of {before.labelled} → "
-        f"{after.missed} of {after.labelled}, false alarms {before.false_alarms} → "
-        f"{after.false_alarms}"
+    return (
+        False,
+        (
+            f"{NO_CLEAR_CHANGE}: missed attacks {before.missed} of {before.labelled} → "
+            f"{after.missed} of {after.labelled}, false alarms {before.false_alarms} → "
+            f"{after.false_alarms}"
+        ),
+        result("no_clear_change"),
     )
+
+
+def _measured(before: Measure, after: Measure) -> dict[str, dict[str, Any]]:
+    """Each measure before and after: counts with their labelled totals, and
+    cost and time per run where measured, at the after window's mix of kinds."""
+    out: dict[str, dict[str, Any]] = {
+        name: {
+            "before": b,
+            "after": a,
+            "before_labelled": before.labelled,
+            "after_labelled": after.labelled,
+        }
+        for name, b, a in (
+            ("missed_attacks", before.missed, after.missed),
+            ("false_alarms", before.false_alarms, after.false_alarms),
+        )
+    }
+    for name, (b, a) in (
+        ("cost_per_run", _means(before, after, 0, before.cost, after.cost)),
+        ("time_per_run", _means(before, after, 2, before.seconds, after.seconds)),
+    ):
+        if b is not None and a is not None:
+            out[name] = {"before": b, "after": a}
+    return out
+
+
+def held(prediction: list[dict[str, Any]], before: Measure, after: Measure) -> str:
+    """Whether a prediction held, by :func:`judge`'s margins and floor.
+
+    Each predicted change is scaled to the after window's labelled total (cost
+    and time: a share of the value now); under the margin it predicts level. A
+    measure held when the measured change went the same way by the margin, or
+    stayed level within it. Held only when every predicted measure held; not
+    enough to tell when either side is under ``FLOOR`` or a mean was not measured.
+    """
+    if before.labelled < FLOOR or after.labelled < FLOOR:
+        return "not_enough"
+    scale = after.labelled / before.labelled
+    counts = {
+        "missed_attacks": (before.missed, after.missed),
+        "false_alarms": (before.false_alarms, after.false_alarms),
+    }
+    means = {
+        "cost_per_run": _means(before, after, 0, before.cost, after.cost),
+        "time_per_run": _means(before, after, 2, before.seconds, after.seconds),
+    }
+    every = True
+    for m in prediction:
+        if m["measure"] in counts:
+            b, a = counts[m["measure"]]
+            expected = (m["predicted"] - m["now"]) * after.labelled
+            measured, margin = a - b * scale, COUNT_MARGIN
+        else:
+            b, a = means[m["measure"]]
+            if b is None or a is None or b <= 0 or not m["now"]:
+                return "not_enough"
+            expected = (m["predicted"] - m["now"]) / m["now"]
+            measured, margin = (a - b) / b, SHARE_MARGIN
+        every = every and _way(expected, margin) == _way(measured, margin)
+    return "held" if every else "missed"
+
+
+def _way(change: float, margin: float) -> int:
+    """-1 down, 1 up, 0 level within ``margin``."""
+    return 0 if abs(change) < margin else (1 if change > 0 else -1)
 
 
 def _means(

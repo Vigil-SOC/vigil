@@ -121,10 +121,9 @@ Keep the folder to the integration contract:
 
 The descriptor carries what Settings → Integrations shows. The backend serves
 it at `GET /api/config/integration-definitions` (definitions only, never a
-saved value), and the console renders the card and form from it. A served
-definition replaces a static entry of the same id in
-`clients/web/src/config/integrations.ts`; a descriptor with no `name` is not
-served. `core/integrations/http_feed/descriptor.py` is a complete example.
+saved value), and the console renders the card and form from it. The console
+keeps no list of integrations to edit: a descriptor with no `name` has no card.
+`core/integrations/http_feed/descriptor.py` is a complete example.
 
 On `IntegrationDescriptor`:
 
@@ -194,8 +193,14 @@ server name maps to its entry, written unsubstituted the way `mcp-config.json`
 writes one (`command`/`args`/`cwd`/`env` for a launch, `url`/`headers`/`oauth`
 for a remote server). `mcp_server_names` is derived from its keys.
 `catalog_entries` in `core/integrations/_base/descriptor.py` builds the
-catalogue from every descriptor's `mcp_servers`, then the few entries still in
-`mcp-config.json`; a name defined in both places stops the backend at startup.
+catalogue from every descriptor's `mcp_servers`, then any entries in
+`mcp-config.json` (it ships with none); a name defined in both places stops
+the backend at startup.
+
+A descriptor may exist only to own a tool server: `github`, `firecrawl`,
+`gcp_threat_intel` and `security_detections` hold nothing but their server,
+their fields and their card. Security Detections has no fields, so its card is
+only switched on.
 
 A remote entry's `url` and `headers` may hold `${<ID>_<FIELD>}` placeholders,
 filled at each connect by `remote_target` in
