@@ -17,6 +17,17 @@ export const SCREEN_PERMS: Partial<Record<ConsoleScreenKey, string>> = {
   supervisory: 'ai_autonomy.read',
 }
 
+/** What each gated screen needs, in words for the Access denied page: a kind of access, never a permission key or a role. */
+export const SCREEN_ACCESS: Partial<Record<ConsoleScreenKey, string>> = {
+  cases: 'read cases',
+  detections: 'read detection rules',
+  home: 'approve the AI’s decisions',
+  medic: 'read Medic',
+  report: 'read platform settings',
+  review: 'read cases',
+  supervisory: 'read AI autonomy settings',
+}
+
 /** key is a plain string, so extension screens can join the nav row */
 export type NavItem = [IconName, string, string, NavGate?]
 

@@ -34,7 +34,7 @@ import { ToastProvider } from './toast'
 import SignInWatch from './SignInWatch'
 import { useDesktopNotifications } from './useDesktopNotifications'
 import { useNavPrefs, writeNavPrefs } from './navPrefs'
-import { SCREEN_PERMS, splitNav, useConsoleNav, type NavItem } from './consoleNav'
+import { SCREEN_ACCESS, SCREEN_PERMS, splitNav, useConsoleNav, type NavItem } from './consoleNav'
 import type { ChatAgent, ChatSeed, ConsoleScreenGoOptions, ConsoleScreenProps, SeedDocument, SettingsSectionKey } from '../shared/types'
 import type { Schema } from '../services/apiTypes'
 import DashboardScreen from '../screens/dashboard/DashboardScreen'
@@ -48,7 +48,13 @@ import HealthScreen from '../screens/health/HealthScreen'
 import HomeScreen from '../screens/home/HomeScreen'
 import ReportScreen from '../screens/report/ReportScreen'
 import ReviewScreen from '../screens/review/ReviewScreen'
-import { HOME_SETUP_HREF, SETUP_HIDDEN_CHANGED, openSetupSteps, readSetupHidden } from '../screens/home/setupHidden'
+import {
+  HOME_SETUP_HREF,
+  SETUP_HIDDEN_CHANGED,
+  SETUP_NOT_NEEDED_CHANGED,
+  openSetupSteps,
+  readSetupHidden,
+} from '../screens/home/setupHidden'
 import SettingsScreen from '../screens/settings/SettingsScreen'
 import { AUTONOMY_CHANGED, DEMO_MODE_CHANGED } from '../screens/settings/useSettings'
 import { ROUTABILITY_CHANGED } from '../screens/settings/routabilityChanged'
@@ -115,7 +121,7 @@ export default function SocConsole() {
 
 function SocConsoleInner() {
   const navigate = useNavigate()
-  const { hasPermission, user } = useAuth()
+  const { hasPermission, can, user } = useAuth()
   const { screen } = useParams<{ screen?: string }>()
   const location = useLocation()
   const { mountPoints, loading: extLoading } = useExtensions()
@@ -144,9 +150,14 @@ function SocConsoleInner() {
   const resolvingExtension = !valid && screen !== undefined && extLoading
   const currentPerm = valid ? screenPerms[current] : undefined
   const allowed = !currentPerm || hasPermission(currentPerm)
+  // every chat entry point follows this: the dock, the command bar's ask, each page's ask buttons, the tour stop
+  const canChat = can('post /api/claude/chat/stream')
 
   const { scheme } = useColorScheme()
-  const [chatOpen, setChatOpen] = useState(false)
+  const [chatWanted, setChatOpen] = useState(false)
+  const chatOpen = chatWanted && canChat
+  // access taken away mid-session must not bring the dock back when it is given again
+  useEffect(() => { if (!canChat) setChatOpen(false) }, [canChat])
   const dock = useDockWidth()
   const [dockFull, setDockFull] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
@@ -219,8 +230,8 @@ function SocConsoleInner() {
   const homePerm = SCREEN_PERMS.home
   const canTourHome = !homePerm || hasPermission(homePerm)
   const tourStops = useMemo<readonly TourStopId[]>(
-    () => (canTourHome ? ['nav', 'attention', 'ask'] : ['nav', 'ask']),
-    [canTourHome],
+    () => [...(canTourHome ? ['nav', 'attention'] : ['nav']), ...(canChat ? ['ask'] : [])] as TourStopId[],
+    [canTourHome, canChat],
   )
   // Seen on this account (any browser) or in this browser for this account:
   // logout or session revocation clears site storage, so the account flag is
@@ -389,20 +400,25 @@ function SocConsoleInner() {
     }
   }, [current])
 
-  // re-read on each screen change so finishing a step shows without a reload
+  // re-read on each screen change so finishing a step shows without a reload, and when an
+  // admin marks a step Not needed on Home
   useEffect(() => {
     let live = true
+    const read = () =>
+      configApi
+        .getSetupSteps()
+        .then((res) => {
+          if (live) setSetupSteps(res.data.steps)
+        })
+        .catch(() => {
+          if (live) setSetupSteps(null)
+        })
     setSetupHidden(readSetupHidden())
-    configApi
-      .getSetupSteps()
-      .then((res) => {
-        if (live) setSetupSteps(res.data.steps)
-      })
-      .catch(() => {
-        if (live) setSetupSteps(null)
-      })
+    void read()
+    window.addEventListener(SETUP_NOT_NEEDED_CHANGED, read)
     return () => {
       live = false
+      window.removeEventListener(SETUP_NOT_NEEDED_CHANGED, read)
     }
   }, [current])
 
@@ -836,11 +852,11 @@ function SocConsoleInner() {
                   <div className="access-denied">
                     <Icon name="lock" size={26} />
                     <h2>Access denied</h2>
-                    <p>You don’t have permission to view this page{currentPerm ? ` (requires ${currentPerm})` : ''}.</p>
+                    <p>You don’t have permission to view this page. It needs access to {SCREEN_ACCESS[current as ConsoleScreenKey] ?? 'something your account does not have'}. An administrator can grant it.</p>
                     <button className="btn primary" onClick={() => go(landing)}>Back to {landingLabel}</button>
                   </div>
                 ) : (
-                  <Screen openChat={openChat} go={go} goSettings={goSettings} openCase={setDrawerCase} setViewFull={setViewFull} viewFull={viewFull} setWallMode={setWallMode} caseSeed={drawerCase ? null : caseSeed} onCaseSeedConsumed={clearCaseSeed} startTour={startTour} fillCommand={wallMode ? undefined : fillCommand} onCommandHost={onCommandHost} chatOpen={chatOpen} />
+                  <Screen openChat={canChat ? openChat : undefined} go={go} goSettings={goSettings} openCase={setDrawerCase} setViewFull={setViewFull} viewFull={viewFull} setWallMode={setWallMode} caseSeed={drawerCase ? null : caseSeed} onCaseSeedConsumed={clearCaseSeed} startTour={startTour} fillCommand={wallMode ? undefined : fillCommand} onCommandHost={onCommandHost} chatOpen={chatOpen} />
                 )}
               </ErrorBoundary>
             </div>
@@ -848,7 +864,7 @@ function SocConsoleInner() {
         </div>
 
         {/* Vigil chat dock */}
-        <Chat
+        {canChat && <Chat
           open={chatOpen}
           onClose={closeChat}
           seed={chatSeed}
@@ -866,7 +882,7 @@ function SocConsoleInner() {
             preview: dock.preview,
             commit: dock.commit,
           } : undefined}
-        />
+        />}
         {drawerCase && (
           <CaseDrawer
             caseId={drawerCase}

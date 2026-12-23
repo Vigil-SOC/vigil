@@ -34,6 +34,7 @@ from core.response.approval_service import (
     CarrierMismatch,
     FourEyesRefused,
     NotUndoable,
+    add_decision_answers,
     needs_you,
     on_case,
     screen_action,
@@ -218,17 +219,20 @@ class NeedsYouHypothesis(BaseModel):
 
 
 class NeedsYouItem(BaseModel):
-    kind: Literal["approval", "checkpoint", "recommendation", "parked", "open_case"] = (
-        Field(
-            description=(
-                "recommendation: a pending action nothing in Vigil executes, answered by "
-                "acting in your own tools and closing its case. "
-                "parked: a hunt stopped at a limit, answered with Keep going on its case; "
-                "its source_id is the run id. "
-                "open_case: a case that waits on a person, answered by opening it, or a "
-                "demo-mode case that is not closed. Its source_id is the case id. "
-                "It offers no approve or reject."
-            )
+    kind: Literal[
+        "approval", "checkpoint", "recommendation", "parked", "blocked", "open_case"
+    ] = Field(
+        description=(
+            "recommendation: a pending action nothing in Vigil executes, answered by "
+            "acting in your own tools and closing its case. "
+            "parked: a hunt stopped at a limit, answered with Keep going on its case; "
+            "its source_id is the run id. "
+            "blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), "
+            "waiting on a person to lift it; answered with Stop on its case, not Keep going. "
+            "Its source_id is the run id. "
+            "open_case: a case that waits on a person, answered by opening it, or a "
+            "demo-mode case that is not closed. Its source_id is the case id. "
+            "It offers no approve or reject."
         )
     )
     source_id: str
@@ -310,6 +314,19 @@ class NeedsYouItem(BaseModel):
             "An approval or checkpoint: how the calls behind it were reviewed. "
             "Absent on parked, open_case, and a restricted placeholder."
         ),
+    )
+
+    can_approve: Optional[bool] = Field(
+        default=None,
+        description="A proposal: whether the caller may approve (or accept) it now. False under four-eyes for who proposed it, or without the permission.",
+    )
+    can_reject: Optional[bool] = Field(
+        default=None,
+        description="A proposal: whether the caller may reject it.",
+    )
+    blocked: Optional[Literal["permission", "four_eyes"]] = Field(
+        default=None,
+        description="Why can_approve is false: the caller lacks the permission to decide, or four-eyes refuses the proposer. None when nothing blocks.",
     )
 
 
@@ -407,15 +424,23 @@ async def list_needs_you(
         description="Only items whose resolved case id is this one.",
     ),
     registry: MCPRegistry = Depends(provide_mcp_registry),
+    current_user: User = Depends(get_current_user),
 ):
     """Pending approvals and checkpoints that need a person, oldest first.
 
     Declared before ``/approvals/{action_id}`` so the literal path is not
     read as an action id. Uncapped: the decisions list stops at 500.
-    Containments are resolved, and requested ones read again, first.
+    Containments are resolved, and requested ones read again, first. Each
+    proposal says whether the caller may approve and reject it.
     """
     await containment.refresh_open(await containment.live_registry(registry))
-    return needs_you(case_id)
+    found = needs_you(case_id)
+    add_decision_answers(
+        found["items"],
+        current_user.user_id,
+        getattr(current_user, "principal_id", None) or current_user.user_id,
+    )
+    return found
 
 
 @router.get("/approvals/{action_id}", response_model=PendingActionResponse)

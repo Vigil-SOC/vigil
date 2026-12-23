@@ -307,12 +307,6 @@ export interface RecallUnavailable {
 // to have diverged yet.
 export type RecallPayload = RecallResult | RecallUnavailable;
 
-// Both key arguments are optional and at least one is required. The singular
-// exists for the caller that sends one string *instead of* the list, so requiring
-// the list would make that call invalid; the schema cannot express "one of", so
-// the invariant is data and is checked at the call.
-export const RECALL_KEY_ARGS = ["entity_keys", "entity_key"] as const;
-
 export interface RecallArgs {
   readonly entity_keys?: readonly string[];
   readonly entity_key?: string;

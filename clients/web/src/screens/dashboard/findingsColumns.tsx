@@ -27,7 +27,7 @@ function labelFor(key: string): string {
 
 export function baseFindingColumns(
   onView: (f: Finding) => void,
-  onInvestigate: (f: Finding) => void,
+  onInvestigate?: (f: Finding) => void,
 ): ColumnDef<Finding>[] {
   return [
     {
@@ -99,7 +99,7 @@ export function baseFindingColumns(
       render: (f) => (
         <span className="row-act">
           <button title="View" onClick={(e) => { e.stopPropagation(); onView(f) }}><Icon name="eye" /></button>
-          <button title="Investigate with Vigil" onClick={(e) => { e.stopPropagation(); onInvestigate(f) }}><Icon name="brain" /></button>
+          {onInvestigate && <button title="Investigate with Vigil" onClick={(e) => { e.stopPropagation(); onInvestigate(f) }}><Icon name="brain" /></button>}
         </span>
       ),
     },

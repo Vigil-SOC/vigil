@@ -8,7 +8,7 @@ import { MeterBar } from '../../shared/MeterBar'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { EmptyState } from '../../shared/ui'
 import { UtcTime } from '../../shared/UtcTime'
-import { FailuresPanel, HistoryPanel, LearnsPanel, SettingsPanel, TrackRecordPanel } from './SidePanels'
+import { CoveragePanel, FailuresPanel, HistoryPanel, LearnsPanel, SettingsPanel, TrackRecordPanel } from './SidePanels'
 import { HeldBackCard, HeldCard, SuggestionCard } from './SuggestionCard'
 import { ToolRecordSection } from './ToolRecord'
 import type { FunctionEvidence, HistoryEntry, Suggestion, SupervisorStatus } from './supervisoryTypes'
@@ -165,6 +165,15 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
   const raw = params.get('show')
   const filter: Filter = FILTERS.find((f) => f === raw) ?? 'all'
   const setFilter = (f: Filter) => setParams(f === 'all' ? {} : { show: f }, { replace: true })
+  // a card History asked to open, until it is on the page
+  const [opening, setOpening] = useState<string | null>(null)
+  useEffect(() => {
+    const el = opening ? document.getElementById(`spv-sugg-${opening}`) : null
+    if (!el) return
+    el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    el.focus({ preventScroll: true })
+    setOpening(null)
+  }, [opening, filter, data])
 
   if (!data) {
     return (
@@ -179,6 +188,14 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
   const { functions, suggestions, held } = data
   // older servers send neither
   const heldBack = data.held_back ?? []
+  const coverage = data.coverage ?? []
+  // the model in force for a card's check (else its function); undefined when the check is not covered
+  const currentModel = (s: Suggestion) => (coverage.find((c) => c.check === s.check_name) ?? coverage.find((c) => c.fn === s.fn))?.model
+  /** From History: show every card, then bring this one into view once it renders. */
+  const openSuggestion = (id: string) => {
+    if (filter !== 'all') setFilter('all')
+    setOpening(id)
+  }
   const status = data.status
   const openMedic = (incident?: string) => go('medic', incident ? { search: `?tab=incidents&incident=${encodeURIComponent(incident)}` } : undefined)
 
@@ -221,6 +238,7 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
                 onUndo={() => undoIt(applied[s.id])}
                 onDismiss={(reason) => dismiss(s.id, reason)}
                 openCase={openCase}
+                currentModel={currentModel(s)}
               />
             ))}
             {showHeld && held.map((h) => <HeldCard key={h.id} h={h} onOpenIncident={() => openMedic(h.incident.id)} />)}
@@ -236,8 +254,9 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
         </section>
 
         <aside className="spv-aside">
+          <CoveragePanel items={coverage} />
           <FailuresPanel failures={data.failures} />
-          <HistoryPanel items={data.history} canUndo={canWrite} onUndo={undoIt} />
+          <HistoryPanel items={data.history} canUndo={canWrite} onUndo={undoIt} openSuggestion={openSuggestion} />
           <TrackRecordPanel items={data.track_record ?? []} />
           <SettingsPanel items={data.settings} />
           <LearnsPanel days={data.learns_from.days} items={data.learns_from.items} />

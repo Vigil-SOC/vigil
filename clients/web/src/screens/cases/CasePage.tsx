@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { parseUtc, utcDay, utcDayClock, utcWhen } from '../../shared/utc'
+import { parseUtc, utcDay, utcWhen } from '../../shared/utc'
 import { UtcTime } from '../../shared/UtcTime'
 import { spanText } from '../../shared/duration'
 import { Link } from 'react-router-dom'
@@ -33,6 +33,7 @@ import { RunModal, type RunSeed } from '../workflows/WorkflowsScreen'
 import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
 import { useFusedDecision } from '../../shell/useFusedDecision'
+import { keepReason, reasonFor, refusalOf, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
 import { EmptyState } from '../../shared/ui'
 import { Markdown } from '../../shared/Markdown'
 import { useAuth } from '../../contexts/AuthContext'
@@ -50,7 +51,9 @@ import { CaseSide } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
 import type { Citation } from '../../shell/citations'
-import { errorDetail, OWNER_CANNOT_READ_NOTE, runLabel, timeLeft, when } from './caseFormat'
+import type { Schema } from '../../services/apiTypes'
+import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
+import { caseConflicts, errorDetail, OWNER_CANNOT_READ_NOTE, runLabel, timeLeft, when } from './caseFormat'
 import {
   addedBy,
   agentRows,
@@ -95,7 +98,7 @@ import {
   integrationsHref,
 } from './caseFold'
 import './cases.css'
-import { CLOSURE_CATEGORIES, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
+import { type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
@@ -119,21 +122,10 @@ function Mark({ text }: { text: string }) {
   )
 }
 
-/** "Closed <time> by <who>"; a missing or unparseable time is dropped. */
-function closedBy(closure: CaseClosureView | null): string {
-  if (!closure) return ''
-  const at = utcDayClock(closure.closed_at)
-  const time = at ? ` ${at}` : ''
-  const who = closure.closed_by ? ` by ${closure.closed_by}` : ''
-  return time || who ? `Closed${time}${who}` : ''
-}
-
-/** The whole Closed line, shared by the header reason and the Summary: time, closer, category, closer kind. */
-function closedLine(closure: CaseClosureView | null): string {
-  const kind = closure?.closed_by_kind === 'agent' ? 'agent · awaiting your review' : closure?.closed_by_kind
-  return [closedBy(closure), CLOSURE_CATEGORIES.find((item) => item.value === closure?.closure_category)?.label ?? closure?.closure_category, kind]
-    .filter(Boolean)
-    .join(' · ')
+/** Whose reason the closed summary shows. A close from before closes kept their own reasons names nobody. */
+function reasonSource(closure: CaseClosureView): string {
+  if (closure.verdict_state === 'before') return 'Recorded before closes kept their own reasons; may be from an earlier close'
+  return closure.verdict_by ? `Reason given by ${closure.verdict_by}` : ''
 }
 
 /** The header's trust strip: this workflow's 30-day agreement, its false-close rate, and the share of
@@ -168,7 +160,6 @@ function TrustStrip({ row, ceiling, workflowId }: { row: WorkflowAgreement | und
   )
 }
 
-const decisionFailText = (error: unknown) => errorDetail(error, 'Could not update that decision')
 
 /** How long a decision has waited: "4 min 12 s", "7 h 5 min", "3 d 2 h". Empty when the stamp doesn't parse. */
 function waiting(since: string): string {
@@ -254,8 +245,8 @@ function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: Hypo
   )
 }
 
-/** A paused run's question, or a hunt stopped at a limit: each gets the full block. */
-const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'parked'
+/** A paused run's question, a hunt stopped at a limit, or a blocked run: each gets the full block. */
+const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'parked' || it.kind === 'blocked'
 
 /** What's waiting, in a line: a paused run's ask, else the one proposal, else how many there are.
  *  An open case is not an ask: with nothing else waiting, the line is why it waits. */
@@ -350,7 +341,7 @@ function CaseNeeds({
   // An open case is why the case waits. It is not a proposal, so it is not in the action rows.
   const openCases = items.filter((it) => it.kind === 'open_case')
   const decisions = items.filter((it) => it.kind !== 'open_case')
-  // Checkpoints and parked hunts keep the full card. With none, the first of the rest does; the others collapse.
+  // Checkpoints, parked hunts and blocked runs keep the full card. With none, the first of the rest does; the others collapse.
   const fullCards = decisions.filter(blocks)
   const rest = decisions.filter((it) => !blocks(it))
   const lead = fullCards.length > 0 ? fullCards : rest.slice(0, 1)
@@ -426,7 +417,7 @@ function ApproveButton({ item, busy, onApprove, label, picked = null }: NeedProp
 }
 
 function RejectForm({ item, busy, onReject }: NeedProps) {
-  const [reason, setReason] = useState('')
+  const [reason, setReason] = useState(() => reasonFor(item.source_id))
   return (
     <form
       className="needs-reject"
@@ -443,7 +434,10 @@ function RejectForm({ item, busy, onReject }: NeedProps) {
         className="feedback-box"
         aria-label="Rejection reason"
         value={reason}
-        onChange={(event) => setReason(event.target.value)}
+        onChange={(event) => {
+          setReason(event.target.value)
+          keepReason(item.source_id, event.target.value)
+        }}
         placeholder="Why is this being rejected?"
         autoFocus
       />
@@ -477,13 +471,15 @@ function OpenCaseNeed({ item }: { item: NeedsYouItem }) {
 
 function CaseNeed(props: NeedProps) {
   const { item, busy, board = [] } = props
-  const [rejecting, setRejecting] = useState(false)
+  const [rejecting, setRejecting] = useState(() => reasonFor(item.source_id) !== '')
   const [picked, setPicked] = useState<string | null>(null)
+  const offer = useDecisionOffer()(item)
   const waited = waiting(item.created_at)
   const approving = approvedRows(item, board)
   const containment = containmentOf(item.containment)
 
   if (item.kind === 'open_case') return <OpenCaseNeed item={item} />
+  if (item.kind === 'blocked') return <BlockedNeed item={item} waited={waited} />
   if (item.kind === 'parked') return <ParkedNeed item={item} waited={waited} fold={props.foldOf?.(item.run_id || item.source_id) ?? null} onTab={props.onTab ?? (() => {})} />
   return (
     <article>
@@ -527,18 +523,20 @@ function CaseNeed(props: NeedProps) {
         )}
       </dl>
       <div className="needs-actions">
-        <ApproveButton {...props} picked={picked} />
-        <button
-          type="button"
-          className="btn neutral"
-          aria-expanded={rejecting}
-          disabled={busy}
-          onClick={() => setRejecting((open) => !open)}
-        >
-          Reject
-        </button>
+        {offer.approve ? <ApproveButton {...props} picked={picked} /> : offer.note && <span className="needs-blocked">{offer.note}</span>}
+        {offer.reject && (
+          <button
+            type="button"
+            className="btn neutral"
+            aria-expanded={rejecting}
+            disabled={busy}
+            onClick={() => setRejecting((open) => !open)}
+          >
+            Reject
+          </button>
+        )}
       </div>
-      {rejecting && <RejectForm {...props} />}
+      {rejecting && offer.reject && <RejectForm {...props} />}
     </article>
   )
 }
@@ -640,8 +638,9 @@ function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) 
   )
 }
 
-/** Keep going on a hunt stopped at a limit, or Stop here with a reason: the run page's grants, and the run's own cancel. */
-function KeepGoingRow({ runId }: { runId: string }) {
+/** Keep going on a hunt stopped at a limit, or Stop here with a reason: the run page's grants, and the run's own cancel.
+ *  A blocked run has only Stop: Keep going cannot lift a refusal, and autonomy is changed where it is set. */
+function KeepGoingRow({ runId, blocked = false }: { runId: string; blocked?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
   // Read once off the run: a run whose calls are not billed gets no dollar grant. Until it answers (null)
@@ -680,18 +679,18 @@ function KeepGoingRow({ runId }: { runId: string }) {
     setSaid(null)
     workflowApi
       .cancelRun(runId, text)
-      .then(() => setSaid({ ok: true, text: 'Stop sent. The hunt is stopping and keeps what it found; the case stays open.' }))
-      .catch((e) => setSaid({ ok: false, text: errorDetail(e, 'Could not stop the hunt') }))
+      .then(() => setSaid({ ok: true, text: blocked ? 'Stop sent. The run is stopping and keeps what it had recorded; the case stays open.' : 'Stop sent. The hunt is stopping and keeps what it found; the case stays open.' }))
+      .catch((e) => setSaid({ ok: false, text: errorDetail(e, blocked ? 'Could not stop the run' : 'Could not stop the hunt') }))
       .finally(() => setBusy(false))
   }
   if (said?.ok) return <p className="needs-sent" role="status">{said.text}</p>
   return (
     <>
       <div className="needs-actions needs-keep-going">
-        {unbilled !== null && <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />}
+        {!blocked && unbilled !== null && <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />}
         {canStop && (
           <button type="button" className="btn neutral" aria-expanded={stopping} disabled={busy} onClick={() => setStopping((open) => !open)}>
-            Stop here
+            {blocked ? 'Stop run' : 'Stop here'}
           </button>
         )}
         {refused && <span className="muted">{STOP_NEEDS_APPROVER}</span>}
@@ -705,14 +704,14 @@ function KeepGoingRow({ runId }: { runId: string }) {
             if (reason.trim()) stop(reason.trim())
           }}
         >
-          <label htmlFor={`stop-${runId}`}>Why stop here? The reason goes into the case Record.</label>
+          <label htmlFor={`stop-${runId}`}>{blocked ? 'Why stop this run? The reason goes into the case Record.' : 'Why stop here? The reason goes into the case Record.'}</label>
           <textarea
             id={`stop-${runId}`}
             className="feedback-box"
             aria-label="Stop reason"
             value={reason}
             onChange={(event) => setReason(event.target.value)}
-            placeholder="Why is more time not worth it?"
+            placeholder={blocked ? 'Why is this run not worth waiting for?' : 'Why is more time not worth it?'}
             autoFocus
           />
           <button type="submit" className="btn neutral" disabled={busy || !reason.trim()}>
@@ -745,11 +744,32 @@ function ParkedNeed({ item, waited, fold, onTab }: { item: NeedsYouItem; waited:
   )
 }
 
+/** A run whose last call was refused. It waits on a person to change what blocks it, so there is no Approve and no Keep going: Stop is the one thing to do here. */
+function BlockedNeed({ item, waited }: { item: NeedsYouItem; waited: string }) {
+  return (
+    <article>
+      <span className="needs-head">
+        <span className="needs-dot" aria-hidden="true" />
+        Needs you{waited && ` · waiting ${waited}`}
+      </span>
+      <h3>{item.title}</h3>
+      <dl className="needs-facts">
+        <dt>Why it is blocked</dt>
+        <dd>{item.reason}</dd>
+        <dt>If you do nothing</dt>
+        <dd>About every 15 minutes Vigil asks the agent again what to do next. If the block has been lifted by then, the agent can take the step. If not, it may carry on another way, or end with what it has, without the refused step.</dd>
+      </dl>
+      <KeepGoingRow runId={item.run_id || item.source_id} blocked />
+    </article>
+  )
+}
+
 /** One proposed action as a row: title, reversibility, its own Approve and Reject. */
 function CaseNeedRow(props: NeedProps) {
   const { item, busy } = props
-  const [rejecting, setRejecting] = useState(false)
+  const [rejecting, setRejecting] = useState(() => reasonFor(item.source_id) !== '')
   const [picked, setPicked] = useState<string | null>(null)
+  const offer = useDecisionOffer()(item)
   const containment = containmentOf(item.containment)
   // A containment says whether its carrier can be undone; anything else reads its stored class.
   const fact = undoFact(containment, picked)
@@ -762,17 +782,19 @@ function CaseNeedRow(props: NeedProps) {
           {fact ?? (reversible ? 'Reversible' : 'Cannot be undone')}
         </span>
         <div className="needs-actions">
-          <ApproveButton {...props} label={`Approve ${item.title}`} picked={picked} />
-          <button
-            type="button"
-            className="btn neutral"
-            aria-label={`Reject ${item.title}`}
-            aria-expanded={rejecting}
-            disabled={busy}
-            onClick={() => setRejecting((open) => !open)}
-          >
-            Reject
-          </button>
+          {offer.approve ? <ApproveButton {...props} label={`Approve ${item.title}`} picked={picked} /> : offer.note && <span className="needs-blocked">{offer.note}</span>}
+          {offer.reject && (
+            <button
+              type="button"
+              className="btn neutral"
+              aria-label={`Reject ${item.title}`}
+              aria-expanded={rejecting}
+              disabled={busy}
+              onClick={() => setRejecting((open) => !open)}
+            >
+              Reject
+            </button>
+          )}
         </div>
       </div>
       <CallArgs tool={item.tool} args={item.args} />
@@ -784,7 +806,7 @@ function CaseNeedRow(props: NeedProps) {
         </div>
       )}
       {reviewWords(item.review) && <p className="needs-row-reason">{reviewWords(item.review)}</p>}
-      {rejecting && <RejectForm {...props} />}
+      {rejecting && offer.reject && <RejectForm {...props} />}
     </li>
   )
 }
@@ -1128,9 +1150,9 @@ function StoppedCard({ stopped, runId, fold, watch, onRunAgain, onTab }: { stopp
 
 /** A question answered here, while the run has yet to read the answer: said at once, so the page never
  *  flips back to waiting. */
-function AnsweredCard({ answer, watch }: { answer: 'approve' | 'reject' | null; watch: ReactNode }) {
-  const word = answer === 'approve' ? 'Approved' : answer === 'reject' ? 'Rejected' : 'Answered'
-  const next = answer === 'reject' ? 'The run stops at its next turn.' : 'The run carries on at its next turn.'
+function AnsweredCard({ answer, sending, watch }: { answer: 'approve' | 'reject' | null; sending: boolean; watch: ReactNode }) {
+  const word = answer === 'approve' ? 'Approved' : answer === 'reject' ? 'Rejected' : sending ? 'Sending' : 'Answered'
+  const next = answer === 'reject' ? 'The run stops at its next turn.' : answer === 'approve' ? 'The run carries on at its next turn.' : sending ? 'Your decision is about to be sent.' : 'The run carries on or stops at its next turn.'
   return (
     <section className="case-stopped case-answered" aria-label="Run state">
       <div className="stopped-line">
@@ -1428,6 +1450,8 @@ export function CasePage({
   const handedAgo = handedAt ? spanText(Math.round((Date.now() - handedAt.getTime()) / 1000)) : ''
   const [reopenOwner, setReopenOwner] = useState<string | null>(null)
   const [reopenStale, setReopenStale] = useState('') // the owner a Reopen was refused over
+  // Agree or Reopen refused because the case moved since it was shown; `again` resends without the comparison.
+  const [moved, setMoved] = useState<{ lead: string; conflicts: CaseConflict[]; again: () => void } | null>(null)
   const [needsItems, setNeedsItems] = useState<NeedsYouItem[]>([])
   const [needsCount, setNeedsCount] = useState(0)
   const [decisionBusy, setDecisionBusy] = useState<string | null>(null)
@@ -1508,6 +1532,7 @@ export function CasePage({
     setNote('')
     setReopenOwner(null)
     setReopenStale('')
+    setMoved(null)
     setChip('all')
     setRunFilter(openRun ?? null)
     setEvidenceLimits({})
@@ -1777,6 +1802,8 @@ export function CasePage({
     }
   }
 
+  // Fused decisions the server refused: they never left, so the settle effect keeps them in the block.
+  const refusedSends = useRef(new Set<string>())
   // a fused commit just landed or failed (maybe after this page was closed and reopened): refresh.
   // onChanged is a fresh closure each render, so it is read through a ref, not an effect dependency.
   const onChangedRef = useRef(onChanged)
@@ -1790,7 +1817,7 @@ export function CasePage({
     if (seenSettled.current === settled) return
     seenSettled.current = settled
     // What was just sent leaves the block now, not when the re-read lands; a failed one comes back with it.
-    const sent = before.filter((key) => !pending.includes(key))
+    const sent = before.filter((key) => !pending.includes(key) && !refusedSends.current.delete(key))
     if (sent.length > 0) setNeedsItems((items) => items.filter((it) => !sent.includes(it.source_id)))
     void loadNeeds()
     onChangedRef.current()
@@ -1798,7 +1825,8 @@ export function CasePage({
 
   // Reversible approve and every reject commit through the toast's undo fuse, the same path as
   // Home's card, and survive closing the case. A held (irreversible) approve commits at once via decide().
-  const fused = useFusedDecision(decisionFailText)
+  const failText = useDecisionFail('Could not update that decision')
+  const fused = useFusedDecision(failText)
 
   /** A decision drawn from the run before the queue served it is answered through the queue's own item. */
   const throughQueue = async (item: NeedsYouItem, act: (served: NeedsYouItem) => void) => {
@@ -1823,18 +1851,28 @@ export function CasePage({
     if (cp) setAnswers((held) => ({ ...held, [cp]: answer }))
   }
 
+  // "Approved" and "Rejected" are said once the server has confirmed, never before.
   const approve = (item: NeedsYouItem, candidate?: string) =>
     void throughQueue(item, (served) => {
-      answered(served, 'approve')
-      if (served.reversibility === 'reversible') fused.approve(served, candidate)
-      else void decide(served.source_id, () => approvalsApi.approve(served.source_id, candidate))
+      const done = () => answered(served, 'approve')
+      if (served.reversibility === 'reversible') fused.approve(served, candidate, { done, fail: () => refusedSends.current.add(served.source_id) })
+      else
+        void decide(served.source_id, async () => {
+          await approvalsApi.approve(served.source_id, candidate)
+          done()
+        })
     })
 
   const reject = (item: NeedsYouItem, reason: string) =>
-    void throughQueue(item, (served) => {
-      answered(served, 'reject')
-      fused.reject(served, reason)
-    })
+    void throughQueue(item, (served) =>
+      fused.reject(served, reason, {
+        done: () => {
+          keepReason(served.source_id, '')
+          answered(served, 'reject')
+        },
+        fail: () => refusedSends.current.add(served.source_id),
+      }),
+    )
 
   const decide = async (sourceId: string, act: () => Promise<unknown>) => {
     if (decisionBusyRef.current) return
@@ -1849,7 +1887,11 @@ export function CasePage({
         onChanged()
       }
     } catch (e) {
-      if (seenCase.current === forCase) setDecisionError(errorDetail(e, 'Could not update that decision'))
+      if (seenCase.current === forCase) {
+        setDecisionError(failText(e))
+        // A refusal by an item rule: read the item again to see what changed.
+        if (refusalOf(e)) await loadNeeds()
+      }
     } finally {
       if (seenCase.current === forCase && decisionBusyRef.current === sourceId) {
         decisionBusyRef.current = null
@@ -1892,20 +1934,37 @@ export function CasePage({
     }
   }
 
-  const reopen = async () => {
+  // The close on screen, for Agree, Disagree and Reopen to name: refused if it is no longer standing.
+  const seenClose: Schema<'CaseExpected'> = { status: 'closed', ...(closure?.closed_at ? { closed_at: closure.closed_at } : {}) }
+
+  // A 409 keeps the body: "Go ahead anyway" sends it again without `expected`.
+  const refused = (e: unknown, lead: string, again: () => void) => {
+    const conflicts = caseConflicts(e)
+    if (!conflicts) return false
+    setMoved({ lead, conflicts, again })
+    onChanged()
+    return true
+  }
+
+  const reopen = async (body?: Schema<'CaseUpdate'>) => {
     setBusy(true)
     setNote('')
     setReopenStale('')
+    setMoved(null)
     const owner = reopenOwner ?? storedOwner
+    const sent: Schema<'CaseUpdate'> = body ?? {
+      status: 'open',
+      ...(owner !== storedOwner ? { assignee: owner } : {}),
+      expected: seenClose,
+    }
     try {
-      await casesApi.update(id, {
-        status: 'open',
-        ...(owner !== storedOwner ? { assignee: owner } : {}),
-      })
+      await casesApi.update(id, sent)
       setAssessed(null)
       setReopenOwner(null)
       onChanged()
     } catch (e) {
+      const again = { ...sent, expected: undefined }
+      if (refused(e, 'The case was not reopened: it changed after you looked.', () => void reopen(again))) return
       if (isOwnerNotCurrent(e)) setReopenStale(storedOwner)
       else setNote(errorDetail(e, 'Couldn’t reopen the case'))
     } finally {
@@ -1915,19 +1974,24 @@ export function CasePage({
 
   // Agree: re-close with the standing category and nothing else, so the person becomes the closer
   // and no write-up is touched.
-  const agree = async () => {
-    if (!closure) return
+  const agree = async (body?: Parameters<typeof casesApi.closeCase>[1]) => {
+    if (!closure && !body) return
     setBusy(true)
     setNote('')
+    setMoved(null)
+    const sent = body ?? {
+      closure_category: closure!.closure_category as ClosureCategory,
+      evidence_opened: evidenceOpened,
+      expected: seenClose,
+    }
     try {
-      await casesApi.closeCase(id, {
-        closure_category: closure.closure_category as ClosureCategory,
-        evidence_opened: evidenceOpened,
-      })
+      await casesApi.closeCase(id, sent)
       setAssessed('Agreed')
       afterClose()
       onChanged()
     } catch (e) {
+      const again = { ...sent, expected: undefined }
+      if (refused(e, 'Your agreement was not recorded: the case changed after you looked.', () => void agree(again))) return
       setNote(errorDetail(e, 'Couldn’t record your agreement'))
     } finally {
       setBusy(false)
@@ -2070,7 +2134,7 @@ export function CasePage({
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
-  const containBlock = <CaseRecommendations key={`recs-${id}`} caseId={id} canDecide={hasPermission('ai_decisions.approve')} refreshKey={needsCount} />
+  const containBlock = <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} />
 
   return (
     <div className="detail-pane case-page">
@@ -2211,7 +2275,8 @@ export function CasePage({
                   <span className="case-closed-line">
                     {closedLine(closure)}
                   </span>
-                  <p className="case-closed-verdict">{closure?.verdict || '—'}</p>
+                  <p className="case-closed-verdict">{closure?.verdict || 'No reason given'}</p>
+                  {closure?.verdict && reasonSource(closure) && <span className="case-closed-line">{reasonSource(closure)}</span>}
                   {closedScore && <DismissalScore score={closedScore} />}
                   {verdict && closureFlag(closure, verdict.word) && <VerdictBlock verdict={verdict} card={false} />}
                   <ClosedRows fold={fold} phase={foldPhase} shown={[report, closure?.verdict ?? '']} />
@@ -2220,7 +2285,7 @@ export function CasePage({
                       {(reviewable || assessed) && <span>Your assessment</span>}
                       {reviewable && (
                         <>
-                          <button type="button" className="btn primary" onClick={agree} disabled={busy}>Agree</button>
+                          <button type="button" className="btn primary" onClick={() => void agree()} disabled={busy}>Agree</button>
                           <button type="button" className="btn" onClick={() => setDisagreeing(true)} disabled={busy}>Disagree</button>
                         </>
                       )}
@@ -2238,7 +2303,7 @@ export function CasePage({
                               ownersOnly
                             />
                           </span>
-                          <button className="btn" onClick={reopen} disabled={busy}>Reopen</button>
+                          <button className="btn" onClick={() => void reopen()} disabled={busy}>Reopen</button>
                         </div>
                       )}
                       {reopenStale && <OwnerFix owner={reopenStale} canChange={canAssign} onAssignToMe={member ? onClaim : undefined} />}
@@ -2258,7 +2323,7 @@ export function CasePage({
                 {verdict && <VerdictBlock verdict={verdict} card />}
                 {startedCard}
                 {running && <NowCard fold={fold} phase={foldPhase} watch={watch} />}
-                {answeredHere && needsShown === 0 && <AnsweredCard answer={answer} watch={watch} />}
+                {answeredHere && needsShown === 0 && <AnsweredCard answer={answer} sending={queued !== undefined && pending.includes(queued.source_id)} watch={watch} />}
                 {stopped && <StoppedCard stopped={stopped} runId={runId} fold={fold} watch={watch} onRunAgain={canRunAgain ? () => setRerun(true) : undefined} onTab={chooseTab} />}
                 {rerun && rerunWf && (
                   <RunModal
@@ -2425,11 +2490,27 @@ export function CasePage({
             </section>
           )}
           {tab === 'Summary' && note && <p className="muted">{note}</p>}
-          <CloseCaseDialog open={closing} id={id} evidenceOpened={evidenceOpened} onClose={() => setClosing(false)} onClosed={() => { void loadNeeds(); afterClose(); onChanged() }} />
+          {tab === 'Summary' && moved && (
+            <CaseConflicts conflicts={moved.conflicts} lead={moved.lead}>
+              <button className="btn" onClick={moved.again} disabled={busy}>Go ahead anyway</button>
+              <button className="btn ghost" onClick={() => setMoved(null)} disabled={busy}>Dismiss</button>
+            </CaseConflicts>
+          )}
+          <CloseCaseDialog
+            open={closing}
+            id={id}
+            evidenceOpened={evidenceOpened}
+            expected={c ? { status: c.stored.status } : undefined}
+            onClose={() => setClosing(false)}
+            onClosed={() => { void loadNeeds(); afterClose(); onChanged() }}
+            onStale={onChanged}
+          />
           <CloseCaseDialog
             open={disagreeing}
             id={id}
             evidenceOpened={evidenceOpened}
+            expected={seenClose}
+            onStale={onChanged}
             title="Disagree · close it as"
             onClose={() => setDisagreeing(false)}
             onClosed={() => { setAssessed('Disagreed'); afterClose(); onChanged() }}

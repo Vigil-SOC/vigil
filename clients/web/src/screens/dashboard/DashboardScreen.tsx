@@ -120,7 +120,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   const allColumns = useMemo(() => {
     const base = baseFindingColumns(
       (f) => setDetailId(f.id),
-      (f) => openChat(findingPrompt(f)),
+      openChat && ((f) => openChat(findingPrompt(f))),
     )
     const extra = extraFindingColumns(rows)
     return [...base.slice(0, -1), ...extra, base[base.length - 1]]

@@ -77,10 +77,6 @@ export function factsPayloadOf(log: readonly LedgerRecord[]): FactsPayload | nul
   return typeof payload === "object" && payload !== null ? (payload as FactsPayload) : null;
 }
 
-export function hasFacts(log: readonly LedgerRecord[]): boolean {
-  return log.some((one) => one.kind === "facts");
-}
-
 // Sorted: the journal is jsonb, which reorders keys, and a resume or replay must
 // render the bytes the first turn did.
 const sorted = (held: Readonly<Record<string, unknown>>): [string, unknown][] => Object.entries(held).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));

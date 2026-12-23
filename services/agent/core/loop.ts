@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Budget, Refusal } from "../contracts/budget.js";
-import type { NewEvent, RunKind, StopCause } from "../contracts/events.js";
+import type { RunKind, StopCause } from "../contracts/events.js";
 import type { ToolResult } from "../contracts/tool.js";
 import type { Blocker } from "./brief.js";
 import type { Message, Provider } from "./provider.js";
@@ -188,16 +188,6 @@ export interface Outcome<T> {
   // What this turn spent, tallied by the turn itself: the pool's running total is only
   // this turn's spend when nothing else is spending concurrently.
   cost_usd: number;
-}
-
-// The workflow's events for this turn; the harness appends its own as it burns them.
-// No position is offered: the store assigns one, so concurrent turns cannot collide.
-export async function commitTurn<Kinds extends Record<string, unknown>>(
-  state: State<Kinds>,
-  runId: string,
-  own: readonly NewEvent<Kinds>[],
-): Promise<number> {
-  return state.append(runId, own);
 }
 
 // Derived from the call rather than generated, so a resumed run recognises the

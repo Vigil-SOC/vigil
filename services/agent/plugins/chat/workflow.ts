@@ -35,12 +35,6 @@ export interface ChatReport {
   pending: Outcome<string>["pending"];
 }
 
-// Every tool the config declared, because a chat config is assembled per request:
-// which tools a conversation may reach is the caller's answer, not the arch's.
-export function grantsOf(spec: RunSpec): Record<string, readonly string[]> {
-  return { lead: spec.tools.map((tool) => tool.id) };
-}
-
 // The client is stateless and posts the whole conversation each turn: the opening
 // message is what the prefix caches on, the rest is history the fold may take.
 export function conversationOf(turns: readonly Turn[]): { task: string; history: Message[] } {

@@ -340,7 +340,14 @@ async def get_comments(case_id: str):
     """Get all comments for case."""
     collab_service = CaseCollaborationService()
     comments = collab_service.get_case_comments(case_id)
-    return {"comments": CaseCommentSchema.dump_many(comments)}
+    # After the case read check above: anyone who may read the comments sees this.
+    hold = await asyncio.to_thread(parallel_hold.current)
+    return {
+        "comments": CaseCommentSchema.dump_many(comments),
+        "withheld_from_runs": (
+            "off" if hold is None else "parallel_run" if hold.run_id else "unchecked"
+        ),
+    }
 
 
 @router.post(

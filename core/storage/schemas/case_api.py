@@ -40,12 +40,35 @@ class CaseHeldImportsResponse(BaseModel):
     held: int
 
 
-class CaseFieldConflict(BaseModel):
-    """One field whose stored value is not what the caller last saw."""
+class CaseClosureView(BaseModel):
+    """What the closed summary shows. ``verdict`` is the stated reason."""
 
-    field: Literal["title", "description", "status", "priority", "assignee"]
+    closure_category: str
+    false_positive_cause: Optional[str] = None
+    closed_by: str
+    closed_by_kind: str
+    closed_at: Optional[str] = None
+    verdict: str = ""
+    # Who gave it, and ``given``, ``none`` or ``before`` (may be from an earlier close).
+    verdict_by: str = ""
+    verdict_state: str = "none"
+
+
+class CaseFieldConflict(BaseModel):
+    """One field whose stored value is not what the caller last saw.
+
+    ``closed_at`` is the close the caller saw: ``current`` is the standing
+    close's time, or ``reopened`` when the case is no longer closed.
+    ``standing_close`` is who decided what and when, on a closure conflict and
+    on a status conflict over a case that is closed now.
+    """
+
+    field: Literal[
+        "title", "description", "status", "priority", "assignee", "closed_at"
+    ]
     expected: Optional[str] = None
     current: Optional[str] = None
+    standing_close: Optional[CaseClosureView] = None
 
 
 class CaseConflictResponse(BaseModel):
@@ -188,17 +211,6 @@ class CaseInvestigationRef(BaseModel):
     grounded: Optional[bool] = None
 
 
-class CaseClosureView(BaseModel):
-    """What the closed summary shows. ``verdict`` is the stated reason."""
-
-    closure_category: str
-    false_positive_cause: Optional[str] = None
-    closed_by: str
-    closed_by_kind: str
-    closed_at: Optional[str] = None
-    verdict: str = ""
-
-
 class CaseRuleGuide(BaseModel):
     """What a finding's rule author said to check: a note and known false positives."""
 
@@ -334,6 +346,9 @@ class CaseSummaryResponse(BaseModel):
 
 class CaseCommentsResponse(BaseModel):
     comments: list[CaseCommentSchema]
+    # Whether runs read these: off, or withheld from them while a Parallel Run is
+    # on ("parallel_run") or Vigil couldn't check for one ("unchecked").
+    withheld_from_runs: Literal["off", "parallel_run", "unchecked"] = "off"
 
 
 class CaseWatchersResponse(BaseModel):
