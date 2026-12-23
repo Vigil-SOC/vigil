@@ -1,11 +1,9 @@
 import { IntegrationField, IntegrationMetadata } from './integrationSchema'
 import { basePath } from './basePath'
 import awsLogo from '../assets/vendors/aws.svg'
-import cloudflareLogo from '../assets/vendors/cloudflare.svg'
 import elasticLogo from '../assets/vendors/elastic.svg'
 import githubLogo from '../assets/vendors/github.svg'
 import googleLogo from '../assets/vendors/google.svg'
-import googleSecopsLogo from '../assets/vendors/google-secops.svg'
 import jiraLogo from '../assets/vendors/jira.svg'
 import microsoftDefenderLogo from '../assets/vendors/microsoft-defender.svg'
 import microsoftEntraIdLogo from '../assets/vendors/microsoft-entra-id.svg'
@@ -13,8 +11,6 @@ import microsoftTeamsLogo from '../assets/vendors/microsoft-teams.svg'
 import oktaLogo from '../assets/vendors/okta.svg'
 import opensearchLogo from '../assets/vendors/opensearch.svg'
 import pagerdutyLogo from '../assets/vendors/pagerduty.svg'
-import paloaltoLogo from '../assets/vendors/paloalto.svg'
-import sentineloneLogo from '../assets/vendors/sentinelone.svg'
 import slackLogo from '../assets/vendors/slack.svg'
 import splunkLogo from '../assets/vendors/splunk.svg'
 
@@ -221,66 +217,6 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     docs_url: 'https://www.crowdstrike.com/blog/tech-center/get-access-falcon-apis/',
   },
   {
-    id: 'sentinelone',
-    name: 'SentinelOne',
-    logo: sentineloneLogo,
-    category: 'EDR/XDR',
-    description: 'Integrate with SentinelOne for autonomous endpoint protection with AI-powered threat detection.',
-    functionality_type: 'Detection & Response',
-    fields: [
-      {
-        name: 'api_url',
-        label: 'API URL',
-        type: 'url',
-        required: true,
-        placeholder: 'https://your-instance.sentinelone.net',
-      },
-      {
-        name: 'api_token',
-        label: 'API Token',
-        type: 'password',
-        required: true,
-        placeholder: 'Your SentinelOne API token',
-      },
-    ],
-    docs_url: 'https://usea1-partners.sentinelone.net/docs/en/using-api-tokens.html',
-  },
-  {
-    id: 'carbon-black',
-    name: 'VMware Carbon Black',
-    category: 'EDR/XDR',
-    description: 'Connect to VMware Carbon Black Cloud for endpoint security and threat hunting.',
-    functionality_type: 'Detection & Response',
-    fields: [
-      {
-        name: 'url',
-        label: 'Carbon Black URL',
-        type: 'url',
-        required: true,
-        placeholder: 'https://defense.conferdeploy.net',
-      },
-      {
-        name: 'api_id',
-        label: 'API ID',
-        type: 'text',
-        required: true,
-      },
-      {
-        name: 'api_key',
-        label: 'API Secret Key',
-        type: 'password',
-        required: true,
-      },
-      {
-        name: 'org_key',
-        label: 'Organization Key',
-        type: 'text',
-        required: true,
-      },
-    ],
-    docs_url: 'https://developer.carbonblack.com/',
-  },
-  {
     id: 'microsoft-defender',
     name: 'Microsoft Defender',
     logo: microsoftDefenderLogo,
@@ -450,60 +386,6 @@ const INTEGRATIONS: IntegrationMetadata[] = [
       },
     ],
     docs_url: 'https://www.splunk.com/en_us/blog/artificial-intelligence/unlocking-ai-driven-operations-with-splunk-mcp-server-on-azure-marketplace.html',
-  },
-  {
-    id: 'cribl-stream',
-    name: 'Cribl Stream',
-    category: 'Data Pipeline',
-    description: 'Observability pipeline for collecting, processing, enriching, and routing security data. Normalize logs, reduce volume, and optimize data flow before AI analysis.',
-    functionality_type: 'Data Pipeline & Enrichment',
-    has_ui: false,
-    fields: [
-      {
-        name: 'server_url',
-        label: 'Cribl Stream Server URL',
-        type: 'url',
-        required: true,
-        placeholder: 'https://cribl.example.com:9000',
-        helpText: 'Cribl Stream API endpoint (usually port 9000)',
-      },
-      {
-        name: 'auth_type',
-        label: 'Authentication',
-        type: 'select',
-        required: true,
-        options: [
-          { value: 'local', label: 'Self-hosted (username and password)' },
-          { value: 'cloud', label: 'Cribl.Cloud (API client ID and secret)' },
-        ],
-      },
-      {
-        name: 'username',
-        label: 'Username',
-        type: 'text',
-        placeholder: 'admin',
-        helpText: 'Self-hosted only.',
-      },
-      {
-        name: 'password',
-        label: 'Password',
-        type: 'password',
-        helpText: 'Self-hosted only.',
-      },
-      {
-        name: 'client_id',
-        label: 'Client ID',
-        type: 'text',
-        helpText: 'Cribl.Cloud only: an API credential from Organization > API Credentials.',
-      },
-      {
-        name: 'client_secret',
-        label: 'Client Secret',
-        type: 'password',
-        helpText: 'Cribl.Cloud only.',
-      },
-    ],
-    docs_url: 'https://docs.cribl.io/stream/',
   },
   {
     id: 'elastic-siem',
@@ -777,75 +659,6 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     docs_url: 'https://docs.aws.amazon.com/security-lake/latest/userguide/subscriber-query-access.html',
   },
   {
-    id: 'wazuh',
-    name: 'Wazuh',
-    category: 'SIEM',
-    description: 'Read-only access to the Wazuh manager API: loaded rules, each agent\'s log collection, and testing a rule against a sample event. With the optional indexer credential, the vulnerability state the Day 1 Report matches against Vigil\'s KEV copy. Alerts are ingested by pointing the Elastic Security or OpenSearch integration at the Wazuh indexer (wazuh-alerts-4.x-* on 4.x, wazuh-findings-v5-* on 5.x).',
-    functionality_type: 'Log Analysis & SIEM',
-    proxy_supported: true,
-    fields: [
-      {
-        name: 'api_url',
-        label: 'Manager API URL',
-        type: 'url',
-        required: true,
-        placeholder: 'https://wazuh-manager.example.com:55000',
-        helpText: 'The Wazuh manager\'s server API, port 55000 by default. Not the indexer or the dashboard.',
-      },
-      {
-        name: 'username',
-        label: 'Username',
-        type: 'text',
-        required: true,
-        placeholder: 'vigil-reader',
-        helpText: 'A dedicated Wazuh server API user for Vigil, with a custom role holding only agent:read on agent:id:*, rules:read on rule:file:*, and logtest:run on *:*:*. Do not use wazuh or wazuh-wui. Wazuh\'s built-in readonly role has no logtest permission. Steps: docs/wazuh-api-user.md.',
-      },
-      {
-        name: 'password',
-        label: 'Password',
-        type: 'password',
-        required: true,
-      },
-      {
-        name: 'verify_ssl',
-        label: 'Verify SSL Certificate',
-        type: 'boolean',
-        default: true,
-      },
-      {
-        name: 'ca_cert_path',
-        label: 'CA Certificate Path',
-        type: 'text',
-        required: false,
-        placeholder: '/etc/vigil/certs/wazuh-root-ca.pem',
-        helpText: 'PEM trusted for this integration only, in place of the default store: the private CA that signed the server certificate. Applies to the manager and the indexer. A path on the Vigil backend host; mount it into the container. Leave blank for the default store. Ignored when SSL verification is off.',
-      },
-      {
-        name: 'indexer_url',
-        label: 'Indexer URL',
-        type: 'url',
-        required: false,
-        placeholder: 'https://wazuh-indexer.example.com:9200',
-        helpText: 'Optional. The Wazuh indexer, port 9200 by default, read only for the Day 1 Report\'s Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x, or Wazuh 5.x. Leave blank and that module reads not checked.',
-      },
-      {
-        name: 'indexer_username',
-        label: 'Indexer username',
-        type: 'text',
-        required: false,
-        placeholder: 'vigil-vulnerabilities',
-        helpText: 'An indexer user whose role allows read on wazuh-states-vulnerabilities-* and nothing else. Not admin.',
-      },
-      {
-        name: 'indexer_password',
-        label: 'Indexer password',
-        type: 'password',
-        required: false,
-      },
-    ],
-    docs_url: 'https://documentation.wazuh.com/current/user-manual/api/reference.html',
-  },
-  {
     id: 'azure-sentinel',
     name: 'Microsoft Sentinel',
     category: 'SIEM',
@@ -891,51 +704,6 @@ const INTEGRATIONS: IntegrationMetadata[] = [
       },
     ],
     docs_url: 'https://docs.microsoft.com/en-us/azure/sentinel/',
-  },
-  {
-    id: 'gcp-secops',
-    name: 'Google SecOps (Chronicle)',
-    logo: googleSecopsLogo,
-    category: 'SIEM',
-    description: 'Google Security Operations (formerly Chronicle) for cloud-native threat detection, investigation, and response. Query security telemetry with UDM search and detection rules.',
-    functionality_type: 'Log Analysis & SIEM',
-    fields: [
-      {
-        name: 'project_id',
-        label: 'GCP Project ID',
-        type: 'text',
-        required: true,
-        placeholder: 'my-gcp-project',
-        helpText: 'The Google Cloud project ID linked to your Chronicle instance.',
-      },
-      {
-        name: 'customer_id',
-        label: 'Chronicle Customer ID',
-        type: 'text',
-        required: true,
-        placeholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
-        helpText: 'Your Chronicle customer ID (UUID format).',
-      },
-      {
-        name: 'region',
-        label: 'Region',
-        type: 'text',
-        required: false,
-        placeholder: 'us',
-        helpText: 'Chronicle region (e.g., us, europe, asia-southeast1). Defaults to us.',
-      },
-      {
-        name: 'service_account_key',
-        label: 'Service account key (JSON)',
-        type: 'password',
-        multiline: true,
-        json: true,
-        required: false,
-        placeholder: '{\n  "type": "service_account",\n  ...\n}',
-        helpText: 'Optional. Paste the key file of a service account with Chronicle / SecOps read access (e.g. the Chronicle API Viewer role). The server reads it as a file only it can read. Leave blank to use the Application Default Credentials where the server runs (metadata server, workload identity).',
-      },
-    ],
-    docs_url: 'https://cloud.google.com/chronicle/docs',
   },
   {
     id: 'aws-security-hub',
@@ -1032,34 +800,6 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     docs_url: 'https://docs.aws.amazon.com/agent-toolkit/latest/userguide/understanding-mcp-server-tools.html',
   },
   {
-    id: 'gcp-scc',
-    name: 'Google Security Command Center',
-    category: 'Cloud Security',
-    description: 'Read Security Command Center findings and Cloud Asset Inventory for a Google Cloud project or organization, named on each call.',
-    functionality_type: 'Cloud Security Posture',
-    fields: [
-      {
-        name: 'service_account_key',
-        label: 'Service account key (JSON)',
-        type: 'password',
-        multiline: true,
-        json: true,
-        required: false,
-        placeholder: '{\n  "type": "service_account",\n  ...\n}',
-        helpText: 'Optional. Paste the key file of a service account with read access to Security Command Center and Cloud Asset Inventory. The server reads it as a file only it can read. Leave blank to use the Application Default Credentials where the server runs (metadata server, workload identity).',
-      },
-      {
-        name: 'organization_id',
-        label: 'Organization ID',
-        type: 'text',
-        required: false,
-        placeholder: 'e.g., 123456789',
-        helpText: 'Optional. The Google Cloud organization whose Security Command Center findings Vigil reads for failing controls on a Google Cloud resource; those reads are scoped by it. Left blank, those controls read as not checked.',
-      },
-    ],
-    docs_url: 'https://cloud.google.com/security-command-center/docs/how-to-programmatic-access',
-  },
-  {
     id: 'okta',
     name: 'Okta',
     logo: oktaLogo,
@@ -1135,143 +875,6 @@ const INTEGRATIONS: IntegrationMetadata[] = [
       },
     ],
     docs_url: 'https://github.com/netboxlabs/netbox-mcp-server',
-  },
-  {
-    id: 'palo-alto',
-    name: 'Palo Alto Networks',
-    logo: paloaltoLogo,
-    category: 'Network Security',
-    description:
-      "One PAN-OS firewall, vsys1: reads threat logs and blocks or unblocks single IPv4/IPv6 addresses by registering them under the User-ID tag 'vigil-block' (no commit, no expiry). One-time setup on the firewall: a dynamic address group filtered on 'vigil-block', used by an enabled deny or drop security rule, and an API key with User-ID and configuration read rights. Test fails until that group and rule exist.",
-    functionality_type: 'Network Protection',
-    fields: [
-      {
-        name: 'hostname',
-        label: 'Firewall Hostname',
-        type: 'text',
-        required: true,
-        placeholder: 'firewall.example.com',
-      },
-      {
-        name: 'api_key',
-        label: 'API Key',
-        type: 'password',
-        required: true,
-      },
-      {
-        name: 'verify_ssl',
-        label: 'Verify SSL Certificate',
-        type: 'boolean',
-        default: true,
-      },
-      {
-        name: 'ca_cert_path',
-        label: 'CA Certificate Path',
-        type: 'text',
-        required: false,
-        placeholder: '/etc/vigil/certs/root-ca.pem',
-        helpText: 'PEM trusted for this integration only, in place of the default store: the private CA that signed the server certificate. A path on the Vigil backend host; mount it into the container. Leave blank for the default store. Ignored when SSL verification is off.',
-      },
-    ],
-    docs_url: 'https://docs.paloaltonetworks.com/pan-os/10-0/pan-os-panorama-api',
-  },
-  {
-    id: 'agentgateway',
-    name: 'agentgateway',
-    category: 'Network Security',
-    description:
-      "Denies one AI agent's JWT identity at an agentgateway (v1.8.1, Kubernetes) by adding an expression to the one AgentgatewayPolicy you create for Vigil, and removes it again. One-time setup in the cluster: that policy, targeting the Gateway with the Gateway's jwtAuthentication and a Deny of [\"false\"], and a ServiceAccount allowed only get, patch and update on it by name. Test fails until the policy is in that shape.",
-    functionality_type: 'Network Protection',
-    fields: [
-      {
-        name: 'server_url',
-        label: 'API Server URL',
-        type: 'text',
-        required: true,
-        placeholder: 'https://k8s.example.com:6443',
-        helpText: 'The Kubernetes API server the MCP runner reaches. Admit it through MCP_RUNNER_EGRESS_ALLOW (Compose) or mcpRunner.networkPolicy.extraEgress (Helm).',
-      },
-      {
-        name: 'token',
-        label: 'Bearer Token',
-        type: 'password',
-        required: true,
-        helpText: "The ServiceAccount token minted for Vigil (kubectl create token). Vigil never reads an in-cluster account.",
-      },
-      {
-        name: 'namespace',
-        label: 'Namespace',
-        type: 'text',
-        required: true,
-        placeholder: 'agentgateway-system',
-      },
-      {
-        name: 'policy_name',
-        label: 'Policy Name',
-        type: 'text',
-        required: true,
-        placeholder: 'vigil-deny',
-        helpText: 'The AgentgatewayPolicy Vigil owns. Vigil never creates, deletes or touches another.',
-      },
-      {
-        name: 'claim',
-        label: 'Identity Claim',
-        type: 'text',
-        required: false,
-        default: 'sub',
-        helpText: "The JWT claim the Deny compares, lower-cased. Use azp where sub is the person an agent acts for.",
-      },
-      {
-        name: 'verify_ssl',
-        label: 'Verify SSL Certificate',
-        type: 'boolean',
-        default: true,
-      },
-      {
-        name: 'ca_cert_path',
-        label: 'CA Certificate Path',
-        type: 'text',
-        required: false,
-        placeholder: '/etc/vigil/certs/cluster-ca.pem',
-        helpText: "PEM trusted for this integration only: the cluster's CA. A path on the Vigil backend host; mount it into the container. Leave blank for the default store. Ignored when SSL verification is off.",
-      },
-    ],
-    docs_url: 'https://github.com/Vigil-SOC/vigil/blob/main/docs/agentgateway.md',
-  },
-  {
-    id: 'cloudflare',
-    name: 'Cloudflare',
-    logo: cloudflareLogo,
-    category: 'Network Security',
-    description:
-      'Cloudflare WAF, Zero Trust Gateway, and Access response actions, plus read-only IP/domain threat lookups. Lets Vigil propose and (with approval) execute WAF blocks, Gateway DNS/HTTP block policies, and Zero Trust session revocations.',
-    functionality_type: 'Network Protection',
-    fields: [
-      {
-        name: 'api_token',
-        label: 'API Token',
-        type: 'password',
-        required: true,
-        helpText:
-          'Create at Cloudflare → My Profile → API Tokens. Required scopes: Zone:Firewall Services:Edit, Account:Zero Trust:Edit, Account:Access:Edit, Account:Account Analytics:Read.',
-      },
-      {
-        name: 'account_id',
-        label: 'Account ID',
-        type: 'text',
-        required: false,
-        helpText: 'Required for Zero Trust Gateway and Access actions.',
-      },
-      {
-        name: 'zone_id',
-        label: 'Default Zone ID',
-        type: 'text',
-        required: false,
-        helpText:
-          'Optional default zone for WAF rules. Individual actions may override this.',
-      },
-    ],
-    docs_url: 'https://developers.cloudflare.com/api/',
   },
   {
     id: 'sqs-relay',
@@ -1569,84 +1172,6 @@ const INTEGRATIONS: IntegrationMetadata[] = [
       },
     ],
     docs_url: 'https://docs.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook',
-  },
-  {
-    id: 'atomic-red-team',
-    name: 'Atomic Red Team',
-    category: 'Forensics & Analysis',
-    description: 'Invoke one Atomic Red Team technique on a host listed under Settings → Limits & autonomy; any other host is refused. Operator installs the runner; Vigil does not vendor the atomics repo.',
-    functionality_type: 'Adversary Emulation',
-    fields: [
-      {
-        name: 'runner_path',
-        label: 'Runner path',
-        type: 'text',
-        required: true,
-        placeholder: '/usr/local/bin/art-runner',
-        helpText: 'Operator-installed executable. Invoked as `<runner> --technique <id> --hostname <host>` with optional `--atomics-path`.',
-      },
-      {
-        name: 'atomics_path',
-        label: 'Atomics path',
-        type: 'text',
-        required: false,
-        placeholder: '/opt/atomic-red-team/atomics',
-        helpText: 'Directory of Atomic YAML tests. Leave empty if the runner has its own default.',
-      },
-    ],
-    docs_url: 'https://github.com/redcanaryco/atomic-red-team',
-  },
-
-  {
-    id: 'vstrike',
-    name: 'CloudCurrent VStrike',
-    category: 'Network Security',
-    description:
-      "Embed VStrike's network topology UI inside Vigil case investigations. Vigil drives which network and what kill-chain to play; VStrike streams the visualization back via WebSocket. Provides segment, criticality, mission-system, blast-radius, and attack-path enrichment to every Vigil agent.",
-    functionality_type: 'Data Enrichment',
-    fields: [
-      {
-        name: 'url',
-        label: 'VStrike Base URL',
-        type: 'url',
-        required: true,
-        placeholder: 'https://vstrike.net',
-        helpText: 'Base URL of your VStrike deployment.',
-      },
-      {
-        name: 'username',
-        label: 'Username',
-        type: 'text',
-        required: true,
-        placeholder: 'deeptempo_manager',
-        helpText:
-          'VStrike account username. Vigil exchanges username + password for a JWT via /mcp-login and refreshes it automatically — no API key paste needed.',
-      },
-      {
-        name: 'password',
-        label: 'Password',
-        type: 'password',
-        required: true,
-        placeholder: 'Password for the VStrike account',
-        helpText:
-          'VStrike account password. Stored encrypted at ~/.vigil/secrets.enc — never written to disk in plaintext.',
-      },
-      {
-        name: 'verify_ssl',
-        label: 'Verify SSL Certificate',
-        type: 'boolean',
-        default: true,
-      },
-      {
-        name: 'ca_cert_path',
-        label: 'CA Certificate Path',
-        type: 'text',
-        required: false,
-        placeholder: '/etc/vigil/certs/root-ca.pem',
-        helpText: 'PEM trusted for this integration only, in place of the default store: the private CA that signed the server certificate. A path on the Vigil backend host; mount it into the container. Leave blank for the default store. Ignored when SSL verification is off.',
-      },
-    ],
-    docs_url: 'https://cloudcurrent.biz/vstrike',
   },
 ]
 

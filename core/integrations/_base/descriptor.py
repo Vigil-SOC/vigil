@@ -43,6 +43,10 @@ _COERCERS: Dict[str, Callable[[Any], Any]] = {
 }
 
 
+# ``IntegrationField.form_default`` for a field the form shows blank.
+BLANK = object()
+
+
 # The help text of every ``ca_cert_path`` field.
 CA_CERT_HELP = (
     "PEM trusted for this integration only, in place of the default store: the "
@@ -84,6 +88,8 @@ class IntegrationField:
     required: bool = False
     # The form's starting value when it is not what an unset field resolves to
     # (``default``): the form offers it, the resolver never returns it.
+    # ``BLANK`` keeps ``default`` out of the form: the field shows blank, and
+    # the default still resolves (Google SecOps' region, shown as a placeholder).
     form_default: Any = None
     kind: Optional[str] = None
     # A select's choices, as (value, label).
@@ -197,7 +203,9 @@ class IntegrationDescriptor:
     # the console keeps its static entry. When served, ``category`` is the
     # card's group label (``MCP_CATEGORIES`` in the console).
     name: Optional[str] = None
+    # The drawer's text; ``summary`` is the card's line when it is shorter.
     description: Optional[str] = None
+    summary: Optional[str] = None
     docs_url: Optional[str] = None
     functionality_type: Optional[str] = None
     # An SVG file name beside descriptor.py, served by the backend.

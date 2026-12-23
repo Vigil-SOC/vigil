@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
-import { getAllIntegrations } from '../../config/integrations'
-import { serverForIntegration } from '../settings/integrationsData'
+import { useIntegrations } from '../../shared/useIntegrations'
+import { categoryRank, serverForIntegration } from '../settings/integrationsData'
 import { sourceOf } from '../../config/sourceBadges'
 import { DATA_SOURCE_CATEGORIES } from './setupSteps'
 import { configApi, mcpApi } from '../../services/api'
@@ -30,6 +30,8 @@ const CATEGORY_ICON: Record<string, IconName> = {
   'Network Security': 'graph',
   'Data Pipeline': 'flow',
   'Detection & AI': 'brain',
+  'SIEM / Data Lake': 'chart',
+  'EDR / XDR': 'shield',
 }
 const TILE_COUNT = 6
 
@@ -89,13 +91,16 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
     loadServers()
   }, [loadServers])
 
-  // only sources with a live MCP server behind them and a form to fill; the rest are dead ends
+  // only sources with a live MCP server behind them and a form to fill; the rest are dead ends.
+  // In card-group order: served definitions merge after the static list, which would push them off the first tiles.
+  const catalog = useIntegrations()
   const dataSources = useMemo(() => {
     if (!availableServers) return []
-    return getAllIntegrations().filter(
-      (i) => i.fields.length > 0 && DATA_SOURCE_CATEGORIES.has(i.category) && availableServers.has(serverForIntegration(i.id)),
-    )
-  }, [availableServers])
+    const rank = (i: IntegrationMetadata) => categoryRank(serverForIntegration(i.id))
+    return catalog
+      .filter((i) => i.fields.length > 0 && DATA_SOURCE_CATEGORIES.has(i.category) && availableServers.has(serverForIntegration(i.id)))
+      .sort((a, b) => rank(a) - rank(b))
+  }, [availableServers, catalog])
 
   const found = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -248,7 +253,7 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
             integration={selected}
             existingConfig={cfg.current.integrations[selected.id] ?? {}}
             secretsSet={cfg.current.secrets_set[selected.id] ?? {}}
-            sourceId={sourceOf(selected)}
+            sourceId={selected.polled === false ? undefined : sourceOf(selected)}
             onTest={(config) => handleSave(selected, config)}
             onAdvance={onAdvance}
             onAnother={() => setPicked(null)}
