@@ -3999,8 +3999,7 @@ export interface paths {
         /**
          * Get Loglm Status
          * @description LogLM's one status (#6089): intake on/off (the ``loglm`` row's
-         *     ``enabled``), findings received, pushes refused while off, and the
-         *     connector, agent-tools and admin-panel facts.
+         *     ``enabled``), findings received, and pushes refused while off.
          */
         get: operations["get_api_config_integrations_loglm_status"];
         put?: never;

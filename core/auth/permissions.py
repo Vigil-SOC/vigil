@@ -45,7 +45,7 @@ LEDGERS_ERASE = "ledgers.erase"
 # The permission vocabulary (#2915). ``permissions`` is each name's origin.
 # ``builtins`` is what an unmodified built-in holds once 0008 has run.
 # A revision must not import this: its grants are frozen literals.
-# users.*, findings.*, cases.read/write/delete, audit.*, medic.*, loglm.view,
+# users.*, findings.*, cases.read/write/delete, audit.*, medic.*,
 # ai_chat.use, ai_decisions.approve and integrations.write stay as they are
 # and are not re-originated. settings.read and settings.write are gone:
 # 0030 removed them from every role; "split from" below records the origin.
@@ -116,7 +116,6 @@ CATALOG = {
             "integrations.read": True,
             "integrations.write": True,
             LEDGERS_ERASE: True,
-            "loglm.view": True,
             "medic.admin": True,
             "medic.read": True,
             "platform.read": True,
@@ -145,7 +144,6 @@ CATALOG = {
             "findings.write": True,
             "integrations.read": True,
             "integrations.write": False,
-            "loglm.view": True,
             "platform.read": True,
             "users.read": False,
         },
@@ -173,7 +171,6 @@ CATALOG = {
             "integrations.install": True,
             "integrations.read": True,
             "integrations.write": True,
-            "loglm.view": True,
             "medic.read": True,
             "platform.read": True,
             "platform.write": True,
@@ -201,7 +198,6 @@ CATALOG = {
             "integrations.install": True,
             "integrations.read": True,
             "integrations.write": True,
-            "loglm.view": True,
             "platform.read": True,
             "users.read": True,
         },
@@ -291,7 +287,7 @@ PRESETS = {
         "permissions": {
             k: True
             for k in sorted(KNOWN_PERMISSIONS)
-            if k.endswith(".read") or k in ("loglm.view", "cases.export")
+            if k.endswith(".read") or k == "cases.export"
         },
     },
 }
