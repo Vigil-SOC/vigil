@@ -1944,6 +1944,11 @@
   "nullable": false,
   "type": "integer"
  },
+ "column chat_messages.stop_cause": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(80)"
+ },
  "column chat_messages.thinking": {
   "default": null,
   "nullable": true,

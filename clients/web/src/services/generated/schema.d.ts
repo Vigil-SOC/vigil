@@ -3974,8 +3974,7 @@ export interface paths {
         /**
          * Get Loglm Status
          * @description LogLM's one status (#6089): intake on/off (the ``loglm`` row's
-         *     ``enabled``), findings received, pushes refused while off, and the
-         *     connector, agent-tools and admin-panel facts.
+         *     ``enabled``), findings received, and pushes refused while off.
          */
         get: operations["get_api_config_integrations_loglm_status"];
         put?: never;
@@ -15443,7 +15442,10 @@ export interface components {
             model_id: string;
             /** Provider Id */
             provider_id: string;
-            /** Settings */
+            /**
+             * Settings
+             * @description Free-form per-assignment settings: effort, fallback_model_id, and fallback_provider_id (the fallback's provider row; absent is this row's own provider).
+             */
             settings?: {
                 [key: string]: unknown;
             };
@@ -20944,6 +20946,11 @@ export interface components {
              * @description queued, running or terminal.
              */
             status: string;
+            /**
+             * Stop Cause
+             * @description Why it stopped, beside the outcome. On a completed run: the answer was cut off and is incomplete.
+             */
+            stop_cause?: string | null;
         };
         /**
          * S3Config

@@ -403,9 +403,8 @@ export default function FederationSection({ notify }: SectionProps) {
   const onLoglm = async (want: boolean) => {
     setLoglmBusy(true)
     try {
-      const res = await setLoglm(want)
-      if (res.ok) notify('ok', `LogLM findings ${want ? 'accepted again' : 'refused until you switch it on'}.`)
-      else notify('err', `LogLM intake is ${want ? 'on' : 'off'}, but its agent tools could not be switched.`)
+      await setLoglm(want)
+      notify('ok', `LogLM findings ${want ? 'accepted again' : 'refused until you switch it on'}.`)
     } catch {
       notify('err', `Could not switch LogLM ${want ? 'on' : 'off'}.`)
     }

@@ -1,3 +1,4 @@
+import type { StopCause } from "../../contracts/events.js";
 import type { StreamEvent } from "../../core/stream.js";
 
 // The vocabulary the console parses, and nothing else. It skips a shape it does
@@ -7,6 +8,8 @@ export type ChatEvent =
   | { type: "reasoning"; content: string }
   | { type: "tool_processing" }
   | { type: "approval_required"; checkpoint_id: string; tool: string | null; args: string | null }
+  // After the answer, when the provider cut it off: the text stands, and is incomplete.
+  | { type: "stop"; stop_cause: StopCause }
   | { error: string };
 
 // What the harness reports, said in the console's words. tool_result and usage
@@ -21,6 +24,8 @@ export function chatEvents(event: StreamEvent<string>): ChatEvent[] {
       return [{ type: "tool_processing" }];
     case "approval_required":
       return parked(event.pending);
+    case "done":
+      return event.outcome.stop_cause === undefined ? [] : [{ type: "stop", stop_cause: event.outcome.stop_cause }];
     case "failed":
       return [{ error: event.outcome.reason }];
     default:

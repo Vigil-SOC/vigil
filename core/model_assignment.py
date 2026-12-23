@@ -14,7 +14,13 @@ from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
-from core.llm.providers.registry import FALLBACK_KEY, catalogue_of, is_valid_component
+from core.llm.providers.registry import (
+    FALLBACK_KEY,
+    FALLBACK_PROVIDER_KEY,
+    catalogue_of,
+    fallback_of,
+    is_valid_component,
+)
 from core.llm.target import blank_model
 from core.response.ceiling import investigation_model, judge_after_commit
 from core.storage.config_service import write_config_audit
@@ -26,6 +32,7 @@ logger = logging.getLogger(__name__)
 class ComponentAssignmentUpdate(BaseModel):
     provider_id: str
     model_id: str
+    # effort, fallback_model_id and fallback_provider_id (absent: provider_id).
     settings: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -35,45 +42,62 @@ class AssignmentRefused(Exception):
 
 
 def audited(row: Optional[AIModelConfig]) -> Optional[Dict[str, str]]:
-    """What the audit diffs: provider and model, plus the fallback when set."""
+    """What the audit diffs: provider and model, plus the fallback and its
+    provider when set."""
     if row is None:
         return None
     pair = {"provider_id": row.provider_id, "model_id": row.model_id}
-    fallback = blank_model((row.settings or {}).get(FALLBACK_KEY))
+    fallback = fallback_of(row.provider_id, row.settings)
     if fallback:
-        pair[FALLBACK_KEY] = fallback
+        pair[FALLBACK_PROVIDER_KEY], pair[FALLBACK_KEY] = fallback
     return pair
 
 
 def _settings_with_fallback(
-    payload: ComponentAssignmentUpdate, row: Optional[AIModelConfig]
+    db: Any, payload: ComponentAssignmentUpdate, row: Optional[AIModelConfig]
 ) -> Dict[str, Any]:
     """The settings to store. A payload that omits the fallback keeps the stored
-    one (so a model-only PUT can't wipe it) unless the provider changed, which
-    would make it cross-provider. An explicit null or blank clears it."""
+    one (so a model-only PUT can't wipe it), still on the provider it named. An
+    explicit null or blank clears it.
+
+    The fallback may be on another provider, stored as ``FALLBACK_PROVIDER_KEY``;
+    unset means the row's own provider, so it is only written when it differs."""
     settings = dict(payload.settings)
-    if FALLBACK_KEY in settings:
-        fallback = blank_model(settings[FALLBACK_KEY])
-    elif row is not None and row.provider_id == payload.provider_id:
-        fallback = blank_model((row.settings or {}).get(FALLBACK_KEY))
+    given = FALLBACK_KEY in settings
+    if given:
+        model = blank_model(settings[FALLBACK_KEY])
+        provider_id = blank_model(settings.get(FALLBACK_PROVIDER_KEY))
+        fallback = (provider_id or payload.provider_id, model) if model else None
     else:
-        fallback = None
-    # Never cross-provider, even when the payload carries one.
-    if row is not None and row.provider_id != payload.provider_id:
-        fallback = None
-    # A model change can land on the stored fallback; that's no fallback at all.
-    if fallback == payload.model_id and FALLBACK_KEY not in payload.settings:
-        fallback = None
+        fallback = fallback_of(row.provider_id, row.settings) if row else None
+        # A model change can land on the stored fallback; that's no fallback at all.
+        if fallback == (payload.provider_id, payload.model_id):
+            fallback = None
     settings.pop(FALLBACK_KEY, None)
+    settings.pop(FALLBACK_PROVIDER_KEY, None)
     if fallback:
-        if fallback == payload.model_id:
+        provider_id, model = fallback
+        if fallback == (payload.provider_id, payload.model_id):
             raise AssignmentRefused("fallback must differ from the model")
-        known = catalogue_of(payload.provider_id)
-        if known and fallback not in known:
-            raise AssignmentRefused(
-                f"provider {payload.provider_id} cannot serve {fallback}"
-            )
-        settings[FALLBACK_KEY] = fallback
+        if given and provider_id != payload.provider_id:
+            other = db.get(LLMProviderConfig, provider_id)
+            if other is None or not other.is_active:
+                raise AssignmentRefused(
+                    f"fallback provider {provider_id} is missing or not active"
+                )
+            # The gateway routes by provider type, so this would be the same call.
+            own = db.get(LLMProviderConfig, payload.provider_id)
+            if model == payload.model_id and own.provider_type == other.provider_type:
+                raise AssignmentRefused(
+                    "fallback must differ from the model: both providers "
+                    f"route as {other.provider_type}/{model}"
+                )
+        known = catalogue_of(provider_id)
+        if known and model not in known:
+            raise AssignmentRefused(f"provider {provider_id} cannot serve {model}")
+        if provider_id != payload.provider_id:
+            settings[FALLBACK_PROVIDER_KEY] = provider_id
+        settings[FALLBACK_KEY] = model
     return settings
 
 
@@ -131,7 +155,7 @@ def write_assignment(
     judge_on_commit(db, component)
     row = db.get(AIModelConfig, component)
     before = audited(row)
-    settings = _settings_with_fallback(payload, row)
+    settings = _settings_with_fallback(db, payload, row)
     if row is None:
         row = AIModelConfig(
             component=component,
@@ -193,7 +217,7 @@ def assign_value(db: Any, component: str, value: str, actor: str) -> AIModelConf
     kept = {
         k: v
         for k, v in ((source.settings if source else None) or {}).items()
-        if k != FALLBACK_KEY
+        if k not in (FALLBACK_KEY, FALLBACK_PROVIDER_KEY)
     }
     if effort is not None:
         if effort not in ("low", "medium", "high", NO_EFFORT):

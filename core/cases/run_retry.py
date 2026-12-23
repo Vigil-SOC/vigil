@@ -58,8 +58,9 @@ TRANSIENT = re.compile(
 
 
 # Typed causes that pass. provider_auth_refused, output_truncated,
-# nothing_left_to_hunt and unknown do not, whatever their message says.
-# gateway_budget_refused passes only when the key has room again (budget_room).
+# content_filtered, nothing_left_to_hunt and unknown do not, whatever their
+# message says. gateway_budget_refused passes only when the key has room again
+# (budget_room).
 PASSING_STOP_CAUSES = frozenset({"rate_limited", "model_unavailable"})
 BUDGET_REFUSED = "gateway_budget_refused"
 

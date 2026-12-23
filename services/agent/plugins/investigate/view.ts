@@ -91,6 +91,8 @@ export function investigateView(
     budgets: kernel.budgets,
     status: kernel.status,
     outcome: kernel.outcome,
+    // Beside the outcome: a model call that ended the run, or an answer the provider cut off.
+    ...(kernel.stop_cause === undefined ? {} : { stop_cause: kernel.stop_cause }),
     reason: kernel.reason,
     iterations: decisions.length,
     dispatched: kernel.calls.length,

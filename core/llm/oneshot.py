@@ -43,7 +43,7 @@ async def complete(
     dispatch errors propagate to the caller. ``caller`` and
     ``served`` go on the call's ``llm_interaction_logs`` row."""
     from core.llm.router.router import LLMRouter
-    from core.llm.target import resolve_dispatch, resolve_effort
+    from core.llm.target import fallback_route, resolve_dispatch, resolve_effort
 
     # The assignment lookup reads the database; keep it off the event loop
     # so the API answers while a draft is written (#3180).
@@ -52,6 +52,9 @@ async def complete(
         raise NoProviderConfigured(NOT_CONFIGURED)
     provider, model = resolved
     effort = await asyncio.to_thread(resolve_effort, component)
+    fallback = await asyncio.to_thread(
+        fallback_route, component, provider.provider_type, model
+    )
     messages = list(context or []) + [{"role": "user", "content": message}]
     result = await LLMRouter().dispatch(
         provider=provider,
@@ -62,6 +65,7 @@ async def complete(
         effort=effort,
         caller=caller,
         served=served,
+        fallback=fallback,
     )
     if result.get("finish_reason") == "length":
         raise ReplyCutShort(CUT_SHORT)
