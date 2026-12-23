@@ -18,18 +18,11 @@ from __future__ import annotations
 import logging
 import re
 from types import MappingProxyType
-from typing import Any, Optional
+from typing import Any
+
+from opentelemetry.sdk.trace import SpanProcessor
 
 logger = logging.getLogger(__name__)
-
-try:
-    from opentelemetry.sdk.trace import SpanProcessor
-
-    _SDK_AVAILABLE = True
-except ImportError:
-    SpanProcessor = object  # type: ignore[assignment,misc]
-    _SDK_AVAILABLE = False
-
 
 # ---------------------------------------------------------------------------
 # Blocklist patterns
@@ -105,7 +98,7 @@ _SECRET_VALUE_PATTERNS: list[re.Pattern[str]] = [
 _KEY_SEP_RE = re.compile(r"[._\-]")
 
 
-class SensitiveAttributeScrubber(SpanProcessor):  # type: ignore[misc]
+class SensitiveAttributeScrubber(SpanProcessor):
     """
     Blocklist-based SpanProcessor that redacts sensitive span attributes.
 
@@ -166,13 +159,7 @@ class SensitiveAttributeScrubber(SpanProcessor):  # type: ignore[misc]
     # SpanProcessor interface
     # ------------------------------------------------------------------
 
-    def on_start(self, span: Any, parent_context: Optional[Any] = None) -> None:
-        pass  # Nothing to do before span ends
-
     def on_end(self, span: Any) -> None:
-        if not _SDK_AVAILABLE:
-            return
-
         try:
             attrs = span.attributes
             if not attrs:
@@ -195,9 +182,3 @@ class SensitiveAttributeScrubber(SpanProcessor):  # type: ignore[misc]
 
         except Exception as exc:
             logger.debug("Sanitizer on_end failed (non-fatal): %s", exc)
-
-    def on_shutdown(self) -> None:
-        pass
-
-    def force_flush(self, timeout_millis: int = 30_000) -> bool:
-        return True

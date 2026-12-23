@@ -36,8 +36,44 @@ GCP_SCC = register_descriptor(
                 "service_account_key",
                 secret=True,
                 file_env="GOOGLE_APPLICATION_CREDENTIALS",
+                label="Service account key (JSON)",
+                multiline=True,
+                json=True,
+                placeholder='{\n  "type": "service_account",\n  ...\n}',
+                help=(
+                    "Optional. Paste the key file of a service account with read "
+                    "access to Security Command Center and Cloud Asset Inventory. "
+                    "The server reads it as a file only it can read. Leave blank to "
+                    "use the Application Default Credentials where the server runs "
+                    "(metadata server, workload identity)."
+                ),
             ),
-            IntegrationField("organization_id"),
+            IntegrationField(
+                "organization_id",
+                label="Organization ID",
+                placeholder="e.g., 123456789",
+                help=(
+                    "Optional. The Google Cloud organization whose Security Command "
+                    "Center findings Vigil reads for failing controls on a Google "
+                    "Cloud resource; those reads are scoped by it. Left blank, those "
+                    "controls read as not checked."
+                ),
+            ),
+        ),
+        name="Google Security Command Center",
+        description=(
+            "Read Security Command Center findings and Cloud Asset Inventory "
+            "for a Google Cloud project or organization, named on each call."
+        ),
+        summary=(
+            "Search Google Cloud Security Command Center findings by resource, "
+            "class, category and state, read their details and remediation, and "
+            "mute or unmute a finding."
+        ),
+        functionality_type="Cloud Security Posture",
+        docs_url=(
+            "https://cloud.google.com/security-command-center/docs/"
+            "how-to-programmatic-access"
         ),
     )
 )

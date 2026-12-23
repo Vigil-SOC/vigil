@@ -9,7 +9,8 @@ from core.integrations._base.descriptor import (
 ATOMIC_RED_TEAM = register_descriptor(
     IntegrationDescriptor(
         id="atomic-red-team",
-        category="Forensics & Analysis",
+        # No Source Tier, as before: an emulation runner observes nothing.
+        category="Adversary Emulation",
         mcp_servers={
             # Operator-installed Atomic Red Team runner. Configure runner_path (and
             # optional atomics_path) in Settings → Integrations. The runner takes
@@ -27,8 +28,37 @@ ATOMIC_RED_TEAM = register_descriptor(
             },
         },
         fields=(
-            IntegrationField("runner_path"),
-            IntegrationField("atomics_path"),
+            IntegrationField(
+                "runner_path",
+                label="Runner path",
+                required=True,
+                placeholder="/usr/local/bin/art-runner",
+                help=(
+                    "Operator-installed executable. Invoked as `<runner> --technique "
+                    "<id> --hostname <host>` with optional `--atomics-path`."
+                ),
+            ),
+            IntegrationField(
+                "atomics_path",
+                label="Atomics path",
+                placeholder="/opt/atomic-red-team/atomics",
+                help=(
+                    "Directory of Atomic YAML tests. Leave empty if the runner has "
+                    "its own default."
+                ),
+            ),
         ),
+        name="Atomic Red Team",
+        description=(
+            "Invoke one Atomic Red Team technique on a host listed under "
+            "Settings → Limits & autonomy; any other host is refused. Operator "
+            "installs the runner; Vigil does not vendor the atomics repo."
+        ),
+        summary=(
+            "Invoke one Atomic Red Team technique on a host the operator has "
+            "listed. Disabled until toggled; saving config does not run the runner."
+        ),
+        functionality_type="Adversary Emulation",
+        docs_url="https://github.com/redcanaryco/atomic-red-team",
     )
 )

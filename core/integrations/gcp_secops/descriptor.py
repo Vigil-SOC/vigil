@@ -20,7 +20,7 @@ GCP_SECOPS_REQUIRED = ("project_id", "customer_id")
 GCP_SECOPS = register_descriptor(
     IntegrationDescriptor(
         id="gcp-secops",
-        category="SIEM",
+        category="SIEM / Data Lake",
         mcp_servers={
             # Pin mcp 1.x: this server uses the v1 mcp.server.fastmcp API, which mcp 2.x
             # removed.
@@ -41,15 +41,62 @@ GCP_SECOPS = register_descriptor(
             },
         },
         fields=(
-            IntegrationField("project_id"),
-            IntegrationField("customer_id"),
+            IntegrationField(
+                "project_id",
+                label="GCP Project ID",
+                required=True,
+                placeholder="my-gcp-project",
+                help="The Google Cloud project ID linked to your Chronicle instance.",
+            ),
+            IntegrationField(
+                "customer_id",
+                label="Chronicle Customer ID",
+                required=True,
+                placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+                help="Your Chronicle customer ID (UUID format).",
+            ),
             # The launch passes CHRONICLE_REGION even when empty; never send "".
-            IntegrationField("region", default="us"),
+            # The form shows "us" only as the placeholder.
+            IntegrationField(
+                "region",
+                default="us",
+                form_default=False,
+                label="Region",
+                placeholder="us",
+                help=(
+                    "Chronicle region (e.g., us, europe, asia-southeast1). "
+                    "Defaults to us."
+                ),
+            ),
             IntegrationField(
                 "service_account_key",
                 secret=True,
                 file_env="GOOGLE_APPLICATION_CREDENTIALS",
+                label="Service account key (JSON)",
+                multiline=True,
+                json=True,
+                placeholder='{\n  "type": "service_account",\n  ...\n}',
+                help=(
+                    "Optional. Paste the key file of a service account with "
+                    "Chronicle / SecOps read access (e.g. the Chronicle API Viewer "
+                    "role). The server reads it as a file only it can read. Leave "
+                    "blank to use the Application Default Credentials where the "
+                    "server runs (metadata server, workload identity)."
+                ),
             ),
         ),
+        name="Google SecOps (Chronicle)",
+        description=(
+            "Google Security Operations (formerly Chronicle) for cloud-native "
+            "threat detection, investigation, and response. Query security "
+            "telemetry with UDM search and detection rules."
+        ),
+        summary=(
+            "Query Google SecOps (Chronicle) for UDM security events, detection "
+            "rules, and threat investigation."
+        ),
+        functionality_type="Log Analysis & SIEM",
+        docs_url="https://cloud.google.com/chronicle/docs",
+        logo="google-secops.svg",
     )
 )
