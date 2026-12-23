@@ -6,11 +6,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from core.config import get_settings
+from core.run_ids import run_id_for  # noqa: F401  (re-exported for its callers)
 from core.secrets import get_secret
 from core.telemetry import inject_traceparent
 from core.workflows.workflow_run_service import LIST_RUNS_MAX, WorkflowRunService
@@ -23,14 +23,6 @@ _TOKEN_TOTALS = ("input", "output", "cache_read", "cache_write")
 # None = no read yet, True = failing, False = ok. An outage logs one ERROR; the
 # first success after it, or a process's first read of all, logs one recovery line.
 _read_failing: Optional[bool] = None
-
-# An investigation id is ours and is not a uuid; a run id is. Derived rather than
-# stored so the same investigation always addresses the same run.
-RUNS = uuid.UUID("6ba7b813-9dad-11d1-80b4-00c04fd430c8")
-
-
-def run_id_for(investigation_id: str) -> str:
-    return str(uuid.uuid5(RUNS, investigation_id))
 
 
 def agent_route(path: str) -> str:

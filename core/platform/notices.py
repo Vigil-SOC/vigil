@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from core.audit import trail
 from core.platform.email_service import mail_is_configured, send_email
 from core.platform.user_agent import browser_of
+from core.run_ids import run_id_for
 from core.storage.connection import get_db_manager
 from core.storage.models import CaseNotification, SignIn, User
 from core.time import utcnow
@@ -381,8 +382,6 @@ _RUN_KINDS = frozenset(
 def run_link(meta: Dict[str, Any]) -> Optional[str]:
     """Where a run notice opens: its case's Checked tab narrowed to the run, or
     the run on Workflows when it has no case."""
-    from core.agents.projections import run_id_for
-
     # A non-string id (a hand-edited row) gives no link rather than failing the listing.
     inv, run, case = (
         v if isinstance(v, str) and v else None
