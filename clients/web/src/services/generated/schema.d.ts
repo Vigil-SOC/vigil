@@ -13938,6 +13938,12 @@ export interface components {
         CaseCommentsResponse: {
             /** Comments */
             comments: components["schemas"]["CaseCommentSchema"][];
+            /**
+             * Withheld From Runs
+             * @default off
+             * @enum {string}
+             */
+            withheld_from_runs: "off" | "parallel_run" | "unchecked";
         };
         /**
          * CaseConflictResponse

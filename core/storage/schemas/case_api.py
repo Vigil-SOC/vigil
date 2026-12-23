@@ -346,6 +346,9 @@ class CaseSummaryResponse(BaseModel):
 
 class CaseCommentsResponse(BaseModel):
     comments: list[CaseCommentSchema]
+    # Whether runs read these: off, or withheld from them while a Parallel Run is
+    # on ("parallel_run") or Vigil couldn't check for one ("unchecked").
+    withheld_from_runs: Literal["off", "parallel_run", "unchecked"] = "off"
 
 
 class CaseWatchersResponse(BaseModel):
