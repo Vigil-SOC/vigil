@@ -42,7 +42,7 @@ def quote_call(
     """
     if not model_id or not provider_type:
         logger.warning(
-            "compute_call_cost: missing model_id/provider_type (got %r / %r); "
+            "quote_call: missing model_id/provider_type (got %r / %r); "
             "recording the call as unpriced",
             model_id,
             provider_type,
@@ -55,7 +55,7 @@ def quote_call(
         resolved = get_registry().get_rates(model_id, provider_type)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "compute_call_cost: model_registry lookup failed for %s/%s (%s); "
+            "quote_call: model_registry lookup failed for %s/%s (%s); "
             "recording the call as unpriced",
             provider_type,
             model_id,
@@ -79,26 +79,3 @@ def quote_call(
         cache_write_rate,
         resolved.get("rates_fetched_at"),
     )
-
-
-def compute_call_cost(
-    model_id: Optional[str],
-    provider_type: Optional[str],
-    input_tokens: int,
-    output_tokens: int,
-    cache_read_tokens: int = 0,
-    cache_creation_tokens: int = 0,
-) -> Optional[float]:
-    """USD cost of a single LLM call, or ``None`` if it cannot be priced.
-
-    The router metrics path wants only the dollar. The rates and fetch time
-    from the same read are on :func:`quote_call`.
-    """
-    return quote_call(
-        model_id,
-        provider_type,
-        input_tokens,
-        output_tokens,
-        cache_read_tokens,
-        cache_creation_tokens,
-    ).cost_usd

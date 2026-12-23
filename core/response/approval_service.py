@@ -31,6 +31,7 @@ from core.cases.case_status import CLOSED
 from core.response.ceiling import (
     IRREVERSIBLE,
     REVERSIBLE,
+    STOPPED,
     environment_locks_act,
     locked_flags,
 )
@@ -1919,12 +1920,113 @@ _EXTENDABLE_KINDS = ("hunt", "adjudicate")
 PARKED_TITLE = "Keep the hunt going?"
 
 
-def _parked_runs(pending_runs: set[str]) -> List[Dict[str, Any]]:
-    """Hunts stopped at a limit -- turns, time or budget -- and waiting on a person.
+# A blocked run waits on something only a person can change, so it sits after the
+# alarms and asks and before a run that did not settle (_KIND_RANK not_settled = 5).
+_BLOCKED_RANK = 4.5
+BLOCKED_TITLE = "Run blocked: {tool} was refused"
+# The recorded refusal's own words, as the failed call's result carries them.
+_REFUSAL = r"failed: denied -- ([^\n]*)"
+_STOP_ON = "Stop is on, so Vigil is taking no action until it is lifted"
+
+
+def _blocked_runs(pending_runs: set[str]) -> Dict[str, Dict[str, Any]]:
+    """Live runs whose last recorded call was refused, by run id.
+
+    Read off the ledger, not the row: a run that gets past the block stops being
+    listed at its next call that is not refused, whatever its row still says. One
+    refused again on a recheck is the same run, so it is listed once. Nothing
+    records when it was first blocked at this step, so no wait is shown. A run on
+    a closed case, or with a pending approval, is not listed.
+    """
+    stmt = text(
+        "SELECT r.run_id, r.trigger_context->>'case_id', r.trigger_context->>'run_kind',"
+        "  r.started_at, c.payload->>'tool', substring(c.payload->>'result' from :refusal) "
+        "FROM workflow_runs r "
+        "JOIN LATERAL (SELECT e.seq, e.payload FROM agent_events e "
+        "  WHERE e.run_id = CASE WHEN r.run_id ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' "
+        "    THEN CAST(r.run_id AS uuid) END AND e.kind = 'call' "
+        "  ORDER BY e.seq DESC LIMIT 1) c ON c.payload->>'failure' = 'denied' "
+        "  AND NOT EXISTS (SELECT 1 FROM agent_events k WHERE k.kind = 'checkpoint' "
+        "    AND k.seq > c.seq AND k.run_id = CASE WHEN r.run_id ~ "
+        "'^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' THEN CAST(r.run_id AS uuid) END) "
+        "WHERE r.deleted_at IS NULL AND r.status = ANY(:live) "
+        "AND NOT EXISTS (SELECT 1 FROM agent_events t WHERE t.kind = 'terminal' "
+        "  AND t.run_id = CASE WHEN r.run_id ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' "
+        "    THEN CAST(r.run_id AS uuid) END) "
+        "ORDER BY r.started_at"
+    ).bindparams(bindparam("live", type_=ARRAY(String())))
+    db = get_db_manager()
+    with db.session_scope() as session:
+        rows = session.execute(
+            stmt, {"live": list(LIVE_RUN_STATUSES), "refusal": _REFUSAL}
+        ).all()
+        cases = {_text_id(row[1]) for row in rows} - {None}
+        closed = (
+            {
+                case_id
+                for (case_id,) in session.query(Case.case_id).filter(
+                    Case.case_id.in_(sorted(cases)), Case.status == CLOSED
+                )
+            }
+            if cases
+            else set()
+        )
+    found: Dict[str, Dict[str, Any]] = {}
+    for run_id, raw_case, _kind, started, tool, detail in rows:
+        case_id = _text_id(raw_case)
+        if run_id in pending_runs or case_id in closed:
+            continue
+        found[run_id] = {
+            "run_id": run_id,
+            "case_id": case_id,
+            "tool": (tool or "").strip() or "a tool call",
+            "detail": (detail or "").strip(),
+            "started": _iso_utc(started) if started else "",
+        }
+    return found
+
+
+def _capital(text_: str) -> str:
+    """Capitalised, unless it opens on a tool's own name (``isolate_host is ...``)."""
+    return text_ if "_" in text_.split(" ", 1)[0] else text_[:1].upper() + text_[1:]
+
+
+def _blocked_item(one: Dict[str, Any]) -> Dict[str, Any]:
+    detail = one["detail"]
+    if detail == STOPPED:
+        detail = _STOP_ON
+    case_id = one["case_id"]
+    return {
+        "kind": "blocked",
+        "source_id": one["run_id"],
+        "title": BLOCKED_TITLE.format(tool=one["tool"]),
+        "reason": _capital(detail) if detail else "No reason was recorded.",
+        # Nothing records when it was first blocked at this step, and the latest
+        # recheck is not that.
+        "created_at": "",
+        "reversibility": REVERSIBLE,
+        "case_id": case_id,
+        "case_ids": [case_id] if case_id else [],
+        "finding_id": None,
+        "run_id": one["run_id"],
+        "checkpoint_id": None,
+        "checkpoint_class": None,
+        "hypotheses": [],
+        "_started": one["started"],
+        "_rank": _BLOCKED_RANK,
+    }
+
+
+def _parked_runs(
+    pending_runs: set[str], blocked: Dict[str, Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Hunts stopped at a limit -- turns, time or budget -- and waiting on a person,
+    and every blocked run.
 
     Nothing else asks for them: there is no approval row behind a parked hunt, so
     the case read "Needs you 0" while it sat there. A run with a pending approval
-    is that approval's, and a run waiting on a checkpoint is not at a limit.
+    is that approval's, and a run waiting on a checkpoint is not at a limit. A
+    blocked hunt is shown as blocked: Keep going cannot lift a refusal.
     """
     db = get_db_manager()
     with db.session_scope() as session:
@@ -1939,7 +2041,7 @@ def _parked_runs(pending_runs: set[str]) -> List[Dict[str, Any]]:
         for row in rows:
             ctx = row.trigger_context if isinstance(row.trigger_context, dict) else {}
             reason = (row.reason or "").strip()
-            if row.run_id in pending_runs or not reason:
+            if row.run_id in pending_runs or not reason or row.run_id in blocked:
                 continue
             if ctx.get("run_kind") not in _EXTENDABLE_KINDS:
                 continue
@@ -1966,7 +2068,7 @@ def _parked_runs(pending_runs: set[str]) -> List[Dict[str, Any]]:
                     "_started": _iso_utc(row.started_at) if row.started_at else "",
                 }
             )
-        return found
+    return found + [_blocked_item(one) for one in blocked.values()]
 
 
 def _restricted_item(action: PendingAction, kind: str) -> Dict[str, Any]:
@@ -2676,17 +2778,20 @@ def _person_names(runs: List[_GroupedRun]) -> set[str]:
 
 
 def _group_entries(
-    outstanding: set[str], wanted: Optional[str]
+    outstanding: set[str], wanted: Optional[str], blocked: Iterable[str] = ()
 ) -> tuple[List[Dict[str, Any]], set[str]]:
     """One open_case item per open case, the most urgent run since it moved on.
 
-    A live run on the case hides that item. An upheld alarm is hidden while
-    response work is still open, because the ask already shows. A case the
-    caller can't read adds no item; its id is returned so the count keeps one
-    placeholder. What a run left on a case since merged into this one counts
-    here, answered only by what came after both the merge and the run's end.
+    A live run on the case hides that item, unless it is blocked: that waits on
+    a person and has its own entry beside this one. An upheld alarm is hidden
+    while response work is still open, because the ask already shows. A case
+    the caller can't read adds no item; its id is returned so the count keeps
+    one placeholder. What a run left on a case since merged into this one
+    counts here, answered only by what came after both the merge and the run's
+    end.
     """
-    runs = _case_runs(wanted)
+    blocked = set(blocked)
+    runs = [run for run in _case_runs(wanted) if run.run_id not in blocked]
     if not runs:
         return [], set()
     by_case: Dict[str, List[_GroupedRun]] = {}
@@ -2961,7 +3066,8 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         item["_ord"] = (_ASK_RANK, action.created_at or "\uffff", action.action_id)
         items.append(item)
     pending_runs = {action.workflow_run_id for action in actions}
-    parked_runs = _parked_runs({run for run in pending_runs if run})
+    blocked = _blocked_runs({run for run in pending_runs if run})
+    parked_runs = _parked_runs({run for run in pending_runs if run}, blocked)
     hidden, _readers = _restricted_cases(
         {p["case_id"] for p in parked_runs if p["case_id"]}
     )
@@ -2975,9 +3081,10 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
             if wanted is None and parked["case_id"]:
                 unreadable.add(parked["case_id"])
             continue
-        parked["_ord"] = (_ASK_RANK, started or "\uffff", parked["source_id"])
+        rank = parked.pop("_rank", _ASK_RANK)
+        parked["_ord"] = (rank, started or "\uffff", parked["source_id"])
         items.append(parked)
-    entries, hidden_entries = _group_entries(outstanding, wanted)
+    entries, hidden_entries = _group_entries(outstanding, wanted, blocked)
     items.extend(entries)
     if wanted is None:
         unreadable.update(hidden_entries)

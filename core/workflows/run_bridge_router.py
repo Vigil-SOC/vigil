@@ -689,7 +689,8 @@ def _link_findings(case_id: str, run_id: str, finding_ids: List[str]) -> None:
         try:
             if not data.get_finding(finding_id):
                 continue
-            if case_journal_service.link_finding(data, case_id, finding_id):
+            # Nothing re-sends a cited alert: wait for a busy case.
+            if case_journal_service.link_finding(data, case_id, finding_id, wait=True):
                 _add_activity(
                     case_id,
                     "finding_added",
@@ -1619,17 +1620,13 @@ def _close_by_run(
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import CaseWorkflowService
     from core.storage.models import Case
+    from core.storage.service import case_for_write
 
     category, cause, _, _ = CLOSES[disposition]
     with service_session() as session:
-        case = (
-            session.query(Case)
-            .filter(Case.case_id == case_id)
-            .with_for_update()
-            .first()
-        )
+        case = case_for_write(session, case_id)
         # Checked again on the session that closes: it may have closed since.
-        if case is None or case.status == "closed":
+        if not isinstance(case, Case) or case.status == "closed":
             return False
         # A cause only where the disposition names one; omitted, it stores null.
         CaseWorkflowService().close_case(

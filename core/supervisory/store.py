@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -99,6 +99,16 @@ _CARD_FIELDS = (
     "replay_rows",
     "prediction",
     "no_prediction",
+    # The model id a check that counts a model's work counted under (#6956).
+    "model",
+)
+# The checks that count a model's work, by the keys they suggest: an apply on
+# one of these is judged again under the model in force (#6956).
+COVERED = (
+    ("respond.review_threshold", "review_threshold"),
+    ("investigate.max_", "investigation_limits"),
+    (AGENT_NEED, "agent_needs"),
+    (FACTS, "run_start"),
 )
 
 
@@ -117,6 +127,31 @@ class _Ctx:
     applied: dict[str, Any]
     validate: Validate | None
     binding: BindingCheck | None = None
+    # Per function, the model id in force, read once per page read.
+    models: dict[str, str | None] = field(default_factory=dict)
+
+    def model(self, fn: str) -> str | None:
+        if fn not in self.models:
+            self.models[fn] = _in_force(fn)
+        return self.models[fn]
+
+
+def _in_force(fn: str) -> str | None:
+    from core.supervisory.run_model import in_force
+
+    return in_force(fn)
+
+
+def rests_on_earlier(card: dict[str, Any] | None, now: str | None) -> str | None:
+    """Why a card a check made under an earlier model can't be applied, or None.
+    A card with no model applies as before."""
+    earlier = (card or {}).get("model")
+    if not earlier or earlier == now:
+        return None
+    return (
+        f"Rests on {earlier}'s results; waits for the check to suggest it again "
+        f"under {now or 'the current model'}"
+    )
 
 
 def applicable(key: str) -> bool:
@@ -532,6 +567,8 @@ def _check_card(card: dict[str, Any]) -> None:
         and isinstance(check.get("text"), str)
     ):
         raise TypeError("card.check needs passed and text, or is null")
+    if not isinstance(card.get("model"), (str, type(None))):
+        raise TypeError("card.model must be text or null")
     prediction = card.get("prediction")
     if prediction is None:
         if not isinstance(card.get("no_prediction"), str) or not card["no_prediction"]:
@@ -574,6 +611,7 @@ def read(
     applied: dict[str, Any] | None = None,
     validate: Validate | None = None,
     binding: BindingCheck | None = None,
+    coverage: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Open suggestions, held ones, and the latest history, as the page reads them.
 
@@ -583,7 +621,9 @@ def read(
     settings list was built from, read here when not given. ``validate`` says
     why the write path would refuse a value on its own terms (bounds, type),
     or None. ``binding`` says the same for a ``facts.<tool>`` card; without
-    it none can be applied or undone.
+    it none can be applied or undone. ``coverage`` is the worker's coverage
+    record, which says how far each covered check is from its floor under the
+    model in force (:func:`_calibration`).
     """
     current = current or {}
     if applied is None:
@@ -609,17 +649,22 @@ def read(
             .all()
         )
         applied_ids = {h.suggestion_id for h in history if h.outcome == "applied"}
-        states = (
-            dict(
-                session.execute(
+        made = (
+            {
+                sid: (state, fn, name)
+                for sid, state, fn, name in session.execute(
                     select(
-                        SupervisorySuggestion.suggestion_id, SupervisorySuggestion.state
+                        SupervisorySuggestion.suggestion_id,
+                        SupervisorySuggestion.state,
+                        SupervisorySuggestion.fn,
+                        SupervisorySuggestion.check_name,
                     ).where(SupervisorySuggestion.suggestion_id.in_(applied_ids))
-                ).all()
-            )
+                )
+            }
             if applied_ids
             else {}
         )
+        states = {sid: m[0] for sid, m in made.items()}
         latest = _latest_per_suggestion(session, applied_ids)
         whys = _whys(session, {h.suggestion_id for h in history if h.actor == VIGIL})
         attempts = _attempts(session, {s.setting_key for s in live})
@@ -640,11 +685,97 @@ def read(
                 if s.state == HELD_BACK
             ],
             "history": [
-                _entry(h, _undoable(h, states, latest, ctx), whys.get(h.suggestion_id))
+                {
+                    **_entry(
+                        h, _undoable(h, states, latest, ctx), whys.get(h.suggestion_id)
+                    ),
+                    **_calibration(h, made, latest, live, coverage or {}, ctx),
+                }
                 for h in history
             ],
             "track_record": _track_record(session),
         }
+
+
+def covered_check(key: str, check_name: str | None) -> str | None:
+    """The check that counts a model's work behind ``key``: the one that made the
+    suggestion, else the one that suggests keys like it; None when not covered."""
+    by_key = next((name for prefix, name in COVERED if key.startswith(prefix)), None)
+    if by_key is None:
+        return None
+    return check_name if check_name in {name for _, name in COVERED} else by_key
+
+
+def _calibration(
+    h: SupervisoryHistory,
+    made: dict[str, tuple[str, str, str | None]],
+    latest: dict[str, int],
+    live: list[SupervisorySuggestion],
+    coverage: dict[str, dict[str, Any]],
+    ctx: _Ctx,
+) -> dict[str, Any]:
+    """For an apply still in force on a covered key: the model it was judged
+    under, and its status under the model in force now (#6956). Worked out on
+    read; nothing is stored.
+
+    - current: the model in force is the one it was applied under;
+    - not_yet: its check has not counted the floor under the model in force;
+    - new_suggestion: it has, and suggests another value on this key;
+    - holds: it has, and suggests nothing else here.
+    """
+    if h.outcome != "applied" or latest.get(h.suggestion_id) != h.id:
+        return {}
+    state, fn, check_name = made.get(h.suggestion_id, (None, None, None))
+    check = covered_check(h.setting_key, check_name)
+    if state != "applied" or check is None:
+        return {}
+    from core.supervisory.run_model import model_id
+
+    context = h.context or {}
+    was = model_id(context.get("model"))
+    now = ctx.model(fn)
+    judged = {"model": was, "verdict": (h.result or {}).get("verdict")}
+    status: dict[str, Any] = {"check": check, "model": now}
+    if was is not None and was == now:
+        return {"judged_under": judged, "under_current": {**status, "state": "current"}}
+    seen = coverage.get(check) or {}
+    floor, subjects = seen.get("floor"), seen.get("subjects")
+    # Where the floor is per workflow or agent: this key's agent, else the
+    # subject with the most counted.
+    if subjects is None:
+        counted = seen.get("counted", 0)
+    elif _subject(h.setting_key) in subjects:
+        counted = subjects[_subject(h.setting_key)]["counted"]
+    else:
+        counted = max((x["counted"] for x in subjects.values()), default=0)
+    if now is None or seen.get("model") != now:
+        counted = 0
+    if floor is None or counted < floor:
+        status.update(state="not_yet", counted=counted, floor=floor)
+        return {"judged_under": judged, "under_current": status}
+    card = next(
+        (
+            s
+            for s in live
+            if s.setting_key == h.setting_key
+            and s.state in LIVE
+            and (s.card or {}).get("model") == now
+        ),
+        None,
+    )
+    if card is not None:
+        status.update(state="new_suggestion", suggestion_id=card.suggestion_id)
+        status.update(**{"from": card.from_value, "to": card.to_value})
+    else:
+        status["state"] = "holds"
+    return {"judged_under": judged, "under_current": status}
+
+
+def _subject(key: str) -> str | None:
+    """The agent a per-agent floor is counted for, for an ``agent_need.`` key."""
+    if not key.startswith(AGENT_NEED):
+        return None
+    return key.removeprefix(AGENT_NEED).partition(".")[0]
 
 
 def _attempts(session: Session, keys: set[str]) -> dict[str, list[dict[str, Any]]]:
@@ -733,6 +864,10 @@ def locked_live(session: Session, suggestion_id: str) -> SupervisorySuggestion:
     row = _locked(session, suggestion_id)
     if row.state != "open":
         raise StoreRefusal(409, f"Suggestion {suggestion_id} is {row.state}")
+    if (row.card or {}).get("model"):
+        refused = rests_on_earlier(row.card, _in_force(row.fn))
+        if refused:
+            raise StoreRefusal(409, refused)
     return row
 
 
@@ -885,6 +1020,10 @@ def _suggestion(s: SupervisorySuggestion, ctx: _Ctx) -> dict[str, Any]:
 
 
 def _apply_state(s: SupervisorySuggestion, ctx: _Ctx) -> dict[str, Any]:
+    if (s.card or {}).get("model"):
+        refused = rests_on_earlier(s.card, ctx.model(s.fn))
+        if refused:
+            return {"possible": False, "reason": refused}
     if s.setting_key.startswith(FACTS):
         # Not a setting: the binding save itself says whether it would take it.
         if ctx.binding is None:

@@ -16,6 +16,12 @@ investigation ran on. Runs Vigil did not start for an investigation, a run's
 adjudication shadow, runs removed from History, and sample or probe data are
 left out.
 
+Only the investigation model in force is counted (#6956): a closed Case counts
+toward the floor when its last agent run is under that model, and a stop counts
+when the stopped run is, by :mod:`core.supervisory.run_model`. After a model
+change the earlier model's Cases are left out, and the coverage record says how
+far the count is from the floor.
+
 What a higher limit would have done cannot be replayed from history: a run cut
 off does not say how much more it needed. The card says how many real attacks
 were cut off and the most it could cost, not a promised result. The 30 labelled
@@ -59,13 +65,17 @@ from core.storage.models.base import case_findings
 from core.storage.models.case_entities import CaseClosureInfo
 from core.storage.models.workflow import Investigation, WorkflowRun
 from core.storage.unit_of_work import unit_of_work
+from core.supervisory import worker
 from core.supervisory.feedback import (
     _NOT_REAL_DATA,
+    _RUN_KINDS,
     FLOOR,
     WINDOW_DAYS,
+    _count_closes,
     _investigation,
     _naive,
 )
+from core.supervisory.run_model import attributed, in_force, ledger_of, run_model
 from core.workflows.workflows_service import HUNT_RUN_KIND
 
 # What a hunt parked at its own cost check says, and what a refusal says before
@@ -147,12 +157,15 @@ def check() -> list[dict[str, Any]]:
     """One proposal per limit that cut off real attacks, or none."""
     now = _naive(datetime.now(UTC))
     start = now - timedelta(days=WINDOW_DAYS)
+    model = in_force("investigation")
     with unit_of_work() as session:
-        labelled = _investigation(session, start, now)
-    if labelled < FLOOR:
+        every = _investigation(session, start, now)
+        labelled = _labelled(session, start, now, model) if model else 0
+    worker.cover("investigation", model, labelled, FLOOR, every - labelled)
+    if model is None or labelled < FLOOR:
         return []
     orchestrator = DaemonConfig.from_env().orchestrator
-    stopped = _stopped(start, now)
+    stopped = [s for s in _stopped(start, now) if s["model"] == model]
     proposals = []
     for limit in LIMITS:
         current = float(getattr(orchestrator, limit.attr))
@@ -161,8 +174,38 @@ def check() -> list[dict[str, Any]]:
         target = limit.raise_to(current)
         if real < MISSED_MARGIN or target <= current:
             continue
-        proposals.append(_proposal(limit, current, target, stops, labelled))
+        proposals.append(_proposal(limit, current, target, stops, labelled, model))
     return proposals
+
+
+def _labelled(session, start: datetime, end: datetime, model: str) -> int:
+    """The floor's count (``feedback._investigation``'s Cases) whose last agent
+    run started before the close is under ``model``."""
+    kind = WorkflowRun.trigger_context["run_kind"].astext
+    case_of = func.coalesce(
+        Investigation.case_id, WorkflowRun.trigger_context["case_id"].astext
+    )
+    last = (
+        select(kind.label("kind"), ledger_of(WorkflowRun.run_id).label("ledger"))
+        .outerjoin(
+            Investigation,
+            Investigation.investigation_id
+            == WorkflowRun.trigger_context["investigation_id"].astext,
+        )
+        .where(
+            case_of == CaseClosureInfo.case_id,
+            WorkflowRun.deleted_at.is_(None),
+            WorkflowRun.started_at < CaseClosureInfo.closed_at,
+            kind.in_(_RUN_KINDS),
+        )
+        .order_by(WorkflowRun.started_at.desc(), WorkflowRun.run_id.desc())
+        .limit(1)
+        .correlate(CaseClosureInfo)
+        .subquery("last_case_run")
+    )
+    its_model, models = run_model(last.c.kind, last.c.ledger)
+    under = exists().select_from(last).where(models == 1, its_model == model)
+    return _count_closes(session, start, end, under)
 
 
 def _at(
@@ -260,6 +303,13 @@ def _stopped(start: datetime, end: datetime) -> list[dict[str, Any]]:
             Investigation.max_runtime_seconds,
             Investigation.max_iterations,
             closed.label("category"),
+            *(
+                c.label(n)
+                for c, n in zip(
+                    run_model(ranked.c.kind, ledger_of(ranked.c.run_id)),
+                    ("model", "models"),
+                )
+            ),
         )
         .join(
             Investigation, Investigation.investigation_id == ranked.c.investigation_id
@@ -298,10 +348,20 @@ def _stopped(start: datetime, end: datetime) -> list[dict[str, Any]]:
                 "max_runtime_seconds": runtime,
                 "max_iterations": iterations,
                 "real": closure_says_real(category) if category else None,
+                "model": attributed(model, models),
             }
-            for case_id, run_id, reason, kind, cost, runtime, iterations, category in (
-                session.execute(query)
-            )
+            for (
+                case_id,
+                run_id,
+                reason,
+                kind,
+                cost,
+                runtime,
+                iterations,
+                category,
+                model,
+                models,
+            ) in session.execute(query)
         ]
 
 
@@ -336,6 +396,7 @@ def _proposal(
     target: float,
     stops: list[tuple[str, str, Any]],
     labelled: int,
+    model: str,
 ) -> dict[str, Any]:
     real = sum(1 for s in stops if s[2] is True)
     shown_from, shown_to = limit.show(current), limit.show(target)
@@ -348,6 +409,7 @@ def _proposal(
         "to_value": shown_to,
         "widens_autonomy": False,
         "card": {
+            "model": model,
             "why": (
                 f"{real} of {len(stops)} Cases whose investigation stopped at the "
                 f"{limit.label} were later closed as real attacks"

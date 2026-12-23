@@ -37,6 +37,19 @@ class NotFoundError(SOCError):
         super().__init__(message, code)
 
 
+class CaseBusy(SOCError):
+    """Another write held the case past the gate's wait (#6963). Nothing was written."""
+
+    status_code = 423
+
+    def __init__(self, case_id: str):
+        super().__init__(
+            "This case is busy with another change. Nothing was saved; try again.",
+            "CASE_BUSY",
+        )
+        self.case_id = case_id
+
+
 class TeamRefused(SOCError):
     """A team change the caller can correct.
 

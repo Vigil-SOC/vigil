@@ -1304,6 +1304,39 @@
               }
             ],
             "title": "Sampled At"
+          },
+          "standing_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standing Reason"
+          },
+          "standing_reason_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standing Reason By"
+          },
+          "standing_reason_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standing Reason State"
           }
         },
         "title": "CaseClosureInfoSchema",
@@ -1349,6 +1382,16 @@
           "verdict": {
             "default": "",
             "title": "Verdict",
+            "type": "string"
+          },
+          "verdict_by": {
+            "default": "",
+            "title": "Verdict By",
+            "type": "string"
+          },
+          "verdict_state": {
+            "default": "none",
+            "title": "Verdict State",
             "type": "string"
           }
         },
@@ -1959,7 +2002,7 @@
       },
       "CaseExpected": {
         "additionalProperties": false,
-        "description": "The values a caller last saw, for the fields it means to change.\n\nA field left out is not compared. Per field, not ``updated_at``: agents and\nruns touch a case throughout an investigation, so a whole-row version would\nrefuse every edit made during a run.",
+        "description": "The values a caller last saw, for the fields it means to change.\n\nA field left out is not compared. Per field, not ``updated_at``: agents and\nruns touch a case throughout an investigation, so a whole-row version would\nrefuse every edit made during a run.\n\n``closed_at`` names the close the caller saw (``closure.closed_at`` on the\ncase read). It is compared as a time with the standing close, so a second\nclose of a closed case, or a reopen, is caught where the status alone is not.",
         "properties": {
           "assignee": {
             "anyOf": [
@@ -1971,6 +2014,18 @@
               }
             ],
             "title": "Assignee"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
           },
           "description": {
             "anyOf": [
@@ -2021,7 +2076,7 @@
         "type": "object"
       },
       "CaseFieldConflict": {
-        "description": "One field whose stored value is not what the caller last saw.",
+        "description": "One field whose stored value is not what the caller last saw.\n\n``closed_at`` is the close the caller saw: ``current`` is the standing\nclose's time, or ``reopened`` when the case is no longer closed.\n``standing_close`` is who decided what and when, on a closure conflict and\non a status conflict over a case that is closed now.",
         "properties": {
           "current": {
             "anyOf": [
@@ -2051,10 +2106,21 @@
               "description",
               "status",
               "priority",
-              "assignee"
+              "assignee",
+              "closed_at"
             ],
             "title": "Field",
             "type": "string"
+          },
+          "standing_close": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseClosureView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2149,6 +2215,17 @@
           "format": {
             "title": "Format",
             "type": "string"
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped"
           }
         },
         "required": [
@@ -5632,12 +5709,13 @@
             "type": "array"
           },
           "kind": {
-            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.",
+            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.",
             "enum": [
               "approval",
               "checkpoint",
               "recommendation",
               "parked",
+              "blocked",
               "open_case"
             ],
             "title": "Kind",

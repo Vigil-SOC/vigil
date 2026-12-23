@@ -35,6 +35,10 @@ export interface CaseClosureView {
   closed_by_kind: string
   closed_at: string | null
   verdict: string
+  /** Who gave the standing reason; empty when unknown. */
+  verdict_by: string
+  /** given | none | before: "before" is text that may be from an earlier close. */
+  verdict_state: string
 }
 
 export type CaseStatus = NonNullable<Schema<'CaseUpdate'>['status']>
@@ -276,6 +280,8 @@ function asClosure(raw: unknown): CaseClosureView | null {
     closed_by_kind: typeof o.closed_by_kind === 'string' ? o.closed_by_kind : '',
     closed_at: typeof o.closed_at === 'string' && o.closed_at ? o.closed_at : null,
     verdict: typeof o.verdict === 'string' ? o.verdict : '',
+    verdict_by: typeof o.verdict_by === 'string' ? o.verdict_by : '',
+    verdict_state: typeof o.verdict_state === 'string' ? o.verdict_state : 'none',
   }
 }
 

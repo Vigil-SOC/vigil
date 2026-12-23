@@ -109,6 +109,7 @@ from core.storage.schemas.case_api import (
     CaseSummaryResponse,
     ClosureDispositionsResponse,
 )
+from core.storage.service import case_for_write
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 from core.workflows.workflows_service import WorkflowsService
@@ -879,33 +880,16 @@ def create_case(
     return case
 
 
-def _case_to_edit(session: Session, case_id: str) -> Optional[dict]:
-    """The case as it stands, with its row locked until the request's commit.
-
-    Every read the edit makes comes from here, on the session that writes: a
-    read on a second connection would need a free one while this lock has other
-    edits of the case queued up holding theirs.
-    """
-    if data_service.is_demo_mode():
-        return data_service.get_case(case_id)
-    case = session.get(Case, case_id, with_for_update=True)
-    # A restricted case the caller may not read is not there (#4354).
-    return CaseSchema.dump(case) if case and may_read_case(case) else None
-
-
 def _refuse_demo_restrict() -> None:
     """Demo mode holds no restricted cases."""
     if data_service.is_demo_mode():
         raise HTTPException(status_code=409, detail="Demo cases can't be restricted")
 
 
-def _case_for_readers(session: Session, case_id: str) -> Case:
-    """The case row, locked, if the caller may read it; else 404."""
-    _refuse_demo_restrict()
-    case = session.get(Case, case_id, with_for_update=True)
-    if case is None or not may_read_case(case):
-        raise HTTPException(status_code=404, detail="Case not found")
-    return case
+def _readers_response(session: Session, case: Case) -> dict:
+    """The gate takes a case without its findings; the answer names them."""
+    session.expire(case, ["findings"])
+    return CaseSchema.dump(case)
 
 
 @router.post(
@@ -926,7 +910,9 @@ def restrict_case(
     The list is taken whole; an empty one is refused. A service account is
     named only by itself, when it is the one restricting.
     """
-    case = _case_for_readers(session, case_id)
+    _refuse_demo_restrict()
+    if (case := case_for_write(session, case_id)) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
     case_readers.restrict(
         session,
         case,
@@ -934,7 +920,7 @@ def restrict_case(
         case_readers.http_restricter(session, current_user),
         body.reader_teams,
     )
-    return CaseSchema.dump(case)
+    return _readers_response(session, case)
 
 
 @router.patch(
@@ -954,7 +940,9 @@ def change_case_readers(
     Removing is open to any principal holding cases.write. Adding needs a person
     acting directly (a person must do this). The list may not end empty.
     """
-    case = _case_for_readers(session, case_id)
+    _refuse_demo_restrict()
+    if (case := case_for_write(session, case_id)) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
     case_readers.change_readers(
         session,
         case,
@@ -964,7 +952,7 @@ def change_case_readers(
         add_teams=body.add_teams,
         remove_teams=body.remove_teams,
     )
-    return CaseSchema.dump(case)
+    return _readers_response(session, case)
 
 
 @router.delete(
@@ -979,11 +967,13 @@ def lift_case_restriction(
     current_user: User = Depends(get_current_user),
 ):
     """Open a restricted case to everyone again: a person's own act. Beta."""
-    case = _case_for_readers(session, case_id)
+    _refuse_demo_restrict()
+    if (case := case_for_write(session, case_id)) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
     case_readers.lift(
         session, case, case_readers.http_restricter(session, current_user)
     )
-    return CaseSchema.dump(case)
+    return _readers_response(session, case)
 
 
 def _naive_utc(at: datetime) -> datetime:
@@ -1079,9 +1069,12 @@ def update_case(
     Returns:
         Success status
     """
-    case = _case_to_edit(session, case_id)
-    if not case:
+    # Every read the edit makes comes from this locked row, on the session that
+    # writes: a read on a second connection would need a free one while this
+    # lock has other edits of the case queued up holding theirs.
+    if (case := case_for_write(session, case_id)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
+    case = case if isinstance(case, dict) else CaseSchema.dump(case)
     if case_data.expected and (
         conflicts := _stale_fields(session, case, case_data.expected)
     ):
@@ -1481,8 +1474,8 @@ def export_iocs(case_id: str, format: str = "json"):
         content = ioc_service.export_iocs_csv(case_id)
         return {"format": "csv", "content": content}
     elif format == "stix":
-        content = ioc_service.export_iocs_stix(case_id)
-        return {"format": "stix", "content": content}
+        content, skipped = ioc_service.export_iocs_stix(case_id)
+        return {"format": "stix", "content": content, "skipped": skipped}
     else:
         content = ioc_service.export_iocs_json(case_id)
         return {"format": "json", "content": content}
@@ -1533,9 +1526,9 @@ def close_case(
 
     # Always through the read check: without it, omitting expected would close
     # a restricted case the caller may not read (#6602).
-    case = _case_to_edit(session, case_id)
-    if not case:
+    if (case := case_for_write(session, case_id)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
+    case = case if isinstance(case, dict) else CaseSchema.dump(case)
     if data.expected and (conflicts := _stale_fields(session, case, data.expected)):
         return _conflict_response(conflicts)
 

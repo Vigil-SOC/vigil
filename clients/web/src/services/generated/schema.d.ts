@@ -13508,10 +13508,7 @@ export interface components {
         };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
             /** Name */
             name?: string | null;
@@ -13523,10 +13520,7 @@ export interface components {
         };
         /** Body_import_detection_skill_api_detection_rules_detection_skill_import_post */
         Body_import_detection_skill_api_detection_rules_detection_skill_import_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
             /** Proven Event Ids */
             proven_event_ids?: string | null;
@@ -13540,10 +13534,7 @@ export interface components {
         };
         /** Body_import_list_api_session_policy_breached_list_post */
         Body_import_list_api_session_policy_breached_list_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
         };
         /** Body_ingest_from_string_api_ingest_ingest_string_post */
@@ -13563,10 +13554,7 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
         };
         /** Body_upload_and_ingest_file_api_ingest_upload_post */
@@ -13576,10 +13564,7 @@ export interface components {
              * @default finding
              */
             data_type: string;
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
             /** Format */
             format?: string | null;
@@ -13591,34 +13576,22 @@ export interface components {
         };
         /** Body_upload_api_kev_post */
         Body_upload_api_kev_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
         };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
         };
         /** Body_upload_survey_api_deployment_survey_post */
         Body_upload_survey_api_deployment_survey_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
         };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
             /**
              * Source
@@ -13892,6 +13865,12 @@ export interface components {
             root_cause?: string | null;
             /** Sampled At */
             sampled_at?: string | null;
+            /** Standing Reason */
+            standing_reason?: string | null;
+            /** Standing Reason By */
+            standing_reason_by?: string | null;
+            /** Standing Reason State */
+            standing_reason_state?: string | null;
         };
         /**
          * CaseClosureView
@@ -13913,6 +13892,16 @@ export interface components {
              * @default
              */
             verdict: string;
+            /**
+             * Verdict By
+             * @default
+             */
+            verdict_by: string;
+            /**
+             * Verdict State
+             * @default none
+             */
+            verdict_state: string;
         };
         /**
          * CaseCommentSchema
@@ -14262,6 +14251,8 @@ export interface components {
             content: unknown;
             /** Format */
             format: string;
+            /** Skipped */
+            skipped?: number | null;
         };
         /** CaseIOCListResponse */
         CaseIOCListResponse: {
@@ -19404,10 +19395,10 @@ export interface components {
             hypotheses?: components["schemas"]["NeedsYouHypothesis"][];
             /**
              * Kind
-             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
+             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
              * @enum {string}
              */
-            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "open_case";
+            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "blocked" | "open_case";
             /** Reason */
             reason: string;
             /**

@@ -231,16 +231,6 @@ def attest_self_hosted(rows: Iterable[Tuple[str, Optional[Dict[str, Any]]]]) -> 
     _SELF_HOSTED_TYPES.update(t for t, ok in flagged.items() if ok)
 
 
-def clear_live_meta(provider_type: Optional[str] = None) -> None:
-    if provider_type is None:
-        _LIVE_META.clear()
-        _SELF_HOSTED_TYPES.clear()
-        return
-    for key in list(_LIVE_META.keys()):
-        if key[0] == provider_type:
-            _LIVE_META.pop(key, None)
-
-
 def _clear_discovered_meta() -> None:
     """Drop what discovery recorded but keep the gateway's rates, which no
     provider-config change invalidates — dropping them would record every call
@@ -557,23 +547,6 @@ class ModelRegistry:
     # ---- cost lookup (pure) ----------------------------------------------
 
     @staticmethod
-    def get_cost_rates(model_id: str, provider_type: str) -> Tuple[float, float]:
-        """Return (input_cost_per_token, output_cost_per_token) in USD.
-
-        ``(0.0, 0.0)`` for an unpriced model — read ``get_pricing_source``
-        (or use ``get_call_pricing``) before trusting a zero.
-        """
-        entry = _catalog_entry(provider_type, model_id)
-        return (entry["input"], entry["output"])
-
-    @staticmethod
-    def get_cache_rates(model_id: str, provider_type: str) -> Tuple[float, float]:
-        """Return ``(cache_read_per_token, cache_creation_per_token)`` in USD,
-        as the gateway states them per model."""
-        entry = _catalog_entry(provider_type, model_id)
-        return (entry["cache_read"], entry["cache_write"])
-
-    @staticmethod
     def get_pricing_source(model_id: str, provider_type: str) -> str:
         """Return how pricing resolved: ``"exact"``, ``"zero"`` or ``"unknown"``.
 
@@ -581,23 +554,6 @@ class ModelRegistry:
         from a model nobody could price.
         """
         return _catalog_entry(provider_type, model_id).get("pricing_source", "unknown")
-
-    @staticmethod
-    def get_call_pricing(
-        model_id: str, provider_type: str
-    ) -> Tuple[str, Tuple[float, float, float, float]]:
-        """``(pricing_source, (input, output, cache_read, cache_creation))``.
-
-        Per-token USD from a single catalog read, so pricing one call fires
-        the pricing-unknown counter at most once.
-        """
-        entry = _catalog_entry(provider_type, model_id)
-        return entry.get("pricing_source", "unknown"), (
-            entry["input"],
-            entry["output"],
-            entry["cache_read"],
-            entry["cache_write"],
-        )
 
     @staticmethod
     def get_rates(model_id: str, provider_type: str) -> Dict[str, Any]:
