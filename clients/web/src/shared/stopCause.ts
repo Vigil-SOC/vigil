@@ -36,7 +36,7 @@ const STOP_CAUSES: Record<StopCause, StopEntry> = {
   },
   output_truncated: {
     badge: 'output cut off',
-    sentence: 'The model reached its output limit before it finished answering.',
+    sentence: 'The model reached its output limit before it finished answering, so what it wrote is incomplete.',
     action: { label: 'Review the model for this agent', to: '/settings?section=ai-config&tab=assignment' },
   },
   content_filtered: {

@@ -6270,6 +6270,18 @@
             "description": "queued, running or terminal.",
             "title": "Status",
             "type": "string"
+          },
+          "stop_cause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it stopped, beside the outcome. On a completed run: the answer was cut off and is incomplete.",
+            "title": "Stop Cause"
           }
         },
         "required": [
