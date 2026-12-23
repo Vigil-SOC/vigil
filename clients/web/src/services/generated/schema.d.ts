@@ -2905,6 +2905,9 @@ export interface paths {
          * Add Case Activity
          * @description Add an activity/action to a case.
          *
+         *     Not async: the append waits for the case's lock, which must not stall the
+         *     event loop a holder needs to commit.
+         *
          *     Args:
          *         case_id: The case ID
          *         activity: Activity data
