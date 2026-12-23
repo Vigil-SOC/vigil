@@ -3140,6 +3140,34 @@ def settle_for_close(
     return settled
 
 
+def settle_run_asks(
+    run_id: str, case_id: str, closer: str, principal: Optional[str] = None
+) -> int:
+    """Not taken, by ``closer``, each pending ask of a run stopped because
+    ``case_id`` closed. Its own transaction; returns how many."""
+    with get_db_manager().session_scope() as session:
+        ids = session.execute(
+            select(ApprovalActionRow.action_id)
+            .where(ApprovalActionRow.status == ActionStatus.PENDING.value)
+            .where(ApprovalActionRow.workflow_run_id == run_id)
+        ).scalars()
+        settled = 0
+        for row in _locked(session, ids):
+            if row.status != ActionStatus.PENDING.value:
+                continue
+            _mark_not_taken(
+                session,
+                row,
+                [case_id],
+                reason=settled_close_reason([case_id]),
+                actor=closer,
+                principal=principal,
+                said=f"{case_id} closed",
+            )
+            settled += 1
+    return settled
+
+
 def settle_pending_on_closed() -> int:
     """Not taken, by ``system``, for each pending case ask whose cases are all closed.
 
@@ -3284,6 +3312,10 @@ def reopen_settled(session, case_id: str) -> int:
 
     for row in _locked(session, ids):
         if not _is_settled_by_close(row):
+            continue
+        # Its run was stopped with the close; nothing would answer it.
+        if row.workflow_run_id:
+            stays(row, "its run was stopped")
             continue
         # The sweep would expire it on its next tick.
         if row.created_at < cutoff:

@@ -2,6 +2,8 @@
 
 ## Upgrade notes (unreleased)
 
+* **cases:** a signed-in person closing a case in the console stops the runs working it (#6853). After the close commits, every live run filed under the case, with its child runs, is asked to stop through the one existing stop (the 30-second backstop writes its ending if it does not), with the closer as who stopped it and the reason "stopped: case <id> was closed"; a run with a stop already queued is not asked again. Each such run's pending questions become Not taken (not rejected), and a reopen leaves them Not taken. Jira, agent and API-token closes, the dev-mode bypass and a merge's close stop nothing, and a failed close stops nothing. No migration. Nothing to do on Compose, Helm or desktop.
+
 * **console:** Edit User shows the email address read-only, and a save sends only the name and role that changed (#6835). `PUT /api/users/{user_id}` still refuses a new address; the 403 now names Change email in the account menu. Signed-in people change their own address there, through the existing `PUT /api/auth/me` (current password, and a code when MFA is on). A successful change signs them out everywhere. No migration. Nothing to do on Compose, Helm or desktop.
 
 * **slack, teams:** when the supervisor ends a run that has no investigation (no worker took it, or it passed its runtime limit), the Slack and Teams notices now go out (#6809). They name the run's case, reply in that case's Slack thread when one is kept, and post nothing for a restricted case. A run with no case names the run. Investigation stuck notices still resolve the case through the investigation. No migration. Nothing to do on Compose, Helm or desktop.
