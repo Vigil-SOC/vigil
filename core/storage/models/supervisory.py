@@ -2,7 +2,8 @@
 
 The DDL is ``core/upgrade/versions/0125_supervisory_suggestions.sql`` and
 ``0126_supervisory_worker_state.sql``; ``0193_supervisory_record.sql`` adds the
-record columns and the held_back state.
+record columns and the held_back state; ``0194_supervisory_coverage.sql`` the
+coverage record.
 """
 
 from datetime import datetime
@@ -96,4 +97,8 @@ class SupervisoryWorkerState(Base):
     )
     last_error: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("''")
+    )
+    # Per covered check, what its last run counted under the model in force (#6956).
+    coverage: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )

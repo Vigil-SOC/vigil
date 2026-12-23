@@ -18,7 +18,10 @@ Missed attacks come first, then false alarms, as the scoring order says. A
 difference of one missed attack is noise, so a line counts as better on missed
 only with at least two fewer. With missed even, a line is suggested only when
 it cuts false alarms clearly: by at least three and by a fifth. Nothing is
-suggested below the floor of 20 judged findings.
+suggested below the floor of 20 judged findings under the triage model in
+force: a finding counts only when its model (:mod:`core.supervisory.run_model`)
+is that model, so after a model change the earlier model's findings are left
+out, and the coverage record says how far the count is from the floor.
 
 Two things make the check lean toward not lowering the line. A real attack
 below the line is judged only when someone found it another way, so missed
@@ -42,6 +45,7 @@ from core.response.config import ResponseConfig
 from core.storage.intake_queue import intake_severity_band
 from core.storage.models import Finding
 from core.storage.unit_of_work import unit_of_work
+from core.supervisory import run_model, worker
 from core.supervisory.feedback import (
     _NOT_REAL_DATA,
     FLOOR,
@@ -66,19 +70,24 @@ _ACTING = ("isolate", "block")
 def check() -> list[dict[str, Any]]:
     """At most one proposal: a better ``review_threshold``, or none."""
     now = _naive(datetime.now(UTC))
-    judged = _judged(now - timedelta(days=WINDOW_DAYS), now)
-    if len(judged) < FLOOR:
+    model = run_model.in_force("triage")
+    judged, left_out = _judged(now - timedelta(days=WINDOW_DAYS), now, model)
+    worker.cover("triage", model, len(judged), FLOOR, left_out)
+    if model is None or len(judged) < FLOOR:
         return []
     current = float(ResponseConfig.from_settings().review_threshold)
     best = _best_line(judged, current)
     if best is None:
         return []
-    return [_proposal(judged, current, best)]
+    return [_proposal(judged, current, best, model)]
 
 
-def _judged(start: datetime, end: datetime) -> list[tuple[str, float, bool]]:
+def _judged(
+    start: datetime, end: datetime, model: str | None
+) -> tuple[list[tuple[str, float, bool]], int]:
     """(finding id, confidence, real) for each finding only the line decided,
-    first triaged in the window, whose winning determination is a person's."""
+    first triaged in the window under ``model``, whose winning determination is
+    a person's; and how many such findings were under another model or none."""
     severities = {s.lower() for s in get_settings().daemon_investigate_severities}
     where = (
         Finding.first_verdict_at >= start,
@@ -90,8 +99,10 @@ def _judged(start: datetime, end: datetime) -> list[tuple[str, float, bool]]:
             _in_person_closed_case(),
         ),
     )
-    out = []
+    out, left_out = [], 0
     with unit_of_work() as session:
+        # Read over the window, as the model record reads a finding's model.
+        models = run_model.finding_models(session, start, end)
         closes = _closes(session, *where, sources=None)
         rows = session.execute(
             select(
@@ -117,8 +128,11 @@ def _judged(start: datetime, end: datetime) -> list[tuple[str, float, bool]]:
             won = verdict_of(closes.get(fid, []), marked, kind)
             if won is None or not won[1]:
                 continue
+            if model is None or models.get(fid) != model:
+                left_out += 1
+                continue
             out.append((fid, confidence, bool(won[0])))
-    return out
+    return out, left_out
 
 
 def _line_decided(
@@ -176,7 +190,7 @@ def _best_line(judged: list[tuple[str, float, bool]], current: float) -> float |
 
 
 def _proposal(
-    judged: list[tuple[str, float, bool]], current: float, line: float
+    judged: list[tuple[str, float, bool]], current: float, line: float, model: str
 ) -> dict[str, Any]:
     missed0, noise0, offered0 = _score(judged, current)
     missed1, noise1, offered1 = _score(judged, line)
@@ -217,6 +231,7 @@ def _proposal(
         "to_value": f"{line:.2f}",
         "widens_autonomy": False,
         "card": {
+            "model": model,
             "why": why,
             "evidence": f"{len(judged)} judged findings · {WINDOW_DAYS} days",
             "replay": replay,
