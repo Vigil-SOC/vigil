@@ -914,6 +914,9 @@ export const configApi = {
   getSetupState: () => api.get<Schema<'SetupState'>>('/config/setup-state'),
   putSetupState: (update: Schema<'SetupStateUpdate'>) =>
     afterWrite('setup-steps', api.put<Schema<'SetupState'>>('/config/setup-state', update)),
+  /** Replaces the install's Not needed list: every browser and sign-in then leaves those steps out. */
+  putSetupNotNeeded: (steps: string[]) =>
+    afterWrite('setup-steps', api.put<Schema<'SetupNotNeeded'>>('/config/setup-steps/not-needed', { steps })),
   resetDemoData: () => api.post('/config/demo-mode/reset'),
   
   getIntegrations: () => api.get('/config/integrations'),
