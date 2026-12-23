@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { aiConfigApi, autonomyApi, configApi, llmProviderApi, workflowApi } from '../../services/api'
 import { anyActs } from '../../shared/autonomy'
-import { getAllIntegrations } from '../../config/integrations'
+import { getAllIntegrations, loadDefinitions } from '../../config/integrations'
 import { matchesProfile, type InvestigationProfiles } from '../settings/useSettings'
 
 export type SummaryTarget = 'data' | 'ai' | 'workflows' | 'limits'
@@ -30,7 +30,7 @@ export default function SummaryStep({ onChange }: { onChange: (target: SummaryTa
     }
 
     read('data', async () => {
-      const { data } = await configApi.getIntegrations()
+      const [{ data }] = await Promise.all([configApi.getIntegrations(), loadDefinitions()])
       const ids = (data?.enabled_integrations ?? []) as string[]
       // catalog names, falling back to the id for one the catalog does not know
       const catalog = new Map(getAllIntegrations().map((i) => [i.id, i.name]))

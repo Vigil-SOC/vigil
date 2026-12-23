@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
 import { getAllIntegrations } from '../../config/integrations'
 import { serverForIntegration } from '../settings/integrationsData'
-import { CATALOG_TO_SOURCE } from '../../config/sourceBadges'
+import { sourceOf } from '../../config/sourceBadges'
 import { DATA_SOURCE_CATEGORIES } from './setupSteps'
 import { configApi, mcpApi } from '../../services/api'
 import { Icon, type IconName } from '../../shared/icons'
@@ -89,11 +89,11 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
     loadServers()
   }, [loadServers])
 
-  // only sources with a live MCP server behind them; the rest are dead ends
+  // only sources with a live MCP server behind them and a form to fill; the rest are dead ends
   const dataSources = useMemo(() => {
     if (!availableServers) return []
     return getAllIntegrations().filter(
-      (i) => DATA_SOURCE_CATEGORIES.has(i.category) && availableServers.has(serverForIntegration(i.id)),
+      (i) => i.fields.length > 0 && DATA_SOURCE_CATEGORIES.has(i.category) && availableServers.has(serverForIntegration(i.id)),
     )
   }, [availableServers])
 
@@ -249,7 +249,7 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
             integration={selected}
             existingConfig={cfg.current.integrations[selected.id] ?? {}}
             secretsSet={cfg.current.secrets_set[selected.id] ?? {}}
-            sourceId={CATALOG_TO_SOURCE[selected.id]}
+            sourceId={sourceOf(selected)}
             onTest={(config) => handleSave(selected, config)}
             onAdvance={onAdvance}
             onAnother={() => setPicked(null)}

@@ -18,6 +18,8 @@ export interface IntegrationField {
   json?: boolean
   // Why a non-blank value would be refused at save, shown before saving; null when it would not.
   refusal?: (value: string) => string | null
+  // A served field the save checks: the form asks the draft check (POST .../check) before saving.
+  serverChecked?: boolean
   // Shown only while `field` holds one of `values`. Hidden, it is neither required nor sent.
   showWhen?: { field: string; values: string[] }
   // The default instead, when nothing is saved for this field but every one of `fields` is
@@ -148,6 +150,11 @@ export interface IntegrationMetadata {
   // Appended to the proxy type help text when the proxy covers only part of
   // the integration (e.g. one of its servers).
   proxy_note?: string
+  // Set on a definition served from its descriptor (GET /api/config/integration-definitions):
+  // the data_source its findings carry and their chip, and whether it launches no server.
+  data_source?: string
+  badge?: { label: string; color: string; icon: string }
+  serverless?: boolean
 }
 
 export const fieldsWithProxy = (i: IntegrationMetadata): IntegrationField[] =>

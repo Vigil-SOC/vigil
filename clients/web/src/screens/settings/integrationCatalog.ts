@@ -1,10 +1,14 @@
 import type { IntegrationMetadata } from '../../config/integrationSchema'
+import { getServedDefinition } from '../../config/integrations'
 import {
   MCP_CATEGORIES,
-  SERVER_DESCRIPTIONS,
+  OTHER_CATEGORY,
   SERVER_DISPLAY_NAMES,
+  categoryOf,
+  categoryRank,
   logoForServer,
   prettyServerName,
+  serverDescription,
   serverForIntegration,
 } from './integrationsData'
 import { OAUTH_CONNECT, type ServerRow } from './integrationHealth'
@@ -41,10 +45,6 @@ export function savedCustomWithoutServer(integration: IntegrationMetadata, rows:
   return isCustomIntegration(integration) && !rows.some((r) => r.name === serverForIntegration(integration.id))
 }
 
-const OTHER_CATEGORY = 'Other'
-
-const categoryOf = (server: string) => MCP_CATEGORIES.find((c) => c.servers.includes(server))?.label ?? OTHER_CATEGORY
-
 /** What the console really offers: the client catalog plus servers that have no
  *  descriptor, in category order. */
 export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], connectedIds: Set<string>): CatalogEntry[] {
@@ -54,11 +54,13 @@ export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], 
     return {
       key: `i:${i.id}`,
       server,
-      name: SERVER_DISPLAY_NAMES.get(server) ?? i.name,
+      // a served definition's own text first, then the console's tables
+      name: getServedDefinition(i.id)?.name ?? SERVER_DISPLAY_NAMES.get(server) ?? i.name,
       category: categoryOf(server),
-      description: SERVER_DESCRIPTIONS.get(server) ?? i.description,
+      description: serverDescription(server) ?? i.description,
       connected: connectedIds.has(i.id) || !!row?.connected,
       notRunning: savedCustomWithoutServer(i, rows),
+      awaitsSignIn: row?.setupAction === OAUTH_CONNECT,
       logo: i.logo,
       signsIn: row?.signsIn,
       integration: i.fields?.length ? i : undefined,
@@ -72,21 +74,17 @@ export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], 
       server: r.name,
       name: SERVER_DISPLAY_NAMES.get(r.name) ?? prettyServerName(r.name),
       category: categoryOf(r.name),
-      description: SERVER_DESCRIPTIONS.get(r.name) ?? 'Custom MCP integration.',
+      description: serverDescription(r.name) ?? 'Custom MCP integration.',
       connected: r.connected,
       notRunning: false,
       awaitsSignIn: r.setupAction === OAUTH_CONNECT,
       signsIn: r.signsIn,
       logo: logoForServer(r.name),
     }))
-  const rank = (e: CatalogEntry) => {
-    const i = MCP_CATEGORIES.findIndex((c) => c.label === e.category)
-    return i < 0 ? MCP_CATEGORIES.length : i
-  }
   return [...fromCatalog, ...serverOnly]
     // an entry with no descriptor fields is only offered if its server exists to switch on
     .filter((e) => e.integration || rows.some((r) => r.name === e.server))
-    .sort((a, b) => rank(a) - rank(b))
+    .sort((a, b) => categoryRank(a.server) - categoryRank(b.server))
 }
 
 /** Every category that has an entry, in display order. */

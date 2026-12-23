@@ -934,6 +934,12 @@ export const configApi = {
   // Probes the stored config, so save first. 400 when nothing is saved.
   testIntegration: (id: string) =>
     api.post<IntegrationTestResult>(`/config/integrations/${encodeURIComponent(id)}/test`),
+  // the refusal a save of this draft would answer, without saving it
+  checkIntegrationDraft: (id: string, config: Record<string, unknown>) =>
+    api.post<{ refusal: { field: string | null; reason: string; detail: string } | null }>(
+      `/config/integrations/${encodeURIComponent(id)}/check`,
+      { config },
+    ),
   // LogLM's one status (#6089): intake on/off, findings received, pushes refused while off
   getLoglmStatus: () => api.get<LoglmStatus>('/config/integrations/loglm/status'),
   

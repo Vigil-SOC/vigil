@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { getAllIntegrations } from '../../config/integrations'
-import { CATALOG_TO_SOURCE } from '../../config/sourceBadges'
+import { sourceOf } from '../../config/sourceBadges'
 import { CopyButton } from '../../shared/CopyButton'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
@@ -31,7 +31,7 @@ const SEVERITY_OPTIONS = [
 ]
 
 function nameOf(id: string): string {
-  return getAllIntegrations().find((i) => CATALOG_TO_SOURCE[i.id] === id)?.name ?? id
+  return getAllIntegrations().find((i) => sourceOf(i) === id)?.name ?? id
 }
 
 function formatDuration(sec: number): string {

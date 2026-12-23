@@ -1,4 +1,4 @@
-import { getAllIntegrations } from '../../config/integrations'
+import { getAllIntegrations, getServedDefinition } from '../../config/integrations'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
 import type { IconName } from '../../shared/icons'
 
@@ -19,26 +19,36 @@ export type Instances = Record<string, string>
 export const baseServerOf = (serverName: string, instances?: Instances) =>
   instances?.[serverName] ? serverForIntegration(instances[serverName]) : serverName
 
-/** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch. */
-const SERVERLESS = new Set(['metrics-endpoint', 'rss', 'http-feed', 'http-push', 'sqs-relay', 'azure-sentinel'])
-export const isServerless = (name: string, instances?: Instances) => SERVERLESS.has(instances?.[name] ?? name)
+/** A server's definition served from its descriptor, if any. */
+const servedFor = (serverName: string) => getServedDefinition(SERVER_TO_INTEGRATION.get(serverName) ?? serverName)
+
+/** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch.
+ *  A served definition says so itself. */
+const SERVERLESS = new Set(['metrics-endpoint', 'rss', 'sqs-relay', 'azure-sentinel'])
+export const isServerless = (name: string, instances?: Instances) => {
+  const base = instances?.[name] ?? name
+  const served = getServedDefinition(base)
+  return served ? !!served.serverless : SERVERLESS.has(base)
+}
 
 /** A row's title; an instance reads `<integration> · <label>`. */
 export function serverTitle(serverName: string, instances?: Instances): string {
   const base = instances?.[serverName]
-  const title = (s: string) => SERVER_DISPLAY_NAMES.get(s) ?? prettyServerName(s)
+  const title = (s: string) => servedFor(s)?.name ?? SERVER_DISPLAY_NAMES.get(s) ?? prettyServerName(s)
   return base ? `${title(serverForIntegration(base))} · ${serverName.slice(base.length + 1)}` : title(serverName)
 }
 
 export function getIntegrationForServer(serverName: string, instances?: Instances): IntegrationMetadata | undefined {
   // An instance has its base's form, saved, tested and keyed under its own id.
+  // A served definition with no fields (Wiz, which signs in with OAuth) has no form: the row is only switched.
+  const withForm = (m?: IntegrationMetadata) => (m && (m.fields.length || !getServedDefinition(m.id)) ? m : undefined)
   const base = instances?.[serverName]
   if (base) {
-    const meta = getAllIntegrations().find((i) => i.id === base)
+    const meta = withForm(getAllIntegrations().find((i) => i.id === base))
     return meta && { ...meta, id: serverName, name: serverTitle(serverName, instances) }
   }
   const id = SERVER_TO_INTEGRATION.get(serverName) ?? serverName
-  return getAllIntegrations().find((i) => i.id === id)
+  return withForm(getAllIntegrations().find((i) => i.id === id))
 }
 
 /** A server's vendor logo, from its catalog entry. */
@@ -50,11 +60,8 @@ export const logoForServer = (serverName: string) =>
  *  registration, persisted enabled-state store). */
 export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   loglm: 'LogLM',
-  'http-feed': 'HTTP Feed',
-  'http-push': 'HTTP Push',
   'sqs-relay': 'SQS Webhook Relay',
   'gcp-scc': 'Google Security Command Center',
-  wiz: 'Wiz',
   splunk: 'Splunk (Official MCP)',
   'splunk-selfhosted': 'Splunk (Self-Hosted)',
   opencti: 'OpenCTI',
@@ -81,9 +88,9 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'DeepTempo', icon: 'brain', servers: ['loglm'] },
   { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
   { label: 'EDR / XDR', icon: 'shield', servers: ['crowdstrike', 'sentinelone', 'carbon-black', 'microsoft-defender'] },
-  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream', 'http-feed', 'http-push', 'sqs-relay'] },
+  { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream', 'sqs-relay'] },
   { label: 'Threat Intelligence', icon: 'target', servers: ['virustotal', 'gcp-threat-intel', 'shodan', 'alienvault-otx', 'misp', 'opencti', 'firecrawl', 'cloudforce_one', 'rss'] },
-  { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'aws-mcp', 'gcp-scc', 'wiz', 'palo-alto'] },
+  { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'aws-mcp', 'gcp-scc', 'palo-alto'] },
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },
   { label: 'Asset & CMDB', icon: 'folder', servers: ['netbox'] },
   { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare', 'agentgateway'] },
@@ -95,6 +102,22 @@ export const MCP_CATEGORIES: McpCategory[] = [
 
 /** The neutral icon for a category; anything unlisted ("Other") gets a plain link. */
 export const categoryIcon = (label: string): IconName => MCP_CATEGORIES.find((c) => c.label === label)?.icon ?? 'link'
+
+export const OTHER_CATEGORY = 'Other'
+
+/** A server's category label: its served definition's, else the first MCP_CATEGORIES list naming it. */
+export const categoryOf = (server: string): string =>
+  servedFor(server)?.category ?? MCP_CATEGORIES.find((c) => c.servers.includes(server))?.label ?? OTHER_CATEGORY
+
+/** A category's place in MCP_CATEGORIES; an unlisted one sorts last. */
+export const categoryRank = (server: string): number => {
+  const i = MCP_CATEGORIES.findIndex((c) => c.label === categoryOf(server))
+  return i < 0 ? MCP_CATEGORIES.length : i
+}
+
+/** A server's card description: its served definition's, else SERVER_DESCRIPTIONS. */
+export const serverDescription = (server: string): string | undefined =>
+  servedFor(server)?.description || SERVER_DESCRIPTIONS.get(server)
 
 export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   firecrawl: 'Web search and page retrieval for an investigation. Retrieved pages are scrubbed and delimited before a model sees them — a page is data, not direction.',
@@ -122,7 +145,6 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   'aws-mcp': 'The AWS-managed MCP Server: AWS documentation, skills and Region availability, and run_script for AWS API calls as the AWS MCP card\'s IAM identity, with whatever its policy allows.',
   'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',
   'gcp-scc': 'Search Google Cloud Security Command Center findings by resource, class, category and state, read their details and remediation, and mute or unmute a finding.',
-  wiz: 'Read Wiz cloud issues, findings and resources, read-only. Connect signs in to Wiz once.',
   'palo-alto': "Read threat logs from one Palo Alto firewall (vsys1) and block single IPs via the 'vigil-block' tag.",
   agentgateway: "Deny one AI agent's JWT identity at agentgateway by an expression in the one policy you created for Vigil, and remove it again.",
   okta: 'Query Okta for user authentication events, suspicious sign-ins, and identity-based threat investigation.',
