@@ -190,16 +190,17 @@ def merge_mitre_techniques(
 
 
 def link_finding(
-    service: DatabaseDataService, case_id: str, finding_id: str
+    service: DatabaseDataService, case_id: str, finding_id: str, *, wait=False
 ) -> Optional[bool]:
     """Attach a Finding to a Case. True if this call attached it, False if already on.
 
     None when the Case does not exist or the write failed. Linking a Finding
     twice is not an error and writes nothing. An id that names no finding is
     not a missing case: nothing is written and this returns True, because the
-    route turns None into a 404 or a 500.
+    route turns None into a 404 or a 500. ``wait`` waits for a busy case
+    without a limit, for a link nothing would retry.
     """
-    result = service.add_finding_to_case(case_id, finding_id)
+    result = service.add_finding_to_case(case_id, finding_id, wait=wait)
     if result is False or result is None:
         logger.error("Could not link finding %s to case %s", finding_id, case_id)
         return None

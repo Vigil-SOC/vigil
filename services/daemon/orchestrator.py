@@ -1220,17 +1220,32 @@ def _notify_holders(
 def _raise_case_priority(case_id: str, severity: Optional[str]) -> bool:
     """Raise the Case to the alert's severity when that is higher; never lowers it.
     True when it raised it."""
+    from core.auth.permissions import builtin_reader
     from core.cases.case_workflow_service import preferred_merge_priority
+    from core.storage import case_trail_hook
     from core.storage.models import Case
+    from core.storage.service import case_for_write
 
     rated = (severity or "").strip().lower()
-    with get_db_manager().session_scope() as session:
-        case = session.get(Case, case_id)
-        if case is None:
+    # Intake reaches a restricted case too, as the attach does (#4354).
+    with builtin_reader(), get_db_manager().session_scope() as session:
+        case = case_for_write(session, case_id)
+        if not isinstance(case, Case):
             return False
-        current = (case.priority or "").strip().lower() or "unknown"
-        case.priority = preferred_merge_priority(current, rated)
-        return case.priority != current
+        # Judged against the priority under the lock: a person's Critical saved
+        # while this waited stands.
+        before = case.priority
+        current = (before or "").strip().lower() or "unknown"
+        raised = preferred_merge_priority(current, rated)
+        if raised == current:
+            return False
+        case.priority = raised
+        session.flush()
+        if writer := case_trail_hook.writer(session):
+            writer.append_update(
+                session, case_id, {"priority": before}, {"priority": raised}
+            )
+        return True
 
 
 def _repeats_a_detection(case_id: str, finding: Dict) -> bool:
@@ -4037,11 +4052,10 @@ class Orchestrator:
         run_id: Optional[str] = None,
     ):
         """Notify the holders of ``permission`` about the investigation, or, with no
-        ``inv_id``, about run ``run_id`` of ``case_id``. The notice links to the run on its
-        case (or to the run alone), so the bell offers Open as it does for a case."""
+        ``inv_id``, about a run of ``case_id``. The bell's Open link is worked out
+        from these ids when the notice is read (``notices.run_link``)."""
 
         def write() -> None:
-            from core.platform.notices import run_link
             from core.storage.models import Investigation
 
             nonlocal case_id
@@ -4067,7 +4081,6 @@ class Orchestrator:
                 priority,
                 metadata,
                 case_id,
-                link=run_link(case_id, inv_id, run_id),
             )
 
         try:

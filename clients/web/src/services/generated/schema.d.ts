@@ -4444,7 +4444,8 @@ export interface paths {
         get?: never;
         /**
          * Put Setup Not Needed
-         * @description Replace the install's Not needed list. Audited like any system config.
+         * @description Mark setup steps Not needed for the install, or bring them back. Adds or
+         *     removes only the ids sent, so two admins do not undo each other.
          */
         put: operations["put_api_config_setup-steps_not-needed"];
         post?: never;
@@ -13867,6 +13868,12 @@ export interface components {
             root_cause?: string | null;
             /** Sampled At */
             sampled_at?: string | null;
+            /** Standing Reason */
+            standing_reason?: string | null;
+            /** Standing Reason By */
+            standing_reason_by?: string | null;
+            /** Standing Reason State */
+            standing_reason_state?: string | null;
         };
         /**
          * CaseClosureView
@@ -13888,6 +13895,16 @@ export interface components {
              * @default
              */
             verdict: string;
+            /**
+             * Verdict By
+             * @default
+             */
+            verdict_by: string;
+            /**
+             * Verdict State
+             * @default none
+             */
+            verdict_state: string;
         };
         /**
          * CaseCommentSchema
@@ -14153,10 +14170,16 @@ export interface components {
          *     A field left out is not compared. Per field, not ``updated_at``: agents and
          *     runs touch a case throughout an investigation, so a whole-row version would
          *     refuse every edit made during a run.
+         *
+         *     ``closed_at`` names the close the caller saw (``closure.closed_at`` on the
+         *     case read). It is compared as a time with the standing close, so a second
+         *     close of a closed case, or a reopen, is caught where the status alone is not.
          */
         CaseExpected: {
             /** Assignee */
             assignee?: string | null;
+            /** Closed At */
+            closed_at?: string | null;
             /** Description */
             description?: string | null;
             /** Priority */
@@ -14169,6 +14192,11 @@ export interface components {
         /**
          * CaseFieldConflict
          * @description One field whose stored value is not what the caller last saw.
+         *
+         *     ``closed_at`` is the close the caller saw: ``current`` is the standing
+         *     close's time, or ``reopened`` when the case is no longer closed.
+         *     ``standing_close`` is who decided what and when, on a closure conflict and
+         *     on a status conflict over a case that is closed now.
          */
         CaseFieldConflict: {
             /** Current */
@@ -14179,7 +14207,8 @@ export interface components {
              * Field
              * @enum {string}
              */
-            field: "title" | "description" | "status" | "priority" | "assignee";
+            field: "title" | "description" | "status" | "priority" | "assignee" | "closed_at";
+            standing_close?: components["schemas"]["CaseClosureView"] | null;
         };
         /**
          * CaseHandoffView
@@ -19384,10 +19413,10 @@ export interface components {
             hypotheses?: components["schemas"]["NeedsYouHypothesis"][];
             /**
              * Kind
-             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
+             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
              * @enum {string}
              */
-            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "open_case";
+            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "blocked" | "open_case";
             /** Reason */
             reason: string;
             /**
@@ -21613,14 +21642,17 @@ export interface components {
              */
             token_unused_days: number | null;
         };
-        /**
-         * SetupNotNeeded
-         * @description The whole list: sending it replaces the install's, so Bring back is an
-         *     empty or shorter list.
-         */
+        /** SetupNotNeeded */
         SetupNotNeeded: {
-            /** Steps */
-            steps?: string[];
+            /** Not Needed */
+            not_needed: string[];
+        };
+        /** SetupNotNeededUpdate */
+        SetupNotNeededUpdate: {
+            /** Ids */
+            ids: string[];
+            /** Not Needed */
+            not_needed: boolean;
         };
         /** SetupState */
         SetupState: {
@@ -21658,11 +21690,6 @@ export interface components {
             href: string;
             /** Id */
             id: string;
-            /**
-             * Not Needed
-             * @default false
-             */
-            not_needed: boolean;
             /** State Line */
             state_line: string;
             /** Title */
@@ -21675,6 +21702,8 @@ export interface components {
             /** Demo Enabled */
             demo_enabled: boolean;
             deployment_survey?: components["schemas"]["SurveyHelp"] | null;
+            /** Not Needed */
+            not_needed?: string[];
             /** Steps */
             steps: components["schemas"]["SetupStep"][];
         };
@@ -32119,7 +32148,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SetupNotNeeded"];
+                "application/json": components["schemas"]["SetupNotNeededUpdate"];
             };
         };
         responses: {

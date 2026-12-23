@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { archFor } from "./plugins/kinds.js";
-import { deniedPark, runAgent, type AgentKinds } from "./core/agent.js";
+import { blockedOn, deniedPark, runAgent, type AgentKinds } from "./core/agent.js";
 import { loadPlugin, type Plugin } from "./plugins/index.js";
 import { ADDED_SKILLS, carriedSkills, operatorPlugin } from "./plugins/registry.js";
 import { toolsFrom } from "./tools/remote.js";
@@ -22,6 +22,7 @@ import { jobIdFor, RUN_QUEUE, JOB_SCHEMA_VERSION, type RunJob } from "./contract
 import type { AgentEvent, CheckpointPayload, ResolutionPayload, RunPayload, TerminalPayload } from "./contracts/events.js";
 import { costOf, roundCost } from "./contracts/budget.js";
 import {
+  DENIAL_RECHECK_MS,
   LEASE_TTL_MS,
   PARK_EVERY_MS,
   RENEW_EVERY_MS,
@@ -375,6 +376,13 @@ export async function advance(
     // iteration can take minutes, and onCost only clears the row once it ends.
     // Compose reports its own state through its phases.
     if (answered > 0 && job.run_kind !== "compose") await tell(job.run_id, principal, { status: "running", reason: "", cost_usd: await spentOn(state, job.run_id) });
+    // A run parked on a refusal works again once its recheck is due, so the row stops reading as parked.
+    // A refusal again is told paused by settle.
+    if (latest !== null && job.run_kind !== "compose") {
+      const events = await state.read(job.run_id);
+      const denied = blockedOn(events) ? deniedPark(events) : null;
+      if (denied !== null && Date.now() - denied.at >= DENIAL_RECHECK_MS) await tell(job.run_id, principal, { status: "running", reason: "", cost_usd: await spentOn(state, job.run_id) });
+    }
     const parked = await drive(state, job, spec, build, halt.signal, directives, principal);
     await settle(state, leases, job, spec, owner, parked, principal);
   } catch (error) {

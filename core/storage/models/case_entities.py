@@ -812,6 +812,18 @@ class CaseClosureInfo(Base):
     # close and when the person left the field out.
     evidence_opened: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
+    # The reason of the close that stands (#6870). The text, who gave it as an
+    # id (the name is looked up when shown), and its state: ``before`` (closed
+    # before closes kept their own reasons), ``none`` or ``given``. Null while
+    # the case is open. A reopen clears all three.
+    standing_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    standing_reason_by: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True
+    )
+    standing_reason_state: Mapped[Optional[str]] = mapped_column(
+        String(16), nullable=True
+    )
+
 
 class CaseEscalation(Base):
     """

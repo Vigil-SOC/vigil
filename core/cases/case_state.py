@@ -14,7 +14,7 @@ from sqlalchemy.orm import object_session
 
 from core.agents.projections import run_id_for
 from core.cases.case_record import headline
-from core.cases.closure import CHANNEL_AGENT, trust_word
+from core.cases.closure import CHANNEL_AGENT, REASON_NONE, trust_word
 from core.cases.combined_state import budget_health as _budget_health
 from core.cases.combined_state import combined_state as _combined_state
 from core.storage.models import (
@@ -23,6 +23,7 @@ from core.storage.models import (
     CaseClosureInfo,
     Investigation,
     Principal,
+    User,
     WorkflowRun,
 )
 from core.workflows.run_status import RUN_CASE_STATE, STOPPED_RUN_STATUSES
@@ -71,24 +72,47 @@ def investigation_ref(investigation: Investigation) -> dict:
     }
 
 
-def _verdict(closure: CaseClosureInfo) -> str:
-    for candidate in (
-        closure.false_positive_reason,
-        closure.root_cause,
-        closure.executive_summary,
-        closure.closure_notes,
-    ):
-        if candidate and candidate.strip():
-            return candidate.strip()
-    return ""
-
-
 def _is_uuid(text: str) -> bool:
     try:
         uuid.UUID(text)
         return True
     except ValueError:
         return False
+
+
+def _run_name(session, case_id: str, by: str) -> Optional[str]:
+    """The workflow a run id names, from its run or the case's investigation."""
+    run = session.get(WorkflowRun, by)
+    if run is not None:
+        return run.workflow_name or run.workflow_id
+    investigation = next(
+        (
+            row
+            for row in session.query(Investigation).filter(
+                Investigation.case_id == case_id
+            )
+            if run_id_for(row.investigation_id) == by
+        ),
+        None,
+    )
+    return investigation.workflow_id if investigation is not None else None
+
+
+def _reason_giver(closure: CaseClosureInfo) -> str:
+    """Who gave the standing reason, looked up from the stored id when shown."""
+    by = closure.standing_reason_by
+    session = object_session(closure)
+    if not by or session is None:
+        return ""
+    principal = session.get(Principal, by)
+    if principal is not None and (principal.label or "").strip():
+        return principal.label.strip()
+    user = session.get(User, by)
+    if user is not None and user.username:
+        return user.username
+    named = None if principal is not None else _run_name(session, closure.case_id, by)
+    # A run we no longer have, or a person erased: never the raw id.
+    return named or ("" if principal is not None or _is_uuid(by) else by)
 
 
 def closure_view(closure: Optional[CaseClosureInfo]) -> Optional[dict]:
@@ -103,26 +127,12 @@ def closure_view(closure: Optional[CaseClosureInfo]) -> Optional[dict]:
         shown = (principal.label if principal else None) or shown
         # A run's dismissal stores its run id: name the workflow that closed it.
         if principal is None and closure.close_channel == CHANNEL_AGENT:
-            run = session.get(WorkflowRun, closure.closed_by)
-            if run is not None:
-                shown = run.workflow_name or run.workflow_id
-            else:
-                investigation = next(
-                    (
-                        row
-                        for row in session.query(Investigation).filter(
-                            Investigation.case_id == closure.case_id
-                        )
-                        if run_id_for(row.investigation_id) == closure.closed_by
-                    ),
-                    None,
-                )
-                if investigation is not None:
-                    shown = investigation.workflow_id
-                elif _is_uuid(closure.closed_by):
-                    shown = "agent"  # a run we no longer have; never the raw id
+            shown = _run_name(session, closure.case_id, closure.closed_by) or (
+                "agent" if _is_uuid(closure.closed_by) else shown  # never the raw id
+            )
     kind = trust_word(getattr(closure, "close_channel", None))
-    verdict = _verdict(closure)
+    # The one text every reader starts from: the standing close's own reason.
+    verdict = (closure.standing_reason or "").strip()
     return {
         "closure_category": closure.closure_category,
         "false_positive_cause": closure.false_positive_cause,
@@ -131,6 +141,9 @@ def closure_view(closure: Optional[CaseClosureInfo]) -> Optional[dict]:
         "closed_at": closure.closed_at.isoformat() if closure.closed_at else None,
         # An agent's note is its whole report, shown below; the banner gets its first sentence.
         "verdict": headline(verdict) if kind == "agent" else verdict,
+        "verdict_by": _reason_giver(closure) if verdict else "",
+        # given | none | before: "before" is text that may be from an earlier close.
+        "verdict_state": closure.standing_reason_state or REASON_NONE,
     }
 
 
