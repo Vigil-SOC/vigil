@@ -16,6 +16,7 @@ import logging
 import threading
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import quote
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -371,6 +372,43 @@ def _mail_line(row: CaseNotification) -> str:
     return ""
 
 
+def run_link(
+    case_id: Optional[str],
+    investigation_id: Optional[str],
+    run_id: Optional[str] = None,
+) -> Optional[str]:
+    """Where a notice about a run opens in the console.
+
+    With a case: the case's Checked tab narrowed to that run (the Triage
+    queue's "What it checked" link). With no case: the run itself on
+    Workflows. With neither: None, and the notice shows no Open."""
+    if not run_id and investigation_id:
+        from core.storage.run_ids import run_id_for
+
+        run_id = run_id_for(investigation_id)
+    run = quote(run_id, safe="") if run_id else None
+    if case_id:
+        link = f"/cases?case={quote(case_id, safe='')}&tab=Checked"
+        return f"{link}&run={run}" if run else link
+    return f"/workflows?run={run}" if run else None
+
+
+# The orchestrator's notices about a run (``Orchestrator._send_notification``)
+RUN_NOTICE_KINDS = frozenset(
+    {"investigation_complete", "approval_required", "run_paused", "agent_stuck"}
+)
+
+
+def _link_of(kind: str, meta: Dict[str, Any]) -> Optional[str]:
+    """The notice's stored link, or, for a notice about a run written before
+    run notices carried one, the link derived from its ids."""
+    if meta.get("link") or kind not in RUN_NOTICE_KINDS:
+        return meta.get("link")
+    return run_link(
+        meta.get("case_id"), meta.get("investigation_id"), meta.get("run_id")
+    )
+
+
 def _shape(session, row: CaseNotification) -> Dict[str, Any]:
     message = (
         _sign_in_limit_message(session, row)
@@ -385,7 +423,7 @@ def _shape(session, row: CaseNotification) -> Dict[str, Any]:
         "kind": row.notification_type,
         "title": row.title,
         "message": message,
-        "link": (row.notification_metadata or {}).get("link"),
+        "link": _link_of(row.notification_type, row.notification_metadata or {}),
         "priority": row.priority,
         "read": row.is_read,
         "created_at": row.created_at.isoformat() + "Z",

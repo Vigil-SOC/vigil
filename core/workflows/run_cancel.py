@@ -140,6 +140,25 @@ def force_terminal(
         return False
 
 
+# An accepted stop closes the run's waiting questions at once: written by ``system``
+# with a ``stopped:`` reason naming the stopper, so the trail says who ended them,
+# they read as ended, and the run is never handed one as an answer (list_decisions
+# leaves them out).
+STOPPED_PREFIX = "stopped:"
+
+
+def withdraw_on_stop(run_id: str, actor: str, reason: str) -> int:
+    from core.response.checkpoints import withdraw_for_run
+
+    why = (reason or "").strip()
+    note = f"{STOPPED_PREFIX} {actor} stopped the run" + (f": {why}" if why else "")
+    try:
+        return withdraw_for_run(run_id, note, rejected_by="system")
+    except Exception:  # noqa: BLE001 - the stop stands; delivery withdraws the rest
+        logger.exception("could not withdraw the questions of %s", run_id)
+        return 0
+
+
 # One call for the whole stop, which only asks: the run gets its chance to end
 # honestly, and ``escalate_overdue`` makes sure if it does not. A run no worker has
 # opened has no ledger to ask, so it is ended where it stands and never starts.
@@ -158,6 +177,8 @@ def stop_run(run_id: str, reason: str, actor: str) -> Dict[str, Any]:
             ended = recorded = True
         except UnknownRun:
             recorded = ended_now = force_terminal(run_id, reason, actor=actor)
+        if queued or ended_now:
+            withdraw_on_stop(run_id, actor, reason)
     return {
         "abort_queued": queued,
         "already_ended": ended,

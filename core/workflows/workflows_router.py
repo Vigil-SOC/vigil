@@ -2,7 +2,6 @@
 
 import logging
 import re
-from contextlib import suppress
 from typing import Annotated, Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
@@ -18,6 +17,7 @@ from fastapi import (
 )
 from pydantic import BaseModel, Field, field_validator
 
+from core.agents.directives import may_stop_run
 from core.agents.projections import (
     read_call,
     read_frame,
@@ -36,7 +36,6 @@ from core.auth.current_user import get_current_user
 from core.auth.permissions import RUN_CONTENT_GATES, permission_gate
 from core.config import get_settings
 from core.deps import (
-    provide_approvals,
     provide_custom_workflows,
     provide_mcp_registry,
     provide_workflow_ai,
@@ -51,8 +50,7 @@ from core.memory.source_tier import (
     SourceTier,
     resolve_source_tier,
 )
-from core.response.approval_service import AlreadyDecided, ApprovalService
-from core.routing import Auth, RouterMeta
+from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.models import User
 from core.workflows import catalog, hunt_preflight
 from core.workflows.custom_workflow_service import CustomWorkflowService
@@ -797,6 +795,8 @@ def _stamp_rated_status(
 @router.get("/workflows/runs/{run_id}", dependencies=_RUN_READ)
 async def get_workflow_run(
     run_id: str,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
     workflows: WorkflowsService = Depends(provide_workflows),
     evidence_limit: Annotated[
@@ -816,6 +816,10 @@ async def get_workflow_run(
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
     row["phases"] = run_service.list_phases(run_id)
     _stamp_rated_status(run_service, [row])
+    # Whether the signed-in person may stop it, by the rule the stop routes apply.
+    row["can_stop"] = may_stop_run(
+        session, current_user.user_id, _principal_of(current_user), run_id
+    )
     folded = await read_projection(run_id, evidence_limit)
     if catalog.is_hunt(workflows, row.get("workflow_id")):
         _stamp_source_tiers(folded)
@@ -836,57 +840,38 @@ async def get_workflow_run(
     return row
 
 
-@router.post("/workflows/runs/{run_id}/cancel", dependencies=_DECIDE)
+@router.post("/workflows/runs/{run_id}/cancel")
 async def cancel_workflow_run(
     run_id: str,
     request: WorkflowRunCancelRequest,
+    session: UnitOfWorkSession,
     run_service: WorkflowRunService = Depends(provide_workflow_runs),
-    approval_service: ApprovalService = Depends(provide_approvals),
-    workflows: WorkflowsService = Depends(provide_workflows),
     current_user: User = Depends(get_current_user),
 ):
     """Cancel a paused or running workflow run (#128).
 
-    Rejects any pending approval action on the run and finalises it
-    as ``cancelled`` with the supplied reason.
+    An approver, or whoever started the run, may stop it. Its waiting
+    questions are withdrawn, not answered, and the run finalises as
+    ``cancelled`` with the supplied reason.
     """
-    from core.response.approval_service import ActionNotFound, ActionStatus
+    from core.agents.directives import refuse_stop
     from core.workflows.run_cancel import stop_run
-    from core.workflows.run_resume import resume_run
 
     run = run_service.get_run(run_id, readable=True)
     if not run:
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    refuse_stop(session, current_user.user_id, _principal_of(current_user), run_id)
     if run.get("status") not in LIVE_RUN_STATUSES:
         raise HTTPException(
             status_code=409,
             detail=f"Run {run_id} has already finished (status={run.get('status')})",
         )
 
-    rejected_by = current_user.username
-    pending = approval_service.list_actions(
-        status=ActionStatus.PENDING, workflow_run_id=run_id
-    )
-    for action in pending:
-        # One also on a case the caller can't read stays for its readers.
-        with suppress(AlreadyDecided, ActionNotFound):
-            approval_service.reject_action(
-                action.action_id,
-                reason=request.reason,
-                rejected_by=rejected_by,
-                approved_by_principal_id=getattr(current_user, "principal_id", None)
-                or getattr(current_user, "user_id", None),
-            )
-
-    # A rejection ends the run, but the agent layer is what ends it: this hands
-    # the decision over and that side journals it and stops.
-    if run.get("status") == "paused" and pending:
-        return await resume_run(run_id, pending[0].action_id, rejected_by)
-
     # Ask the run to stop: the abort lets a hunt settle itself and write a report, and
     # the supervision pass ends one that cannot. The row finishes when the run's ending
-    # is delivered, not before.
-    stopped = stop_run(run_id, request.reason, rejected_by)
+    # is delivered, not before. A stop never hands the run an answer, so a paused
+    # run ends through the abort too.
+    stopped = stop_run(run_id, request.reason, current_user.username)
     if stopped["already_ended"]:
         raise HTTPException(
             status_code=409, detail=f"Run {run_id} has already finished"
@@ -1136,3 +1121,7 @@ async def list_workflow_runs(
         "runs": runs,
         "hidden": hidden[0] if hidden else 0,
     }
+
+
+def _principal_of(user: User) -> Optional[str]:
+    return getattr(user, "principal_id", None) or getattr(user, "user_id", None)

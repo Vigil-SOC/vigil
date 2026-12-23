@@ -733,6 +733,9 @@ export interface paths {
         /**
          * Get Budget Settings
          * @description Return the persisted Bifrost VK config.
+         *
+         *     The key is a gateway credential: only a caller who may set it (and so may
+         *     list the gateway's keys) reads it whole; everyone else gets a mask.
          */
         get: operations["get_api_analytics_budget"];
         /**
@@ -4430,6 +4433,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/setup-steps/not-needed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Setup Not Needed
+         * @description Replace the install's Not needed list. Audited like any system config.
+         */
+        put: operations["put_api_config_setup-steps_not-needed"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/site": {
         parameters: {
             query?: never;
@@ -6463,7 +6486,7 @@ export interface paths {
         patch: operations["patch_api_findings_finding_id"];
         trace?: never;
     };
-    "/api/findings/{finding_id}/feed-match-links": {
+    "/api/findings/{finding_id}/feed-links": {
         parameters: {
             query?: never;
             header?: never;
@@ -6472,14 +6495,11 @@ export interface paths {
         };
         /**
          * Feed Match Links
-         * @description What OpenCTI links to the indicator a feed match on this finding names.
-         *
-         *     Reads only the OpenCTI id saved on that match at enrichment time, never an id
-         *     from the request. 404 when the finding or match is absent, 409 when the
-         *     match carries no OpenCTI id. A linked actor or campaign is context for the
-         *     indicator, not attribution of the alert.
+         * @description What OpenCTI links to the indicator behind one of this finding's feed
+         *     matches, read on request. ``key`` names the saved match (``"<type>:<value>"``);
+         *     the OpenCTI id is only ever the one saved on it, never one the caller sends.
          */
-        get: operations["get_api_findings_finding_id_feed-match-links"];
+        get: operations["get_api_findings_finding_id_feed-links"];
         put?: never;
         post?: never;
         delete?: never;
@@ -12157,8 +12177,9 @@ export interface paths {
          * Cancel Workflow Run
          * @description Cancel a paused or running workflow run (#128).
          *
-         *     Rejects any pending approval action on the run and finalises it
-         *     as ``cancelled`` with the supplied reason.
+         *     An approver, or whoever started the run, may stop it. Its waiting
+         *     questions are withdrawn, not answered, and the run finalises as
+         *     ``cancelled`` with the supplied reason.
          */
         post: operations["post_api_workflows_runs_run_id_cancel"];
         delete?: never;
@@ -16869,43 +16890,6 @@ export interface components {
             /** Port */
             port?: number | null;
         };
-        /** FeedMatchLink */
-        FeedMatchLink: {
-            /**
-             * Direction
-             * @enum {string}
-             */
-            direction: "outgoing" | "incoming" | "contained";
-            /** Entity Type */
-            entity_type?: string | null;
-            /** Id */
-            id?: string | null;
-            /** Name */
-            name?: string | null;
-            /** Relationship Type */
-            relationship_type?: string | null;
-            /** X Mitre Id */
-            x_mitre_id?: string | null;
-        };
-        /** FeedMatchLinksResponse */
-        FeedMatchLinksResponse: {
-            /** Detail */
-            detail?: string | null;
-            /**
-             * Links
-             * @default []
-             */
-            links: components["schemas"]["FeedMatchLink"][];
-            /** Object Count */
-            object_count?: number | null;
-            /** Reason */
-            reason?: ("off" | "not_configured" | "error" | "unreachable") | null;
-            /**
-             * State
-             * @enum {string}
-             */
-            state: "links" | "none" | "unreadable";
-        };
         /** FindingListResponse */
         FindingListResponse: {
             /** Findings */
@@ -21610,6 +21594,15 @@ export interface components {
              */
             token_unused_days: number | null;
         };
+        /**
+         * SetupNotNeeded
+         * @description The whole list: sending it replaces the install's, so Bring back is an
+         *     empty or shorter list.
+         */
+        SetupNotNeeded: {
+            /** Steps */
+            steps?: string[];
+        };
         /** SetupState */
         SetupState: {
             /**
@@ -21646,6 +21639,11 @@ export interface components {
             href: string;
             /** Id */
             id: string;
+            /**
+             * Not Needed
+             * @default false
+             */
+            not_needed: boolean;
             /** State Line */
             state_line: string;
             /** Title */
@@ -32091,6 +32089,41 @@ export interface operations {
             };
         };
     };
+    "put_api_config_setup-steps_not-needed": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupNotNeeded"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupNotNeeded"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_config_site: {
         parameters: {
             query?: never;
@@ -35827,10 +35860,9 @@ export interface operations {
             };
         };
     };
-    "get_api_findings_finding_id_feed-match-links": {
+    "get_api_findings_finding_id_feed-links": {
         parameters: {
             query: {
-                /** @description The match's key, `<type>:<value>`. */
                 key: string;
             };
             header?: {
@@ -35849,7 +35881,9 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FeedMatchLinksResponse"];
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

@@ -135,7 +135,7 @@
 .spv-fill { height: 100%; background: var(--tx3); }
 .spv-fill.top { background: var(--sev-high); }
 .spv-hist { display: flex; flex-direction: column; gap: 2px; padding-bottom: 9px; border-bottom: 1px solid var(--ln0); font-size: 13px; color: var(--tx0); }
-.spv-hist code { font-size: 12px; }
+.spv-hist code { font-size: 12px; overflow-wrap: anywhere; }
 .spv-outcome { font-size: 12px; }
 .spv-outcome.good { color: var(--good); }
 .spv-outcome.poor { color: var(--poor); }
@@ -171,3 +171,29 @@
   font-family: var(--font-mono); font-size: 12px; line-height: 1.5; color: var(--tx1);
   white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow-y: auto;
 }
+
+/* a card's prediction, and the earlier attempts on its setting (#6937) */
+.spv-predict { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 640px; }
+.spv-predict .spv-replay-row > span:first-child { min-width: 0; }
+.spv-predict-none { margin: 0; font-size: 13px; line-height: 1.5; color: var(--tx2); overflow-wrap: anywhere; }
+.spv-attempts { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.spv-attempts ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.spv-attempt {
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; min-width: 0;
+  background: var(--bg2); border: 1px solid var(--ln0); border-radius: 10px; font-size: 13px; color: var(--tx1);
+}
+.spv-attempt.marked { border-color: var(--fair-ln); }
+.spv-attempt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.spv-attempt code { font-size: 12px; color: var(--tx0); overflow-wrap: anywhere; }
+.spv-attempt .spv-note, .spv-measured { overflow-wrap: anywhere; }
+.spv-measured { display: block; }
+
+/* held back: the attempt that read worse holds it; no Apply, no Dismiss */
+.spv-held-back { border-color: var(--fair-ln); }
+.spv-held-back .spv-why { font-size: 13px; }
+.spv-releases > b { display: block; line-height: 1.5; }
+
+/* track record: a check's counts wrap below its name on a narrow panel */
+.spv-record { flex-direction: column; align-items: flex-start; gap: 2px; }
+.spv-record-counts { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; }
+.spv-record-counts b { font-weight: 600; }

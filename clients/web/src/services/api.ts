@@ -215,6 +215,10 @@ export const findingsApi = {
   }, signal?: AbortSignal) => api.get('/findings', { params, signal }),
   
   getById: (id: string, signal?: AbortSignal) => api.get(`/findings/${id}`, { signal }),
+
+  // What OpenCTI links to the indicator behind one of the finding's saved feed matches.
+  feedLinks: (id: string, key: string) =>
+    api.get(`/findings/${encodeURIComponent(id)}/feed-links`, { params: { key } }),
   
   getSummary: (params?: { exclusions?: ExclusionView }, signal?: AbortSignal) =>
     api.get('/findings/stats/summary', { params, signal }),
@@ -241,13 +245,6 @@ export const findingsApi = {
   launchIntake: (id: string) =>
     api.post<{ queued: boolean; already_queued: boolean; trigger_id?: number | null }>(
       `/findings/${encodeURIComponent(id)}/intake`,
-    ),
-
-  /** What OpenCTI links to the indicator behind one of this finding's feed matches, read on request. */
-  feedMatchLinks: (id: string, key: string) =>
-    api.get<Schema<'FeedMatchLinksResponse'>>(
-      `/findings/${encodeURIComponent(id)}/feed-match-links`,
-      { params: { key } },
     ),
 }
 
@@ -921,6 +918,9 @@ export const configApi = {
   getSetupState: () => api.get<Schema<'SetupState'>>('/config/setup-state'),
   putSetupState: (update: Schema<'SetupStateUpdate'>) =>
     afterWrite('setup-steps', api.put<Schema<'SetupState'>>('/config/setup-state', update)),
+  /** Replaces the install's Not needed list: every browser and sign-in then leaves those steps out. */
+  putSetupNotNeeded: (steps: string[]) =>
+    afterWrite('setup-steps', api.put<Schema<'SetupNotNeeded'>>('/config/setup-steps/not-needed', { steps })),
   resetDemoData: () => api.post('/config/demo-mode/reset'),
   
   getIntegrations: () => api.get('/config/integrations'),
@@ -1331,7 +1331,6 @@ export interface BifrostRateLimit {
 export interface BudgetQuotaResponse {
   configured: boolean
   available?: boolean
-  virtual_key_id?: string
   message?: string
   quota?: {
     virtual_key_name: string

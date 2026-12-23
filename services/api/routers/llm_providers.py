@@ -14,7 +14,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from core.auth.permissions import deny_unless, permission_gate
+from core.auth.permissions import permission_gate
 from core.llm import residency, statements
 from core.llm.bifrost.admin import sync_all_provider_models
 from core.llm.providers import provider_service
@@ -281,14 +281,23 @@ async def list_providers(
     return await _responses(db, provider_service.list_providers(db))
 
 
-@router.post("", response_model=LLMProviderResponse, status_code=201)
-@router.post("/", response_model=LLMProviderResponse, status_code=201)
+@router.post(
+    "",
+    response_model=LLMProviderResponse,
+    status_code=201,
+    dependencies=[permission_gate("platform.write")],
+)
+@router.post(
+    "/",
+    response_model=LLMProviderResponse,
+    status_code=201,
+    dependencies=[permission_gate("platform.write")],
+)
 async def create_provider(
     payload: LLMProviderCreate,
     db: UnitOfWorkSession,
     current_user: Annotated[User, Depends(get_current_active_user)],
 ):
-    deny_unless(current_user.user_id, "platform.write")
     _validate_type(payload.provider_type)
     _validate_provider_base_url_shape(payload.base_url)
 
@@ -332,14 +341,17 @@ async def create_provider(
     return (await _responses(db, [row]))[0]
 
 
-@router.put("/{provider_id}", response_model=LLMProviderResponse)
+@router.put(
+    "/{provider_id}",
+    response_model=LLMProviderResponse,
+    dependencies=[permission_gate("platform.write")],
+)
 async def update_provider(
     provider_id: str,
     payload: LLMProviderUpdate,
     db: UnitOfWorkSession,
     current_user: Annotated[User, Depends(get_current_active_user)],
 ):
-    deny_unless(current_user.user_id, "platform.write")
     _validate_provider_base_url_shape(payload.base_url)
     row = provider_service.get_provider(db, provider_id)
     if row is None:
@@ -438,13 +450,12 @@ async def update_provider(
     return (await _responses(db, [row]))[0]
 
 
-@router.delete("/{provider_id}")
+@router.delete("/{provider_id}", dependencies=[permission_gate("platform.write")])
 async def delete_provider(
     provider_id: str,
     db: UnitOfWorkSession,
     current_user: Annotated[User, Depends(get_current_active_user)],
 ):
-    deny_unless(current_user.user_id, "platform.write")
     row = provider_service.get_provider(db, provider_id)
     if row is None:
         raise HTTPException(status_code=404, detail="provider not found")
