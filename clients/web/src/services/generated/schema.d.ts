@@ -8530,6 +8530,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/saved-views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Views
+         * @description This person's views on ``screen`` and its teams' views, by name.
+         */
+        get: operations["get_api_saved-views"];
+        put?: never;
+        /**
+         * Create View
+         * @description Save a list's query under a name, private or on one of this person's live teams.
+         */
+        post: operations["post_api_saved-views"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/saved-views/{view_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete View
+         * @description Delete a view this person owns, or one on a team it is on.
+         */
+        delete: operations["delete_api_saved-views_view_id"];
+        options?: never;
+        head?: never;
+        /**
+         * Change View
+         * @description Rename a view (owner or a member of its team), or change its sharing (owner only).
+         */
+        patch: operations["patch_api_saved-views_view_id"];
+        trace?: never;
+    };
     "/api/search": {
         parameters: {
             query?: never;
@@ -13388,7 +13436,10 @@ export interface components {
         };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Name */
             name?: string | null;
@@ -13400,7 +13451,10 @@ export interface components {
         };
         /** Body_import_detection_skill_api_detection_rules_detection_skill_import_post */
         Body_import_detection_skill_api_detection_rules_detection_skill_import_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Proven Event Ids */
             proven_event_ids?: string | null;
@@ -13414,7 +13468,10 @@ export interface components {
         };
         /** Body_import_list_api_session_policy_breached_list_post */
         Body_import_list_api_session_policy_breached_list_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_ingest_from_string_api_ingest_ingest_string_post */
@@ -13434,7 +13491,10 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_and_ingest_file_api_ingest_upload_post */
@@ -13444,7 +13504,10 @@ export interface components {
              * @default finding
              */
             data_type: string;
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Format */
             format?: string | null;
@@ -13456,22 +13519,34 @@ export interface components {
         };
         /** Body_upload_api_kev_post */
         Body_upload_api_kev_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_survey_api_deployment_survey_post */
         Body_upload_survey_api_deployment_survey_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Source
@@ -21138,6 +21213,62 @@ export interface components {
             /** Server Code */
             server_code: string;
         };
+        /**
+         * SavedViewChange
+         * @description Only the fields sent change; ``team_id`` null makes the view private.
+         */
+        SavedViewChange: {
+            /** Name */
+            name?: string | null;
+            /** Team Id */
+            team_id?: string | null;
+        };
+        /** SavedViewCreate */
+        SavedViewCreate: {
+            /** Name */
+            name: string;
+            /** Query */
+            query: string;
+            /**
+             * Screen
+             * @enum {string}
+             */
+            screen: "cases" | "triage";
+            /** Team Id */
+            team_id?: string | null;
+        };
+        /** SavedViewList */
+        SavedViewList: {
+            /** Teams */
+            teams: components["schemas"]["ShareTeam"][];
+            /** Views */
+            views: components["schemas"]["SavedViewOut"][];
+        };
+        /** SavedViewOut */
+        SavedViewOut: {
+            /** Id */
+            id: string;
+            /** Mine */
+            mine: boolean;
+            /** Name */
+            name: string;
+            /** Query */
+            query: string;
+            /**
+             * Screen
+             * @enum {string}
+             */
+            screen: "cases" | "triage";
+            /**
+             * Team Archived
+             * @default false
+             */
+            team_archived: boolean;
+            /** Team Id */
+            team_id?: string | null;
+            /** Team Name */
+            team_name?: string | null;
+        };
         /** ScanFindingsRequest */
         ScanFindingsRequest: {
             /**
@@ -21466,6 +21597,13 @@ export interface components {
             deployment_survey?: components["schemas"]["SurveyHelp"] | null;
             /** Steps */
             steps: components["schemas"]["SetupStep"][];
+        };
+        /** ShareTeam */
+        ShareTeam: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
         };
         /** SharedFigures */
         SharedFigures: {
@@ -39418,6 +39556,142 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TicketOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_saved-views": {
+        parameters: {
+            query: {
+                screen: "cases" | "triage";
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_saved-views": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavedViewCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "delete_api_saved-views_view_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                view_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "patch_api_saved-views_view_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                view_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavedViewChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewOut"];
                 };
             };
             /** @description Validation Error */

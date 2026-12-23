@@ -2496,6 +2496,16 @@ export const noticesApi = {
     api.post<Notices>('/notices/read', ids === 'all' ? { all: true } : { ids }),
 }
 
+/** Saved views on Cases and Triage: a list's query under a name, private or on one of the person's teams. */
+export const savedViewsApi = {
+  list: (screen: Schema<'SavedViewCreate'>['screen']) => api.get<Schema<'SavedViewList'>>('/saved-views', { params: { screen } }),
+  create: (body: Schema<'SavedViewCreate'>) => api.post<Schema<'SavedViewOut'>>('/saved-views', body),
+  /** Rename, or (the owner only) change the team; team_id null makes it private. */
+  change: (id: string, body: Schema<'SavedViewChange'>) =>
+    api.patch<Schema<'SavedViewOut'>>(`/saved-views/${encodeURIComponent(id)}`, body),
+  remove: (id: string) => api.delete(`/saved-views/${encodeURIComponent(id)}`),
+}
+
 /** One rule file a repo read found: its rules' language and techniques, and why it can't be picked. */
 export interface RuleLibraryFile {
   path: string
