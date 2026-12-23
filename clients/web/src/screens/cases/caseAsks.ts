@@ -23,10 +23,10 @@ export function isCaseAskAction(action: ApprovalAction): boolean {
 
 /**
  * The needs-you item for that ask, so it leaves the case's Needs you block.
- * Checkpoints, parked hunts, open cases, gates (a run) and rollouts stay on their own cards.
+ * Checkpoints, parked hunts, blocked runs, open cases, gates (a run) and rollouts stay on their own cards.
  */
 export function isCaseAskItem(item: NeedsYouItem): boolean {
-  if (item.kind === 'checkpoint' || item.kind === 'parked' || item.kind === 'open_case') return false
+  if (item.kind === 'checkpoint' || item.kind === 'parked' || item.kind === 'blocked' || item.kind === 'open_case') return false
   if (item.kind === 'recommendation') return true
   if (item.run_id || item.checkpoint_id?.trim()) return false
   if (item.tool) return true
