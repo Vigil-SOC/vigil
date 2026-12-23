@@ -11,6 +11,7 @@ import {
   TextInput,
 } from '../../shared/ui'
 import { useAuth } from '../../contexts/AuthContext'
+import { ENTITIES_CLEAR } from '../../shell/landing'
 import { directoryPushesApi, signInsApi } from '../../services/api'
 import { stepUpDetailOf } from '../../services/stepUp'
 import AccountActDialog, { type AccountAct } from './AccountActDialog'
@@ -800,6 +801,12 @@ function RolesCard({
   const [saving, setSaving] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState<Role | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const { hasPermission } = useAuth()
+  // a role from scratch starts able to see real values, when its creator can
+  const blankRole = (): RolePayload => ({
+    ...EMPTY_ROLE,
+    permissions: hasPermission(ENTITIES_CLEAR) ? { [ENTITIES_CLEAR]: true } : {},
+  })
 
   const known = new Set(meta.permissions)
   // directory.sync is not grantable. A copy drops it.
@@ -818,7 +825,7 @@ function RolesCard({
     setStartFrom(from)
     setDialogError('')
   }
-  const openCreate = () => open({ mode: 'create' }, EMPTY_ROLE)
+  const openCreate = () => open({ mode: 'create' }, blankRole())
   const openCopy = (r: Role) =>
     open(
       { mode: 'create' },
@@ -840,7 +847,7 @@ function RolesCard({
     const role = kind === 'role' ? roles.find((r) => r.role_id === id) : undefined
     if (preset) setForm({ name: preset.name, description: preset.description, permissions: { ...preset.permissions } })
     else if (role) setForm({ name: `${role.name} copy`, description: role.description, permissions: onlyKnown(role.permissions) })
-    else setForm(EMPTY_ROLE)
+    else setForm(blankRole())
   }
 
   const toggle = (k: string) =>
@@ -938,10 +945,11 @@ function RolesCard({
             {roles.map((r) => (
               <tr key={r.role_id}>
                 <td>
-                  <div className="flex items-center gap-1.5 whitespace-nowrap">
+                  <div className="flex flex-wrap items-center gap-1.5 whitespace-nowrap">
                     <span>{roleLabel(r)}</span>
                     {r.kind === 'builtin' && <span className="chip">Built-in</span>}
                     {r.reserved && <span className="chip">Directory sync</span>}
+                    {!r.permissions[ENTITIES_CLEAR] && <span className="chip">Hidden identities</span>}
                     {r.kind === 'legacy' && <span className="chip sel">Review</span>}
                     {r.modified && (
                       <span className="chip sel" title={Object.keys(r.diff ?? {}).join(', ')}>
@@ -1081,6 +1089,12 @@ function RolesCard({
               ))}
             </div>
           </div>
+          {!form.permissions[ENTITIES_CLEAR] && (
+            <div className="text-xs text-tx-3">
+              Without <span className="font-mono">{ENTITIES_CLEAR}</span> this role hides identities: its holders don’t see real
+              users, hosts or addresses. Until each screen hides them, most screens refuse it; its holders keep their own account.
+            </div>
+          )}
           {viewing && viewing.unrecognised.length > 0 && (
             <div className="text-xs text-tx-3">
               Not recognised; no effect: <span className="font-mono">{viewing.unrecognised.join(', ')}</span>

@@ -25,7 +25,9 @@ import EntityFactsSection from './EntityFactsSection'
 import OperatorInstructionsSection, { OPERATOR_INSTRUCTIONS_DESC } from './OperatorInstructionsSection'
 import SelectionSection from './SelectionSection'
 import NavigationSection from './NavigationSection'
+import AccountSection from './AccountSection'
 import { useAuth } from '../../contexts/AuthContext'
+import { ENTITIES_CLEAR } from '../../shell/landing'
 import type { SectionProps } from './types'
 
 const IS_DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true'
@@ -43,7 +45,7 @@ type NavKey =
   | 'entity-facts'
   | 'system'
 
-type SystemTabKey = 'services' | 'system' | 'general' | 'jurisdictions' | 'dev' | 'users' | 'sessions' | 'appearance'
+type SystemTabKey = 'services' | 'system' | 'general' | 'jurisdictions' | 'dev' | 'users' | 'sessions' | 'account' | 'appearance'
 
 interface NavDef {
   key: NavKey
@@ -63,6 +65,8 @@ interface SystemTabDef {
   devOnly?: boolean
   /** shown only to holders of this permission; absent, shown to everyone */
   perm?: string
+  /** shown only to a hidden-identity person */
+  hiddenOnly?: boolean
   Component: (props: SectionProps) => JSX.Element
 }
 
@@ -74,6 +78,8 @@ const SYSTEM_TAB_DEFS: SystemTabDef[] = [
   { key: 'dev', label: 'Developer', devOnly: true, perm: 'platform.read', Component: DeveloperSection },
   { key: 'users', label: 'Team & access', perm: 'platform.read', Component: UsersSection },
   { key: 'sessions', label: 'Sessions', perm: 'sessions.manage', Component: SessionsSection },
+  // a hidden-identity person's own account, where they land
+  { key: 'account', label: 'Your account', hiddenOnly: true, Component: AccountSection },
   // a person's own view of the console, not the platform's: ungated
   { key: 'appearance', label: 'Appearance', Component: NavigationSection },
 ]
@@ -82,12 +88,19 @@ const SYSTEM_TABS = SYSTEM_TAB_DEFS.filter((tab) => !tab.devOnly || IS_DEV_MODE)
 // 'navigation' is the old Settings item the Appearance tab replaced
 const SYSTEM_KEYS = new Set<string>([...SYSTEM_TABS.map((tab) => tab.key), 'navigation'])
 
+// A hidden-identity person sees only the ungated tabs: every gated one reads a
+// route the server refuses them until it hides identities (#6993).
+function visibleTabs(hasPermission: (perm: string) => boolean) {
+  const hidden = !hasPermission(ENTITIES_CLEAR)
+  return SYSTEM_TABS.filter((item) => (hidden ? !item.perm : !item.hiddenOnly && (!item.perm || hasPermission(item.perm))))
+}
+
 function SystemTabs({ notify }: SectionProps) {
   const [searchParams, setSearchParams] = useSearchParams()
   const { hasPermission } = useAuth()
-  const tabs = SYSTEM_TABS.filter((item) => !item.perm || hasPermission(item.perm))
+  const tabs = visibleTabs(hasPermission)
   const param = searchParams.get('section')
-  const fallback = tabs.find((item) => item.key === 'system') ?? tabs.find((item) => item.key === 'appearance')!
+  const fallback = tabs.find((item) => item.key === 'system') ?? tabs.find((item) => item.key === 'account') ?? tabs.find((item) => item.key === 'appearance')!
   const current = tabs.find((item) => item.key === (param === 'navigation' ? 'appearance' : param)) ?? fallback
   const tab = current.key
   const Panel = current.Component
@@ -150,7 +163,8 @@ function SettingsLayout({ setViewFull, openChat }: ConsoleScreenProps) {
   const [searchParams, setSearchParams] = useSearchParams()
   const sectionParam = searchParams.get('section')
   const { hasPermission } = useAuth()
-  const nav = NAV.filter((item) => !item.perm || hasPermission(item.perm))
+  const hidden = !hasPermission(ENTITIES_CLEAR)
+  const nav = NAV.filter((item) => (hidden ? !item.perm : !item.perm || hasPermission(item.perm)))
   const active = resolveNav(sectionParam, searchParams.get('tab'), nav)
   const { notify } = useToast()
   const { attention } = useIntegrationsState()

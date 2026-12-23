@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { useAuth } from '../contexts/AuthContext'
+import { useAuth, type RouteKey } from '../contexts/AuthContext'
 import { NAV, TITLES, type ConsoleScreenKey, type NavGate } from '../data/data'
 import { useExtensions } from '../extensions/ExtensionProvider'
 import type { IconName } from '../shared/icons'
@@ -17,6 +17,38 @@ export const SCREEN_PERMS: Partial<Record<ConsoleScreenKey, string>> = {
   supervisory: 'ai_autonomy.read',
 }
 
+/** Each screen's first read, asked of can(): a screen whose read the server
+ *  refuses this person is not offered. Settings is absent: it always holds the
+ *  person's own account. An extension screen reads its session token. */
+export const SCREEN_ROUTES: Partial<Record<ConsoleScreenKey, RouteKey>> = {
+  cases: 'get /api/cases',
+  dashboard: 'get /api/findings',
+  detections: 'get /api/detection-rules/rules',
+  health: 'get /api/processes',
+  home: 'get /api/approvals/needs-you',
+  medic: 'get /api/medic/status',
+  metrics: 'get /api/analytics',
+  overview: 'get /api/overview',
+  report: 'get /api/day1-report',
+  review: 'get /api/recheck-review',
+  supervisory: 'get /api/supervisory',
+  triage: 'get /api/triage',
+  workflows: 'get /api/workflows',
+}
+const EXTENSION_ROUTE: RouteKey = 'get /api/integrations/{integration_id}/session-token'
+
+/** Whether this person may open the screen: its permission, and its first read. */
+export function screenAllowed(
+  key: string,
+  perm: string | undefined,
+  hasPermission: (perm: string) => boolean,
+  can: (route: RouteKey) => boolean,
+): boolean {
+  if (perm && !hasPermission(perm)) return false
+  const route = key in SCREEN_ROUTES ? SCREEN_ROUTES[key as ConsoleScreenKey] : key === 'settings' ? undefined : EXTENSION_ROUTE
+  return !route || can(route)
+}
+
 /** key is a plain string, so extension screens can join the nav row */
 export type NavItem = [IconName, string, string, NavGate?]
 
@@ -24,7 +56,7 @@ export type NavItem = [IconName, string, string, NavGate?]
  *  the nav items this operator may open. The bar and Settings › System › Appearance
  *  both read this, so neither filters on its own. Must sit under ExtensionProvider. */
 export function useConsoleNav() {
-  const { hasPermission } = useAuth()
+  const { hasPermission, can } = useAuth()
   const { mountPoints, enabledIntegrations } = useExtensions()
 
   // built-ins win, so an extension can't shadow a core screen
@@ -51,8 +83,7 @@ export function useConsoleNav() {
   }, [mountPoints])
 
   const visibleNav = navItems.filter(([, , key, gate]) => {
-    const perm = screenPerms[key]
-    if (perm && !hasPermission(perm)) return false
+    if (!screenAllowed(key, screenPerms[key], hasPermission, can)) return false
     return !gate?.integration || enabledIntegrations.includes(gate.integration)
   })
   return { navItems, titles, screenPerms, visibleNav }

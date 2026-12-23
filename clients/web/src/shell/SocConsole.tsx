@@ -34,7 +34,7 @@ import { ToastProvider } from './toast'
 import SignInWatch from './SignInWatch'
 import { useDesktopNotifications } from './useDesktopNotifications'
 import { useNavPrefs, writeNavPrefs } from './navPrefs'
-import { SCREEN_PERMS, splitNav, useConsoleNav, type NavItem } from './consoleNav'
+import { SCREEN_PERMS, screenAllowed, splitNav, useConsoleNav, type NavItem } from './consoleNav'
 import type { ChatAgent, ChatSeed, ConsoleScreenGoOptions, ConsoleScreenProps, SeedDocument, SettingsSectionKey } from '../shared/types'
 import type { Schema } from '../services/apiTypes'
 import DashboardScreen from '../screens/dashboard/DashboardScreen'
@@ -121,7 +121,7 @@ export default function SocConsole() {
 
 function SocConsoleInner() {
   const navigate = useNavigate()
-  const { hasPermission, user } = useAuth()
+  const { hasPermission, can, user } = useAuth()
   const { screen } = useParams<{ screen?: string }>()
   const location = useLocation()
   const { mountPoints, loading: extLoading } = useExtensions()
@@ -145,11 +145,11 @@ function SocConsoleInner() {
   // flashing 404
   const valid = screen !== undefined && screen in screens
   const landing = landingScreen(hasPermission)
-  const landingLabel = landing === 'home' ? 'Home' : 'Overview'
+  const landingLabel = landing === 'home' ? 'Home' : landing === 'overview' ? 'Overview' : 'your account'
   const current: string = valid ? (screen as string) : landing
   const resolvingExtension = !valid && screen !== undefined && extLoading
   const currentPerm = valid ? screenPerms[current] : undefined
-  const allowed = !currentPerm || hasPermission(currentPerm)
+  const allowed = !valid || screenAllowed(current, currentPerm, hasPermission, can)
 
   const { scheme } = useColorScheme()
   const [chatOpen, setChatOpen] = useState(false)
@@ -847,7 +847,11 @@ function SocConsoleInner() {
                   <div className="access-denied">
                     <Icon name="lock" size={26} />
                     <h2>Access denied</h2>
-                    <p>You don’t have permission to view this page{currentPerm ? ` (requires ${currentPerm})` : ''}.</p>
+                    {!currentPerm || hasPermission(currentPerm) ? (
+                      <p>Your role hides identities, and this page doesn’t hide them yet.</p>
+                    ) : (
+                      <p>You don’t have permission to view this page (requires {currentPerm}).</p>
+                    )}
                     <button className="btn primary" onClick={() => go(landing)}>Back to {landingLabel}</button>
                   </div>
                 ) : (

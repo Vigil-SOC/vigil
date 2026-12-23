@@ -19,7 +19,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 
-from core.auth.permissions import permission_gate
+from core.auth.permissions import hidden_identity_gate, permission_gate
 from core.config import get_settings
 from core.ingestion.triage_signal import signal_new_findings
 from core.integrations.vstrike.client import (
@@ -52,6 +52,7 @@ ROUTER_META = RouterMeta(
 authenticated_router = APIRouter(
     dependencies=[
         Depends(get_current_active_user),
+        Depends(hidden_identity_gate(get_current_active_user)),
         permission_gate("integrations.read"),
     ]
 )

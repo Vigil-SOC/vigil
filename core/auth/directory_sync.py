@@ -189,7 +189,8 @@ def _write_settings(
 
 def _ensure_role(session: Session) -> Role:
     role = session.get(Role, ROLE_ID)
-    permissions = {PERMISSION: True}
+    # entities.clear: a role without it is hidden-identity, refused SCIM itself (#6993).
+    permissions = {PERMISSION: True, "entities.clear": True}
     if role is None:
         taken = (
             session.query(Role.role_id)

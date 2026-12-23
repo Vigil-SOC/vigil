@@ -5,6 +5,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { configApi } from '../services/api'
 import { Icon } from '../shared/icons'
 import { HOME_SETUP_HREF } from '../screens/home/setupHidden'
+import { ENTITIES_CLEAR } from './landing'
 import { useColorScheme } from '../contexts/ColorSchemeContext'
 import { useToast } from './toast'
 import TwoStepDialog from './TwoStepDialog'
@@ -182,9 +183,12 @@ export default function UserMenu({
           </span>
         </div>
         <div className="user-pop-sep" />
-        <button role="menuitem" onClick={() => { setOpen(false); navigate('/setup') }}>
-          <Icon name="flow" size={15} /> Setup guide
-        </button>
+        {/* the wizard reads what a hidden-identity role is refused */}
+        {hasPermission(ENTITIES_CLEAR) && (
+          <button role="menuitem" onClick={() => { setOpen(false); navigate('/setup') }}>
+            <Icon name="flow" size={15} /> Setup guide
+          </button>
+        )}
         {/* the count is Home's steps, not the wizard's, so it opens them like the chip does */}
         {setupLeft ? (
           <button role="menuitem" onClick={() => { setOpen(false); navigate(HOME_SETUP_HREF) }}>
