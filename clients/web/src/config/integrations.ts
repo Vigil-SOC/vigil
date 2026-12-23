@@ -2,7 +2,6 @@ import { IntegrationField, IntegrationMetadata } from './integrationSchema'
 import { basePath } from './basePath'
 import awsLogo from '../assets/vendors/aws.svg'
 import cloudflareLogo from '../assets/vendors/cloudflare.svg'
-import deeptempoShieldLogo from '../assets/vendors/deeptempo-shield.svg'
 import elasticLogo from '../assets/vendors/elastic.svg'
 import githubLogo from '../assets/vendors/github.svg'
 import googleLogo from '../assets/vendors/google.svg'
@@ -511,45 +510,6 @@ const INTEGRATIONS: IntegrationMetadata[] = [
     ],
     docs_url: 'https://docs.microsoft.com/en-us/microsoft-365/security/defender-endpoint/api-hello-world',
   },
-  {
-    id: 'loglm',
-    name: 'LogLM',
-    logo: deeptempoShieldLogo,
-    category: 'Detection & AI',
-    description:
-      'DeepTempo LogLM anomaly detections stream into Vigil as findings, and the LogLM model-admin panel mounts natively inside the console. Requires the paid, opt-in LogLM connector.',
-    functionality_type: 'AI Detection & Model Admin',
-    has_ui: true,
-    fields: [
-      {
-        name: 'connectorUrl',
-        label: 'Connector URL',
-        type: 'url',
-        required: true,
-        placeholder: 'https://loglm-connector.internal',
-        helpText:
-          'Base URL of the LogLM connector — it serves the admin UI bundle, the extension manifest, and the session/model APIs. The browser calls this directly, so it must be reachable from the analyst\'s browser with CORS enabled.',
-      },
-      {
-        name: 'mint_secret',
-        label: 'Session secret',
-        type: 'password',
-        required: true,
-        helpText:
-          'Shared secret Vigil sends as a bearer token when it calls the connector\'s POST /session server-to-server to get short-lived, user-scoped session tokens (matches the connector\'s CONNECTOR_BFF_SESSION_MINT_SECRET). Stored encrypted server-side; never sent to the browser.',
-      },
-      {
-        name: 'mcp_token',
-        label: 'Agent access token',
-        type: 'password',
-        required: true,
-        helpText:
-          'Static bearer token the LogLM agent tools present to the connector\'s MCP endpoint (matches the connector\'s CONNECTOR_MCP_AUTH_TOKEN). Stored encrypted server-side; never sent to the browser.',
-      },
-    ],
-    docs_url: 'https://docs.deeptempo.ai/loglm',
-  },
-
   {
     id: 'splunk',
     name: 'Splunk',

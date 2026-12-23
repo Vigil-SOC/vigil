@@ -595,6 +595,7 @@ def resolve(
     registry: Optional["MCPRegistry"] = None,
     provider: Optional[str] = None,
     effort: Optional[str] = None,
+    fallback: Optional[str] = None,
 ) -> Tuple[str, str]:
     """Return the playbook and config layers for ``workflow_id``, as YAML text."""
     from core.workflows.workflows_service import WorkflowsService
@@ -649,6 +650,8 @@ def resolve(
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        # The assignment's fallback route, handed to the gateway on every call.
+        **({"fallback": fallback} if fallback else {}),
         "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": (
@@ -989,6 +992,7 @@ def resolve_hunt(
     registry: Optional["MCPRegistry"] = None,
     provider: Optional[str] = None,
     effort: Optional[str] = None,
+    fallback: Optional[str] = None,
 ) -> Tuple[str, str]:
     from core.workflows.workflows_service import WorkflowsService
 
@@ -1031,6 +1035,8 @@ def resolve_hunt(
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        # The assignment's fallback route, handed to the gateway on every call.
+        **({"fallback": fallback} if fallback else {}),
         "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": hunt_budgets,
@@ -1063,6 +1069,7 @@ def resolve_root_cause(
     registry: Optional["MCPRegistry"] = None,
     provider: Optional[str] = None,
     effort: Optional[str] = None,
+    fallback: Optional[str] = None,
 ) -> Tuple[str, str]:
     from core.workflows.workflows_service import WorkflowsService
 
@@ -1085,6 +1092,8 @@ def resolve_root_cause(
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        # The assignment's fallback route, handed to the gateway on every call.
+        **({"fallback": fallback} if fallback else {}),
         "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": {

@@ -87,15 +87,20 @@ def provider_for(provider_id: Optional[str]):
 def model_for(
     provider,
     requested_model: Optional[str],
-    fallback: Optional[str] = None,
+    fallback=None,
     component: str = "",
 ) -> str:
     """Model id to send: the requested one, else ``fallback``, else the provider's
-    default, taking the first of them that the provider can serve."""
+    default, taking the first of them that the provider can serve.
+
+    ``fallback`` is a model id or a ``(provider_id, model)`` pair; a pair on
+    another provider is left to the gateway (``fallback_route``)."""
     model = requested_model or provider.default_model
     if can_serve(provider, model):
         return model
 
+    if isinstance(fallback, tuple):
+        fallback = fallback[1] if fallback[0] == provider.provider_id else None
     fallback = blank_model(fallback)
     if fallback and fallback != model and can_serve(provider, fallback):
         note_fallback(component, model, fallback)
@@ -136,8 +141,9 @@ def note_fallback(component: str, model: str, fallback: str) -> None:
         )
 
 
-def component_fallback(component: str, assignments=None) -> Optional[str]:
-    """The fallback model of the assignment row ``component`` resolves to."""
+def component_fallback(component: str, assignments=None) -> Optional[Tuple[str, str]]:
+    """``(provider_id, model)`` of the fallback on the assignment row
+    ``component`` resolves to."""
     from core.llm.providers.registry import get_registry
 
     try:
@@ -145,6 +151,32 @@ def component_fallback(component: str, assignments=None) -> Optional[str]:
     except Exception as exc:  # noqa: BLE001
         logger.debug("fallback lookup failed for %s: %s", component, exc)
         return None
+
+
+def fallback_route(
+    component: str, provider_type: Optional[str], model: Optional[str], assignments=None
+) -> Optional[str]:
+    """The component's fallback as Bifrost names it (``<provider_type>/<model>``),
+    for the gateway to try when the call to ``provider_type``/``model`` fails.
+
+    None when unset, when its provider is missing or inactive, or when it is
+    the route already being called. Bifrost owns call-time failover (#1636);
+    Vigil only names the alternative on each request."""
+    from core.llm.router.router import get_provider_spec
+
+    fallback = component_fallback(component, assignments)
+    if fallback is None:
+        return None
+    try:
+        # Not provider_for: an unknown row must not become the default provider.
+        provider = get_provider_spec(fallback[0])
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fallback provider lookup failed for %s: %s", component, exc)
+        provider = None
+    if provider is None:
+        return None
+    route = f"{provider.provider_type}/{fallback[1]}"
+    return None if route == f"{provider_type}/{model}" else route
 
 
 def can_serve(provider, model: str) -> bool:
