@@ -3634,6 +3634,10 @@ def send_directive(
                 # The directive row is already written: it must not commit.
                 session.rollback()
                 return {"error": "the action could not be recorded"}
+        if kind == "abort":
+            from core.workflows.run_cancel import withdraw_on_stop
+
+            withdraw_on_stop(run_id, username, text)
         return {
             "directive_id": directive["directive_id"],
             "kind": directive["kind"],

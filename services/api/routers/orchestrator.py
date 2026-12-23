@@ -22,7 +22,7 @@ from core.auth import tool_principal
 from core.auth.current_user import get_current_user
 from core.auth.permissions import RUN_CONTENT_GATES, deny_unless, permission_gate
 from core.response.ceiling import stop_ceiling
-from core.routing import Auth, RouterMeta
+from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.call_bodies import BODY_RETENTION_DAYS
 from core.storage.config_service import get_config_service
 from core.storage.models import (
@@ -46,8 +46,8 @@ ROUTER_META = RouterMeta(
 logger = logging.getLogger(__name__)
 
 # Reads are automation.read. Enabling the orchestrator is ai_autonomy.write and
-# disabling it ai_autonomy.stop, both with that read. Kill is only the ceiling
-# gate. Wiping investigations is platform.
+# disabling it ai_autonomy.stop, both with that read. Kill is the read plus
+# may_stop_run, which the route checks. Wiping investigations is platform.
 _AREA_READ = [permission_gate("automation.read")]
 # An investigation's record holds the findings it was started on and what it read.
 _INVESTIGATION_READ = [*_AREA_READ, *RUN_CONTENT_GATES]
@@ -56,8 +56,6 @@ _DISABLE = [permission_gate("ai_autonomy.stop"), *_AREA_READ]
 _PLATFORM_WRITE = [permission_gate("platform.write"), *_AREA_READ]
 # Queueing an investigation is the same act as POST /api/v1/agent-runs.
 _RUN_AGENTS = [permission_gate("ai_chat.use"), *_AREA_READ]
-# Stopping one investigation is a decision, like resuming or cancelling a run.
-_KILL = [permission_gate("ai_decisions.approve"), *_AREA_READ]
 # A run started on findings reads them, so naming or scanning findings takes their read.
 _FINDINGS_READ = "findings.read"
 KILL_REASON = "Manually killed by user"
@@ -597,13 +595,18 @@ def wake_investigation(
     }
 
 
-@router.post("/investigations/{investigation_id}/kill", dependencies=_KILL)
-def kill_investigation(investigation_id: str, user: User = Depends(get_current_user)):
+@router.post("/investigations/{investigation_id}/kill", dependencies=_AREA_READ)
+def kill_investigation(
+    investigation_id: str,
+    session: UnitOfWorkSession,
+    user: User = Depends(get_current_user),
+):
     """Ask one live investigation's run to stop; a finished or unknown one is left as it is.
 
     The run stops itself (its report included) or is ended for it after
     ``ESCALATE_AFTER_S``; the row finishes when that ending is delivered.
     """
+    from core.agents.directives import refuse_stop
     from core.agents.projections import run_id_for
     from core.workflows.run_cancel import stop_run
     from core.workflows.run_status import write_investigation_status
@@ -625,7 +628,15 @@ def kill_investigation(investigation_id: str, user: User = Depends(get_current_u
             detail=f"Cannot kill investigation in status '{status}': it has already finished",
         )
 
-    stopped = stop_run(run_id_for(investigation_id), KILL_REASON, user.username)
+    run_id = run_id_for(investigation_id)
+    refuse_stop(
+        session,
+        user.user_id,
+        getattr(user, "principal_id", None) or user.user_id,
+        run_id,
+        investigation_id,
+    )
+    stopped = stop_run(run_id, KILL_REASON, user.username)
     if stopped["already_ended"]:
         raise HTTPException(
             status_code=409,
