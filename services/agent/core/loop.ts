@@ -166,7 +166,7 @@ export interface Outcome<T> {
   status: Status;
   value: T | null;
   refusal: Refusal | null;
-  // Set only when a failed model call is why this turn failed.
+  // Set when a failed model call is why this turn failed, or on a completed prose answer the provider cut off.
   stop_cause?: StopCause;
   // Set only when parked: the call the harness stopped at, and the checkpoint a
   // resolution must answer for it to go through.
