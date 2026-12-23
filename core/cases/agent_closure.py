@@ -233,22 +233,19 @@ def acting_principal() -> Optional[str]:
 TITLE_EDITED = "case_title_edited"
 
 
-def title_edited_activities(case: dict, title: str) -> Optional[list]:
-    """The case's activities plus a TITLE_EDITED entry, for an update that
-    changes the title; None when ``title`` is the title already."""
+def title_edited_activity(case: dict, title: str) -> Optional[dict]:
+    """The TITLE_EDITED entry for an update that changes the title; None when
+    ``title`` is the title already."""
     old = case.get("title")
     if title == old:
         return None
-    return [
-        *(case.get("activities") or []),
-        {
-            "timestamp": utcnow().isoformat() + "Z",
-            "activity_type": TITLE_EDITED,
-            "description": f"Title edited: {old} \u2192 {title}",
-            "details": {},
-            **activity_actor(),
-        },
-    ]
+    return {
+        "timestamp": utcnow().isoformat() + "Z",
+        "activity_type": TITLE_EDITED,
+        "description": f"Title edited: {old} \u2192 {title}",
+        "details": {},
+        **activity_actor(),
+    }
 
 
 def activity_actor(

@@ -15,6 +15,7 @@ keeps today's write path.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -603,26 +604,35 @@ def verify(
     return Verification(first, last)
 
 
-def trail_ready(session) -> bool:
-    """Whether the database's revision includes ``0002_audit_trail`` (decision 15)."""
+@functools.lru_cache(maxsize=32)
+def _includes_trail(version: str) -> bool:
+    """Whether ``version`` descends from ``0002_audit_trail``. Fixed for an image,
+    and read once: walking the scripts costs ~80ms of CPU, which every append
+    would otherwise spend while it holds its case's row."""
     from core.upgrade.command import script_directory
 
+    try:
+        return any(
+            r.revision == REVISION
+            for r in script_directory().iterate_revisions(version, "base")
+        )
+    except CommandError:  # newer than this image: the upgrade refuses it too
+        return False
+
+
+def trail_ready(session) -> bool:
+    """Whether the database's revision includes ``0002_audit_trail`` (decision 15)."""
     if (
         session.execute(text("SELECT to_regclass('public.alembic_version')")).scalar()
         is None
     ):
         return False
-    script = script_directory()
-    for (version,) in session.execute(text("SELECT version_num FROM alembic_version")):
-        try:
-            if any(
-                r.revision == REVISION
-                for r in script.iterate_revisions(version, "base")
-            ):
-                return True
-        except CommandError:  # newer than this image: the upgrade refuses it too
-            continue
-    return False
+    return any(
+        _includes_trail(version)
+        for (version,) in session.execute(
+            text("SELECT version_num FROM alembic_version")
+        )
+    )
 
 
 def in_use(session) -> bool:
