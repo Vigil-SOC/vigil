@@ -44,10 +44,6 @@ const EMPTY_FORM: UserPayload = {
   role_id: '',
 }
 
-// mirrors what the backend's Pydantic EmailStr accepts, so this fails fast
-// inline instead of round-tripping to a 422
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
 function mfaTypeLabel(type: MfaMethodType): string {
   switch (type) {
     case 'authenticator_app':
@@ -139,6 +135,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
     users,
     total,
     restrictedNoReader,
+    canEndAllSignIns,
     roles,
     rolesMeta,
     phase,
@@ -218,14 +215,13 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
     roles[0]?.role_id
   const editingMedic = !!editing?.managed_by_medic
 
-  // The sign-ins of an account whose role grants nothing the caller lacks. The server
-  // checks the same rule; this only keeps the button off rows it would refuse.
+  // An account whose role grants nothing the caller lacks. The server checks the same
+  // rule; this only keeps the actions off rows it would refuse.
   const known = new Set(rolesMeta.permissions)
   const covers = (roleId: string) => {
     const r = roles.find((x) => x.role_id === roleId)
     return !r || granted(r.permissions).every((k) => !known.has(k) || hasPermission(k))
   }
-  const canSignOutEveryone = canWrite && users.filter((u) => u.is_active).every((u) => covers(u.role_id))
 
   const handleSignOutEveryone = async () => {
     setSigningOut(true)
@@ -278,8 +274,6 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
 
   const validate = (): string | null => {
     if (!form.full_name.trim()) return 'Full name is required'
-    if (!form.email.trim()) return 'Email is required'
-    if (!EMAIL_RE.test(form.email.trim())) return 'Enter a valid email address'
     if (!form.role_id) return 'Role is required'
     return null
   }
@@ -293,14 +287,13 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
     setSaving(true)
     setDialogError('')
     try {
-      const email = form.email.trim()
       if (!editing) return
-      await updateUser(editing.user_id, {
-        full_name: form.full_name,
-        email,
-        // Medic's account is not reassigned; the server refuses it too.
-        ...(editingMedic ? {} : { role_id: form.role_id }),
-      })
+      // Email is the holder's to change; send only the name and role that moved.
+      const patch: Partial<UserPayload> = {}
+      if (form.full_name !== editing.full_name) patch.full_name = form.full_name
+      // Medic's account is not reassigned; the server refuses it too.
+      if (!editingMedic && form.role_id !== editing.role_id) patch.role_id = form.role_id
+      if (Object.keys(patch).length) await updateUser(editing.user_id, patch)
       notify('ok', `Updated ${form.username || editing.username}.`)
       setDialogOpen(false)
     } catch (e) {
@@ -336,7 +329,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
             <button className="btn ghost" onClick={reload}>
               <Icon name="refresh" /> Refresh
             </button>
-            {canSignOutEveryone && (
+            {canEndAllSignIns && (
               <button className="btn ghost" onClick={() => setEveryoneOpen(true)}>
                 <Icon name="logout" /> Sign everyone out
               </button>
@@ -545,6 +538,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
               <TextInput
                 type="email"
                 value={form.email}
+                disabled={!!editing}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
               />
             </Field>

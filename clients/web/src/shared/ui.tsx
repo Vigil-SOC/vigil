@@ -296,6 +296,7 @@ export function Select({
   disabled,
   name,
   label,
+  menuNote,
 }: {
   value: string
   options: DropOption[]
@@ -309,6 +310,8 @@ export function Select({
   // the toolbar look: the button reads `name: value`, sizes to its text and takes
   // the accent while the value is not the first ("All") option
   name?: string
+  // shown in the open menu only, under the options
+  menuNote?: string
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -399,7 +402,7 @@ export function Select({
     setGeom((g) =>
       g && g.left === next.left && g.top === next.top && g.bottom === next.bottom && g.maxHeight === next.maxHeight ? g : next,
     )
-  }, [open, anchor, shown, toolbar])
+  }, [open, anchor, shown, toolbar, menuNote])
 
   const openMenu = () => {
     setQuery('')
@@ -562,6 +565,7 @@ export function Select({
           ))}
           {shown.length === 0 && <div className="drop-empty">No matches</div>}
         </div>
+        {menuNote && <div className="drop-menu-note">{menuNote}</div>}
       </div>
     ) : null
 

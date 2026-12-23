@@ -3601,6 +3601,35 @@ export interface OverviewFeedItem {
 /** The span Overview and Triage count over: the last 24 hours, the UTC day, or every row. */
 export type CountRange = '24h' | 'today' | 'all'
 
+export interface OverviewNeedsYou {
+  count: number
+  alarm: number | null
+  approve: number | null
+  not_settled: number | null
+  held_dismissal: number | null
+  unreadable: number
+  list_cannot_show: number
+}
+
+export interface OverviewOpenNow {
+  needs_you: OverviewNeedsYou | null
+  needs_you_error: boolean
+  needs_you_denied?: boolean
+  working: number | null
+  idle: number | null
+  cases_error: boolean
+  cases_denied?: boolean
+  restricted_not_counted: number | null
+  restricted_error: boolean
+  last_alert_at: string | null
+  last_alert_error: boolean
+  last_alert_denied?: boolean
+  last_run_ended_at: string | null
+  last_run_error: boolean
+  last_run_denied?: boolean
+  demo: boolean
+}
+
 export interface OverviewPayload {
   day: string
   range: CountRange
@@ -3619,6 +3648,7 @@ export interface OverviewPayload {
   agents: OverviewAgent[]
   feed: OverviewFeedItem[]
   feed_limit: number
+  open_now: OverviewOpenNow
   /** Set while the model budget is spent: investigations wait for it (core/cases/run_retry.py) */
   budget?: { state: 'spent'; reset_at: string | null; waiting: number; message: string } | null
   // Set when the role lacks a read: that part is empty and this names it.
@@ -3860,6 +3890,9 @@ export const authApi = {
    *  caller is signed out once this resolves. */
   changePassword: (body: Schema<'ChangePasswordRequest'>) =>
     api.post<{ message: string }>('/auth/change-password', body),
+  /** Own profile. A new email ends every sign-in; `message` is set when mail is not configured. */
+  updateMe: (body: Schema<'ProfileUpdateRequest'>) =>
+    api.put<{ message?: string }>('/auth/me', body),
   /** Records on the account that its person has seen the console tour, so a sign-in elsewhere skips it. */
   markConsoleTourSeen: (userId?: string) =>
     api.post<void>('/auth/me/console-tour-seen', userId ? { user_id: userId } : undefined),

@@ -9,6 +9,7 @@ import { useColorScheme } from '../contexts/ColorSchemeContext'
 import { useToast } from './toast'
 import TwoStepDialog from './TwoStepDialog'
 import ChangePasswordDialog from './ChangePasswordDialog'
+import ChangeEmailDialog from './ChangeEmailDialog'
 import SignInsDialog from './SignInsDialog'
 
 const FEEDBACK_BASE =
@@ -57,6 +58,7 @@ export default function UserMenu({
   // ConfirmItHost reopens setup on the way back from the provider, on every page that asks.
   const [twoStepOpen, setTwoStepOpen] = useState(false)
   const [passwordOpen, setPasswordOpen] = useState(false)
+  const [emailOpen, setEmailOpen] = useState(false)
   const [signInsOpen, setSignInsOpen] = useState(false)
   const avatarRef = useRef<HTMLButtonElement>(null)
   const ref = useRef<HTMLDivElement>(null)
@@ -121,6 +123,12 @@ export default function UserMenu({
     setPasswordOpen(true)
   }
 
+  const openEmailDialog = () => {
+    setOpen(false)
+    avatarRef.current?.focus()
+    setEmailOpen(true)
+  }
+
   // The bell's password-expiry warning links here with ?change_password=1.
   useEffect(() => {
     if (!searchParams.get('change_password') || authBypassed) return
@@ -147,6 +155,7 @@ export default function UserMenu({
 
   const handleSignedOutHere = async () => {
     setPasswordOpen(false)
+    setEmailOpen(false)
     setSignInsOpen(false)
     await logout()
     navigate('/login')
@@ -210,6 +219,11 @@ export default function UserMenu({
           </button>
         )}
         {!authBypassed && (
+          <button role="menuitem" onClick={openEmailDialog}>
+            <Icon name="user" size={15} /> Change email
+          </button>
+        )}
+        {!authBypassed && (
           <button role="menuitem" onClick={openSignIns}>
             <Icon name="clock" size={15} /> Your sign-ins
           </button>
@@ -225,6 +239,14 @@ export default function UserMenu({
     <ChangePasswordDialog
       open={passwordOpen}
       onClose={() => setPasswordOpen(false)}
+      onSignedOut={handleSignedOutHere}
+    />
+  )
+
+  const emailDialog = (
+    <ChangeEmailDialog
+      open={emailOpen}
+      onClose={() => setEmailOpen(false)}
       onSignedOut={handleSignedOutHere}
     />
   )
@@ -253,6 +275,7 @@ export default function UserMenu({
       {menu && (root ? createPortal(menu, root) : menu)}
       {root ? createPortal(twoStep, root) : twoStep}
       {passwordOpen && (root ? createPortal(dialog, root) : dialog)}
+      {emailOpen && (root ? createPortal(emailDialog, root) : emailDialog)}
       {signInsOpen && (root ? createPortal(signIns, root) : signIns)}
     </div>
   )

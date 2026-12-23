@@ -645,6 +645,9 @@ def list_users(
             "restricted_no_reader": session.query(func.count(Case.case_id))
             .filter(no_active_reader())
             .scalar(),
+            # Install-wide, whatever the search or page: whether "Sign everyone out"
+            # would pass the same checks for this caller.
+            "can_end_all_sign_ins": _can_end_all_sign_ins(current_user, session),
         }
 
     except Exception as e:
@@ -671,6 +674,8 @@ class Person(BaseModel):
     # The id a case's reader list names this person by.
     principal_id: str
     teams: list[PersonTeam] = []
+    # Whether they hold cases.write, the same check a save uses to accept an owner.
+    can_own_case: bool
 
 
 @router.get("/people", response_model=list[Person])
@@ -703,14 +708,14 @@ def list_people(
     ) and missing_permission(current_user.user_id, "cases.write", session):
         where.append(User.user_id == current_user.user_id)
     rows = session.execute(
-        select(User.username, User.full_name, User.principal_id)
+        select(User.username, User.full_name, User.principal_id, User.user_id)
         .join(Principal, Principal.principal_id == User.principal_id)
         .where(*where)
         .order_by(
             func.lower(func.coalesce(func.nullif(User.full_name, ""), User.username))
         )
     ).all()
-    held = teams.teams_for(session, {username for username, _name, _id in rows})
+    held = teams.teams_for(session, {username for username, _name, _id, _uid in rows})
     return [
         Person(
             username=username,
@@ -720,8 +725,9 @@ def list_people(
                 PersonTeam(id=team.team_id, name=team.name, is_default=team.is_default)
                 for team in held.get(username, [])
             ],
+            can_own_case=missing_permission(user_id, "cases.write", session) is None,
         )
-        for username, name, principal_id in rows
+        for username, name, principal_id, user_id in rows
     ]
 
 
@@ -1631,6 +1637,32 @@ def list_user_mfa_methods(
     return mfa_methods.methods(session, user)
 
 
+def _sign_out_everyone_uncovered(current_user: User, session: Session) -> bool:
+    """True when an active account holds a role the caller doesn't cover. The reserved
+    directory-sync role is skipped: no one can hold it, so it can't stand for a
+    privilege the caller is missing."""
+    role_ids = {
+        role_id
+        for (role_id,) in _not_deleted(session.query(User.role_id)).filter(
+            User.is_active.is_(True)
+        )
+    } - {directory_sync.ROLE_ID}
+    return any(
+        not _can_assign_role(current_user, role, session)
+        for role in session.query(Role).filter(Role.role_id.in_(role_ids))
+    )
+
+
+def _can_end_all_sign_ins(current_user: User, session: Session) -> bool:
+    """Whether end_everyones_sign_ins would pass its checks for this caller."""
+    held = AuthService.get_user_permissions(current_user.user_id, session)
+    return (
+        bool(held.get("users.write"))
+        and _acts_as_person(current_user, session)
+        and not _sign_out_everyone_uncovered(current_user, session)
+    )
+
+
 @router.post("/sign-ins/end-all", response_model=sign_ins.EndedSignIns)
 def end_everyones_sign_ins(
     request: Request,
@@ -1648,19 +1680,12 @@ def end_everyones_sign_ins(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Signing everyone out needs a person's own sign-in",
             )
-        role_ids = {
-            role_id
-            for (role_id,) in _not_deleted(session.query(User.role_id)).filter(
-                User.is_active.is_(True)
+        if _sign_out_everyone_uncovered(current_user, session):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cannot sign everyone out: an active account's role "
+                "grants privileges you do not have",
             )
-        }
-        for role in session.query(Role).filter(Role.role_id.in_(role_ids)):
-            if not _can_assign_role(current_user, role, session):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Cannot sign everyone out: an active account's role "
-                    "grants privileges you do not have",
-                )
     ended = _end_as_admin(
         request,
         session,
@@ -2435,7 +2460,7 @@ def _apply_user_update(
         # Same rule for the holder: this route does not ask.
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Change the email address from the signed-in account's own profile",
+            detail="Change the email address from Change email in the account menu",
         )
 
     permission_change = None

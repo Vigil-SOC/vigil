@@ -40,7 +40,7 @@ export function MoveCaseDialog({
   const pickTeam = (id: string) => {
     setDestination(id)
     const person = people.find((one) => one.username === initialOwner)
-    setOwner(person && onTeam(person, id) ? person.username : '')
+    setOwner(person && person.can_own_case && onTeam(person, id) ? person.username : '')
   }
 
   const submit = async () => {
@@ -87,7 +87,7 @@ export function MoveCaseDialog({
         {chosen && (
           <label className="flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
             <span>Owner</span>
-            <PersonPicker label="Owner" value={owner} onSelect={setOwner} teamId={chosen.id} />
+            <PersonPicker label="Owner" value={owner} onSelect={setOwner} teamId={chosen.id} ownersOnly />
           </label>
         )}
         {chosen && (

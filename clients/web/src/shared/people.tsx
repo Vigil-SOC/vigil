@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { useAuth } from '../contexts/AuthContext'
 import { peopleApi } from '../services/api'
 import type { Schema } from '../services/apiTypes'
 import { Select } from './ui'
@@ -77,6 +78,9 @@ export function onTeam(person: Person, teamId: string): boolean {
 
 const personLabel = (p: Person) => (p.display_name ? `${p.display_name} (${p.username})` : p.username)
 
+/** The open owner list says this when someone on the team it is about was left out. */
+export const OWNER_LEFT_OUT = "People who can't edit cases aren't listed. They need cases.write."
+
 /**
  * A person or Unassigned (''). A stored owner that isn't in the list shows as stored,
  * labelled when not current, and is never offered. If the list can't load, a typed
@@ -84,6 +88,7 @@ const personLabel = (p: Person) => (p.display_name ? `${p.display_name} (${p.use
  *
  * ``teamId`` offers that team's members. ``onOffTeam`` is how someone on another
  * team is chosen: they stay out of the field, and the caller opens the move.
+ * ``ownersOnly`` offers only people who hold cases.write.
  */
 export function PersonPicker({
   value,
@@ -94,6 +99,7 @@ export function PersonPicker({
   commitTyped,
   teamId,
   onOffTeam,
+  ownersOnly,
 }: {
   value: string
   /** The stored owner's state, from the read. */
@@ -108,8 +114,11 @@ export function PersonPicker({
   teamId?: string
   /** Someone not on ``teamId``. Absent: those people are not offered. */
   onOffTeam?: (person: Person) => void
+  /** Case-owner lists: leave out anyone who cannot own a case. */
+  ownersOnly?: boolean
 }) {
   const { people, failed } = usePeople(!disabled)
+  const { hasPermission } = useAuth()
   const [typed, setTyped] = useState<string | null>(null)
   if (failed && !disabled) {
     const commit = () => {
@@ -133,7 +142,12 @@ export function PersonPicker({
       </span>
     )
   }
-  const listed = teamId ? people.filter((p) => onTeam(p, teamId) || (onOffTeam && p.teams.length > 0 && !onTeam(p, teamId))) : people
+  const onListTeam = (p: Person) => !teamId || onTeam(p, teamId)
+  const listed = (teamId ? people.filter((p) => onTeam(p, teamId) || (onOffTeam && p.teams.length > 0 && !onTeam(p, teamId))) : people)
+    .filter((p) => !ownersOnly || p.can_own_case)
+  // A caller sent only their own entry was not told who is on the team.
+  const seesTeam = hasPermission('cases.assign') || hasPermission('cases.write')
+  const leftOut = !!ownersOnly && seesTeam && people.some((p) => onListTeam(p) && !p.can_own_case)
   const options = [
     { value: '', label: 'Unassigned' },
     ...listed.map((p) => ({
@@ -158,6 +172,7 @@ export function PersonPicker({
         disabled={disabled}
         // a stored value outside the list shows on the trigger only, so it is never a choice
         placeholder={stored ? (state === 'not_current' ? `${value} · ${NOT_CURRENT}` : value) : 'Unassigned'}
+        menuNote={leftOut ? OWNER_LEFT_OUT : undefined}
       />
     </span>
   )
