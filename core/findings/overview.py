@@ -22,6 +22,7 @@ from core.findings.arrival_counts import (
     arrivals_today_by_source,
     is_evidence_finding,
     is_evidence_source_column,
+    is_not_evidence_source,
     range_window,
     utc_day_bounds,
     window_fields,
@@ -29,9 +30,17 @@ from core.findings.arrival_counts import (
 from core.findings.source_evidence import project_finding_source_evidence_for_list
 from core.findings.source_link import resolve_source_link
 from core.reporting.analytics_service import agent_agreement
+from core.response.approval_service import needs_you
+from core.storage.case_repository import CaseRepository
 from core.storage.connection import get_db_manager
 from core.storage.ip_exclusion_repository import exclusion_view_filter
-from core.storage.models import FederationSource, Finding, WorkflowRun, WorkflowRunPhase
+from core.storage.models import (
+    Case,
+    FederationSource,
+    Finding,
+    WorkflowRun,
+    WorkflowRunPhase,
+)
 from core.time import utcnow
 from core.workflows.run_rating import RATED_STATUS
 from core.workflows.run_status import FINISHED_RUN_STATUSES, LIVE_RUN_STATUSES
@@ -132,7 +141,14 @@ _LIVE_ORDER = (
 )
 # The dismissed node reads "Dismissed as noise", apart from its pill ("Dropped");
 # the board says "Dropped as noise", a wording changed on #3268.
-_NODE_LABELS = {**TERMINAL_LABELS, "dismissed": "Dismissed as noise"}
+# The needs_you node counts alerts in the range, so it is not labelled Needs you.
+_NODE_LABELS = {
+    **TERMINAL_LABELS,
+    "dismissed": "Dismissed as noise",
+    "needs_you": "On a case that needs you",
+}
+_CLOSED = "closed"
+_BREAKDOWN = ("alarm", "approve", "not_settled", "held_dismissal")
 _OPEN_PHASE = ("running", "pending_approval")
 
 
@@ -425,6 +441,175 @@ def _feed() -> list[dict]:
     )
 
 
+def _iso(when: Optional[datetime]) -> Optional[str]:
+    return when.isoformat() if when is not None else None
+
+
+def _item_bucket(item: dict) -> str:
+    group = item.get("group")
+    return group if group in _BREAKDOWN else "approve"
+
+
+def _needs_you_open(read: dict) -> dict:
+    """Needs you from one ``needs_you()`` read: count, breakdown, what Cases cannot list."""
+    items = read.get("items") or []
+    count = int(read.get("count") or 0)
+    buckets = {key: 0 for key in _BREAKDOWN}
+    seen: set[str] = set()
+    caseless = 0
+    for item in items:
+        if item.get("restricted"):
+            continue
+        ids = [one for one in item.get("case_ids") or [] if one]
+        if not ids:
+            caseless += 1
+            buckets[_item_bucket(item)] += 1
+            continue
+        for case_id in ids:
+            if case_id in seen:
+                continue
+            seen.add(case_id)
+            buckets[_item_bucket(item)] += 1
+    unreadable = max(0, count - len(seen) - caseless)
+    closed = 0
+    if seen:
+        db = get_db_manager()
+        with db.session_scope() as session:
+            closed = (
+                session.query(Case.case_id)
+                .filter(Case.case_id.in_(sorted(seen)), Case.status == _CLOSED)
+                .count()
+            )
+    return {
+        "count": count,
+        "alarm": buckets["alarm"],
+        "approve": buckets["approve"],
+        "not_settled": buckets["not_settled"],
+        "held_dismissal": buckets["held_dismissal"],
+        "unreadable": unreadable,
+        "list_cannot_show": caseless + unreadable + closed,
+        "case_ids": seen,
+    }
+
+
+def _open_now_live() -> dict:
+    """Standing open-now counts. Independent of the Overview range."""
+    line: dict = {
+        "needs_you": None,
+        "needs_you_error": False,
+        "working": None,
+        "idle": None,
+        "cases_error": False,
+        "restricted_not_counted": None,
+        "restricted_error": False,
+        "last_alert_at": None,
+        "last_alert_error": False,
+        "last_run_ended_at": None,
+        "last_run_error": False,
+        "demo": False,
+    }
+    ids: Optional[set[str]] = None
+    try:
+        packed = _needs_you_open(needs_you())
+        ids = packed.pop("case_ids")
+        line["needs_you"] = packed
+    except Exception:
+        logger.warning("Overview open-now could not read Needs you", exc_info=True)
+        line["needs_you_error"] = True
+    db = get_db_manager()
+    if ids is not None:
+        try:
+            with db.session_scope() as session:
+                strip = CaseRepository(session).strip(needs_you_ids=ids)
+                line["working"] = int(strip.working)
+                line["idle"] = int(strip.idle)
+        except Exception:
+            logger.warning(
+                "Overview open-now could not read Working and Idle", exc_info=True
+            )
+            line["cases_error"] = True
+            line["working"] = None
+            line["idle"] = None
+    else:
+        line["cases_error"] = True
+    try:
+        with db.session_scope() as session:
+            line["restricted_not_counted"] = CaseRepository(session).hidden_count()
+    except Exception:
+        logger.warning(
+            "Overview open-now could not read restricted cases", exc_info=True
+        )
+        line["restricted_error"] = True
+    try:
+        with db.session_scope() as session:
+            newest = (
+                session.query(Finding.created_at)
+                .filter(is_evidence_finding())
+                .order_by(Finding.created_at.desc(), Finding.finding_id.desc())
+                .limit(1)
+                .scalar()
+            )
+            line["last_alert_at"] = _iso(newest)
+    except Exception:
+        logger.warning("Overview open-now could not read the last alert", exc_info=True)
+        line["last_alert_error"] = True
+        line["last_alert_at"] = None
+    try:
+        with db.session_scope() as session:
+            newest = (
+                session.query(WorkflowRun.finished_at)
+                .filter(
+                    WorkflowRun.status.in_(FINISHED_RUN_STATUSES),
+                    WorkflowRun.finished_at.isnot(None),
+                )
+                .order_by(WorkflowRun.finished_at.desc(), WorkflowRun.run_id.desc())
+                .limit(1)
+                .scalar()
+            )
+            line["last_run_ended_at"] = _iso(newest)
+    except Exception:
+        logger.warning("Overview open-now could not read the last run", exc_info=True)
+        line["last_run_error"] = True
+        line["last_run_ended_at"] = None
+    return line
+
+
+def _open_now_demo(findings: list[dict], cases: list[dict]) -> dict:
+    """Demo: every open case needs a person, nothing is working or idle, no run has finished."""
+    from core.findings.demo_reads import needs_you_items, parse_utc
+
+    count = int(needs_you_items(cases).get("count") or 0)
+    newest = None
+    for finding in findings:
+        if is_not_evidence_source(finding.get("data_source")):
+            continue
+        when = parse_utc(finding.get("timestamp") or finding.get("created_at"))
+        if when is not None and (newest is None or when > newest):
+            newest = when
+    return {
+        "needs_you": {
+            "count": count,
+            "alarm": None,
+            "approve": None,
+            "not_settled": None,
+            "held_dismissal": None,
+            "unreadable": 0,
+            "list_cannot_show": 0,
+        },
+        "needs_you_error": False,
+        "working": 0,
+        "idle": 0,
+        "cases_error": False,
+        "restricted_not_counted": 0,
+        "restricted_error": False,
+        "last_alert_at": _iso(newest),
+        "last_alert_error": False,
+        "last_run_ended_at": None,
+        "last_run_error": False,
+        "demo": True,
+    }
+
+
 def _demo_on() -> bool:
     from core.config import is_demo_mode
 
@@ -515,6 +700,7 @@ def overview_payload(
             "agents": _demo_agents(),
             "feed": parts["feed"],
             "feed_limit": FEED_LIMIT,
+            "open_now": _open_now_demo(findings, cases),
         }
     arrivals = [
         {**row, "source_text": ARRIVAL_SOURCE[range]}
@@ -560,6 +746,7 @@ def overview_payload(
         "agents": _agent_rows(now),
         "feed": _feed(),
         "feed_limit": FEED_LIMIT,
+        "open_now": _open_now_live(),
         "budget": _budget_spent(),
     }
 
