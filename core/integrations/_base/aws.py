@@ -75,21 +75,6 @@ SESSION_FIELDS = (
 )
 
 
-def roles_anywhere_fields(file_env: Mapping[str, str] = {}) -> tuple:
-    """A card's Roles Anywhere fields beside its ``role_arn``: the PEMs are
-    secret, and a file to a server that reads them by ``file_env``."""
-    from core.integrations._base.descriptor import IntegrationField
-
-    return (
-        IntegrationField("trust_anchor_arn"),
-        IntegrationField("profile_arn"),
-        *(
-            IntegrationField(f, secret=True, file_env=file_env.get(f))
-            for f in ("certificate", "private_key", "certificate_chain")
-        ),
-    )
-
-
 def auth_fields(
     options: Tuple[Tuple[str, str], ...],
     help: str,
@@ -97,10 +82,12 @@ def auth_fields(
     role_help: str,
     default: str = IAM_ROLE,
     file_env: Mapping[str, str] = {},
+    default_if_saved: Optional[Tuple[Tuple[str, ...], str]] = None,
 ) -> tuple:
     """A card's Authentication select and each mode's fields, with the form's
     text, in form order: ``options`` are the card's own modes (Roles Anywhere is
-    added). The rules ``field_refusal`` applies are checked before saving."""
+    added); ``file_env`` names the PEM files of a server that reads them so. The
+    rules ``field_refusal`` applies are checked before saving."""
     from core.integrations._base.descriptor import IntegrationField
 
     ra = ("auth_mode", (ROLES_ANYWHERE,))
@@ -134,7 +121,10 @@ def auth_fields(
     return (
         IntegrationField(
             "auth_mode",
-            default=default,
+            # The form's only: unset stays unset, which each card's auth_mode()
+            # reads (both keys saved is access_keys).
+            form_default=default,
+            default_if_saved=default_if_saved,
             label="Authentication",
             kind="select",
             options=(*options, (ROLES_ANYWHERE, "IAM Roles Anywhere")),

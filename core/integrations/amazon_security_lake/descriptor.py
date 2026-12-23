@@ -1,6 +1,6 @@
 """Amazon Security Lake descriptor — source of truth for its registry entries."""
 
-from core.integrations._base.aws import roles_anywhere_fields
+from core.integrations._base import aws
 from core.integrations._base.descriptor import (
     IntegrationDescriptor,
     IntegrationField,
@@ -14,7 +14,7 @@ from core.integrations._base.descriptor import (
 AMAZON_SECURITY_LAKE = register_descriptor(
     IntegrationDescriptor(
         id="amazon-security-lake",
-        category="SIEM",
+        category="SIEM / Data Lake",
         mcp_servers={
             # Amazon Security Lake: read-only Athena SQL over the OCSF sources Security
             # Lake keeps in Glue, one region per call. Configure in Settings (optional
@@ -53,15 +53,66 @@ AMAZON_SECURITY_LAKE = register_descriptor(
                 "cwd": "${workspaceFolder}",
             },
         },
+        # Field order is the form's.
         fields=(
-            IntegrationField("auth_mode"),
-            IntegrationField("role_arn"),
-            IntegrationField("external_id"),
-            *roles_anywhere_fields(),
-            IntegrationField("workgroup", default="primary"),
+            *aws.auth_fields(
+                options=((aws.IAM_ROLE, "IAM Role"),),
+                help=(
+                    "IAM Role: the default AWS credentials of the hosts the server runs "
+                    "on (instance role, IRSA or Pod Identity, or a mounted shared "
+                    "config), optionally assuming a role. IAM Roles Anywhere: a "
+                    "certificate and key saved here, exchanged for the role's "
+                    "credentials. There is no access-key field. See "
+                    "docs/aws-credentials.md."
+                ),
+                role_placeholder="arn:aws:iam::123456789012:role/vigil-security-lake-query",
+                role_help=(
+                    "IAM Role: optional, a role to assume for querying from the host's "
+                    "credentials. The Vigil backend and the MCP runner must share that "
+                    "credential source: the connection test runs on the backend, "
+                    "queries run in the runner."
+                ),
+            ),
+            IntegrationField(
+                "workgroup",
+                # tool.py's fallback
+                default="primary",
+                label="Athena Workgroup",
+                help=(
+                    "The workgroup each query runs in, by the same name in every "
+                    "region, with a query result output location set. Athena writes "
+                    "every query's results there. That location, its lifecycle and the "
+                    "workgroup's data-scan limit are yours, and the scan limit is the "
+                    "only cap on Athena spend."
+                ),
+            ),
             # Comma-separated region codes whose result rows may reach Vigil.
             # Empty means none: every other region answers a pointer only.
-            IntegrationField("allowed_regions", default=""),
+            IntegrationField(
+                "allowed_regions",
+                default="",
+                label="Regions Returning Rows",
+                placeholder="us-east-1, eu-west-1",
+                help=(
+                    "Comma-separated region codes whose result rows Vigil receives. "
+                    "Empty means none. This controls what Vigil receives: a region not "
+                    "listed still runs each query, and answers with its query id only: "
+                    "no rows, row count, outcome or failure reason."
+                ),
+            ),
         ),
+        name="Amazon Security Lake",
+        description=(
+            "Search the OCSF sources Amazon Security Lake keeps in each region with "
+            "read-only Athena SQL, where the data sits. Regions, sources and OCSF "
+            "versions are discovered from the Glue catalogue shared to the query access."
+        ),
+        summary=(
+            "Search Amazon Security Lake's OCSF sources with Athena SQL, one region per "
+            "call. Read-only. Only the regions you allow return rows; the others answer "
+            "with a query id and no rows or counts."
+        ),
+        functionality_type="Log Analysis & SIEM",
+        docs_url="https://docs.aws.amazon.com/security-lake/latest/userguide/subscriber-query-access.html",
     )
 )
