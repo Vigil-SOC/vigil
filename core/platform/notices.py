@@ -383,7 +383,7 @@ def run_link(
     queue's "What it checked" link). With no case: the run itself on
     Workflows. With neither: None, and the notice shows no Open."""
     if not run_id and investigation_id:
-        from core.agents.projections import run_id_for
+        from core.storage.run_ids import run_id_for
 
         run_id = run_id_for(investigation_id)
     run = quote(run_id, safe="") if run_id else None
