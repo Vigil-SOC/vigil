@@ -8,12 +8,12 @@ import { MeterBar } from '../../shared/MeterBar'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { EmptyState } from '../../shared/ui'
 import { UtcTime } from '../../shared/UtcTime'
-import { FailuresPanel, HistoryPanel, LearnsPanel, SettingsPanel } from './SidePanels'
-import { HeldCard, SuggestionCard } from './SuggestionCard'
+import { FailuresPanel, HistoryPanel, LearnsPanel, SettingsPanel, TrackRecordPanel } from './SidePanels'
+import { HeldBackCard, HeldCard, SuggestionCard } from './SuggestionCard'
 import { ToolRecordSection } from './ToolRecord'
 import type { FunctionEvidence, HistoryEntry, Suggestion, SupervisorStatus } from './supervisoryTypes'
 import { useSupervisory } from './useSupervisory'
-import { FN_LABEL, ago } from './words'
+import { FN_LABEL, ago, partWord } from './words'
 import './supervisory.css'
 
 /** How long an applied card stays, offering Undo, before it leaves the list. */
@@ -29,19 +29,9 @@ const STATE_WORD: Record<SupervisorStatus['state'], [string, 'good' | 'fair' | n
   unknown: ['Not on schedule', 'fair'],
 }
 
-/** What each part of the scheduled check is called on the page. */
-const PART_WORD: Record<string, string> = {
-  review_threshold: 'review threshold check',
-  investigation_limits: 'investigation limits check',
-  model_check: 'model check',
-  medic_hold: 'Medic read',
-  follow_up: 'follow-up',
-  auto_model: 'automatic model changes',
-}
-
 /** "Failed: Medic read and model judge check" */
 function failedWords(failed: string[]): string {
-  const words = failed.map((f) => PART_WORD[f] ?? f)
+  const words = failed.map(partWord)
   const list = words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`
   return `Failed: ${list}`
 }
@@ -187,13 +177,15 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
   }
 
   const { functions, suggestions, held } = data
+  // older servers send neither
+  const heldBack = data.held_back ?? []
   const status = data.status
   const openMedic = (incident?: string) => go('medic', incident ? { search: `?tab=incidents&incident=${encodeURIComponent(incident)}` } : undefined)
 
   const widens = suggestions.filter((s) => s.widens_autonomy)
   const visible = filter === 'held' ? [] : filter === 'widens' ? widens : suggestions
   const showHeld = filter === 'all' || filter === 'held'
-  const empty = visible.length === 0 && (!showHeld || held.length === 0)
+  const empty = visible.length === 0 && (!showHeld || held.length + heldBack.length === 0)
 
   return (
     <div className="spv-page">
@@ -208,9 +200,9 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
         <section className="spv-list-col" aria-label="Suggestions">
           <div className="spv-bar">
             <div className="spv-chips" role="group" aria-label="Filter suggestions">
-              <FilterChip list label="All" count={suggestions.length + held.length} active={filter === 'all'} onClick={() => setFilter('all')} />
+              <FilterChip list label="All" count={suggestions.length + held.length + heldBack.length} active={filter === 'all'} onClick={() => setFilter('all')} />
               <FilterChip list label="Open" count={suggestions.length} active={filter === 'open'} onClick={() => setFilter('open')} />
-              <FilterChip list label="Held" count={held.length} active={filter === 'held'} onClick={() => setFilter('held')} />
+              <FilterChip list label="Held" count={held.length + heldBack.length} active={filter === 'held'} onClick={() => setFilter('held')} />
               <FilterChip list label="Widens autonomy" count={widens.length} active={filter === 'widens'} onClick={() => setFilter('widens')} />
             </div>
             <span className="spv-quiet">Newest first</span>
@@ -232,6 +224,7 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
               />
             ))}
             {showHeld && held.map((h) => <HeldCard key={h.id} h={h} onOpenIncident={() => openMedic(h.incident.id)} />)}
+            {showHeld && heldBack.map((h) => <HeldBackCard key={h.id} h={h} />)}
             {empty && (
               <div className="spv-empty">
                 {filter === 'all' && status.state === 'off'
@@ -245,6 +238,7 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
         <aside className="spv-aside">
           <FailuresPanel failures={data.failures} />
           <HistoryPanel items={data.history} canUndo={canWrite} onUndo={undoIt} />
+          <TrackRecordPanel items={data.track_record ?? []} />
           <SettingsPanel items={data.settings} />
           <LearnsPanel days={data.learns_from.days} items={data.learns_from.items} />
         </aside>
