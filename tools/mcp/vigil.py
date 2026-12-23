@@ -493,6 +493,10 @@ def add_case_activity(
     try:
         from core.cases import case_journal_service
 
+        if case_journal_service.reserved_activity_type(activity_type):
+            return jdump(
+                {"error": f"activity_type {activity_type!r} is reserved for Vigil"}
+            )
         entry = case_journal_service.append_activity(
             get_data_service(),
             case_id,
