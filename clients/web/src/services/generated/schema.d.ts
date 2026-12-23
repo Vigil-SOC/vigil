@@ -622,6 +622,9 @@ export interface paths {
         /**
          * Get Budget Settings
          * @description Return the persisted Bifrost VK config.
+         *
+         *     The key is a gateway credential: only a caller who may set it (and so may
+         *     list the gateway's keys) reads it whole; everyone else gets a mask.
          */
         get: operations["get_api_analytics_budget"];
         /**

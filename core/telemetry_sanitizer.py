@@ -56,6 +56,8 @@ _SENSITIVE_KEY_SUBSTRINGS: frozenset[str] = frozenset(
         "bearer",
         "jwt",
         "x-api-key",
+        "default_vk",
+        "x-bf-vk",
     }
 )
 
@@ -83,6 +85,7 @@ _CONTENT_KEY_SUBSTRINGS: frozenset[str] = frozenset(
 # Value-based regexes that detect secret material regardless of key name
 _SECRET_VALUE_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"sk-ant-", re.IGNORECASE),  # Anthropic API key prefix
+    re.compile(r"sk-bf-", re.IGNORECASE),  # Bifrost virtual key prefix
     re.compile(
         r"eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+"
     ),  # JWT (base64url.base64url.base64url)
