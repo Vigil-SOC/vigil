@@ -10,7 +10,7 @@ adapter by scanning `core/integrations/*/`. Folders whose name starts with `_`
 ```
 core/integrations/acme/
   __init__.py
-  descriptor.py   # required: what the integration is
+  descriptor.py   # required: what the integration is, and its tool servers
   adapter.py      # optional: how the daemon pulls its alerts
 ```
 
@@ -181,26 +181,44 @@ no setting, environment variable or path for loading an integration from
 outside the image: an out-of-tree integration means copying its folder into
 `core/integrations/` and rebuilding.
 
-## A remote tool server
+## A tool server
 
-A tool server for agents is not part of the folder. It is either:
+A tool server for agents is defined on the descriptor, as `mcp_servers`: each
+server name maps to its entry, written unsubstituted the way `mcp-config.json`
+writes one (`command`/`args`/`cwd`/`env` for a launch, `url`/`headers`/`oauth`
+for a remote server). `mcp_server_names` is derived from its keys.
+`catalog_entries` in `core/integrations/_base/descriptor.py` builds the
+catalogue from every descriptor's `mcp_servers`, then the few entries still in
+`mcp-config.json`; a name defined in both places stops the backend at startup.
 
-- **An `mcp-config.json` entry with a `url`**, named in the descriptor's
-  `mcp_server_names`. Its `url` and `headers` may hold `${<ID>_<FIELD>}`
-  placeholders, filled at each connect by `remote_target` in
-  `core/integrations/mcp/service.py`. That reads the secret store, then the
-  environment, and nothing else: a placeholder resolves from a saved setting
-  only when that field is `secret=True`. That is why Splunk's official server
-  (`splunk-mcp` in `core/integrations/splunk/descriptor.py`) declares its `url`
-  secret, so `${SPLUNK_MCP_URL}` is filled from what Settings saved.
+A remote entry's `url` and `headers` may hold `${<ID>_<FIELD>}` placeholders,
+filled at each connect by `remote_target` in
+`core/integrations/mcp/service.py`. A placeholder naming a field of the
+owning integration reads that field's saved value, secret or not
+(`owned_values`); any other name reads the secret store, then the environment.
+So Splunk's official server (`splunk-mcp` in
+`core/integrations/splunk/descriptor.py`) keeps its `url` an ordinary field,
+and `${SPLUNK_MCP_URL}` is filled from what its card saved.
 
-  ```json
-  "acme": {
-    "url": "${ACME_URL}",
-    "headers": {"Authorization": "Bearer ${ACME_TOKEN}"}
-  }
-  ```
+```python
+ACME = register_descriptor(
+    IntegrationDescriptor(
+        id="acme",
+        category="EDR",
+        mcp_servers={
+            "acme": {
+                "url": "${ACME_URL}",
+                "headers": {"Authorization": "Bearer ${ACME_TOKEN}"},
+            },
+        },
+        fields=(
+            IntegrationField("url", secret=True),
+            IntegrationField("token", secret=True),
+        ),
+    )
+)
+```
 
-- **A declared source**: `sources/<name>.md` in the declared directory, with a
-  literal https `url` and `{{field}}` credentials (see `core/sources.py`). It
-  needs no code and no rebuild.
+A tool server can also be **a declared source**: `sources/<name>.md` in the
+declared directory, with a literal https `url` and `{{field}}` credentials (see
+`core/sources.py`). It needs no code and no rebuild.

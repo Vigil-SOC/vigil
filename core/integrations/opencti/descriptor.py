@@ -36,7 +36,17 @@ OPENCTI = register_descriptor(
     IntegrationDescriptor(
         id="opencti",
         category="Threat Intelligence",
-        mcp_server_names=("opencti",),
+        mcp_servers={
+            # OpenCTI GraphQL API, read-only: observable, indicator and entity lookups.
+            # Configure in Settings (platform URL, API token, optional CA path). The
+            # tool reads via resolve(); there is no required env placeholder, so the
+            # server stays dormant until the URL and token resolve.
+            "opencti": {
+                "command": "python3",
+                "args": ["core/integrations/opencti/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
             IntegrationField("url"),
             IntegrationField("api_token", secret=True),

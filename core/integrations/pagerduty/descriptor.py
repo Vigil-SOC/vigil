@@ -10,7 +10,16 @@ PAGERDUTY = register_descriptor(
     IntegrationDescriptor(
         id="pagerduty",
         category="Communications",
-        mcp_server_names=("pagerduty",),
+        mcp_servers={
+            "pagerduty": {
+                "command": "uvx",
+                "args": ["pagerduty-mcp==1.1.0", "--enable-write-tools"],
+                "env": {
+                    "PAGERDUTY_USER_API_KEY": "${PAGERDUTY_API_KEY}",
+                    "PAGERDUTY_API_HOST": "https://api.pagerduty.com",
+                },
+            },
+        },
         fields=(
             IntegrationField("api_token", secret=True),
             IntegrationField("integration_key", secret=True),
