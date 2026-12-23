@@ -15,24 +15,18 @@ from __future__ import annotations
 
 import importlib
 import logging
+from pathlib import Path
 from typing import Dict, List, Optional
 
+import core.integrations
 from core.config import load_integrations_config
 from core.federation.contract import _ADAPTER_FACTORIES, FederationAdapter
 from core.integrations.integration_bridge_service import base_of, instances
 
 logger = logging.getLogger(__name__)
 
-_BUILTIN_ADAPTER_MODULES = (
-    "core.integrations.aws_security_hub.adapter",
-    "core.integrations.azure_sentinel.adapter",
-    "core.integrations.crowdstrike.adapter",
-    "core.integrations.elastic.adapter",
-    "core.integrations.http_feed.adapter",
-    "core.integrations.microsoft_defender.adapter",
-    "core.integrations.opensearch.adapter",
-    "core.integrations.splunk.adapter",
-)
+# The image's own integrations folder, found as descriptor._SLICES_DIR is.
+_INTEGRATIONS_DIR = Path(core.integrations.__file__).resolve().parent
 
 
 def _build(name: str, *args: str) -> Optional[FederationAdapter]:
@@ -54,22 +48,41 @@ def instance_sources() -> Dict[str, str]:
     integration id (``microsoft-defender-eu``), so the base is matched on the
     adapter's ``integration_id``. Raises when the config cannot be read.
     """
-    _ensure_builtins_loaded()
     rows = load_integrations_config()
     enabled = set(rows["enabled_integrations"])
     found = instances(rows["integrations"])
     if not any(iid in enabled for iid in found):
         return {}
-    keys: Dict[str, str] = {}
-    for name in _ADAPTER_FACTORIES:
-        adapter = _build(name)
-        if adapter is not None:
-            keys[getattr(adapter, "integration_id", name)] = name
+    keys = adapter_keys()
     return {
         iid: keys[base]
         for iid, base in found.items()
         if iid in enabled and base in keys
     }
+
+
+_KEYS: Dict[str, str] = {}
+_KEYS_FOR = -1  # factory count _KEYS was built from
+
+
+def adapter_keys() -> Dict[str, str]:
+    """Integration id -> registry key of the adapter that polls it.
+
+    Keys are often not integration ids (``elastic`` polls ``elastic-siem``), so
+    each factory is built once and matched on its ``integration_id``. Built once
+    per process (again only if the registered set changes): constructors are
+    cheap, but ``has_check`` asks per integration on every health read.
+    """
+    global _KEYS, _KEYS_FOR
+    _ensure_builtins_loaded()
+    if _KEYS_FOR != len(_ADAPTER_FACTORIES):
+        keys: Dict[str, str] = {}
+        for name in list(_ADAPTER_FACTORIES):
+            adapter = _build(name)
+            if adapter is not None:
+                keys[getattr(adapter, "integration_id", name)] = name
+        _KEYS, _KEYS_FOR = keys, len(_ADAPTER_FACTORIES)
+    return _KEYS
 
 
 def _instance_key(name: str) -> Optional[str]:
@@ -119,7 +132,12 @@ _BUILTINS_LOADED = False
 
 
 def _ensure_builtins_loaded() -> None:
-    """Import the builtin adapter modules so they self-register.
+    """Import every ``core/integrations/*/adapter.py`` so each self-registers.
+
+    Folders starting with ``_`` are skipped and a folder with no ``adapter.py``
+    simply isn't matched, mirroring the descriptor scan's glob. Unlike that
+    scan (``descriptor._discover``), a failed import is logged and skipped:
+    one broken adapter must not stop the rest from polling.
 
     We do this lazily (rather than at module import) to avoid pulling in every
     SIEM/EDR service when something like a unit test only wants the registry
@@ -131,7 +149,10 @@ def _ensure_builtins_loaded() -> None:
     _BUILTINS_LOADED = True
     # Import for side effects (each module calls register_adapter at module
     # scope). One try per module so a broken adapter can't unregister the rest.
-    for module in _BUILTIN_ADAPTER_MODULES:
+    for path in sorted(_INTEGRATIONS_DIR.glob("*/adapter.py")):
+        if path.parent.name.startswith("_"):
+            continue
+        module = f"core.integrations.{path.parent.name}.adapter"
         try:
             importlib.import_module(module)
         except Exception:

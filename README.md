@@ -105,7 +105,7 @@ Vigil connects agents to your existing tools through [MCP](https://modelcontextp
 An integration is one of two things:
 
 - **An upstream MCP server**: a vendor's or community's own server, pinned to a version in its integration's descriptor (npx, uvx, Docker, or a remote endpoint).
-- **A vendor slice**: a server Vigil maintains at `core/integrations/<vendor>/tool.py`, used where no suitable upstream server exists. See [vendor slices](https://vigilsoc.org/docs/vendor-slices/).
+- **A vendor slice**: a server Vigil maintains at `core/integrations/<vendor>/tool.py`, used where no suitable upstream server exists. See [vendor slices](https://vigilsoc.org/docs/vendor-slices/), and [adding an integration](docs/adding-an-integration.md) for the folder that defines one.
 
 What an integration can do depends on its server: some are read-only lookups, others can act (for example, Microsoft Defender isolation or Carbon Black quarantine). The integrations docs list each one's tools.
 
