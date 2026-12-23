@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ConfirmDialog } from '../../shared/ui'
 import api from '../../services/api'
+import { stepUpDetailOf } from '../../services/stepUp'
 import type { User } from './useSettings'
 import type { SectionProps } from './types'
 
@@ -97,7 +98,7 @@ export default function AccountActDialog({
       onClose()
       onDone()
     } catch (e) {
-      notify('err', errText(e, `Failed to ${act} ${u.username}`))
+      if (!stepUpDetailOf(e)) notify('err', errText(e, `Failed to ${act} ${u.username}`))
     } finally {
       setBusy(false)
     }

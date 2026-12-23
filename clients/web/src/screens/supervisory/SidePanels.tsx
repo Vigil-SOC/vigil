@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { stepUpDetailOf } from '../../services/stepUp'
 import { Icon } from '../../shared/icons'
 import { NotMeasured } from '../../shared/NotMeasured'
 import type { CurrentSetting, FailureReason, HistoryEntry, LearnsFrom } from './supervisoryTypes'
@@ -43,7 +44,7 @@ function UndoButton({ entry, onUndo }: { entry: HistoryEntry; onUndo: (h: Histor
   const run = () => {
     setBusy(true)
     setFailed(false)
-    onUndo(entry).catch(() => { setBusy(false); setFailed(true) })
+    onUndo(entry).catch((e) => { setBusy(false); if (!stepUpDetailOf(e)) setFailed(true) })
   }
   return (
     <>
