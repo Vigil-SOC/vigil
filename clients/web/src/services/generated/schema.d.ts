@@ -13454,10 +13454,7 @@ export interface components {
         };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
             /** Name */
             name?: string | null;
@@ -13469,10 +13466,7 @@ export interface components {
         };
         /** Body_import_detection_skill_api_detection_rules_detection_skill_import_post */
         Body_import_detection_skill_api_detection_rules_detection_skill_import_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
             /** Proven Event Ids */
             proven_event_ids?: string | null;
@@ -13486,10 +13480,7 @@ export interface components {
         };
         /** Body_import_list_api_session_policy_breached_list_post */
         Body_import_list_api_session_policy_breached_list_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
         };
         /** Body_ingest_from_string_api_ingest_ingest_string_post */
@@ -13509,10 +13500,7 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
         };
         /** Body_upload_and_ingest_file_api_ingest_upload_post */
@@ -13522,10 +13510,7 @@ export interface components {
              * @default finding
              */
             data_type: string;
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
             /** Format */
             format?: string | null;
@@ -13537,34 +13522,22 @@ export interface components {
         };
         /** Body_upload_api_kev_post */
         Body_upload_api_kev_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
         };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
         };
         /** Body_upload_survey_api_deployment_survey_post */
         Body_upload_survey_api_deployment_survey_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
         };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
             /**
              * Source
