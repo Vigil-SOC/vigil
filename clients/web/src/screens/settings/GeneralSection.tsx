@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { ConfirmDialog, SettingsCard, ToggleRow } from '../../shared/ui'
 import { casesApi, findingsApi, orchestratorApi } from '../../services/api'
+import { stepUpDetailOf } from '../../services/stepUp'
 import { notificationService } from '../../services/notifications'
 import { useAuth } from '../../contexts/AuthContext'
 import { useGeneralSettings } from './useSettings'
@@ -37,7 +38,7 @@ export default function GeneralSection({ notify }: SectionProps) {
       await save(config)
       notify('ok', 'General settings saved.')
     } catch (e) {
-      notify('err', (e as { message?: string })?.message || 'Failed to save general settings.')
+      if (!stepUpDetailOf(e)) notify('err', (e as { message?: string })?.message || 'Failed to save general settings.')
     } finally {
       setSaving(false)
     }
