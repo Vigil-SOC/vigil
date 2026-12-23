@@ -59,6 +59,15 @@ improved, whatever the measures say, and the note names it. Medic is read
 through its API; with Medic off this changes nothing, and a read that fails
 fails the follow-up, to be tried again, rather than reading as no incidents.
 
+An apply on the investigation function of a setting other than its model, made
+under a model the apply's context read, is judged on that model's runs only
+(#6956): in each window, only runs whose model (:mod:`core.supervisory.run_model`)
+is that one count, for the labels and for cost and time alike. When either side
+is then under ``FLOOR`` and runs under another model were left out, ``improved``
+stays null and the note says the model changed in the window and names the
+other model; that is final too. A model change, and an apply with no context or
+a model unread, is judged on every run as before.
+
 An apply is unjudged while its ``improved`` is null and its note empty: the
 apply path writes no note, so the note this module writes, "not enough to tell"
 included, marks it done.
@@ -77,7 +86,18 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import DateTime, and_, case, cast, exists, func, literal, or_, select
+from sqlalchemy import (
+    DateTime,
+    and_,
+    case,
+    cast,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    true,
+)
 from sqlalchemy.orm import Session, aliased
 
 from core.cases.closure import PERSON_CHANNELS, ClosureCategory, closure_says_real
@@ -91,6 +111,7 @@ from core.storage.models.workflow import ApprovalAction, Investigation, Workflow
 from core.storage.unit_of_work import unit_of_work
 from core.supervisory import medic_hold
 from core.supervisory.feedback import _DECIDED, _NOT_REAL_DATA, FLOOR
+from core.supervisory.run_model import attributed, ledger_of, run_model
 from core.supervisory.store import _lock
 
 logger = logging.getLogger(__name__)
@@ -139,6 +160,9 @@ class Measure:
     # Per run kind: (runs with a cost, their total cost, runs with a time, their
     # total seconds). Where given, cost and time are compared kind by kind.
     by_kind: dict[str, tuple[int, float, int, float]] = field(default_factory=dict)
+    # Counted under one model only: the runs left out, per their model (None:
+    # under no one model).
+    left_out: dict[str | None, int] = field(default_factory=dict)
 
 
 def follow_up(now: datetime | None = None) -> dict[str, int]:
@@ -150,13 +174,25 @@ def follow_up(now: datetime | None = None) -> dict[str, int]:
             del _failed[history_id]
     with unit_of_work() as session:
         due = session.execute(_due(now, set(_failed))).all()
-    for history_id, key, fn, at, prediction in due:
+    for history_id, key, fn, at, prediction, context in due:
         try:
+            model = _counted_under(key, fn, context)
             with unit_of_work() as session:
                 measure = _MEASURES[fn]
-                before = measure(session, at - WINDOW, at, at + LABEL_LAG)
-                after = measure(session, at, at + WINDOW, at + WINDOW + LABEL_LAG)
+                extra = {"model": model} if model else {}
+                before = measure(session, at - WINDOW, at, at + LABEL_LAG, **extra)
+                after = measure(
+                    session, at, at + WINDOW, at + WINDOW + LABEL_LAG, **extra
+                )
             improved, note, result = judge(before, after)
+            if model:
+                result["model"] = model
+                improved, note = _model_changed(model, before, after, improved, note)
+                if before.left_out or after.left_out:
+                    result["left_out"] = {
+                        "before": _named(before.left_out),
+                        "after": _named(after.left_out),
+                    }
             if prediction:
                 result["held"] = held(prediction, before, after)
             if key.startswith("model."):
@@ -180,6 +216,44 @@ def follow_up(now: datetime | None = None) -> dict[str, int]:
     return done
 
 
+def _counted_under(key: str, fn: str, context: dict | None) -> str | None:
+    """The model id an apply is judged under, or None to count every run as before."""
+    from core.supervisory.run_model import model_id
+
+    if fn != "investigation" or key.startswith("model.") or not context:
+        return None
+    if context.get("model_unread"):
+        return None
+    return model_id(context.get("model"))
+
+
+def _model_changed(
+    model: str, before: Measure, after: Measure, improved: bool | None, note: str
+) -> tuple[bool | None, str]:
+    """Not enough under ``model`` with runs under another left out: say the model
+    changed in the window, and name it."""
+    if before.labelled >= FLOOR and after.labelled >= FLOOR:
+        return improved, note
+    # Only runs under another model say it changed; a run under none does not.
+    others: dict[str, int] = {}
+    for side in (before, after):
+        for m, n in side.left_out.items():
+            if m:
+                others[m] = others.get(m, 0) + n
+    if not others:
+        return improved, note
+    other = max(others, key=lambda m: (others[m], m))
+    return None, (
+        f"The model changed in the window: runs under {other} were left out, "
+        f"and {before.labelled} before and {after.labelled} after were judged "
+        f"under {model}; {FLOOR} each needed"
+    )
+
+
+def _named(left_out: dict[str | None, int]) -> list[dict[str, Any]]:
+    return [{"model": m, "runs": n} for m, n in left_out.items()]
+
+
 def _due(now: datetime, waiting: set[int]):
     """Applies still applied, not yet judged, whose after window has been labelled,
     except those waiting to be retried."""
@@ -190,6 +264,7 @@ def _due(now: datetime, waiting: set[int]):
             SupervisorySuggestion.fn,
             SupervisoryHistory.at,
             SupervisorySuggestion.card["prediction"],
+            SupervisoryHistory.context,
         )
         .join(
             SupervisorySuggestion,
@@ -489,8 +564,13 @@ def _in_person_closed_case():
 
 
 def _investigation(
-    session: Session, start: datetime, end: datetime, cutoff: datetime
+    session: Session,
+    start: datetime,
+    end: datetime,
+    cutoff: datetime,
+    model: str | None = None,
 ) -> Measure:
+    """With ``model``, only the runs under it count; the rest are ``left_out``."""
     kind = WorkflowRun.trigger_context["run_kind"].astext
     # Its investigation's Case, else the one the run was started on; empty is none.
     case_id = func.coalesce(
@@ -528,6 +608,7 @@ def _investigation(
                 order_by=(WorkflowRun.finished_at.desc(), WorkflowRun.run_id.desc()),
             )
             .label("rank"),
+            *_labelled_model(kind, ledger_of(WorkflowRun.run_id)),
         )
         .outerjoin(
             Investigation,
@@ -579,6 +660,19 @@ def _investigation(
     not_completed = or_(
         runs.c.outcome.is_distinct_from("completed"), runs.c.capped.is_(True)
     )
+    # The run's model columns, as run_model gives them: (model, models).
+    its_model, models = runs.c.model, runs.c.models
+    under = true() if model is None else and_(models == 1, its_model == model)
+    left_out: dict[str | None, int] = {}
+    if model is not None:
+        for m, n_models, n in session.execute(
+            select(its_model, models, func.count())
+            .select_from(runs)
+            .where(~under)
+            .group_by(its_model, models)
+        ):
+            other = attributed(m, n_models)
+            left_out[other] = left_out.get(other, 0) + n
     rows = session.execute(
         select(
             runs.c.kind,
@@ -600,6 +694,7 @@ def _investigation(
                 closure.close_channel.in_(PERSON_CHANNELS),
             ),
         )
+        .where(under)
         .group_by(runs.c.kind)
     ).all()
     by_kind = {
@@ -615,7 +710,13 @@ def _investigation(
         sum(c for _, c, _, _ in by_kind.values()) / costed if costed else None,
         sum(t for _, _, _, t in by_kind.values()) / timed if timed else None,
         by_kind,
+        left_out,
     )
+
+
+def _labelled_model(kind, ledger):
+    model, models = run_model(kind, ledger)
+    return model.label("model"), models.label("models")
 
 
 def _response(

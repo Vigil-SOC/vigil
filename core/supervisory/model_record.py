@@ -50,7 +50,7 @@ from core.reporting.analytics_service import _RUN_CALLS, _wilson
 from core.storage.unit_of_work import unit_of_work
 from core.supervisory import followup
 from core.supervisory.checks import run_judge
-from core.supervisory.run_model import attributed
+from core.supervisory.run_model import TRIAGE_CALLS, attributed
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -103,25 +103,6 @@ SELECT caller AS kind, run_id,
 FROM timed GROUP BY caller, run_id
 """)
 
-# Per finding: its answered triage calls' one model and provider type, and the
-# cost and time of every triage call for it in the window.
-_TRIAGE_CALLS = text("""
-SELECT substring(l.served FROM 9) AS finding_id,
-       min(l.model) FILTER (WHERE l.outcome = 'ok') AS model,
-       count(DISTINCT l.model) FILTER (WHERE l.outcome = 'ok') AS models,
-       min(l.provider_type) FILTER (WHERE l.outcome = 'ok') AS provider_type,
-       count(DISTINCT l.provider_type) FILTER (WHERE l.outcome = 'ok') AS provider_types,
-       count(*) FILTER (WHERE l.outcome = 'ok' AND l.provider_type IS NULL) AS untyped,
-       sum(l.cost_usd) AS cost,
-       count(*) FILTER (WHERE l.cost_usd IS NULL
-                        AND coalesce(l.outcome, 'ok') = 'ok') AS unpriced,
-       sum(l.duration_ms) AS ms
-FROM llm_interaction_logs l
-WHERE l.caller = 'triage' AND l.served LIKE 'finding:%'
-  AND l.created_at >= :start AND l.created_at <= :end
-GROUP BY l.served
-""")
-
 
 def read(gateway: Optional[dict] = None, now=None) -> dict[str, Any]:
     """The record. ``gateway`` is :func:`core.llm.residency.gateway_residency`'s
@@ -144,7 +125,7 @@ def read(gateway: Optional[dict] = None, now=None) -> dict[str, Any]:
                 "kinds": list(run_judge.KINDS),
             },
         ).all()
-        calls = session.execute(_TRIAGE_CALLS, {"start": start, "end": end}).all()
+        calls = session.execute(TRIAGE_CALLS, {"start": start, "end": end}).all()
         # The cutoff is compared with aware close and mark times.
         judged = followup.triage_judged(session, start, end, end.replace(tzinfo=_UTC))
     flags = run_judge.rates(end)

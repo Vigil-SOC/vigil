@@ -6,13 +6,30 @@ reviewer's and critic's calls are not the run's answer). Other kinds spend under
 the name of each move or phase, so every role counts for them except ``reader``,
 the guard that reads tool output, and a spend with no role counts for none. A
 run that used more than one model, or recorded none, is under no model.
+
+A finding's model is the one model among its answered ``triage`` calls in
+``llm_interaction_logs`` (:data:`TRIAGE_CALLS`); calls naming more than one, or
+none, put it under no model. The model in force for a function is the model id
+``resolve_dispatch`` gives it now (#6956): the checks that count a model's work
+count only evidence under it.
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
-from sqlalchemy import Integer, String, and_, case, cast, column, func, select, table
+from sqlalchemy import (
+    Integer,
+    String,
+    and_,
+    case,
+    cast,
+    column,
+    func,
+    select,
+    table,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 # Kinds whose answer is one agent's: other roles on their ledger are reviewers.
@@ -63,3 +80,47 @@ def run_model(kind, ledger):
 def attributed(model: Optional[str], models: Optional[int]) -> Optional[str]:
     """The run's model, or None when it used more than one or recorded none."""
     return model if models == 1 and model is not None else None
+
+
+# Per finding: its answered triage calls' one model and provider type, and the
+# cost and time of every triage call for it in the window.
+TRIAGE_CALLS = text("""
+SELECT substring(l.served FROM 9) AS finding_id,
+       min(l.model) FILTER (WHERE l.outcome = 'ok') AS model,
+       count(DISTINCT l.model) FILTER (WHERE l.outcome = 'ok') AS models,
+       min(l.provider_type) FILTER (WHERE l.outcome = 'ok') AS provider_type,
+       count(DISTINCT l.provider_type) FILTER (WHERE l.outcome = 'ok') AS provider_types,
+       count(*) FILTER (WHERE l.outcome = 'ok' AND l.provider_type IS NULL) AS untyped,
+       sum(l.cost_usd) AS cost,
+       count(*) FILTER (WHERE l.cost_usd IS NULL
+                        AND coalesce(l.outcome, 'ok') = 'ok') AS unpriced,
+       sum(l.duration_ms) AS ms
+FROM llm_interaction_logs l
+WHERE l.caller = 'triage' AND l.served LIKE 'finding:%'
+  AND l.created_at >= :start AND l.created_at <= :end
+GROUP BY l.served
+""")
+
+
+def finding_models(session, start, end) -> dict[str, Optional[str]]:
+    """Each finding with a triage call in [start, end], and its model or None."""
+    rows = session.execute(TRIAGE_CALLS, {"start": start, "end": end})
+    return {r.finding_id: attributed(r.model, r.models) for r in rows}
+
+
+def in_force(fn: str) -> Optional[str]:
+    """The model id ``fn`` resolves to now, or None when it resolves to none."""
+    from core.llm.target import resolve_dispatch
+
+    resolved = resolve_dispatch(fn)
+    return resolved[1] if resolved else None
+
+
+def model_id(value: Optional[str]) -> Optional[str]:
+    """The model id in a settings value (``<provider_id>/<model_id>``, maybe with
+    an effort part), as evidence names it; None for none."""
+    from core.model_assignment import split_effort, split_model
+
+    if not value:
+        return None
+    return split_model(split_effort(value)[0])[1] or None

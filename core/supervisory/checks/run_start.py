@@ -19,6 +19,10 @@ other argument a constant that was the same in every run, and ``rows`` and
 do not parse to one shape, make no card, and so does a draft
 ``bindings.fact_read`` or ``requested_facts`` refuses.
 
+Only the runs under the investigation model in force count (#6956), by
+:mod:`core.supervisory.run_model`; the coverage record gives each workflow's
+count against the floor and the runs left out.
+
 The card proposes the tool's stored binding with the fact read added, as the
 investigation function's change: triage and every investigation read a
 binding's facts, so it is site-wide. A person applies it; nothing here does.
@@ -39,7 +43,7 @@ from core.integrations import bindings
 from core.storage.models import ToolEffectClass
 from core.storage.models.workflow import WorkflowRun
 from core.storage.unit_of_work import unit_of_work
-from core.supervisory import fact_binding, store, tool_record
+from core.supervisory import fact_binding, store, tool_record, worker
 from core.supervisory.checks.run_judge import (
     FLOOR,
     WINDOW_DAYS,
@@ -49,7 +53,8 @@ from core.supervisory.checks.run_judge import (
 )
 from core.supervisory.feedback import _naive
 from core.supervisory.run_model import events as _events
-from core.supervisory.run_model import ledger_of
+from core.supervisory.run_model import in_force as model_in_force
+from core.supervisory.run_model import ledger_of, run_model
 
 SHARE = Fraction(4, 5)
 CITED = Fraction(1, 2)
@@ -67,8 +72,27 @@ def check(now: datetime | None = None) -> list[dict[str, Any]]:
     # A person's "facts": null keeps the tool reading no facts on purpose.
     refused = {n for n, raw in bindings.stored().items() if "facts" in (raw or {})}
     best: dict[str, dict[str, Any]] = {}
-    for w in tool_record.record(now)["workflows"]:
-        if w["kind"] != KIND or w["runs"] < FLOOR:
+    model = model_in_force("investigation")
+    # Under no model nothing counts: every run is left out.
+    workflows = [
+        w if model else {**w, "left_out": w["runs"], "runs": 0}
+        for w in tool_record.record(now, model=model)["workflows"]
+        if w["kind"] == KIND
+    ]
+    subjects = {
+        w["workflow_id"]: {"counted": w["runs"], "left_out": w["left_out"]}
+        for w in workflows
+    }
+    worker.cover(
+        "investigation",
+        model,
+        sum(s["counted"] for s in subjects.values()),
+        FLOOR,
+        sum(s["left_out"] for s in subjects.values()),
+        subjects,
+    )
+    for w in workflows:
+        if w["runs"] < FLOOR:
             continue
         for e in w["early"]:
             b = in_force.get(e["tool"])
@@ -79,10 +103,10 @@ def check(now: datetime | None = None) -> list[dict[str, Any]]:
                 or e["tool"] in refused
             ):
                 continue
-            found = _judge(w, e["tool"], e["entity_kind"], b, end)
+            found = _judge(w, e["tool"], e["entity_kind"], b, end, model)
             if found and found["matched"] > best.get(e["tool"], {}).get("matched", -1):
                 best[e["tool"]] = found
-    return [_proposal(f) for f in best.values()]
+    return [_proposal(f, model) for f in best.values()]
 
 
 def _bare(b: bindings.Binding | None) -> bool:
@@ -95,16 +119,19 @@ def _bare(b: bindings.Binding | None) -> bool:
     )
 
 
-def _runs(workflow_id: str, tool: str, end: datetime):
-    """Per run of the workflow the record read: its opening keys, its early
-    calls of ``tool`` in order, and the refs its review cited."""
+def _runs(workflow_id: str, tool: str, end: datetime, model: str):
+    """Per run of the workflow the record read (under ``model``): its opening
+    keys, its early calls of ``tool`` in order, and the refs its review cited."""
     ledger = ledger_of(WorkflowRun.run_id)
+    its_model, models = run_model(run_kind(), ledger)
     runs = (
         selection(end - timedelta(days=WINDOW_DAYS), end, ledger.label("ledger"))
         .where(
             ledger.isnot(None),
             WorkflowRun.workflow_id == workflow_id,
             run_kind() == KIND,
+            models == 1,
+            its_model == model,
         )
         .cte("start_runs")
     )
@@ -258,9 +285,14 @@ def _scalars(v: Any) -> bool:
 
 
 def _judge(
-    w: dict[str, Any], tool: str, kind: str, b: bindings.Binding, end: datetime
+    w: dict[str, Any],
+    tool: str,
+    kind: str,
+    b: bindings.Binding,
+    end: datetime,
+    model: str,
 ) -> dict[str, Any] | None:
-    runs = _runs(w["workflow_id"], tool, end)
+    runs = _runs(w["workflow_id"], tool, end, model)
     n = len(runs)
     if n < FLOOR:
         return None
@@ -347,7 +379,7 @@ def _pct(part: int, whole: int) -> str:
     return f"{round(100 * part / whole)}%" if whole else "—"
 
 
-def _proposal(f: dict[str, Any]) -> dict[str, Any]:
+def _proposal(f: dict[str, Any], model: str) -> dict[str, Any]:
     call = f["facts"]["kinds"][f["kind"]][0]
     ms = "—" if f["median_ms"] is None else f"{f['median_ms']:,} ms"
     args = json.dumps(call["args"], sort_keys=True)
@@ -359,6 +391,7 @@ def _proposal(f: dict[str, Any]) -> dict[str, Any]:
         "to_value": f["to"],
         "widens_autonomy": False,
         "card": {
+            "model": model,
             "why": (
                 f"{f['matched']} of {f['runs']} runs of {f['workflow']} called "
                 f"{f['tool']} on the opening {f['kind']} in turns 1–{EARLY_TURNS}, "
