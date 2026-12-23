@@ -50,7 +50,7 @@ TRANSIENT = re.compile(
 
 
 # Typed causes that pass. provider_auth_refused, gateway_budget_refused,
-# output_truncated, nothing_left_to_hunt and unknown do not, whatever their message says.
+# output_truncated, content_filtered, nothing_left_to_hunt and unknown do not, whatever their message says.
 PASSING_STOP_CAUSES = frozenset({"rate_limited", "model_unavailable"})
 
 
