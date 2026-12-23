@@ -1,5 +1,5 @@
 """Analyst IP exclusion ORM model. Schema and rationale:
-``infra/database/init/35_ip_exclusions.sql``."""
+``core/upgrade/versions/0001_baseline.sql``."""
 
 from datetime import datetime
 from typing import Optional

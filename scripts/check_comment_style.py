@@ -25,10 +25,6 @@ SCOPED = (
     "core/response/checkpoints.py",
     "core/workflows/run_bridge_router.py",
     "core/workflows/run_resume.py",
-    "infra/database/init/19_agent_ledger.sql",
-    "infra/database/init/20_agent_directives.sql",
-    "infra/database/init/21_agent_run_leases.sql",
-    "infra/database/init/31_agent_ledger_hash_chain.sql",
 )
 SKIP = ("node_modules", "package-lock.json", "dist", "__pycache__")
 
