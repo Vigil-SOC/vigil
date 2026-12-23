@@ -100,8 +100,8 @@ type ParallelRunBlockProps = {
 /** The Parallel Run in Home's Production start section: its record and its controls. */
 function ParallelRunBlock({ parallel, canWrite, canUpload, form, days, busy, refusal, setDays, openForm, run }: ParallelRunBlockProps) {
   const current = parallel.run
-  // A run waiting for its tickets is shown to those who can freeze it, and to no one else.
-  const shown = current && (current.state !== 'waiting_for_tickets' || canWrite) ? current : null
+  // A run waiting for its tickets is shown to those who can freeze it or upload them, and to no one else.
+  const shown = current && (current.state !== 'waiting_for_tickets' || canWrite || canUpload) ? current : null
   const problem = form ? lengthProblem(days, parallel.length) : null
   const [source, setSource] = useState('')
   const [file, setFile] = useState<File | null>(null)
