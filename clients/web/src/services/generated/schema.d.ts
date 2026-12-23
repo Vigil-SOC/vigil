@@ -13943,7 +13943,7 @@ export interface components {
              * @default off
              * @enum {string}
              */
-            withheld_from_runs?: "off" | "parallel_run" | "unchecked";
+            withheld_from_runs: "off" | "parallel_run" | "unchecked";
         };
         /**
          * CaseConflictResponse

@@ -69,8 +69,7 @@ CLAIM_RULE = (
     " action."
 )
 COMMENTS_ABOUT = (
-    CLAIM_RULE
-    + " Refer to a comment by its number. A comment written in Vigil"
+    CLAIM_RULE + " Refer to a comment by its number. A comment written in Vigil"
     " (source vigil) was written under its author's name, by that person or by an"
     " agent or client acting for them; Vigil does not record which. For source"
     " jira or slack, time is when Vigil received the comment, not when its person"
@@ -284,7 +283,9 @@ def _comments(session: Any, case_id: str) -> Args:
             "number": row.comment_id,
             "author": row.author,
             "time": f"{row.created_at.isoformat()}Z" if row.created_at else None,  # UTC
-            "replies_to": row.parent_comment_id if row.parent_comment_id in kept else None,
+            "replies_to": (
+                row.parent_comment_id if row.parent_comment_id in kept else None
+            ),
             "edited": bool(row.is_edited),
             "source": row.source or "vigil",
             "text": row.content,
@@ -294,7 +295,10 @@ def _comments(session: Any, case_id: str) -> Args:
         if row.parent_comment_id is not None and row.parent_comment_id not in kept:
             comment["replies_to_deleted"] = "replies to a deleted comment"
         comments.append(comment)
-    return {"comments": comments, **({} if comments else {"none": "this case has no comments"})}
+    return {
+        "comments": comments,
+        **({} if comments else {"none": "this case has no comments"}),
+    }
 
 
 def withheld(hold: Any) -> Args:
