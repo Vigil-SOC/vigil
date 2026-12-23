@@ -20,8 +20,9 @@ this machine's account, the invoking user under sudo and the host kept beside
 the entry, where erasure blanks them. Your Vigil account, when given, is
 ``on_behalf_of`` in it.
 
-``--unread-cases`` lists each restricted case with no active reader: its id,
-title, creation time and reader principal ids. It changes nothing.
+``--unread-cases`` lists each restricted case with no active reader (no live
+person named or on a named team; service accounts don't count): its id, title,
+creation time and reader principal ids. It changes nothing.
 
 ``--name-reader`` adds one person (username or principal id) to one restricted
 case's readers. The same checks as Admin apply: an existing, active, unerased
