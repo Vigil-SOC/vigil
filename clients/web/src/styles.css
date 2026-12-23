@@ -8850,6 +8850,12 @@
 .fd-kv > div { display: contents; }
 .fd-kv dt { color: var(--tx-3); }
 .fd-kv dd { margin: 0; color: var(--tx); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.fd-feed + .fd-feed { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.fd-sec .fd-feed-desc { margin-top: 6px; overflow-wrap: anywhere; white-space: pre-line; }
+.fd-links { display: grid; gap: 6px; justify-items: start; margin-top: 8px; }
+.fd-links p { overflow-wrap: anywhere; }
+.fd-links ul { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.5; color: var(--tx); overflow-wrap: anywhere; }
+.fd-sec .fd-note { font-size: 12px; color: var(--tx2); }
 .fd-guide summary { cursor: pointer; font-size: 11px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--tx3); }
 .fd-guide pre {
   margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--ln1); border-radius: var(--radius-card-inner); background: var(--bg1);
