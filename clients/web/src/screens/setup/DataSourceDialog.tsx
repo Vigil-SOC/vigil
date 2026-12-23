@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
-import { getAllIntegrations } from '../../config/integrations'
+import { useIntegrations } from '../../shared/useIntegrations'
 import { serverForIntegration } from '../settings/integrationsData'
 import { sourceOf } from '../../config/sourceBadges'
 import { DATA_SOURCE_CATEGORIES } from './setupSteps'
@@ -51,6 +51,8 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
   const [serversError, setServersError] = useState(false)
   const [cfgReady, setCfgReady] = useState(false)
   const { notify } = useToast()
+  // /setup is outside the console shell: this loads the served definitions itself
+  const catalog = useIntegrations()
   const canImportHistory = useAuth().hasPermission('findings.write')
   // bumped when a source connects here, so the history card re-reads which can pull history
   const [connects, setConnects] = useState(0)
@@ -94,10 +96,10 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
   // only sources with a live MCP server behind them and a form to fill; the rest are dead ends
   const dataSources = useMemo(() => {
     if (!availableServers) return []
-    return getAllIntegrations().filter(
+    return catalog.filter(
       (i) => i.fields.length > 0 && DATA_SOURCE_CATEGORIES.has(i.category) && availableServers.has(serverForIntegration(i.id)),
     )
-  }, [availableServers])
+  }, [availableServers, catalog])
 
   const found = useMemo(() => {
     const q = query.trim().toLowerCase()
