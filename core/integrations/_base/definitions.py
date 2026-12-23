@@ -12,6 +12,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from core.integrations._base.descriptor import (
+    BLANK,
     IntegrationDescriptor,
     IntegrationField,
     descriptor_folder,
@@ -34,8 +35,9 @@ def _field(f: IntegrationField) -> Dict[str, Any]:
         "type": f.form_type,
         "required": f.required,
     }
-    if f.default is not None and f.form_default:
-        out["default"] = f.default
+    default = f.default if f.form_default is None else f.form_default
+    if default is not None and default is not BLANK:
+        out["default"] = default
     optional = {
         "placeholder": f.placeholder,
         "helpText": f.help,

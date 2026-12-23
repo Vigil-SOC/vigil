@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -38,23 +38,25 @@ def interval_of(config: Mapping[str, Any]) -> int:
     return max(MIN_INTERVAL, config.get("interval_seconds") or DEFAULT_INTERVAL)
 
 
-def refusal(config: Mapping[str, Any], *, stored_token: bool) -> Optional[str]:
-    """Why these settings cannot be saved, or None. ``stored_token``: one is
-    already saved (a blank token field keeps it)."""
+def refusal(
+    config: Mapping[str, Any], *, stored_token: bool
+) -> Optional[Tuple[str, str]]:
+    """The field these settings cannot be saved for and why, or None.
+    ``stored_token``: one is already saved (a blank token field keeps it)."""
     url = str(config.get("url") or "").strip()
     if url:
         try:
             validate_provider_url(url, allow_loopback=True)
         except UrlSafetyError as exc:
-            return f"Metrics endpoint: the URL is refused ({exc})."
+            return "url", f"Metrics endpoint: the URL is refused ({exc})."
         if urlsplit(url).scheme != "https":
             if config.get("token"):
-                return (
+                return "url", (
                     "Metrics endpoint: a token is only sent over https. Use an "
                     "https URL, or leave the token empty."
                 )
             if stored_token:
-                return (
+                return "url", (
                     "Metrics endpoint: a token is saved and is only sent over "
                     "https. Use an https URL, or remove this instance and add it "
                     "again without a token."
@@ -63,9 +65,15 @@ def refusal(config: Mapping[str, Any], *, stored_token: bool) -> Optional[str]:
     if interval not in (None, "") and (
         not str(interval).lstrip("-").isdigit() or int(interval) < MIN_INTERVAL
     ):
-        return f"Metrics endpoint: the interval is at least {MIN_INTERVAL} seconds."
+        return (
+            "interval_seconds",
+            f"Metrics endpoint: the interval is at least {MIN_INTERVAL} seconds.",
+        )
     if len(parse_collection_ids(config.get("metric_names"))) > MAX_NAMES:
-        return f"Metrics endpoint: list at most {MAX_NAMES} metric names."
+        return (
+            "metric_names",
+            f"Metrics endpoint: list at most {MAX_NAMES} metric names.",
+        )
     return None
 
 
