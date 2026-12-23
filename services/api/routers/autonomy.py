@@ -431,7 +431,11 @@ def get_rollout_limits() -> RolloutLimitsResponse:
         ) from exc
 
 
-@router.put("/rollout-limits", dependencies=_READ, response_model=RolloutLimitsResponse)
+@router.put(
+    "/rollout-limits",
+    dependencies=[*_READ, permission_gate("ai_autonomy.write")],
+    response_model=RolloutLimitsResponse,
+)
 def put_rollout_limits(
     body: RolloutLimitsBody,
     session: UnitOfWorkSession,
@@ -444,7 +448,6 @@ def put_rollout_limits(
     rule reaches live. A service account may only tighten (a lower cap, more
     days in shadow, a lower hit ceiling, fewer days of fresh proof). The change and who made it go on the audit trail.
     """
-    deny_unless(current_user.user_id, "ai_autonomy.write", session)
     changes = body.model_dump(exclude={"reason"}, exclude_none=True)
     if not changes:
         raise HTTPException(status_code=422, detail="Nothing to change")
