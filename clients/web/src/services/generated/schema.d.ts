@@ -733,6 +733,9 @@ export interface paths {
         /**
          * Get Budget Settings
          * @description Return the persisted Bifrost VK config.
+         *
+         *     The key is a gateway credential: only a caller who may set it (and so may
+         *     list the gateway's keys) reads it whole; everyone else gets a mask.
          */
         get: operations["get_api_analytics_budget"];
         /**
@@ -4440,7 +4443,7 @@ export interface paths {
         get?: never;
         /**
          * Put Setup Not Needed
-         * @description Mark setup steps Not needed for the install, or bring them back.
+         * @description Replace the install's Not needed list. Audited like any system config.
          */
         put: operations["put_api_config_setup-steps_not-needed"];
         post?: never;
@@ -6481,6 +6484,28 @@ export interface paths {
          *         Updated finding
          */
         patch: operations["patch_api_findings_finding_id"];
+        trace?: never;
+    };
+    "/api/findings/{finding_id}/feed-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Feed Match Links
+         * @description What OpenCTI links to the indicator behind one of this finding's feed
+         *     matches, read on request. ``key`` names the saved match (``"<type>:<value>"``);
+         *     the OpenCTI id is only ever the one saved on it, never one the caller sends.
+         */
+        get: operations["get_api_findings_finding_id_feed-links"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/findings/{finding_id}/intake": {
@@ -12152,8 +12177,9 @@ export interface paths {
          * Cancel Workflow Run
          * @description Cancel a paused or running workflow run (#128).
          *
-         *     Rejects any pending approval action on the run and finalises it
-         *     as ``cancelled`` with the supplied reason.
+         *     An approver, or whoever started the run, may stop it. Its waiting
+         *     questions are withdrawn, not answered, and the run finalises as
+         *     ``cancelled`` with the supplied reason.
          */
         post: operations["post_api_workflows_runs_run_id_cancel"];
         delete?: never;
@@ -19410,21 +19436,6 @@ export interface components {
             /** Noise Reason */
             noise_reason?: string | null;
         };
-        /** NotNeededList */
-        NotNeededList: {
-            /** Not Needed */
-            not_needed: string[];
-        };
-        /** NotNeededUpdate */
-        NotNeededUpdate: {
-            /** Ids */
-            ids: string[];
-            /**
-             * Not Needed
-             * @default true
-             */
-            not_needed: boolean;
-        };
         /** NoteCreate */
         NoteCreate: {
             /**
@@ -21583,6 +21594,15 @@ export interface components {
              */
             token_unused_days: number | null;
         };
+        /**
+         * SetupNotNeeded
+         * @description The whole list: sending it replaces the install's, so Bring back is an
+         *     empty or shorter list.
+         */
+        SetupNotNeeded: {
+            /** Steps */
+            steps?: string[];
+        };
         /** SetupState */
         SetupState: {
             /**
@@ -21619,6 +21639,11 @@ export interface components {
             href: string;
             /** Id */
             id: string;
+            /**
+             * Not Needed
+             * @default false
+             */
+            not_needed: boolean;
             /** State Line */
             state_line: string;
             /** Title */
@@ -21631,8 +21656,6 @@ export interface components {
             /** Demo Enabled */
             demo_enabled: boolean;
             deployment_survey?: components["schemas"]["SurveyHelp"] | null;
-            /** Not Needed */
-            not_needed?: string[];
             /** Steps */
             steps: components["schemas"]["SetupStep"][];
         };
@@ -32077,7 +32100,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NotNeededUpdate"];
+                "application/json": components["schemas"]["SetupNotNeeded"];
             };
         };
         responses: {
@@ -32087,7 +32110,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NotNeededList"];
+                    "application/json": components["schemas"]["SetupNotNeeded"];
                 };
             };
             /** @description Validation Error */
@@ -35824,6 +35847,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FindingUpdateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_findings_finding_id_feed-links": {
+        parameters: {
+            query: {
+                key: string;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                finding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

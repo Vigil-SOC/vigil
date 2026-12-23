@@ -10,7 +10,7 @@ import { AUTONOMY_CHANGED, notifyAutonomyChanged } from '../settings/useSettings
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
 import { RecordOutageBanner } from '../../shared/AutoOpsOffBanner'
-import { IN_FLIGHT, extendRun, useRunDetail, type Grant, type WfRunDetail } from '../workflows/runRead'
+import { IN_FLIGHT, STOP_NEEDS_APPROVER, extendRun, useRunDetail, type Grant, type WfRunDetail } from '../workflows/runRead'
 import { KeepGoing, RefusedSubjects, provenanceTag } from '../workflows/huntParts'
 import { LevelBadge, slaLevel, type Level } from '../../shared/LevelBadge'
 import { NotMeasured } from '../../shared/NotMeasured'
@@ -647,11 +647,20 @@ function KeepGoingRow({ runId }: { runId: string }) {
   // Read once off the run: a run whose calls are not billed gets no dollar grant. Until it answers (null)
   // no grant is offered; a failed read offers turns and time only.
   const [unbilled, setUnbilled] = useState<boolean | null>(null)
+  // The run's own word on whether this person may stop it; nothing is offered until it answers.
+  const [canStop, setCanStop] = useState(false)
+  const [refused, setRefused] = useState(false)
   useEffect(() => {
     let live = true
     setUnbilled(null)
     workflowApi.getRun(runId)
-      .then((res) => live && setUnbilled((res.data as WfRunDetail)?.hunt?.unbilled === true))
+      .then((res) => {
+        if (!live) return
+        const run = res.data as WfRunDetail
+        setUnbilled(run?.hunt?.unbilled === true)
+        setCanStop(run?.can_stop === true)
+        setRefused(run?.can_stop === false)
+      })
       .catch(() => live && setUnbilled(true))
     return () => { live = false }
   }, [runId])
@@ -680,12 +689,15 @@ function KeepGoingRow({ runId }: { runId: string }) {
     <>
       <div className="needs-actions needs-keep-going">
         {unbilled !== null && <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />}
-        <button type="button" className="btn neutral" aria-expanded={stopping} disabled={busy} onClick={() => setStopping((open) => !open)}>
-          Stop here
-        </button>
+        {canStop && (
+          <button type="button" className="btn neutral" aria-expanded={stopping} disabled={busy} onClick={() => setStopping((open) => !open)}>
+            Stop here
+          </button>
+        )}
+        {refused && <span className="muted">{STOP_NEEDS_APPROVER}</span>}
         {said && <span role="alert" className="needs-error">{said.text}</span>}
       </div>
-      {stopping && (
+      {canStop && stopping && (
         <form
           className="needs-reject"
           onSubmit={(event) => {

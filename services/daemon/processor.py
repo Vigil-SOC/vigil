@@ -1629,6 +1629,18 @@ REASONING: one sentence summing up the verdict
             except Exception as e:  # noqa: BLE001
                 failed(indicator_type, e)
 
+        if hits:
+            # The indicator's name, STIX/OpenCTI ids and clipped description, read
+            # now: a later feed update can replace the row's raw_stix.
+            try:
+                from core.threat_intel.threat_feed_service import match_details
+
+                details = match_details([h.get("id") for h in hits.values()])
+                for hit in hits.values():
+                    hit.update(details.get(hit.get("id")) or {})
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Feed match details unavailable: %s", e)
+
         outcome = TI_HIT if hits else TI_FAILED if failures else TI_NO_HIT
         check: Dict[str, Any] = {"outcome": outcome}
         if failures:

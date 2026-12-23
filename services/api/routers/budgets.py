@@ -22,7 +22,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from core.auth.permissions import permission_gate
+from core.auth.permissions import missing_permission, permission_gate
 from core.llm.bifrost import path_health
 from core.llm.cost.budget import get_settings, set_settings
 from core.routing import Auth, RouterMeta
@@ -55,11 +55,24 @@ class BudgetSettingsUpdate(BaseModel):
     default_vk: str = Field(default="")
 
 
-@router.get("/analytics/budget", response_model=BudgetSettingsResponse)
-async def get_budget_settings() -> Dict[str, Any]:
-    """Return the persisted Bifrost VK config."""
+def _mask(vk: str) -> str:
+    """Enough of the key to tell it is set, not enough to present it."""
+    return f"{vk[:4]}****{vk[-4:]}" if len(vk) > 12 else ("****" if vk else "")
 
-    return get_settings()
+
+@router.get("/analytics/budget", response_model=BudgetSettingsResponse)
+async def get_budget_settings(
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Return the persisted Bifrost VK config.
+
+    The key is a gateway credential: only a caller who may set it (and so may
+    list the gateway's keys) reads it whole; everyone else gets a mask.
+    """
+    settings = get_settings()
+    if missing_permission(str(current_user.user_id), "platform.write"):
+        settings["default_vk"] = _mask(settings.get("default_vk", ""))
+    return settings
 
 
 @router.put(
@@ -112,7 +125,6 @@ async def get_budget_quota() -> Dict[str, Any]:
         # so we surface a 200 with diagnostic info instead of 502.
         return {
             "configured": True,
-            "virtual_key_id": vk,
             "available": False,
             "message": (
                 "Could not reach Bifrost or VK was rejected. Check that "
@@ -124,6 +136,5 @@ async def get_budget_quota() -> Dict[str, Any]:
     return {
         "configured": True,
         "available": True,
-        "virtual_key_id": vk,
         "quota": quota,
     }

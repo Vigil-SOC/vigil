@@ -19,7 +19,6 @@ from pydantic import BaseModel, Field, field_validator
 from core.agents.projections import read_events
 from core.auth.permissions import (
     RUN_CONTENT_READ,
-    deny_unless,
     missing_permission,
     permission_gate,
 )
@@ -99,7 +98,11 @@ class ResolutionStepAdd(BaseModel):
     result: Optional[str] = None
 
 
-@router.delete("/all", dependencies=_CASES_WRITE, response_model=CasePurgeResponse)
+@router.delete(
+    "/all",
+    dependencies=[*_CASES_WRITE, permission_gate("cases.delete")],
+    response_model=CasePurgeResponse,
+)
 async def clear_all_cases(
     session: UnitOfWorkSession,
     current_user: User = Depends(get_current_user),
@@ -108,8 +111,6 @@ async def clear_all_cases(
 
     Restricted cases the caller may not read are kept and counted (#4354).
     """
-    deny_unless(current_user.user_id, "cases.delete", session)
-
     # The purge's one trail entry commits with it (case_trail.PURGE).
     result = case_records_service.purge_all_cases(session, current_user.username)
     killed = len(result.killed_investigation_ids)

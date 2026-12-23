@@ -372,23 +372,41 @@ def _mail_line(row: CaseNotification) -> str:
     return ""
 
 
-# Run notices the orchestrator writes with ids and no link; Open is derived on read.
-RUN_KINDS = frozenset(
+def run_link(
+    case_id: Optional[str],
+    investigation_id: Optional[str],
+    run_id: Optional[str] = None,
+) -> Optional[str]:
+    """Where a notice about a run opens in the console.
+
+    With a case: the case's Checked tab narrowed to that run (the Triage
+    queue's "What it checked" link). With no case: the run itself on
+    Workflows. With neither: None, and the notice shows no Open."""
+    if not run_id and investigation_id:
+        from core.storage.run_ids import run_id_for
+
+        run_id = run_id_for(investigation_id)
+    run = quote(run_id, safe="") if run_id else None
+    if case_id:
+        link = f"/cases?case={quote(case_id, safe='')}&tab=Checked"
+        return f"{link}&run={run}" if run else link
+    return f"/workflows?run={run}" if run else None
+
+
+# The orchestrator's notices about a run (``Orchestrator._send_notification``)
+RUN_NOTICE_KINDS = frozenset(
     {"investigation_complete", "approval_required", "run_paused", "agent_stuck"}
 )
 
 
-def run_link(meta: Dict[str, Any]) -> Optional[str]:
-    """Where a run notice opens: the case's Checked tab narrowed to the run, or
-    the run on Workflows when there is no case."""
-    from core.agents.projections import run_id_for
-
-    inv, case = meta.get("investigation_id"), meta.get("case_id")
-    run = meta.get("run_id") or (run_id_for(inv) if inv else None)
-    if case:
-        link = f"/cases?case={quote(case, safe='')}&tab=Checked"
-        return f"{link}&run={quote(run, safe='')}" if run else link
-    return f"/workflows?run={quote(run, safe='')}" if run else None
+def _link_of(kind: str, meta: Dict[str, Any]) -> Optional[str]:
+    """The notice's stored link, or, for a notice about a run written before
+    run notices carried one, the link derived from its ids."""
+    if meta.get("link") or kind not in RUN_NOTICE_KINDS:
+        return meta.get("link")
+    return run_link(
+        meta.get("case_id"), meta.get("investigation_id"), meta.get("run_id")
+    )
 
 
 def _shape(session, row: CaseNotification) -> Dict[str, Any]:
@@ -400,14 +418,12 @@ def _shape(session, row: CaseNotification) -> Dict[str, Any]:
     line = _mail_line(row)
     if line:
         message = f"{message}\n{line}"
-    meta = row.notification_metadata or {}
     return {
         "id": row.notification_id,
         "kind": row.notification_type,
         "title": row.title,
         "message": message,
-        "link": meta.get("link")
-        or (run_link(meta) if row.notification_type in RUN_KINDS else None),
+        "link": _link_of(row.notification_type, row.notification_metadata or {}),
         "priority": row.priority,
         "read": row.is_read,
         "created_at": row.created_at.isoformat() + "Z",

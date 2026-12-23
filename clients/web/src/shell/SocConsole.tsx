@@ -48,7 +48,7 @@ import HealthScreen from '../screens/health/HealthScreen'
 import HomeScreen from '../screens/home/HomeScreen'
 import ReportScreen from '../screens/report/ReportScreen'
 import ReviewScreen from '../screens/review/ReviewScreen'
-import { HOME_SETUP_HREF, SETUP_HIDDEN_CHANGED, neededSetupSteps, openSetupSteps, readSetupHidden } from '../screens/home/setupHidden'
+import { HOME_SETUP_HREF, SETUP_HIDDEN_CHANGED, openSetupSteps, readSetupHidden } from '../screens/home/setupHidden'
 import SettingsScreen from '../screens/settings/SettingsScreen'
 import { AUTONOMY_CHANGED, DEMO_MODE_CHANGED } from '../screens/settings/useSettings'
 import { ROUTABILITY_CHANGED } from '../screens/settings/routabilityChanged'
@@ -159,7 +159,6 @@ function SocConsoleInner() {
   // Home's setup steps; null when unread or failed, so no chip and no menu count
   const [setupSteps, setSetupSteps] = useState<Schema<'SetupStep'>[] | null>(null)
   const [setupHidden, setSetupHidden] = useState<string[]>(() => readSetupHidden())
-  const [setupChanged, setSetupChanged] = useState(0)
   const moreRef = useRef<HTMLDivElement>(null)
   const navRef = useRef<HTMLElement>(null)
   const [folded, setFolded] = useState(0)
@@ -397,7 +396,7 @@ function SocConsoleInner() {
     configApi
       .getSetupSteps()
       .then((res) => {
-        if (live) setSetupSteps(neededSetupSteps(res.data))
+        if (live) setSetupSteps(res.data.steps)
       })
       .catch(() => {
         if (live) setSetupSteps(null)
@@ -405,13 +404,26 @@ function SocConsoleInner() {
     return () => {
       live = false
     }
-  }, [current, setupChanged])
+  }, [current])
 
-  // Not now or Not needed on Home drops a step without leaving the screen
+  // Not now and Not needed on Home change the count without leaving the screen. Not needed is the
+  // server's, so the steps are read again too.
   useEffect(() => {
-    const reread = () => setSetupChanged((n) => n + 1)
+    let live = true
+    const reread = () => {
+      setSetupHidden(readSetupHidden())
+      configApi
+        .getSetupSteps()
+        .then((res) => {
+          if (live) setSetupSteps(res.data.steps)
+        })
+        .catch(() => {})
+    }
     window.addEventListener(SETUP_HIDDEN_CHANGED, reread)
-    return () => window.removeEventListener(SETUP_HIDDEN_CHANGED, reread)
+    return () => {
+      live = false
+      window.removeEventListener(SETUP_HIDDEN_CHANGED, reread)
+    }
   }, [])
 
   // counts what Home shows, so none for people who can't open Home

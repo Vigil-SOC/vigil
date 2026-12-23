@@ -477,7 +477,8 @@ def require_person_permission(
         deny_unless(user.user_id, permission)
         return user
 
-    _check.permission, _check.unsafe_only = permission, False
+    # ``either`` is read by the generated route table: any one of them also passes.
+    _check.permission, _check.unsafe_only, _check.either = permission, False, either
     return _check
 
 
