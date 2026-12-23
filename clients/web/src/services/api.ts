@@ -1016,6 +1016,7 @@ export const configApi = {
     loop_interval: number
     stale_threshold: number
     storm_threshold: number
+    case_review_threshold: number
     workdir_base: string
   }) => {
     // GET also carries profiles, defaults and bounds; none are stored

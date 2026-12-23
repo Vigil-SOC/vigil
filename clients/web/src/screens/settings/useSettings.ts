@@ -541,6 +541,7 @@ export interface OrchestratorConfig {
   loop_interval: number
   stale_threshold: number
   storm_threshold: number
+  case_review_threshold: number
   workdir_base: string
 }
 
@@ -611,6 +612,7 @@ export const ORCHESTRATOR_DEFAULTS: OrchestratorConfig = {
   loop_interval: 60,
   stale_threshold: 300,
   storm_threshold: 20,
+  case_review_threshold: 50,
   workdir_base: 'data/investigations',
 }
 
