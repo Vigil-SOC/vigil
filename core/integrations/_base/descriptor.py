@@ -43,6 +43,15 @@ _COERCERS: Dict[str, Callable[[Any], Any]] = {
 }
 
 
+# The help text of every ``ca_cert_path`` field.
+CA_CERT_HELP = (
+    "PEM trusted for this integration only, in place of the default store: the "
+    "private CA that signed the server certificate. A path on the Vigil backend "
+    "host; mount it into the container. Leave blank for the default store. "
+    "Ignored when SSL verification is off."
+)
+
+
 @dataclass(frozen=True)
 class IntegrationField:
     """One configurable value: its name, whether it is secret, its type.
@@ -73,6 +82,9 @@ class IntegrationField:
     help: Optional[str] = None
     placeholder: Optional[str] = None
     required: bool = False
+    # The form's starting value when it is not what an unset field resolves to
+    # (``default``): the form offers it, the resolver never returns it.
+    form_default: Any = None
     kind: Optional[str] = None
     # A select's choices, as (value, label).
     options: Tuple[Tuple[str, str], ...] = ()

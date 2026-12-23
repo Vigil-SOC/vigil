@@ -11,6 +11,22 @@ SHODAN = register_descriptor(
         id="shodan",
         category="Threat Intelligence",
         mcp_server_names=("shodan",),
-        fields=(IntegrationField("api_key", secret=True),),
+        fields=(
+            IntegrationField(
+                "api_key",
+                secret=True,
+                label="API Key",
+                required=True,
+                placeholder="Your Shodan API key",
+                help="Get your API key from https://account.shodan.io/",
+            ),
+        ),
+        name="Shodan",
+        description=(
+            "Search for internet-connected devices and gather intelligence on "
+            "IP addresses."
+        ),
+        functionality_type="Data Enrichment",
+        docs_url="https://developer.shodan.io/",
     )
 )

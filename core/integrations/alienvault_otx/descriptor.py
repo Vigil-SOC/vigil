@@ -11,6 +11,19 @@ ALIENVAULT_OTX = register_descriptor(
         id="alienvault-otx",
         category="Threat Intelligence",
         mcp_server_names=("alienvault-otx",),
-        fields=(IntegrationField("api_key", secret=True),),
+        fields=(
+            IntegrationField(
+                "api_key",
+                secret=True,
+                label="API Key",
+                required=True,
+                placeholder="Your AlienVault OTX API key",
+                help="Get your API key from https://otx.alienvault.com/api",
+            ),
+        ),
+        name="AlienVault OTX",
+        description="Access threat intelligence from AlienVault Open Threat Exchange.",
+        functionality_type="Data Enrichment",
+        docs_url="https://otx.alienvault.com/api",
     )
 )

@@ -145,6 +145,7 @@ On each `IntegrationField` (a field with no `label` is not shown):
 | `label`, `help`, `placeholder` | the field's label, hint and placeholder |
 | `required` | the form will not save without it |
 | `default` | the value when nothing is saved; also what the config resolver returns |
+| `form_default` | the form's starting value only, when the resolver must still return nothing for an unset field (a templated URL Test should name as missing) |
 | `kind` | only `"url"` or `"select"`; every other type is derived: `secret=True` is a password, `value_type="bool"` a switch, `"int"` a number, else text |
 | `options` | a select's `(value, label)` pairs |
 | `section` | groups the field under a collapsible heading |
@@ -166,7 +167,9 @@ A rule the save applies to an integration's values goes in
 `integration_refusal` in `services/api/routers/config.py`. The save and
 `POST /api/config/integrations/<id>/check` (the draft check) both call it, so
 the console never holds a copy of the rule. Mark each field the rule reads
-`server_checked=True`.
+`server_checked=True`. Return a `Refusal` that names the field, so the form
+shows it there; one that names none shows above the form. The draft check is
+gated at `integrations.write`, like the save: a rule may resolve addresses.
 
 ## Shipping it
 

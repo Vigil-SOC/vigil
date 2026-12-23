@@ -24,7 +24,7 @@ const servedFor = (serverName: string) => getServedDefinition(SERVER_TO_INTEGRAT
 
 /** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch.
  *  A served definition says so itself. */
-const SERVERLESS = new Set(['metrics-endpoint', 'rss', 'sqs-relay', 'azure-sentinel'])
+const SERVERLESS = new Set(['sqs-relay', 'azure-sentinel'])
 export const isServerless = (name: string, instances?: Instances) => {
   const base = instances?.[name] ?? name
   const served = getServedDefinition(base)
@@ -64,14 +64,10 @@ export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   'gcp-scc': 'Google Security Command Center',
   splunk: 'Splunk (Official MCP)',
   'splunk-selfhosted': 'Splunk (Self-Hosted)',
-  opencti: 'OpenCTI',
   'amazon-security-lake': 'Amazon Security Lake',
   'aws-mcp': 'AWS MCP',
   netbox: 'NetBox',
-  'metrics-endpoint': 'Metrics endpoint',
-  rss: 'RSS',
   agentgateway: 'agentgateway',
-  internetdata: 'InternetData',
 }))
 
 interface McpCategory {
@@ -82,21 +78,22 @@ interface McpCategory {
 }
 
 /** Display categories, in order. A server matches the first category whose
-    `servers` list contains it; anything unmatched lands in "Other". */
+    `servers` list contains it; anything unmatched lands in "Other". A served
+    definition names its own category; its row here keeps the group's place and icon. */
 export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'Internal / Platform', icon: 'grid', servers: ['security-detections'] },
   { label: 'DeepTempo', icon: 'brain', servers: ['loglm'] },
   { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
   { label: 'EDR / XDR', icon: 'shield', servers: ['crowdstrike', 'sentinelone', 'carbon-black', 'microsoft-defender'] },
   { label: 'SIEM / Data Lake', icon: 'search', servers: ['splunk', 'splunk-selfhosted', 'elastic', 'opensearch', 'amazon-security-lake', 'wazuh', 'azure-sentinel', 'gcp-secops', 'cribl-stream', 'sqs-relay'] },
-  { label: 'Threat Intelligence', icon: 'target', servers: ['virustotal', 'gcp-threat-intel', 'shodan', 'alienvault-otx', 'misp', 'opencti', 'firecrawl', 'cloudforce_one', 'rss'] },
+  { label: 'Threat Intelligence', icon: 'target', servers: ['gcp-threat-intel', 'firecrawl'] },
   { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'aws-mcp', 'gcp-scc', 'palo-alto'] },
   { label: 'Identity & Access', icon: 'user', servers: ['okta', 'azure-ad'] },
   { label: 'Asset & CMDB', icon: 'folder', servers: ['netbox'] },
   { label: 'Network Security', icon: 'globe', servers: ['vstrike', 'cloudflare', 'agentgateway'] },
-  { label: 'Observability', icon: 'chart', servers: ['metrics-endpoint'] },
+  { label: 'Observability', icon: 'chart', servers: [] },
   { label: 'Incident Management', icon: 'alert', servers: ['jira', 'pagerduty', 'slack', 'microsoft-teams'] },
-  { label: 'Sandbox / Analysis', icon: 'eye', servers: ['joe-sandbox', 'hybrid-analysis', 'anyrun', 'url-analysis', 'ip-geolocation', 'internetdata', 'cape-sandbox'] },
+  { label: 'Sandbox / Analysis', icon: 'eye', servers: [] },
   { label: 'Adversary Emulation', icon: 'bolt', servers: ['atomic-red-team'] },
 ]
 
@@ -133,16 +130,11 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   elastic: 'Query Elasticsearch and Elastic Security for logs, IOC hits, and detection alerts. Requires an Elasticsearch URL and API key or username/password.',
   opensearch: 'Query OpenSearch for logs and IOC hits, and ingest Security Analytics findings. Requires an OpenSearch URL and username/password.',
   'amazon-security-lake': 'Search Amazon Security Lake\'s OCSF sources with Athena SQL, one region per call. Read-only. Only the regions you allow return rows; the others answer with a query id and no rows or counts.',
-  opencti: 'Look up observables, indicators, threat actors, malware and attack patterns in OpenCTI and walk their relationships. Read-only. Requires the platform URL and an API token.',
   wazuh: 'Read the Wazuh manager\'s rules and agents\' log collection, and test a rule against a sample event. Read-only. Requires the manager API URL and username/password. Optional for the Day 1 Report: read access to all Wazuh agents, and, for its Known-exploited vulnerabilities module on Wazuh 4.8 or a later 4.x, or 5.x, an indexer user that can read wazuh-states-vulnerabilities-*. Alerts reach Vigil through the Elastic or OpenSearch integration.',
   'azure-sentinel': 'Collect Microsoft Sentinel incidents as findings and list its analytics rules, with a service principal that can read the workspace.',
   'gcp-secops': 'Query Google SecOps (Chronicle) for UDM security events, detection rules, and threat investigation.',
   'cribl-stream': 'Manage Cribl Stream data pipelines — inspect routes, check data flow, and troubleshoot ingestion.',
-  virustotal: 'Look up file hashes, URLs, domains, and IPs against VirusTotal for malware and reputation data.',
   'gcp-threat-intel': 'Google Threat Intelligence (Mandiant + VirusTotal) for threat actor profiles, campaigns, and IOC enrichment.',
-  shodan: 'Search Shodan for internet-exposed devices, open ports, and service banners on IPs and domains.',
-  'alienvault-otx': 'Query AlienVault OTX for community-sourced threat intelligence pulses, IOCs, and threat reports.',
-  misp: 'Connect to a MISP instance for threat sharing, IOC lookups, and collaborative threat intelligence.',
   'aws-mcp': 'The AWS-managed MCP Server: AWS documentation, skills and Region availability, and run_script for AWS API calls as the AWS MCP card\'s IAM identity, with whatever its policy allows.',
   'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',
   'gcp-scc': 'Search Google Cloud Security Command Center findings by resource, class, category and state, read their details and remediation, and mute or unmute a finding.',
@@ -155,12 +147,6 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   pagerduty: 'Trigger and manage PagerDuty incidents for on-call alerting and escalation during security events.',
   slack: 'Send alerts and investigation summaries to Slack channels. Enables team collaboration during incidents.',
   'microsoft-teams': 'Post alerts and case updates to Microsoft Teams channels for SOC team communication.',
-  'joe-sandbox': 'Submit files and URLs to Joe Sandbox for deep malware analysis with behavioral reports.',
-  'hybrid-analysis': 'Submit samples to CrowdStrike Hybrid Analysis for free automated malware analysis and IOC extraction.',
-  anyrun: 'Interactive malware sandbox for real-time analysis with process monitoring and network capture.',
-  'url-analysis': 'Analyze suspicious URLs for phishing indicators, redirects, and malicious content.',
-  'ip-geolocation': 'Each looked-up address is sent to ip-api.com. Look up geographic location, ISP, and organization info for IP addresses during investigations.',
-  'internetdata': 'Each looked-up address is sent to internetdata.io. Look up the country, AS, hostname and Tor or relay flags of IP addresses during investigations, with region, city and company on a paid key.',
   'atomic-red-team': 'Invoke one Atomic Red Team technique on a host the operator has listed. Disabled until toggled; saving config does not run the runner.',
 }))
 

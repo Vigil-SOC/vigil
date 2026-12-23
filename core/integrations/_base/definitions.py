@@ -33,8 +33,9 @@ def _field(f: IntegrationField) -> Dict[str, Any]:
         "type": f.form_type,
         "required": f.required,
     }
-    if f.default is not None:
-        out["default"] = f.default
+    default = f.default if f.form_default is None else f.form_default
+    if default is not None:
+        out["default"] = default
     optional = {
         "placeholder": f.placeholder,
         "helpText": f.help,
