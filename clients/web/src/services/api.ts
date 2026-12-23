@@ -3596,6 +3596,8 @@ export interface OverviewPayload {
   agents: OverviewAgent[]
   feed: OverviewFeedItem[]
   feed_limit: number
+  /** Set while the model budget is spent: investigations wait for it (core/cases/run_retry.py) */
+  budget?: { state: 'spent'; reset_at: string | null; waiting: number; message: string } | null
   // Set when the role lacks a read: that part is empty and this names it.
   missing?: string[]
 }

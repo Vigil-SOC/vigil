@@ -501,4 +501,20 @@ def overview_payload(
         "agents": _agent_rows(now),
         "feed": _feed(),
         "feed_limit": FEED_LIMIT,
+        "budget": _budget_spent(),
     }
+
+
+def _budget_spent() -> Optional[dict]:
+    """The key's budget warning while it is spent (core/cases/run_retry.py), else None."""
+    from core.cases.run_retry import budget_warning
+
+    try:
+        with get_db_manager().session_scope() as session:
+            found = budget_warning(session)
+    except Exception:  # noqa: BLE001 — the Overview reads without it
+        logger.warning(
+            "could not read the model budget for the Overview", exc_info=True
+        )
+        return None
+    return found if found and found["state"] == "spent" else None

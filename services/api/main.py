@@ -52,6 +52,7 @@ from core.auth.bootstrap_code import announce_setup_code
 from core.auth.key_ring import adopt_when_ready
 from core.auth.medic_notices import register as register_medic_notices
 from core.cases.indicator_notices import register as register_indicator_notices
+from core.cases.run_retry import register as register_budget_notice
 from core.kev import register as register_kev_notice
 from core.platform.monitoring import (
     get_metrics_response,
@@ -266,6 +267,7 @@ token_unused.register()
 key_age.register()
 break_glass.register()
 register_kev_notice()
+register_budget_notice()
 register_medic_notices()
 register_indicator_notices()
 register_ceiling_cap()
