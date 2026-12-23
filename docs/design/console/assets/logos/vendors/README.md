@@ -4,7 +4,9 @@ Each file is the vendor's own mark, used only to name the vendor's product next
 to its name. The marks remain their owners' trademarks; "public domain" below
 is the copyright status Wikimedia Commons records, not a trademark licence.
 The files ship unchanged into `clients/web/src/assets/vendors/`, and
-the integration catalog points at them with a `logo` field. A vendor with no
+the integration catalog points at them with a `logo` field. An integration
+whose card is served from its descriptor ships its file in its own folder,
+`core/integrations/<name>/`, named by the descriptor's `logo`. A vendor with no
 file here shows a neutral category icon with its name.
 
 The console draws each logo at 18 px on a white 28 px tile in both themes, so

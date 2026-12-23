@@ -60,6 +60,9 @@ class IntegrationField:
     value_type: str = "str"
     # What an unset field resolves to; ``None`` leaves the caller to decide.
     default: Any = None
+    # False keeps ``default`` out of the form: the field shows blank, and the
+    # default still resolves (Google SecOps' region, shown as a placeholder).
+    form_default: bool = True
     # Set for a credential a server reads from a file (a Google service-account
     # key): the value reaches the server as a 0600 file this env var names,
     # never as itself (child_env.key_file_vars).
@@ -185,7 +188,9 @@ class IntegrationDescriptor:
     # the console keeps its static entry. When served, ``category`` is the
     # card's group label (``MCP_CATEGORIES`` in the console).
     name: Optional[str] = None
+    # The drawer's text; ``summary`` is the card's line when it is shorter.
     description: Optional[str] = None
+    summary: Optional[str] = None
     docs_url: Optional[str] = None
     functionality_type: Optional[str] = None
     # An SVG file name beside descriptor.py, served by the backend.

@@ -17,16 +17,64 @@ from core.integrations._base.descriptor import (
 CRIBL_STREAM = register_descriptor(
     IntegrationDescriptor(
         id="cribl-stream",
-        category="Data Pipeline",
+        # Graded as telemetry (source_tier): a pipeline carries the estate's own logs.
+        category="SIEM / Data Lake",
         mcp_server_names=("cribl-stream",),
         fields=(
-            IntegrationField("server_url"),
-            IntegrationField("auth_type"),
-            IntegrationField("username"),
-            IntegrationField("password", secret=True),
-            IntegrationField("client_id"),
-            IntegrationField("client_secret", secret=True),
+            IntegrationField(
+                "server_url",
+                kind="url",
+                label="Cribl Stream Server URL",
+                required=True,
+                placeholder="https://cribl.example.com:9000",
+                help="Cribl Stream API endpoint (usually port 9000)",
+            ),
+            IntegrationField(
+                "auth_type",
+                kind="select",
+                label="Authentication",
+                required=True,
+                options=(
+                    ("local", "Self-hosted (username and password)"),
+                    ("cloud", "Cribl.Cloud (API client ID and secret)"),
+                ),
+            ),
+            IntegrationField(
+                "username",
+                label="Username",
+                placeholder="admin",
+                help="Self-hosted only.",
+            ),
+            IntegrationField(
+                "password", secret=True, label="Password", help="Self-hosted only."
+            ),
+            IntegrationField(
+                "client_id",
+                label="Client ID",
+                help=(
+                    "Cribl.Cloud only: an API credential from Organization > "
+                    "API Credentials."
+                ),
+            ),
+            IntegrationField(
+                "client_secret",
+                secret=True,
+                label="Client Secret",
+                help="Cribl.Cloud only.",
+            ),
         ),
+        name="Cribl Stream",
+        description=(
+            "Observability pipeline for collecting, processing, enriching, and "
+            "routing security data. Normalize logs, reduce volume, and optimize"
+            " data flow before AI analysis."
+        ),
+        summary=(
+            "Manage Cribl Stream data pipelines — inspect routes, check data flow, "
+            "and troubleshoot ingestion."
+        ),
+        functionality_type="Data Pipeline & Enrichment",
+        docs_url="https://docs.cribl.io/stream/",
     )
 )
 
