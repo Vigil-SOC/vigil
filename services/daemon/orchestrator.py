@@ -101,6 +101,7 @@ from core.memory.entity_keys import finding_entity_keys, normalise_keys
 from core.orchestrator_settings import STALE_THRESHOLD_FLOOR
 from core.reporting.kev_hunts import TRIGGER as KEV_TRIGGER
 from core.response.checkpoints import raise_for_checkpoint
+from core.response.completion_notice import completion_notice
 from core.storage.connection import get_db_manager
 from core.storage.models import (
     FINISHED_INVESTIGATION_STATUSES,
@@ -156,6 +157,9 @@ from services.daemon.plan_generator import (
 from services.daemon.workdir import WorkdirManager
 
 logger = logging.getLogger(__name__)
+
+# A completion with no projection in hand: it reads its own.
+_UNREAD = object()
 
 
 def _count_queued_intake_rows() -> int:
@@ -3450,7 +3454,7 @@ class Orchestrator:
             outcome = projection.get("outcome")
             reason = projection.get("reason") or ""
             if outcome == "completed":
-                await self._complete_investigation(inv_id, reason)
+                await self._complete_investigation(inv_id, reason, projection)
             else:
                 self._update_investigation_status(
                     inv_id,
@@ -3890,7 +3894,7 @@ class Orchestrator:
                 logger.error("Completing %s failed", inv_id, exc_info=True)
 
     async def _complete_investigation(
-        self, inv_id: str, notes: Optional[str] = None
+        self, inv_id: str, notes: Optional[str] = None, projection: Any = _UNREAD
     ) -> None:
         """Finish a run whose terminal outcome is ``completed``.
 
@@ -3918,14 +3922,53 @@ class Orchestrator:
 
         logger.info(f"Investigation {inv_id} COMPLETED")
 
+        # After the claim, which is the only chance to send it: no failure here costs
+        # the notice, it says the result couldn't be read.
+        try:
+            title, message, priority = await self._completion_notice(inv_id, projection)
+        except Exception:
+            logger.error("Reading the result of %s failed", inv_id, exc_info=True)
+            title = f"Run {inv_id} completed"
+            message = "Run completed. The result couldn't be read."
+            priority = "normal"
         await self._send_notification(
             inv_id,
             "investigation_complete",
-            f"Investigation {inv_id} completed",
-            "Investigation completed.",
+            title,
+            message,
             "automation.read",
-            priority="normal",
+            priority=priority,
         )
+
+    async def _completion_notice(
+        self, inv_id: str, projection: Any
+    ) -> Tuple[str, str, str]:
+        """What the notice for a completed run says, from the run's own record.
+
+        ``projection`` is the one the caller holds, else it is read here, strictly,
+        so a failed read is told from a run with none.
+        """
+        run_id = run_id_for(inv_id)
+        kind = None
+        try:
+            inv = await asyncio.to_thread(self.get_investigation, inv_id)
+            kind = self._declared_run_kind((inv or {})["workflow_id"])
+        except Exception:
+            logger.warning("No run kind for %s", inv_id, exc_info=True)
+        read = True
+        if projection is _UNREAD:
+            try:
+                projection = await read_projection(run_id, strict=True)
+            except Exception:
+                projection, read = None, False
+        # Only fills what the projection lacks: the worker reports it after it journals.
+        ending = None
+        try:
+            row = await asyncio.to_thread(WorkflowRunService().get_run, run_id)
+            ending = (row or {}).get("ending")
+        except Exception:
+            logger.warning("No ending for %s", inv_id, exc_info=True)
+        return completion_notice(inv_id, kind, projection, read, ending)
 
     # -------------------------------------------------------------------------
     # Related-Case links
