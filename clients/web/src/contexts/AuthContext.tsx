@@ -4,6 +4,16 @@ import { clearChatCache, retainChatCache } from '../shell/chatCache';
 import { overviewCache } from '../screens/overview/overviewCache';
 import { onMfaSetupRequired, onSignInEnded } from '../services/signInEnd';
 import { RELOAD_GUARD_KEY } from '../routing/lazyScreen';
+import type { paths } from '../services/generated/schema';
+import { ROUTE_PERMISSIONS } from '../services/generated/permissions.generated';
+
+type Method = 'get' | 'put' | 'post' | 'delete' | 'options' | 'head' | 'patch' | 'trace';
+/** `<method> <path>` for every operation in the spec, e.g. `post /api/parallel-run/{run_id}/tickets`. */
+export type RouteKey = {
+  [P in keyof paths]: {
+    [M in keyof paths[P] & Method]: NonNullable<paths[P][M]> extends never ? never : `${M} ${P & string}`;
+  }[keyof paths[P] & Method];
+}[keyof paths];
 
 const DEV_MODE = import.meta.env.VITE_DEV_MODE === 'true';
 
@@ -90,6 +100,8 @@ interface AuthContextType {
   finishSso: (mfaCode?: string, key?: KeyAnswer) => Promise<LoginResult>;
   logout: () => Promise<void>;
   hasPermission: (permission: string) => boolean;
+  /** Whether the person holds what the server's own gate on this route requires. */
+  can: (route: RouteKey) => boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -291,6 +303,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
     return user.permissions[permission] === true;
   };
 
+  // Every gate the route declares must be met, each by any one of its permissions. A route
+  // with no declared gate is not hidden: the server decides it (or checks it where this
+  // table cannot see), so offering it is the safe answer.
+  const can = (route: RouteKey): boolean =>
+    (ROUTE_PERMISSIONS[route] ?? []).every((gate) => gate.some(hasPermission));
+
   const value: AuthContextType = {
     user,
     isAuthenticated: !!user,
@@ -303,6 +321,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     finishSso,
     logout,
     hasPermission,
+    can,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

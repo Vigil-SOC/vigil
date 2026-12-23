@@ -12,6 +12,12 @@ or from `clients/web`:
 npm run generate:api
 ```
 
+`permissions.generated.ts` is the same run's table of what each route's declared
+gates require, keyed like `paths` in `schema.d.ts`. The console reads it through
+`can('<method> <path>')` in `AuthContext`. A route must declare its permission
+as a gate (`permission_gate`) for it to appear; `scripts/check_inline_permissions.py`
+fails CI on an unconditional inline `deny_unless` it cannot see.
+
 CI fails if regeneration produces a diff. Unannotated routes stay empty in
 the spec; that is expected until their module is sliced.
 

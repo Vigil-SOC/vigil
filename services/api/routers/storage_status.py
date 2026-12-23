@@ -9,7 +9,7 @@ import threading
 
 from fastapi import APIRouter, Depends
 
-from core.auth.permissions import deny_unless, permission_gate
+from core.auth.permissions import permission_gate
 from core.backup.status import read_last_success_at
 from core.routing import Auth, RouterMeta
 from core.storage.connection import get_db_manager
@@ -180,7 +180,7 @@ def check_storage_health():
         }
 
 
-@router.post("/reconnect")
+@router.post("/reconnect", dependencies=[permission_gate("platform.write")])
 def reconnect_database(current_user: User = Depends(get_current_active_user)):
     """
     Re-read the database configuration and swap onto it, without a restart.
@@ -193,7 +193,6 @@ def reconnect_database(current_user: User = Depends(get_current_active_user)):
     blocks on I/O, so FastAPI runs it in a threadpool instead of stalling the
     event loop.
     """
-    deny_unless(current_user.user_id, "platform.write")
 
     with _RETARGET_LOCK:
         db_manager = get_db_manager()
