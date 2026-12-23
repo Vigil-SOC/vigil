@@ -406,11 +406,24 @@ function SocConsoleInner() {
     }
   }, [current])
 
-  // Not now on Home hides a step without leaving the screen
+  // Not now and Not needed on Home change the count without leaving the screen. Not needed is the
+  // server's, so the steps are read again too.
   useEffect(() => {
-    const reread = () => setSetupHidden(readSetupHidden())
+    let live = true
+    const reread = () => {
+      setSetupHidden(readSetupHidden())
+      configApi
+        .getSetupSteps()
+        .then((res) => {
+          if (live) setSetupSteps(res.data.steps)
+        })
+        .catch(() => {})
+    }
     window.addEventListener(SETUP_HIDDEN_CHANGED, reread)
-    return () => window.removeEventListener(SETUP_HIDDEN_CHANGED, reread)
+    return () => {
+      live = false
+      window.removeEventListener(SETUP_HIDDEN_CHANGED, reread)
+    }
   }, [])
 
   // counts what Home shows, so none for people who can't open Home
