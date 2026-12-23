@@ -171,6 +171,10 @@ interface RulesReport {
   overlap_count?: number
   /** rollout_limits.caught_max_days: how old evidence may be. */
   proof_age_days?: number
+  /** With a reads field: the field asked, the rules in this view whose fields aren't known, and each technique whose every proven rule reads it. */
+  reads?: string
+  fields_unknown?: number
+  would_lose?: { technique: string; rules: { rule_id: number; name: string; tool: string; stage: Stage | null }[] }[]
   offset: number
   rules: RuleRow[]
   by_siem: Partial<Record<Siem, SiemTally>>
@@ -363,12 +367,47 @@ function RenameItem({ r, open }: { r: Rename; open: (ids: number[]) => void }) {
   )
 }
 
+/** With a reads field: the rules whose fields aren't known, and the techniques that would lose their proof. */
+function ReadsImpact({ report, field, siem }: { report: RulesReport; field: string; siem: string | null }) {
+  const unknown = report.fields_unknown ?? 0
+  const lose = report.would_lose ?? []
+  return (
+    <div className="de-reads-impact de-pad" role="status">
+      <p>
+        <b>Fields not known · {n(unknown)}</b>{' '}
+        {unknown
+          ? `${unknown === 1 ? 'rule' : 'rules'} in this view whose Sees recorded no fields (other SIEMs’ and repo rules, data-model or unchecked searches): ${unknown === 1 ? 'it' : 'they'} may read “${field}” too.`
+          : 'every rule in this view has its fields recorded.'}
+      </p>
+      <p>
+        <b>Would lose proof · {n(lose.length)}</b>{' '}
+        {lose.length
+          ? `ATT&CK ${lose.length === 1 ? 'technique' : 'techniques'} whose every proven rule, on any SIEM${siem ? ` (not only ${siem})` : ''}, reads “${field}”:`
+          : `no ATT&CK technique has only rules that read “${field}” among its proven rules.`}
+      </p>
+      {lose.length > 0 && (
+        <ul className="de-lose">
+          {lose.map((t) => (
+            <li key={t.technique}>
+              <code>{t.technique}</code>
+              <span title={t.rules.map((r) => r.name).join(', ')}>{t.rules.map((r) => `${r.name} (${SIEM_NAME[r.tool] ?? r.tool})`).join(', ')}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 /** Rule health across every SIEM: the KPI strip, health by SIEM, blind spots and the inventory. */
 function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, 'goSettings' | 'openChat'> & { onImport?: () => void }) {
   const [view, setView] = useState<View>('attention')
   const [siem, setSiem] = useState<Siem | 'all'>('all')
   const [typed, setTyped] = useState('')
   const [q, setQ] = useState('')
+  // A field name: the rules whose Sees recorded reading it, and what they prove.
+  const [typedField, setTypedField] = useState('')
+  const [field, setField] = useState('')
   const [sort, setSort] = useState<Sort>('worst')
   // A flag chip filters on top of All rules; a health chip clears it.
   const [flag, setFlag] = useState<FlagView | null>(null)
@@ -416,8 +455,12 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
     const t = window.setTimeout(() => setQ(typed.trim()), 250)
     return () => window.clearTimeout(t)
   }, [typed])
+  useEffect(() => {
+    const t = window.setTimeout(() => setField(typedField.trim()), 250)
+    return () => window.clearTimeout(t)
+  }, [typedField])
 
-  const params = { health: view === 'all' ? undefined : view, tool: siem === 'all' ? undefined : siem, q: q || undefined, sort: sort === 'worst' ? undefined : sort, flag: flag ?? undefined, rules: picked || undefined, has_exceptions: excepted || undefined, stage: stage ?? undefined, evidence: evidence ?? undefined, overlaps: overlapping || undefined }
+  const params = { health: view === 'all' ? undefined : view, tool: siem === 'all' ? undefined : siem, q: q || undefined, sort: sort === 'worst' ? undefined : sort, flag: flag ?? undefined, rules: picked || undefined, has_exceptions: excepted || undefined, stage: stage ?? undefined, evidence: evidence ?? undefined, overlaps: overlapping || undefined, reads: field || undefined }
 
   // Each view, SIEM and search asks the server: the listing is capped, so narrowing capped rows here would miss rules.
   useEffect(() => {
@@ -439,9 +482,9 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
       .catch((e) => { if (live) setError(errorText(e, 'Rule health did not load.')) })
       .finally(() => { if (live) setLoading(false) })
     return () => { live = false }
-    // params follows view, siem, q, sort, flag, picked, excepted, stage, evidence and overlapping
+    // params follows view, siem, q, sort, flag, picked, excepted, stage, evidence, overlapping and field
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, siem, q, sort, flag, picked, excepted, stage, evidence, overlapping])
+  }, [view, siem, q, sort, flag, picked, excepted, stage, evidence, overlapping, field])
 
   const matched = report?.matched ?? 0
   const inView = rows.length - moved.size
@@ -538,12 +581,14 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
     }
     return ids
   }
-  const exportName = [viewName, siem === 'all' ? null : SIEM_NAME[siem], q ? `“${q}”` : null].filter(Boolean).join(' · ')
+  const exportName = [viewName, siem === 'all' ? null : SIEM_NAME[siem], q ? `“${q}”` : null, field ? `reads ${field}` : null].filter(Boolean).join(' · ')
   const order = sort === 'worst' ? 'worst first' : sort === 'name' ? 'by name' : sort === 'most_fires' ? 'most fires first' : 'fewest fires first'
   // Rules with active exceptions this view leaves out (a healthy one under Needs
   // attention): say so, one click from all of them, so what's silenced stays in sight.
   const excElsewhere = excepted ? 0 : report.exceptions_elsewhere ?? 0
-  const note = stage && !q
+  const note = field
+    ? `${plural(report.matched, 'rule reads', 'rules read')} “${report.reads ?? field}” in ${viewName}${q ? ` matching “${q}”` : ''}${elsewhereN ? ` · ${n(elsewhereN)} more in other views` : ''}, ${order}`
+    : stage && !q
     ? `${plural(report.matched, 'rule', 'rules')} · ${STAGE[stage].note}, ${order}`
     : evidence && !q
     ? `${plural(report.matched, 'rule', 'rules')} · ${EVIDENCE[evidence].note} (${proofDays} days), ${order}`
@@ -679,6 +724,10 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
               <input type="search" aria-label="Search rules" placeholder="Search name, index, technique or reason" value={typed} onChange={(e) => setTyped(e.target.value)} />
             </label>
+            <label className="de-search de-reads" title="An exact field name, any case: the rules whose Sees check recorded reading it">
+              <span aria-hidden="true">Reads</span>
+              <input type="search" aria-label="Rules that read field" placeholder="field, e.g. src_ip" value={typedField} onChange={(e) => { if (!typedField && e.target.value) showAll(); setTypedField(e.target.value) }} spellCheck={false} />
+            </label>
             <select aria-label="Sort rules" className="de-sort" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
               {SORTS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
             </select>
@@ -696,6 +745,8 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
             <button type="button" className="de-link" onClick={() => navigate('/detections')}>Show all rules</button>
           </div>
         )}
+
+        {field && report.reads && <ReadsImpact report={report} field={report.reads} siem={siem === 'all' ? null : SIEM_NAME[siem]} />}
 
         <div className="de-chips-row">
           <div className="de-chips" role="group" aria-label="Health">

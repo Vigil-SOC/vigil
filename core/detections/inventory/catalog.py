@@ -1118,10 +1118,11 @@ def _counted(session: Any) -> Any:
     )
 
 
-def siem_checks_by_technique() -> Dict[str, Dict[str, Any]]:
+def siem_checks_by_technique(ids: bool = False) -> Dict[str, Dict[str, Any]]:
     """Each technique an active SIEM rule declares: its rules' Runs and Sees results
     counted, how many rules, how many fail either, and how many are proven: pass
-    Runs and Sees on the same rule.
+    Runs and Sees on the same rule. With ``ids``, each also carries
+    ``proven_ids``, the ids of those proven rules.
 
     A rule counts if it is a SIEM copy or a live overlay copy (``_counted``); a
     rule from a configured repo does not. A rule with no result yet counts as
@@ -1130,7 +1131,12 @@ def siem_checks_by_technique() -> Dict[str, Dict[str, Any]]:
     technique = func.unnest(DetectionRule.techniques).table_valued("t").alias("t")
     with get_db_manager().session_scope() as session:
         rows = session.execute(
-            select(technique.c.t, RUNS, SEES, func.count())
+            select(
+                technique.c.t,
+                RUNS,
+                SEES,
+                func.array_agg(DetectionRule.id) if ids else func.count(),
+            )
             .select_from(DetectionRule)
             .join(DetectionRuleVersion, _latest_join())
             .join(technique, technique.c.t.isnot(None))
@@ -1138,10 +1144,13 @@ def siem_checks_by_technique() -> Dict[str, Dict[str, Any]]:
             .group_by(technique.c.t, RUNS, SEES)
         ).all()
     out: Dict[str, Dict[str, Any]] = {}
-    for t, runs, sees, count in rows:
+    for t, runs, sees, counted in rows:
+        count = len(counted) if ids else counted
         entry = out.setdefault(
             t, {"runs": {}, "sees": {}, "rules": 0, "failing": 0, "proven": 0}
         )
+        if ids:
+            entry.setdefault("proven_ids", [])
         _tally(entry["runs"], runs, count)
         _tally(entry["sees"], sees, count)
         entry["rules"] += count
@@ -1149,6 +1158,8 @@ def siem_checks_by_technique() -> Dict[str, Dict[str, Any]]:
             entry["failing"] += count
         if runs == sees == "pass":
             entry["proven"] += count
+            if ids:
+                entry["proven_ids"] += counted
     return out
 
 
@@ -1538,6 +1549,14 @@ def _where(checks: Dict[str, Any], tool: str) -> Optional[str]:
     if source.lower().startswith(tool + " "):
         source = source[len(tool) + 1 :].strip()
     return source or None
+
+
+def _reads(checks: Dict[str, Any]) -> Optional[List[str]]:
+    """The fields a rule reads, as its Sees check recorded them; None when no
+    check derived them (never "reads no field")."""
+    sees = checks.get("sees")
+    reads = sees.get("reads") if isinstance(sees, dict) else None
+    return [f for f in reads if isinstance(f, str)] if isinstance(reads, list) else None
 
 
 # A listed copy's evidence within the proof age (#6783), read from stored checks
@@ -2033,6 +2052,8 @@ def _health_rows(
                 # Named in an Emulate's goal: the version a catch proves.
                 "version": rule.latest_version,
                 "where": _where(checks, tool_of(rule.source)),
+                # The fields its Sees derived (Splunk today); None is "not known".
+                "reads": _reads(checks),
                 "health": state,
                 "flags": flags,
                 "caught": caught,
@@ -2405,6 +2426,7 @@ def health_listing(
     now: Optional[datetime] = None,
     evidence: Optional[str] = None,
     overlaps: bool = False,
+    reads: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Every listed copy's health, ``RULE_ROWS`` from ``offset``, narrowed to one
     ``health`` (or "attention", the states to act on), one ``tool``, one ``stage``
@@ -2419,10 +2441,15 @@ def health_listing(
     ``held``, which is a person's shadow hold. ``evidence`` keeps one of
     EVIDENCE (each row's ``evidence.state`` within the proof age,
     ``caught_max_days``); ``overlaps`` keeps copies that share caught steps with
-    another rule of their SIEM (each row's ``overlaps``).
+    another rule of their SIEM (each row's ``overlaps``). ``reads`` keeps copies
+    whose latest Sees recorded that field name (exact, any case) among the
+    fields it reads (each row's ``reads``); the answer then adds
+    ``fields_unknown``, the copies in this view before ``reads`` with no recorded
+    fields (not known, never "reads no field"), and ``would_lose``, each
+    technique whose every proven rule (``siem_checks_by_technique``) reads it.
 
     The counts cover every copy of ``tool`` (every copy when none); rule_total
-    and mapped count each rule once, across every tool. With ``q``,
+    and mapped count each rule once, across every tool. With ``q`` or ``reads``,
     ``matched_elsewhere`` counts its matches per health state outside this view.
     ``with_exceptions`` counts the copies of ``tool`` with an active exception;
     ``exceptions_elsewhere`` the ones the search keeps that this view leaves out,
@@ -2441,21 +2468,29 @@ def health_listing(
     )
     needle = (q or "").strip().lower()
     ids = None if rule_ids is None else set(rule_ids)
+    field = (reads or "").strip().lower() or None
+
+    def reads_it(row: Dict[str, Any]) -> bool:
+        return field is None or field in {f.lower() for f in row.get("reads") or ()}
 
     def kept(row_tool: str, hay: str, row: Dict[str, Any]) -> bool:
         return (
             (tool is None or row_tool == tool)
             and needle in hay
             and (ids is None or row["rule_id"] in ids)
+            and reads_it(row)
         )
 
     # by_state keeps worst-first order, so the states' lists in HEALTH_ORDER are too.
-    shown = [
+    # The view before ``reads``: its fields_unknown counts there.
+    view = [
         row
         for state in HEALTH_ORDER
         if state in states
         for row_tool, hay, row in built["by_state"][state]
-        if kept(row_tool, hay, row)
+        if (tool is None or row_tool == tool)
+        and needle in hay
+        and (ids is None or row["rule_id"] in ids)
         and (stage is None or row["stage"] == stage)
         and (flag is None or flag in _row_flags(row))
         and (not has_exceptions or row.get("exceptions"))
@@ -2463,6 +2498,7 @@ def health_listing(
         and (evidence is None or row["evidence"]["state"] == evidence)
         and (not overlaps or row["overlaps"])
     ]
+    shown = [row for row in view if reads_it(row)]
     shown_ids = {row["rule_id"] for row in shown}
     excepted = [
         (row_tool, hay, row)
@@ -2475,7 +2511,7 @@ def health_listing(
     elsewhere = {
         state: n
         for state in HEALTH_ORDER
-        if needle and state not in states
+        if (needle or field) and state not in states
         if (
             n := sum(
                 1
@@ -2485,7 +2521,17 @@ def health_listing(
         )
     }
     shown = sorted(shown, key=SORTS[sort])
+    impact = (
+        {
+            "reads": field,
+            "fields_unknown": sum(1 for row in view if row.get("reads") is None),
+            "would_lose": _would_lose(built, reads_it),
+        }
+        if field
+        else {}
+    )
     return {
+        **impact,
         "total": built["total"],
         "rule_total": built["rule_total"],
         "mapped": built["mapped"],
@@ -2530,9 +2576,40 @@ def health_listing(
             "evidence, while the version or its last-alert or last-hit count is "
             "younger than that, and for Sentinel, Defender and repo rules, whose "
             "alerts no stored fact counts. Overlaps are Caught's daily list of "
-            "rules cited on the same emulated steps."
+            "rules cited on the same emulated steps. Reads: on Splunk, the fields "
+            "a search's first clause names (OR'd and negated ones too), on a "
+            "parsed index/sourcetype search only; not fields made later by eval, "
+            "rex or lookup, nor ones only later commands use (where, stats), nor "
+            "index, sourcetype, source, host or date_ fields. Other tools' rules, "
+            "data-model and unchecked searches count as fields not known."
         ),
     }
+
+
+def _would_lose(built: Dict[str, Any], reads_it: Any) -> List[Dict[str, Any]]:
+    """Each technique with a proven rule, every one of which reads the field: its
+    proven rules. Over every counted rule, whatever the view, so another tool's
+    proven rule keeps its technique off the list. A proven rule not listed has
+    no known fields and keeps its technique too."""
+    rows = {
+        row["rule_id"]: row
+        for state in HEALTH_ORDER
+        for _t, _h, row in built["by_state"][state]
+    }
+    out = []
+    for technique, entry in sorted(siem_checks_by_technique(ids=True).items()):
+        proven = [rows.get(i) for i in dict.fromkeys(entry["proven_ids"])]
+        if proven and all(row is not None and reads_it(row) for row in proven):
+            out.append(
+                {
+                    "technique": technique,
+                    "rules": [
+                        {k: row.get(k) for k in ("rule_id", "name", "tool", "stage")}
+                        for row in proven
+                    ],
+                }
+            )
+    return out
 
 
 def fired_in_window(rule_id: int, since_day: str) -> int:

@@ -2584,6 +2584,7 @@ def list_detection_rules(
         ]
     ] = None,
     overlaps: bool = False,
+    reads: Annotated[Optional[str], Field(max_length=200)] = None,
 ) -> str:
     """Every listed rule copy's health, stage and data source, as GET
     /api/detection-rules/rules returns it: a page from ``offset``, narrowed by
@@ -2606,7 +2607,12 @@ def list_detection_rules(
     steps, each with steps, runs and ``relation`` (inside: this rule's steps are
     all among the other's; contains: the reverse; same). ``evidence`` and
     ``overlaps`` filter on them; ``evidence_counts`` and ``overlap_count`` count
-    them. No SIEM search."""
+    them. ``reads`` (a field name, exact, any case) answers "which rules read
+    this field": the copies whose stored Sees recorded reading it, with their
+    stage and techniques, plus ``fields_unknown`` (copies in the view whose
+    fields are not known; never read as "reads no field") and ``would_lose``
+    (each technique whose every proven rule reads it, with those rules); see
+    ``limits`` for what each tool's field list leaves out. No SIEM search."""
     from core.detections.inventory import catalog
 
     return jdump(
@@ -2623,6 +2629,7 @@ def list_detection_rules(
             import_held=import_held,
             evidence=evidence,
             overlaps=overlaps,
+            reads=reads,
         )
     )
 
