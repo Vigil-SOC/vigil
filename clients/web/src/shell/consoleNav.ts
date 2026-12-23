@@ -3,7 +3,7 @@ import { useAuth, type RouteKey } from '../contexts/AuthContext'
 import { NAV, TITLES, type ConsoleScreenKey, type NavGate } from '../data/data'
 import { useExtensions } from '../extensions/ExtensionProvider'
 import type { IconName } from '../shared/icons'
-import { HOME_PERM } from './landing'
+import { ENTITIES_CLEAR, HOME_PERM } from './landing'
 
 /** The only permission check in the app; ProtectedRoute handles auth alone.
  *  Screens absent here are ungated, and DEV_MODE grants everything. */
@@ -17,9 +17,9 @@ export const SCREEN_PERMS: Partial<Record<ConsoleScreenKey, string>> = {
   supervisory: 'ai_autonomy.read',
 }
 
-/** Each screen's first read, asked of can(): a screen whose read the server
- *  refuses this person is not offered. Settings is absent: it always holds the
- *  person's own account. An extension screen reads its session token. */
+/** Each screen's first read, asked of can() for a hidden-identity person: a
+ *  screen whose read the server refuses them is not offered (#6993). Settings is
+ *  absent: it holds their own account. An extension screen reads its session token. */
 export const SCREEN_ROUTES: Partial<Record<ConsoleScreenKey, RouteKey>> = {
   cases: 'get /api/cases',
   dashboard: 'get /api/findings',
@@ -37,7 +37,8 @@ export const SCREEN_ROUTES: Partial<Record<ConsoleScreenKey, RouteKey>> = {
 }
 const EXTENSION_ROUTE: RouteKey = 'get /api/integrations/{integration_id}/session-token'
 
-/** Whether this person may open the screen: its permission, and its first read. */
+/** Whether this person may open the screen: its permission, and for a
+ *  hidden-identity person its first read. Anyone else sees what they saw before. */
 export function screenAllowed(
   key: string,
   perm: string | undefined,
@@ -46,7 +47,7 @@ export function screenAllowed(
 ): boolean {
   if (perm && !hasPermission(perm)) return false
   const route = key in SCREEN_ROUTES ? SCREEN_ROUTES[key as ConsoleScreenKey] : key === 'settings' ? undefined : EXTENSION_ROUTE
-  return !route || can(route)
+  return !route || hasPermission(ENTITIES_CLEAR) || can(route)
 }
 
 /** key is a plain string, so extension screens can join the nav row */
