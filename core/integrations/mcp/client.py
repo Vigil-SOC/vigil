@@ -48,7 +48,7 @@ from core.integrations.mcp.runner import (
     runner_env,
     runner_url,
 )
-from core.integrations.mcp.service import MCPService
+from core.integrations.mcp.service import MCPService, owned_values
 from core.integrations.netbox.descriptor import NETBOX, NETBOX_REQUIRED
 from core.integrations.opencti.descriptor import OPENCTI, OPENCTI_REQUIRED
 from core.integrations.opensearch.descriptor import OPENSEARCH, OPENSEARCH_REQUIRED
@@ -622,7 +622,7 @@ class MCPClient:
 
         if server_name not in self.mcp_service.servers:
             logger.error(f"Unknown server: {server_name}")
-            self.last_errors[server_name] = "Server not present in mcp-config.json"
+            self.last_errors[server_name] = "Server not present in the MCP catalog"
             return False
 
         # Skip disabled servers. A pre-enable probe sets skip_enabled_check
@@ -657,7 +657,7 @@ class MCPClient:
         server = self.mcp_service.servers[server_name]
 
         # Credential gate: if the server declared ${VAR} placeholders in
-        # its mcp-config.json entry and those env vars resolve empty,
+        # its catalog entry and those env vars resolve empty,
         # short-circuit without spawning a child. This is dormancy by
         # design — per #124's conclusion, pre-configuration is not a
         # failure. The UI's existing "Not Configured" treatment takes
@@ -827,6 +827,8 @@ class MCPClient:
         # restarts the server the others use: rule paths come from the saved
         # sources (setup_required refreshes them), not this process's copy.
         self.setup_required(server_name)
+        # Settings saved since the catalogue loaded, spliced into env and args.
+        self.mcp_service.refresh_launch(server_name)
         # Looked up at each start: reload_server_configs replaces the entry.
         return runner_env(self.mcp_service.servers[server_name])
 
@@ -865,8 +867,8 @@ class MCPClient:
             return await self.connect_to_server(server_name, persistent=True)
 
     def _missing_credentials_for(self, server) -> List[str]:
-        # Resolves through get_secret, so a credential saved via the integration
-        # wizard (encrypted store, not the process env) does not read as dormant.
+        # Resolves through the owner's fields and get_secret, so a credential
+        # saved via the integration wizard does not read as dormant.
         if getattr(server, "instance_of", None):
             return self._missing_instance_credentials(server)
         if getattr(server, "name", None) == CROWDSTRIKE.id:
@@ -887,7 +889,10 @@ class MCPClient:
                 )
                 return list(required)
         required = getattr(server, "required_env_vars", None) or []
-        return [var for var in required if not get_secret(var)]
+        # The owner's saved fields answer first, as at substitution, so a
+        # non-secret saved on the card (Okta's domain, Splunk MCP's URL) counts.
+        owned = owned_values(server.name) if required else {}
+        return [var for var in required if not owned.get(var) and not get_secret(var)]
 
     def _missing_instance_credentials(self, server) -> List[str]:
         """An instance's gate (#5353): its base's, read under the instance's id."""

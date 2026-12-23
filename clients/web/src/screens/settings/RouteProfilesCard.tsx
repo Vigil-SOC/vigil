@@ -16,9 +16,9 @@ type Route = RouteProfiles['routes'][number]
 type Shape = Route['profile'][number]
 type Learned = Route['learned'][number]
 
-// Where each kind applies, so an admin knows whether a site entry of it changes triage, condensing
-// or insights. The profile's cache marker is not the catalogue's "Prompt caching" chip.
-const AGENT_ONLY = 'Applied by the investigation agent only; it does not change triage, condensing or insights.'
+// Where each kind applies, so an admin knows whether a site entry of it changes triage or condensing.
+// The profile's cache marker is not the catalogue's "Prompt caching" chip.
+const AGENT_ONLY = 'Applied by the investigation agent only; it does not change triage or condensing.'
 const KIND: Record<string, { label: string; applies: string }> = {
   structured_answer: { label: 'Structured answer', applies: AGENT_ONLY },
   forced_tool: { label: 'Forcing one tool', applies: AGENT_ONLY },
@@ -26,7 +26,7 @@ const KIND: Record<string, { label: string; applies: string }> = {
   output_cap: { label: 'Output-cap field', applies: AGENT_ONLY },
   effort: {
     label: 'Effort placement',
-    applies: 'Both place it: the agent for investigations, and Python for triage, condensing, insights, the daemon’s tool loop and workflows.',
+    applies: 'Both place it: the agent for investigations, and Python for triage, condensing, the daemon’s tool loop and workflows.',
   },
   cache_marker: {
     label: 'Request cache marker',
@@ -34,7 +34,7 @@ const KIND: Record<string, { label: string; applies: string }> = {
   },
   thinking_flag: {
     label: 'Thinking flag',
-    applies: 'Python’s calls only (triage, condensing, insights, the daemon’s tool loop and workflows), not investigations.',
+    applies: 'Python’s calls only (triage, condensing, the daemon’s tool loop and workflows), not investigations.',
   },
 }
 

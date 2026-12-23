@@ -21,6 +21,7 @@ import FindingDetails from '../../shared/FindingDetails'
 import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { RangeToggle } from '../../shared/RangeToggle'
+import { SavedViews } from '../../shared/SavedViews'
 import { ModelLine, modelRow } from '../workflows/runSteps'
 import type { RecordedCall } from '../workflows/runRead'
 import { errorText } from '../../shared/errorText'
@@ -189,6 +190,7 @@ function Filters({
   return (
     <div className="filter-row" role="group" aria-label="Filters">
       <div className="filter-row-picks">
+        <SavedViews screen="triage" />
         <Select name="Kind" value={kind} options={menu('kind', KINDS)} onSelect={(v) => setFilter('kind', v)} />
         <span className="tq-source-pick">
           <Select name="Source" value={source} options={menu('source', sources)} onSelect={(v) => setFilter('source', v)} />

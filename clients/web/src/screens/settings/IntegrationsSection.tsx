@@ -7,14 +7,15 @@ import { LevelBadge } from '../../shared/LevelBadge'
 import { ConfirmDialog, EmptyState, Toggle } from '../../shared/ui'
 import { extractApiError } from '../../shared/formKit'
 import { useExtensions } from '../../extensions/ExtensionProvider'
-import { getAllIntegrations } from '../../config/integrations'
+import { useIntegrations } from '../../shared/useIntegrations'
 import { configApi, detectionRulesApi, mcpApi, type DeclaredIntegrations } from '../../services/api'
 import {
-  MCP_CATEGORIES,
-  SERVER_DESCRIPTIONS,
   baseServerOf,
+  categoryOf,
+  categoryRank,
   isServerless,
   logoForServer,
+  serverDescription,
   serverForIntegration,
   serverTitle,
   INTEGRATIONS_DESC,
@@ -39,11 +40,6 @@ import type { IntegrationMetadata } from '../../config/integrationSchema'
 import type { InstanceCreated } from './useSettings'
 import type { SectionProps } from './types'
 
-const categoryOf = (name: string) => MCP_CATEGORIES.find((c) => c.servers.includes(name))?.label ?? 'Other'
-const categoryRank = (name: string) => {
-  const i = MCP_CATEGORIES.findIndex((c) => c.servers.includes(name))
-  return i < 0 ? MCP_CATEGORIES.length : i
-}
 const canConfigure = (r: ServerRow) => !!r.integration?.fields?.length
 /** security-detections' one setup action: fetch its rule repositories */
 const FETCH_RULES = 'fetch_detection_rules'
@@ -201,7 +197,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3]
       })
   }, [rows, instances])
-  const catalog = getAllIntegrations()
+  const catalog = useIntegrations()
   const connectedIds = useMemo(
     () => new Set([...intCfg.enabled_integrations, ...connected.flatMap((r) => (r.integration ? [r.integration.id] : []))]),
     [intCfg.enabled_integrations, connected],
@@ -366,7 +362,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
 
   // management: one filter bar over the configured rows
   const describe = (r: ServerRow) =>
-    SERVER_DESCRIPTIONS.get(base(r.name)) ||
+    serverDescription(base(r.name)) ||
     r.integration?.description ||
     (r.judgement?.kind === 'mcp_source' ? 'Remote MCP source: its settings are under Advanced, in Declared sources.' : 'Custom MCP integration.')
   const mineCategories = categoryLabels(connected.map((r) => ({ category: categoryOf(base(r.name)) })))

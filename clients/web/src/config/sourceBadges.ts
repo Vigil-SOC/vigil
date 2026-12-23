@@ -1,4 +1,7 @@
 // No framework deps, so any surface can render a consistent chip.
+import type { IntegrationMetadata } from './integrationSchema'
+import { servedForSource } from './integrations'
+
 export interface SourceBadge {
   label: string
   color: string
@@ -7,24 +10,15 @@ export interface SourceBadge {
   logo?: string
 }
 
-// Keyed by the data_source string ingestion stores, not the integration catalog id.
+// Keyed by the data_source string ingestion stores, not the integration catalog id. An integration
+// whose descriptor names its data_source and badge is served with them (useSourceBadge).
 const SOURCE_BADGES: Record<string, SourceBadge> = {
   loglm: { label: 'LogLM', color: '#8a90a6', icon: 'brain' },
-  splunk: { label: 'Splunk', color: '#65a637', icon: 'search' },
-  crowdstrike: { label: 'CrowdStrike', color: '#e2705f', icon: 'shield' },
-  microsoft_defender: { label: 'Defender', color: '#2a7de1', icon: 'shield' },
-  azure_sentinel: { label: 'Sentinel', color: '#2a7de1', icon: 'shield' },
-  elastic: { label: 'Elastic', color: '#f0bf1a', icon: 'bolt' },
-  opensearch: { label: 'OpenSearch', color: '#005eb8', icon: 'search' },
-  aws_security_hub: { label: 'Security Hub', color: '#e88b1a', icon: 'shield' },
   darktrace: { label: 'Darktrace', color: '#8a90a6', icon: 'eye' },
-  cloudflare_cloudy: { label: 'Cloudflare', color: '#8a90a6', icon: 'shield' },
   zscaler: { label: 'Zscaler', color: '#8a90a6', icon: 'shield' },
   proofpoint: { label: 'Proofpoint', color: '#8a90a6', icon: 'shield' },
   infoblox: { label: 'Infoblox', color: '#8a90a6', icon: 'search' },
   webhook: { label: 'Webhook', color: '#8a90a6', icon: 'link' },
-  'http-feed': { label: 'HTTP Feed', color: '#8a90a6', icon: 'link' },
-  'http-push': { label: 'HTTP Push', color: '#8a90a6', icon: 'link' },
   'sqs-relay': { label: 'SQS Relay', color: '#8a90a6', icon: 'link' },
   // Vigil's own stores, named on a hunt evidence row its turn read off Vigil (#2458).
   vigil: { label: 'Vigil', color: '#a78bfa', icon: 'bot' },
@@ -35,23 +29,14 @@ const SOURCE_BADGES: Record<string, SourceBadge> = {
   probe: { label: 'Probe', color: '#a78bfa', icon: 'bot' },
 }
 
-// integration catalog id -> stored data_source / federation source_id, for the catalog entries that have a collector
-export const CATALOG_TO_SOURCE: Record<string, string> = {
-  crowdstrike: 'crowdstrike',
-  splunk: 'splunk',
-  'elastic-siem': 'elastic',
-  'azure-sentinel': 'azure_sentinel',
-  'aws-security-hub': 'aws_security_hub',
-  'microsoft-defender': 'microsoft_defender',
-  opensearch: 'opensearch',
-  'http-feed': 'http-feed',
-}
+/** An integration's data_source, which its served definition names. */
+export const sourceOf = (i: IntegrationMetadata): string | undefined => i.data_source
 
 const DEFAULT_BADGE: Omit<SourceBadge, 'label'> = { color: '#8a90a6', icon: 'link' }
 
 export function sourceBadge(source?: string | null): SourceBadge {
   const key = (source || '').toLowerCase().trim()
-  const mapped = SOURCE_BADGES[key]
+  const mapped = servedForSource(key)?.badge ?? SOURCE_BADGES[key]
   if (mapped) return mapped
   return { label: source || '—', ...DEFAULT_BADGE }
 }

@@ -1,23 +1,18 @@
 """Service to bridge frontend integration configs to MCP servers."""
 
-import json
 import logging
 import os
 import re
-from functools import lru_cache
 from typing import Any, Dict, Iterable, Optional, Tuple
 
-from core.config import REPO_ROOT, load_integrations_config
-from core.integrations._base.descriptor import get_descriptor
-from core.integrations.extension.trust import is_trusted_connector_url
+from core.config import load_integrations_config
+from core.integrations._base.descriptor import (  # noqa: F401 - re-exported
+    CatalogConflict,
+    catalog_entries,
+    get_descriptor,
+)
 
 logger = logging.getLogger(__name__)
-
-
-# Values this module last wrote to each `<ID>_MCP_URL`. Lets us re-derive when a
-# connectorUrl changes while still letting an operator-set env var win — keyed
-# globally because os.environ (the thing we guard) is process-wide.
-_DERIVED_MCP_URLS: Dict[str, str] = {}
 
 
 # The environment this process started with, before any save wrote to it.
@@ -60,22 +55,23 @@ UPSTREAM_ENV: Dict[str, Dict[str, str]] = {
         "api_token": "PURPLEMCP_CONSOLE_TOKEN",
     },
 }
-# A ${VAR} or ${VAR:-default} name in an mcp-config.json value.
+# A ${VAR} or ${VAR:-default} name in a catalogue entry's value.
 VAR_NAME = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)(?=[}:])")
 # Placeholders that are path sentinels, not settings.
 PATH_PLACEHOLDERS = frozenset({"workspaceFolder", "HOME", "PYTHONPATH", "VIGIL_DIR"})
 
 
-@lru_cache(maxsize=1)
-def catalog_entries() -> Dict[str, dict]:
-    """mcp-config.json's raw entries, comment keys dropped. Read once: it ships
-    with the image, so a change means a restart anyway."""
+def _catalogue() -> Dict[str, dict]:
+    """``catalog_entries`` for the instance helpers below. A file that does not
+    parse reads as empty here, as before; ``load_catalog`` and the reload route
+    report it. A name defined twice still raises."""
     try:
-        raw = json.loads((REPO_ROOT / "mcp-config.json").read_text())["mcpServers"]
-    except (OSError, ValueError, KeyError) as exc:
+        return catalog_entries()
+    except CatalogConflict:
+        raise
+    except (OSError, ValueError) as exc:
         logger.warning("mcp-config.json not read for instances: %s", exc)
         return {}
-    return {k: v for k, v in raw.items() if isinstance(v, dict)}
 
 
 def base_of(integration_id: str) -> Optional[str]:
@@ -92,7 +88,7 @@ def base_of(integration_id: str) -> Optional[str]:
         return None
     if get_descriptor(integration_id) is not None:
         return None
-    if integration_id in catalog_entries():
+    if integration_id in _catalogue():
         return None
     return base
 
@@ -108,7 +104,7 @@ def launched_server(base: str) -> Optional[str]:
     descriptor = get_descriptor(base or "")
     if descriptor is None:
         return None
-    entries = catalog_entries()
+    entries = _catalogue()
     launched = [
         n
         for n in descriptor.mcp_server_names
@@ -177,7 +173,7 @@ def instances_allowed(base: str) -> Tuple[bool, Optional[str]]:
     descriptor = get_descriptor(base)
     if descriptor is None:
         return False, f"{base} has no descriptor"
-    entries = catalog_entries()
+    entries = _catalogue()
     servers = [n for n in descriptor.mcp_server_names if n in entries]
     if not servers:
         if descriptor.instances:
@@ -263,7 +259,7 @@ def instance_refusal(
         )
     if instance_id == "vigil" or get_descriptor(instance_id) is not None:
         return f"{instance_id} is taken: an integration has this id"
-    if instance_id in catalog_entries():
+    if instance_id in _catalogue():
         return f"{instance_id} is taken: a catalogue server has this name"
     if instance_id in set(taken):
         return f"{instance_id} is taken: a declared source has this name"
@@ -340,47 +336,3 @@ class IntegrationBridgeService:
             "enabled_integrations": enabled,
             "integrations": state["integrations"],
         }
-
-    def derive_remote_mcp_env(self) -> Dict[str, str]:
-        """Derive a ``<UPPER_ID>_MCP_URL`` env var from each configured
-        integration's ``connectorUrl`` so a static ``mcp-config.json`` entry
-        (e.g. ``${LOGLM_MCP_URL}``) resolves from one source of truth. An
-        explicit pre-existing env value wins. Returns the mapping applied."""
-        config = self.load_integration_config()
-        integrations = config.get("integrations", {})
-        applied: Dict[str, str] = {}
-        # Any configured connector, not just enabled ones: the master toggle
-        # enables the MCP server before adding the integration to
-        # enabled_integrations, so gating on enablement raced to an empty URL.
-        for integration_id, cfg in integrations.items():
-            connector_url = (cfg or {}).get("connectorUrl")
-            if not connector_url:
-                continue
-            # The value becomes an MCP child's argv, so hold it to the same
-            # trust rule as the session mint, and keep placeholders out of it.
-            if "${" in str(connector_url) or not is_trusted_connector_url(
-                str(connector_url)
-            ):
-                logger.warning(
-                    "Ignoring connectorUrl for '%s': not a trusted https origin",
-                    integration_id,
-                )
-                continue
-            env_key = f"{integration_id.upper().replace('-', '_')}_MCP_URL"
-            current = os.environ.get(env_key)  # noqa: ENV001 - MCP child env
-            if current and current != _DERIVED_MCP_URLS.get(env_key):
-                continue  # operator-set (or externally changed) value wins
-            # Trailing slash: the connector mounts streamable-HTTP at /mcp/, and
-            # /mcp (no slash) 307-redirects; the slash saves every request that hop.
-            value = str(connector_url).rstrip("/") + "/mcp/"
-            _DERIVED_MCP_URLS[env_key] = value
-            if current == value:
-                continue  # unchanged; nothing to re-apply
-            os.environ[env_key] = value  # noqa: ENV001 - MCP child env
-            applied[env_key] = value
-        if applied:
-            logger.info(
-                "Derived remote MCP URLs from integration configs: %s",
-                list(applied),
-            )
-        return applied

@@ -867,19 +867,13 @@ def capability_report(
     }
 
 
-# Mirrors integrationsData.ts (SERVER_DISPLAY_NAMES, SERVER_TO_INTEGRATION), so a
-# blind spot names a source as the Integrations row it links to is titled.
+# Mirrors integrationsData.ts (serverTitle: a served descriptor's name, then
+# SERVER_DISPLAY_NAMES; SERVER_TO_INTEGRATION), so a blind spot names a source as
+# the Integrations row it links to is titled.
 _SERVER_TITLES = {
     "loglm": "LogLM",
-    "http-feed": "HTTP Feed",
-    "http-push": "HTTP Push",
-    "sqs-relay": "SQS Webhook Relay",
     "gcp-scc": "Google Security Command Center",
-    "splunk": "Splunk (Official MCP)",
-    "splunk-selfhosted": "Splunk (Self-Hosted)",
     "opencti": "OpenCTI",
-    "amazon-security-lake": "Amazon Security Lake",
-    "aws-mcp": "AWS MCP",
     "netbox": "NetBox",
     "metrics-endpoint": "Metrics endpoint",
     "rss": "RSS",
@@ -894,10 +888,18 @@ _INTEGRATION_SERVERS = {
 }
 
 
+_SERVER_INTEGRATIONS = {s: i for i, s in _INTEGRATION_SERVERS.items()}
+
+
 def _server_title(server: str, instances: Dict[str, str]) -> str:
+    from core.integrations._base.descriptor import get_descriptor
+
     def title(name: str) -> str:
-        return _SERVER_TITLES.get(name) or " ".join(
-            w[:1].upper() + w[1:] for w in name.split("-")
+        served = get_descriptor(_SERVER_INTEGRATIONS.get(name, name))
+        return (
+            (served and served.name)
+            or _SERVER_TITLES.get(name)
+            or " ".join(w[:1].upper() + w[1:] for w in name.split("-"))
         )
 
     base = instances.get(server)

@@ -12,6 +12,7 @@ import { anyActs } from '../shared/autonomy'
 import { PageHead } from '../shared/PageHead'
 import { OverlayHost } from '../shared/ui'
 import { pollWhileVisible } from '../shared/pollWhileVisible'
+import { useIntegrations } from '../shared/useIntegrations'
 import type { ConsoleScreenKey } from '../data/data'
 import { ExtensionProvider, useExtensions } from '../extensions/ExtensionProvider'
 import ExtensionHost from '../extensions/ExtensionHost'
@@ -119,6 +120,8 @@ function SocConsoleInner() {
   const location = useLocation()
   const { mountPoints, loading: extLoading } = useExtensions()
   const { titles, screenPerms, visibleNav } = useConsoleNav()
+  // the served integration definitions, loaded once: chips and labels read them on every screen
+  useIntegrations()
 
   // built-ins win, so an extension can't shadow a core screen
   const screens = useMemo(() => {

@@ -75,17 +75,112 @@ SESSION_FIELDS = (
 )
 
 
-def roles_anywhere_fields(file_env: Mapping[str, str] = {}) -> tuple:
-    """A card's Roles Anywhere fields beside its ``role_arn``: the PEMs are
-    secret, and a file to a server that reads them by ``file_env``."""
+def auth_fields(
+    options: Tuple[Tuple[str, str], ...],
+    help: str,
+    role_placeholder: str,
+    role_help: str,
+    default: str = IAM_ROLE,
+    file_env: Mapping[str, str] = {},
+    default_if_saved: Optional[Tuple[Tuple[str, ...], str]] = None,
+) -> tuple:
+    """A card's Authentication select and each mode's fields, with the form's
+    text, in form order: ``options`` are the card's own modes (Roles Anywhere is
+    added); ``file_env`` names the PEM files of a server that reads them so. The
+    rules ``field_refusal`` applies are checked before saving."""
     from core.integrations._base.descriptor import IntegrationField
 
+    ra = ("auth_mode", (ROLES_ANYWHERE,))
+
+    def anchor(name: str, label: str, kind: str, help: str) -> IntegrationField:
+        return IntegrationField(
+            name,
+            label=label,
+            required=True,
+            placeholder=f"arn:aws:rolesanywhere:us-east-1:123456789012:{kind}/…",
+            help=help,
+            show_when=ra,
+            server_checked=True,
+        )
+
+    def pem(name: str, label: str, required: bool, help: str) -> IntegrationField:
+        begin = "PRIVATE KEY" if name == "private_key" else "CERTIFICATE"
+        return IntegrationField(
+            name,
+            secret=True,
+            file_env=file_env.get(name),
+            label=label,
+            required=required,
+            multiline=True,
+            placeholder=f"-----BEGIN {begin}-----\n...",
+            help=help,
+            show_when=ra,
+            server_checked=True,
+        )
+
     return (
-        IntegrationField("trust_anchor_arn"),
-        IntegrationField("profile_arn"),
-        *(
-            IntegrationField(f, secret=True, file_env=file_env.get(f))
-            for f in ("certificate", "private_key", "certificate_chain")
+        IntegrationField(
+            "auth_mode",
+            # The form's only: unset stays unset, which each card's auth_mode()
+            # reads (both keys saved is access_keys).
+            form_default=default,
+            default_if_saved=default_if_saved,
+            label="Authentication",
+            kind="select",
+            options=(*options, (ROLES_ANYWHERE, "IAM Roles Anywhere")),
+            help=help,
+        ),
+        anchor(
+            "trust_anchor_arn",
+            "Trust Anchor ARN",
+            "trust-anchor",
+            "The trust anchor holding the CA that issued the certificate below. "
+            "Its region is where Vigil asks for credentials.",
+        ),
+        anchor(
+            "profile_arn",
+            "Profile ARN",
+            "profile",
+            "The Roles Anywhere profile that lists the role below, in the trust "
+            "anchor's region.",
+        ),
+        IntegrationField(
+            "role_arn",
+            label="Role ARN",
+            placeholder=role_placeholder,
+            help=(
+                f"{role_help} Required for IAM Roles Anywhere: the role the "
+                "certificate signs in as, one the profile lists."
+            ),
+            show_when=("auth_mode", ROLE_MODES),
+            server_checked=True,
+        ),
+        IntegrationField(
+            "external_id",
+            label="External ID",
+            help="Optional. Sent when assuming the role above, if its trust policy requires one.",
+            show_when=("auth_mode", (IAM_ROLE,)),
+            server_checked=True,
+        ),
+        pem(
+            "certificate",
+            "Certificate (PEM)",
+            True,
+            "The X.509 end-entity certificate, issued by the trust anchor's CA.",
+        ),
+        pem(
+            "private_key",
+            "Private Key (PEM)",
+            True,
+            "The certificate's RSA or EC private key, unencrypted: there is no "
+            "passphrase field.",
+        ),
+        pem(
+            "certificate_chain",
+            "Certificate Chain (PEM)",
+            False,
+            "Optional. Intermediate CA certificates between the certificate and "
+            "the trust anchor.",
         ),
     )
 

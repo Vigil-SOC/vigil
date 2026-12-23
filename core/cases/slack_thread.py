@@ -89,24 +89,42 @@ class Notice(NamedTuple):
     thread: Optional[str]  # the case's ``<channel_id>:<thread_ts>``
 
 
-def read_notice(inv_id: str, message: str) -> Notice:
-    """The case of ``inv_id``, its thread, and the text every chat gets."""
+def read_notice(
+    inv_id: Optional[str],
+    message: str,
+    case_id: Optional[str] = None,
+    run_id: Optional[str] = None,
+) -> Notice:
+    """The case of ``inv_id`` (or of ``case_id`` when there is no investigation),
+    its thread, and the text every chat gets."""
     from core.agents.projections import run_id_for
     from core.response.approval_service import ActionStatus
     from core.storage.models import ApprovalAction, Investigation
 
     with builtin_reader(), unit_of_work() as session:
-        inv = session.query(Investigation).filter_by(investigation_id=inv_id).first()
-        case = session.get(Case, inv.case_id) if inv and inv.case_id else None
-        act = session.execute(
-            select(ApprovalAction.title)
-            .where(
-                ApprovalAction.workflow_run_id == run_id_for(inv_id),
-                ApprovalAction.status == ActionStatus.PENDING.value,
+        if inv_id:
+            inv = (
+                session.query(Investigation).filter_by(investigation_id=inv_id).first()
             )
-            .order_by(ApprovalAction.created_at)
-            .limit(1)
-        ).scalar_one_or_none()
+            held = inv.case_id if inv and inv.case_id else None
+            run_key = run_id_for(inv_id)
+        else:
+            held = case_id
+            run_key = run_id
+        case = session.get(Case, held) if held else None
+        act = (
+            session.execute(
+                select(ApprovalAction.title)
+                .where(
+                    ApprovalAction.workflow_run_id == run_key,
+                    ApprovalAction.status == ActionStatus.PENDING.value,
+                )
+                .order_by(ApprovalAction.created_at)
+                .limit(1)
+            ).scalar_one_or_none()
+            if run_key
+            else None
+        )
         thread = (
             session.execute(
                 select(CaseExternalLink.external_ref)
@@ -120,11 +138,14 @@ def read_notice(inv_id: str, message: str) -> Notice:
             if case
             else None
         )
-        lines = (
-            [f"Case: {case.title} ({case.case_id})", f"Status: {case.status}"]
-            if case
-            else [f"Investigation {inv_id} has no case."]
-        )
+        if case:
+            lines = [f"Case: {case.title} ({case.case_id})", f"Status: {case.status}"]
+        elif inv_id:
+            lines = [f"Investigation {inv_id} has no case."]
+        elif run_id:
+            lines = [f"Run {run_id} has no case."]
+        else:
+            lines = ["This run has no case."]
         case_id = case.case_id if case else None
     if act:
         lines.append(f"Waiting for approval: {act}")
@@ -149,40 +170,64 @@ def _add_thread(case_id: str, ref: str) -> None:
 
 
 async def send(
-    inv_id: str, title: str, message: str, *, slack: bool, teams: bool
+    inv_id: Optional[str],
+    title: str,
+    message: str,
+    *,
+    slack: bool,
+    teams: bool,
+    case_id: Optional[str] = None,
+    run_id: Optional[str] = None,
 ) -> None:
     """Post one notice to each chat asked for. The caller has checked the
     switches and that the case is not restricted."""
     sends = []
     if slack:
-        sends.append(_send_slack(inv_id, title, message))
+        sends.append(_send_slack(inv_id, title, message, case_id, run_id))
     if teams:
-        sends.append(_send_teams(inv_id, title, message))
+        sends.append(_send_teams(inv_id, title, message, case_id, run_id))
     await asyncio.gather(*sends)
 
 
-async def _send_slack(inv_id: str, title: str, message: str) -> None:
+async def _send_slack(
+    inv_id: Optional[str],
+    title: str,
+    message: str,
+    case_id: Optional[str] = None,
+    run_id: Optional[str] = None,
+) -> None:
     async with _posting:
-        notice = await asyncio.to_thread(read_notice, inv_id, message)
+        notice = await asyncio.to_thread(read_notice, inv_id, message, case_id, run_id)
         args: dict[str, Any] = {"message": notice.text, "title": title}
         if notice.thread:
             args["channel"], args["thread_ts"] = notice.thread.split(":", 1)
         data = await _call(SLACK, "slack_send_alert", {**args, "severity": "high"})
+        who = inv_id or run_id or case_id
         if data.get("error"):
-            logger.warning("Slack notice for %s not sent: %s", inv_id, data["error"])
+            logger.warning("Slack notice for %s not sent: %s", who, data["error"])
         elif notice.case_id and not notice.thread and data.get("ts"):
             ref = f"{data.get('channel')}:{data['ts']}"
             await asyncio.to_thread(_add_thread, notice.case_id, ref)
 
 
-async def _send_teams(inv_id: str, title: str, message: str) -> None:
-    notice = await asyncio.to_thread(read_notice, inv_id, message)
+async def _send_teams(
+    inv_id: Optional[str],
+    title: str,
+    message: str,
+    case_id: Optional[str] = None,
+    run_id: Optional[str] = None,
+) -> None:
+    notice = await asyncio.to_thread(read_notice, inv_id, message, case_id, run_id)
     args = {"title": title, "message": notice.text, "severity": "high"}
     if notice.link:
         args["link"] = notice.link
     data = await _call(TEAMS, "teams_send_alert", args)
     if data.get("error"):
-        logger.warning("Teams notice for %s not sent: %s", inv_id, data["error"])
+        logger.warning(
+            "Teams notice for %s not sent: %s",
+            inv_id or run_id or case_id,
+            data["error"],
+        )
 
 
 # --- Read-back -------------------------------------------------------------

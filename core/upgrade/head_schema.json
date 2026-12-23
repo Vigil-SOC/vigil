@@ -4856,6 +4856,46 @@
   "nullable": false,
   "type": "text"
  },
+ "column saved_views.created_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column saved_views.name": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column saved_views.principal_id": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column saved_views.query": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column saved_views.screen": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column saved_views.team_id": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(50)"
+ },
+ "column saved_views.updated_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column saved_views.view_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(50)"
+ },
  "column security_keys.algorithm": {
   "default": null,
   "nullable": false,
@@ -6347,6 +6387,10 @@
  "constraint rss_entries.rss_entries_feed_id_fkey": "FOREIGN KEY (feed_id) REFERENCES integration_configs(integration_id) ON DELETE CASCADE",
  "constraint rss_entries.rss_entries_pkey": "PRIMARY KEY (id)",
  "constraint rss_entries.uq_rss_entries_feed_key": "UNIQUE (feed_id, entry_key)",
+ "constraint saved_views.saved_views_pkey": "PRIMARY KEY (view_id)",
+ "constraint saved_views.saved_views_principal_id_fkey": "FOREIGN KEY (principal_id) REFERENCES principals(principal_id) ON DELETE RESTRICT",
+ "constraint saved_views.saved_views_screen_check": "CHECK ((screen = ANY (ARRAY['cases'::text, 'triage'::text])))",
+ "constraint saved_views.saved_views_team_id_fkey": "FOREIGN KEY (team_id) REFERENCES teams(team_id) ON DELETE RESTRICT",
  "constraint security_keys.security_keys_pkey": "PRIMARY KEY (key_id)",
  "constraint security_keys.security_keys_principal_id_fkey": "FOREIGN KEY (principal_id) REFERENCES principals(principal_id) ON DELETE RESTRICT",
  "constraint shared_iocs.shared_iocs_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
@@ -6771,6 +6815,8 @@
  "index idx_mcp_credentials_user": "CREATE INDEX idx_mcp_credentials_user ON public.mcp_credentials USING btree (user_id)",
  "index idx_oauth_pending_expires": "CREATE INDEX idx_oauth_pending_expires ON public.oauth_pending USING btree (expires_at)",
  "index idx_role_name": "CREATE INDEX idx_role_name ON public.roles USING btree (name)",
+ "index idx_saved_views_owner": "CREATE INDEX idx_saved_views_owner ON public.saved_views USING btree (principal_id, screen)",
+ "index idx_saved_views_team": "CREATE INDEX idx_saved_views_team ON public.saved_views USING btree (team_id, screen)",
  "index idx_security_keys_principal": "CREATE INDEX idx_security_keys_principal ON public.security_keys USING btree (principal_id)",
  "index idx_shared_ioc_type": "CREATE INDEX idx_shared_ioc_type ON public.shared_iocs USING btree (ioc_type)",
  "index idx_shared_ioc_value": "CREATE INDEX idx_shared_ioc_value ON public.shared_iocs USING btree (value)",
@@ -6834,6 +6880,7 @@
  "index roles_name_key": "CREATE UNIQUE INDEX roles_name_key ON public.roles USING btree (name)",
  "index roles_pkey": "CREATE UNIQUE INDEX roles_pkey ON public.roles USING btree (role_id)",
  "index rss_entries_pkey": "CREATE UNIQUE INDEX rss_entries_pkey ON public.rss_entries USING btree (id)",
+ "index saved_views_pkey": "CREATE UNIQUE INDEX saved_views_pkey ON public.saved_views USING btree (view_id)",
  "index security_keys_pkey": "CREATE UNIQUE INDEX security_keys_pkey ON public.security_keys USING btree (key_id)",
  "index shared_iocs_pkey": "CREATE UNIQUE INDEX shared_iocs_pkey ON public.shared_iocs USING btree (id)",
  "index siem_searches_pkey": "CREATE UNIQUE INDEX siem_searches_pkey ON public.siem_searches USING btree (id)",
@@ -9391,6 +9438,28 @@
    false
   ],
   "sequence": "[\"bigint\", 1, 1, 1, 9223372036854775807, 1, false]"
+ },
+ "relation saved_views": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
  },
  "relation security_keys": {
   "acl": [

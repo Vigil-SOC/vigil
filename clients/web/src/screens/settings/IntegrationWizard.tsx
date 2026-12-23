@@ -124,6 +124,28 @@ export default function IntegrationWizard({
 
   const set = (name: string, val: unknown) => setConfig((c) => ({ ...c, [name]: val }))
 
+  // A served field the save checks asks the server's own rule (the draft check), live and before saving.
+  type Refused = { field: string | null; reason: string; detail: string } | null
+  const [refused, setRefused] = useState<Refused>(null)
+  const askServer = allFields.some((f) => f.serverChecked)
+  const checkId = newInstance && !validLabel(label) ? integration.id : id
+  const checkDraft = (draft: Record<string, unknown>): Promise<Refused> =>
+    configApi.checkIntegrationDraft(checkId, draft).then(({ data }) => data.refusal, () => null)
+  const draftKey = JSON.stringify(configToSave(allFields, config, secretsSet))
+  useEffect(() => {
+    if (!askServer) return
+    let live = true
+    const t = setTimeout(() => void checkDraft(JSON.parse(draftKey)).then((r) => live && setRefused(r)), 400)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askServer, draftKey, checkId])
+  const sentence = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}${/[.!?]$/.test(s) ? '' : '.'}`
+  const errorOf = (f: IntegrationField, value: unknown) =>
+    fieldValueError(f, value) ?? (refused?.field === f.name ? sentence(refused.reason) : null)
+
   const renderField = (f: IntegrationField) => {
     const value = fieldValue(f, config, secretsSet) ?? ''
     if (f.type === 'boolean') {
@@ -133,14 +155,14 @@ export default function IntegrationWizard({
     }
     if (f.type === 'select') {
       return (
-        <Field key={f.name} label={f.label} hint={f.helpText}>
+        <Field key={f.name} label={f.label} hint={f.helpText} error={errorOf(f, value)}>
           <Select value={String(value)} options={f.options || []} onSelect={(v) => set(f.name, v)} />
         </Field>
       )
     }
     if (f.type === 'number') {
       return (
-        <Field key={f.name} label={f.label} hint={f.helpText}>
+        <Field key={f.name} label={f.label} hint={f.helpText} error={errorOf(f, value)}>
           <NumberInput value={value as number} placeholder={f.placeholder} onChange={(e) => set(f.name, parseInt(e.target.value, 10) || 0)} />
         </Field>
       )
@@ -149,7 +171,7 @@ export default function IntegrationWizard({
       const saved = secretsSet[f.name] === true
       const Input = f.multiline ? SecretTextArea : PasswordInput
       return (
-        <Field key={f.name} label={f.label} hint={f.helpText} error={fieldValueError(f, value)}>
+        <Field key={f.name} label={f.label} hint={f.helpText} error={errorOf(f, value)}>
           <Input
             value={String(value)}
             placeholder={saved ? '•••••••• saved — leave blank to keep' : f.placeholder}
@@ -158,9 +180,9 @@ export default function IntegrationWizard({
         </Field>
       )
     }
-    // a secret-backed text field (splunk-mcp's URL) comes back redacted like a password
+    // a secret-backed text field comes back redacted like a password
     return (
-      <Field key={f.name} label={f.label} hint={f.helpText} error={fieldValueError(f, value)}>
+      <Field key={f.name} label={f.label} hint={f.helpText} error={errorOf(f, value)}>
         <TextInput value={String(value)} placeholder={secretsSet[f.name] ? 'saved — leave blank to keep' : f.placeholder} onChange={(e) => set(f.name, e.target.value)} />
       </Field>
     )
@@ -207,10 +229,21 @@ export default function IntegrationWizard({
     }
     // the field already says why, live
     if (fields.some((f) => fieldValueError(f, config[f.name]))) return
+    const sent = configToSave(allFields, config, secretsSet)
     setSaving(true)
     setError(null)
     try {
-      const sent = configToSave(allFields, config, secretsSet)
+      if (askServer) {
+        const r = await checkDraft(sent)
+        setRefused(r)
+        if (r) {
+          // shown in its field when the form has one (its section opened), else above the form
+          const at = fields.find((f) => f.name === r.field)
+          if (!at) setError(r.detail)
+          else if (at.section) setProxyOpen(true)
+          return
+        }
+      }
       await onSave(id, newInstance ? { ...sent, instance_of: integration.id } : sent)
       setConfig(sent)
       setSaved(sent)

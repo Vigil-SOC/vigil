@@ -1,6 +1,6 @@
 # Sign-in values in model input
 
-Every prompt Vigil sends to a model provider is masked of sign-in values first: a value reads `[redacted credential]` wherever a model saw it. The agent layer and the Python paths (triage, AI insights, the investigation brief, the drafting generators, document condensing, hunt claims and the skill test) mask from one list, `core/llm/credentials.json`, so text masked by one is left unchanged by the other.
+Every prompt Vigil sends to a model provider is masked of sign-in values first: a value reads `[redacted credential]` wherever a model saw it. The agent layer and the Python paths (triage, the investigation brief, the drafting generators, document condensing, hunt claims and the skill test) mask from one list, `core/llm/credentials.json`, so text masked by one is left unchanged by the other.
 
 ## What is masked
 

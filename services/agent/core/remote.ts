@@ -112,8 +112,8 @@ export function skillBodies(options: RemoteOptions): SkillBodies {
   };
 }
 
-// Satisfies the same port as localDispatch, so neither the loop nor a workflow
-// knows whether a tool runs in this process. Bounds travel and are applied there.
+// Neither the loop nor a workflow knows whether a tool runs in this process.
+// Bounds travel and are applied there.
 export function remoteDispatch(options: RemoteOptions): ToolDispatch {
   const call = options.fetch ?? globalThis.fetch;
   const send = async (

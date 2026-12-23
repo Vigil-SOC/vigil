@@ -1,20 +1,17 @@
 """
-Analytics API - Provides SOC metrics and AI-driven insights
+Analytics API - Provides SOC metrics
 
 This module exposes analytics data including:
 - Key SOC metrics (findings, cases, response times)
 - Time series data for trends
 - Severity distributions
-- AI-powered insights and recommendations
 """
 
-import asyncio
 import logging
 from datetime import datetime
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.concurrency import run_in_threadpool
 
 from core.auth.permissions import (
     missing_permission,
@@ -23,10 +20,8 @@ from core.auth.permissions import (
 )
 from core.config import is_demo_mode
 from core.findings.demo_reads import load_demo
-from core.reporting.ai_insights_service import AIInsightsService
 from core.reporting.analytics_service import (
     calculate_metrics,
-    collect_insights_inputs,
     count_distinct_sources,
     get_affected_entities,
     get_agent_agreement,
@@ -56,7 +51,6 @@ ROUTER_META = RouterMeta(
     tags=["analytics"],
     auth=Auth.REQUIRED,
 )
-ai_insights_service = AIInsightsService()
 
 
 @router.get("/analytics/agreement", dependencies=PLATFORM_READ)
@@ -115,9 +109,6 @@ def _analytics(
 ) -> Dict[str, Any]:
     start_time, end_time = get_time_range(time_range)
     prev_start = start_time - (end_time - start_time)
-    # NOTE: AI insights are intentionally NOT generated here — they are
-    # served from an in-memory cache via GET /analytics/insights so this
-    # endpoint returns fast and never blocks on the Claude API.
     return {
         "metrics": calculate_metrics(
             db, start_time, end_time, prev_start, start_time, cases=cases_read
@@ -136,55 +127,6 @@ def _analytics(
             get_agent_agreement(db, start_time, end_time) if agreement_read else None
         ),
     }
-
-
-# Time ranges whose insights inputs are being collected right now.
-_COLLECTING: set[str] = set()
-
-
-@router.get("/analytics/insights", dependencies=PLATFORM_READ)
-async def get_analytics_insights(
-    time_range: str = Query("7d", pattern="^(24h|7d|30d|all)$"),
-    *,
-    db: UnitOfWorkSession,
-) -> Dict[str, Any]:
-    """Return cached AI insights for the given time_range.
-
-    Always returns immediately. If the cache is empty or stale, kicks off a
-    background regeneration so the next poll will see fresh data. Callers
-    should display ``insights`` as-is and show a staleness indicator when
-    ``is_stale`` is true or ``generated_at`` is null.
-    """
-    cached = ai_insights_service.get_cached_insights(time_range)
-
-    if time_range in _COLLECTING:
-        cached["generating"] = True
-    should_refresh = (
-        cached["generated_at"] is None or cached["is_stale"]
-    ) and not cached["generating"]
-
-    if should_refresh:
-        # The collection no longer holds the event loop, so a second request for
-        # the range can arrive while it runs; without this it would collect too.
-        _COLLECTING.add(time_range)
-        try:
-            metrics, time_series = await run_in_threadpool(
-                collect_insights_inputs, db, time_range
-            )
-            asyncio.create_task(
-                ai_insights_service.trigger_regeneration(
-                    metrics=metrics,
-                    time_series=time_series,
-                    time_range=time_range,
-                )
-            )
-            cached["generating"] = True
-        except Exception as e:
-            logger.warning(f"Could not schedule insights regeneration: {e}")
-        finally:
-            _COLLECTING.discard(time_range)
-
-    return cached
 
 
 # ---------------------------------------------------------------------------
