@@ -218,6 +218,8 @@ class CaseLinkedFinding(BaseModel):
     entity_keys: list[str] = []
     # The rule's investigation guide (``entity_context.rule_guide``); absent when it has none.
     rule_guide: Optional[CaseRuleGuide] = None
+    # The emulated step that explains it (``findings.emulation``, #6773); None when none does.
+    emulation: Optional[Any] = None
 
 
 class RecheckMarkView(BaseModel):

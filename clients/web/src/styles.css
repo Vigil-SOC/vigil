@@ -5645,6 +5645,26 @@
       padding-left: 14px;
    }
 
+   /* The schedule (#6771): why a run would not start, under its row; the two numbers and Save */
+   .lim-emu-blocked {
+      grid-column: 1 / -1;
+      align-items: flex-start;
+   }
+
+   .lim-emu-blocked svg {
+      margin-top: 3px;
+   }
+
+   .lim-emu-sched {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--tx1);
+   }
+
    .lim-emu-err {
       grid-column: 1 / -1;
       justify-self: end;
@@ -5726,6 +5746,10 @@
 
       .lim-emu-err {
          justify-self: start;
+      }
+
+      .lim-emu-sched {
+         justify-content: flex-start;
       }
    }
 
@@ -7715,6 +7739,43 @@
       font-size: 13px;
       line-height: 1.4;
       color: var(--tx0);
+   }
+
+   /* An alert an emulated step explains (#6773): a quiet chip naming the technique, opening the run.
+      In a narrow column its text wraps inside the chip rather than being cut. */
+   .emu-mark {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      column-gap: 5px;
+      max-width: 100%;
+      align-self: flex-start;
+      margin-top: 3px;
+      padding: 1px 8px;
+      border: 1px solid var(--ln1);
+      border-radius: 8px;
+      background: var(--bg2);
+      color: var(--tx2);
+      font-size: 11px;
+      line-height: 1.5;
+      white-space: normal;
+      text-decoration: none;
+   }
+
+   .emu-mark b {
+      font-weight: 650;
+      color: var(--tx1);
+   }
+
+   .emu-mark span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+      font-family: var(--mono);
+   }
+
+   .emu-mark:hover {
+      border-color: var(--ln2);
+      color: var(--tx1);
    }
 
    .tq-score {

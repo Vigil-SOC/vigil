@@ -3657,9 +3657,21 @@ export interface TriageRow {
   threat_intel_check: ThreatIntelCheck | null
   /** A person's word that triage was wrong and the alert is real; null when none stands. */
   rescue: { by: string | null; at: string; reason: string | null } | null
+  /** The emulated step that explains this alert (#6773); null when none does. */
+  emulation: FindingEmulation | null
   finding_id: string | null
   created_at: string | null
   decided_at: string | null
+}
+
+/** A finding's emulation mark (#6773): the compose run step that explains it. */
+export interface FindingEmulation {
+  run_id: string
+  /** The step's id, or its 0-based index when it has none. */
+  step: string | number
+  technique: string
+  hostname: string | null
+  marked_at: string
 }
 
 /** People's precedent a triage dismissal was weighed on (#5772); `error` when it could not be read. */

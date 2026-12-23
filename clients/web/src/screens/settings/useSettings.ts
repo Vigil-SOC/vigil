@@ -1798,25 +1798,29 @@ export function useIngestionJob(dataType: 'finding' | 'history' = 'finding') {
 export function useEmulation() {
   const [data, setData] = useState<Emulation | null>(null)
   const [failed, setFailed] = useState(false)
-  const load = useCallback(
-    () =>
-      autonomyApi
-        .emulation()
-        .then((r) => {
-          setData(r.data)
-          setFailed(false)
-        })
-        .catch(() => setFailed(true)),
-    [],
-  )
+  // only the newest read or save lands: a slow re-read must not undo a save that answered first
+  const latest = useRef(0)
+  const load = useCallback(() => {
+    const seq = ++latest.current
+    return autonomyApi
+      .emulation()
+      .then((r) => {
+        if (seq !== latest.current) return
+        setData(r.data)
+        setFailed(false)
+      })
+      .catch(() => seq === latest.current && setFailed(true))
+  }, [])
   useEffect(() => {
     void load()
   }, [load])
   // refetch after a failure too: a 409 may mean someone stopped or edited meanwhile
   const save = useCallback(
-    async (body: { hosts?: string[]; addresses?: Record<string, string[]> }) => {
+    async (body: Parameters<typeof autonomyApi.updateEmulation>[0]) => {
+      const seq = ++latest.current
       try {
-        setData((await autonomyApi.updateEmulation(body)).data)
+        const { data: saved } = await autonomyApi.updateEmulation(body)
+        if (seq === latest.current) setData(saved)
       } catch (err) {
         await load()
         throw err
@@ -1824,5 +1828,6 @@ export function useEmulation() {
     },
     [load],
   )
-  return { data, failed, save }
+  // blocked reads the ceiling and the tools' classes: re-read when either changes
+  return { data, failed, save, reload: load }
 }
