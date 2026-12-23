@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { approvalsApi, type ApprovalAction, type NeedsYouItem } from '../../services/api'
 import { useAuth } from '../../contexts/AuthContext'
-import { refusalOf, typedReasons, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
+import { keepReason, reasonFor, refusalOf, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
 import { HoldButton } from '../../shared/HoldButton'
 import { ContainmentState, ContainmentTargets } from '../../shared/containment'
 import { canApprove, chosenCandidate, containmentOf, undoable, useOwnAccount, vendorName, type ContainmentCandidate } from '../../shared/containmentRead'
@@ -117,12 +117,6 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
   const onRefuse = useCallback((err: unknown, sourceId: string) => {
     const text = failText(err)
     if (responseStatus(err) === 409) setNotice({ id: sourceId, text })
-    // A refused reject gives back what was typed
-    const typed = typedReasons.get(sourceId)
-    if (typed && responseStatus(err) !== 409) {
-      setRejecting(sourceId)
-      setReason(typed)
-    }
     return text
   }, [failText])
   const fused = useFusedDecision(onRefuse)
@@ -177,8 +171,15 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
     clearNotice(id)
     setRejecting(null)
     setReason('')
-    typedReasons.set(id, text)
-    fused.reject({ source_id: id, title: a.title || 'this step' }, text, () => typedReasons.delete(id))
+    keepReason(id, text)
+    fused.reject({ source_id: id, title: a.title || 'this step' }, text, {
+      done: () => keepReason(id, ''),
+      // A refused reject opens its form again with what was typed
+      fail: () => {
+        setRejecting(id)
+        setReason(text)
+      },
+    })
   }
 
   const asks = rows.filter((a) => isCaseAskAction(a) && !undoesOf(a))
@@ -251,7 +252,7 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
                           disabled={locked}
                           onClick={() => {
                             setRejecting((open) => (open === id ? null : id))
-                            setReason(typedReasons.get(id) ?? '')
+                            setReason(reasonFor(id))
                           }}
                         >
                           Reject
@@ -318,7 +319,7 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
                       value={reason}
                       onChange={(event) => {
                         setReason(event.target.value)
-                        typedReasons.set(id, event.target.value)
+                        keepReason(id, event.target.value)
                       }}
                       placeholder="Why is this being rejected?"
                       autoFocus

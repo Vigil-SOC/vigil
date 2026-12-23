@@ -54,4 +54,6 @@ export function useDecisionFail(fallback: string): (err: unknown) => string {
 }
 
 /** Reasons typed for a reject, by item: they outlive the form, so a failed or undone reject gives them back. */
-export const typedReasons = new Map<string, string>()
+const typedReasons = new Map<string, string>()
+export const reasonFor = (id: string) => typedReasons.get(id) ?? ''
+export const keepReason = (id: string, text: string) => void (text.trim() ? typedReasons.set(id, text) : typedReasons.delete(id))

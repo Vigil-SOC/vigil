@@ -3,6 +3,8 @@ import { approvalsApi } from '../services/api'
 import { useToast } from './toast'
 
 type DecisionTarget = { source_id: string; title: string }
+/** What the caller does once the server has answered: `done` on success, `fail` on a refusal. */
+type After = { done?: () => void; fail?: () => void }
 
 /**
  * A reversible approve and every reject of a Needs-you item, through the toast's undo fuse.
@@ -14,12 +16,13 @@ export function useFusedDecision(failText: (err: unknown, sourceId: string) => s
   const { notifyUndoable } = useToast()
 
   const fuse = useCallback(
-    (item: DecisionTarget, noun: string, past: string, commit: () => Promise<unknown>, onDone?: () => void) =>
+    (item: DecisionTarget, noun: string, past: string, commit: () => Promise<unknown>, after?: After) =>
       notifyUndoable({
         key: item.source_id,
         // Nothing is sent until the countdown ends: say so, so it never reads as done
         text: `${noun} about to be sent: ${item.title}`,
-        onDone,
+        onDone: after?.done,
+        onFail: after?.fail,
         commit,
         doneText: `${past}: ${item.title}`,
         failText: (err) => failText(err, item.source_id),
@@ -28,14 +31,14 @@ export function useFusedDecision(failText: (err: unknown, sourceId: string) => s
   )
 
   const approve = useCallback(
-    (item: DecisionTarget, candidate?: string, onDone?: () => void) =>
-      fuse(item, 'Approval', 'Approved', () => approvalsApi.approve(item.source_id, candidate), onDone),
+    (item: DecisionTarget, candidate?: string, after?: After) =>
+      fuse(item, 'Approval', 'Approved', () => approvalsApi.approve(item.source_id, candidate), after),
     [fuse],
   )
 
   const reject = useCallback(
-    (item: DecisionTarget, reason: string, onDone?: () => void) =>
-      fuse(item, 'Rejection', 'Rejected', () => approvalsApi.reject(item.source_id, reason), onDone),
+    (item: DecisionTarget, reason: string, after?: After) =>
+      fuse(item, 'Rejection', 'Rejected', () => approvalsApi.reject(item.source_id, reason), after),
     [fuse],
   )
 

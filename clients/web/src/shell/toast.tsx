@@ -32,6 +32,8 @@ interface UndoableOpts {
   failText: (err: unknown) => string
   /** runs once the commit has landed, never before */
   onDone?: () => void
+  /** runs when the commit is refused or fails, before the error toast */
+  onFail?: () => void
 }
 
 interface ToastCtx {
@@ -110,7 +112,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 o.onDone?.()
                 notify('ok', o.doneText)
               },
-              (err: unknown) => notify('err', o.failText(err)),
+              (err: unknown) => {
+                o.onFail?.()
+                notify('err', o.failText(err))
+              },
             )
             .finally(() => {
               // the key stays pending while the commit is in flight so the card can't flash back

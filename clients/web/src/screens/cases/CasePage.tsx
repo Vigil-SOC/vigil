@@ -33,7 +33,7 @@ import { RunModal, type RunSeed } from '../workflows/WorkflowsScreen'
 import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
 import { useFusedDecision } from '../../shell/useFusedDecision'
-import { refusalOf, typedReasons, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
+import { keepReason, reasonFor, refusalOf, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
 import { EmptyState } from '../../shared/ui'
 import { Markdown } from '../../shared/Markdown'
 import { useAuth } from '../../contexts/AuthContext'
@@ -426,7 +426,7 @@ function ApproveButton({ item, busy, onApprove, label, picked = null }: NeedProp
 }
 
 function RejectForm({ item, busy, onReject }: NeedProps) {
-  const [reason, setReason] = useState(() => typedReasons.get(item.source_id) ?? '')
+  const [reason, setReason] = useState(() => reasonFor(item.source_id))
   return (
     <form
       className="needs-reject"
@@ -445,7 +445,7 @@ function RejectForm({ item, busy, onReject }: NeedProps) {
         value={reason}
         onChange={(event) => {
           setReason(event.target.value)
-          typedReasons.set(item.source_id, event.target.value)
+          keepReason(item.source_id, event.target.value)
         }}
         placeholder="Why is this being rejected?"
         autoFocus
@@ -480,7 +480,7 @@ function OpenCaseNeed({ item }: { item: NeedsYouItem }) {
 
 function CaseNeed(props: NeedProps) {
   const { item, busy, board = [] } = props
-  const [rejecting, setRejecting] = useState(() => typedReasons.has(item.source_id))
+  const [rejecting, setRejecting] = useState(() => reasonFor(item.source_id) !== '')
   const [picked, setPicked] = useState<string | null>(null)
   const offer = useDecisionOffer()(item)
   const waited = waiting(item.created_at)
@@ -754,7 +754,7 @@ function ParkedNeed({ item, waited, fold, onTab }: { item: NeedsYouItem; waited:
 /** One proposed action as a row: title, reversibility, its own Approve and Reject. */
 function CaseNeedRow(props: NeedProps) {
   const { item, busy } = props
-  const [rejecting, setRejecting] = useState(() => typedReasons.has(item.source_id))
+  const [rejecting, setRejecting] = useState(() => reasonFor(item.source_id) !== '')
   const [picked, setPicked] = useState<string | null>(null)
   const offer = useDecisionOffer()(item)
   const containment = containmentOf(item.containment)
@@ -1786,6 +1786,8 @@ export function CasePage({
     }
   }
 
+  // Fused decisions the server refused: they never left, so the settle effect keeps them in the block.
+  const refused = useRef(new Set<string>())
   // a fused commit just landed or failed (maybe after this page was closed and reopened): refresh.
   // onChanged is a fresh closure each render, so it is read through a ref, not an effect dependency.
   const onChangedRef = useRef(onChanged)
@@ -1799,7 +1801,7 @@ export function CasePage({
     if (seenSettled.current === settled) return
     seenSettled.current = settled
     // What was just sent leaves the block now, not when the re-read lands; a failed one comes back with it.
-    const sent = before.filter((key) => !pending.includes(key))
+    const sent = before.filter((key) => !pending.includes(key) && !refused.current.delete(key))
     if (sent.length > 0) setNeedsItems((items) => items.filter((it) => !sent.includes(it.source_id)))
     void loadNeeds()
     onChangedRef.current()
@@ -1837,7 +1839,7 @@ export function CasePage({
   const approve = (item: NeedsYouItem, candidate?: string) =>
     void throughQueue(item, (served) => {
       const done = () => answered(served, 'approve')
-      if (served.reversibility === 'reversible') fused.approve(served, candidate, done)
+      if (served.reversibility === 'reversible') fused.approve(served, candidate, { done, fail: () => refused.current.add(served.source_id) })
       else
         void decide(served.source_id, async () => {
           await approvalsApi.approve(served.source_id, candidate)
@@ -1847,9 +1849,12 @@ export function CasePage({
 
   const reject = (item: NeedsYouItem, reason: string) =>
     void throughQueue(item, (served) =>
-      fused.reject(served, reason, () => {
-        typedReasons.delete(served.source_id)
-        answered(served, 'reject')
+      fused.reject(served, reason, {
+        done: () => {
+          keepReason(served.source_id, '')
+          answered(served, 'reject')
+        },
+        fail: () => refused.current.add(served.source_id),
       }),
     )
 
