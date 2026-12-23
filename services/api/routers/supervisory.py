@@ -74,6 +74,9 @@ class HistoryEntryResponse(BaseModel):
     undoable: bool | None = None
     by_vigil: bool | None = None
     why: str | None = None
+    # applied only: {version, model} at the apply, and the follow-up's result.
+    context: dict | None = None
+    result: dict | None = None
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -207,7 +210,8 @@ def undo_apply(
     """Put the setting back to its value before an apply, when nothing has
     changed it since. Returns the new history entry.
 
-    The same change is not suggested again for 30 days.
+    The same change is not suggested again for 30 days; if its follow-up read
+    worse, not while the Vigil version and the function's model are the same.
     """
     with unit_of_work() as locked:
         _entry, row = _refusing(store.locked_applied, locked, history_id)

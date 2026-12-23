@@ -145,6 +145,7 @@ def _tick(settings: Settings, interval: int) -> dict[str, Any] | None:
                             **proposal,
                             held_incident=held,
                             medic_unread=incidents is None,
+                            check_name=name,
                         )
                         is not None
                     ):
