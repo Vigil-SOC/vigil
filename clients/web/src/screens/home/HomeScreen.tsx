@@ -30,6 +30,7 @@ import { errorText, responseStatus } from '../../shared/errorText'
 import { spanText } from '../../shared/duration'
 import { parseUtc } from '../../shared/utc'
 import { useAuth } from '../../contexts/AuthContext'
+import { SAMPLE_CLEAR_NEEDS } from '../settings/DataIngestion'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { reportStamp } from '../report/stamp'
 import { ConfirmDialog } from '../../shared/ui'
@@ -527,6 +528,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const { notify, pending, settled } = useToast()
   const { hasPermission, can } = useAuth()
   const canRunReport = hasPermission('platform.write')
+  const canClearSamples = can('delete /api/ingest/sample-alerts')
   const canUploadTickets = can('post /api/parallel-run/{run_id}/tickets')
   const [reportLine, setReportLine] = useState<Schema<'Day1Status'> | null>(null)
   const [reportError, setReportError] = useState<string | null>(null)
@@ -827,7 +829,8 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
     </button>
   )
   // Later commands stay in the palette. A trailing space is the bar's signal to open that command's preview.
-  const shownChips = fillCommand ? LIVE_COMMANDS : []
+  // Only the commands this person can run are offered.
+  const shownChips = fillCommand ? LIVE_COMMANDS.filter((c) => can(c.needs.route)) : []
   const boardClear = shownCount === 0 && shown.length === 0 && !error && !noAlerts
 
   const openDeclare = () => {
@@ -1050,7 +1053,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                 <h3>Not ready to connect yet?</h3>
                 <p>
                   Load a day of demo data from a sample estate, or send a few sample alerts and watch Vigil triage
-                  them. Both are labelled and can be cleared in one click.
+                  them. {canClearSamples ? 'Both are labelled and can be cleared in one click.' : `Both are labelled. ${SAMPLE_CLEAR_NEEDS}`}
                 </p>
                 <div className="home-notready-actions">
                   {!setup.demo_enabled && (

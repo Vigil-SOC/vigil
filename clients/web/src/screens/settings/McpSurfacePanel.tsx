@@ -197,7 +197,7 @@ export default function McpSurfacePanel({ notify }: SectionProps) {
         <div className="mcp-callout" role="status">
           <span>
             <Icon name="alert" size={16} /> The surface is on, but no API token exists, so every
-            request is refused. Mint one under <Link className="underline" to="/settings?section=users">Settings › Users</Link>.
+            request is refused. Mint one under <Link className="underline" to="/settings?section=tokens">Settings › System › API tokens</Link>.
           </span>
         </div>
       )}

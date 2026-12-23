@@ -1062,23 +1062,23 @@ def _record_case_activity(
     case_id: str, activity_type: str, description: str, details: Dict
 ) -> None:
     """Add an entry to the Case's activity. Raises on failure."""
+    from core.auth.permissions import builtin_reader
     from core.cases.agent_closure import activity_actor
-    from core.storage.models import Case
+    from core.storage.service import append_to_case, in_database
 
-    with get_db_manager().session_scope() as session:
-        case = session.get(Case, case_id)
-        if case is None:
+    # Intake reaches a restricted case too, as the attach does (#4354). Nothing
+    # retries this note, so it waits for the case however long it is held.
+    with builtin_reader(), get_db_manager().session_scope() as session:
+        in_database(session)
+        entry = {
+            "timestamp": utcnow().isoformat() + "Z",
+            "activity_type": activity_type,
+            "description": description,
+            "details": details,
+            **activity_actor(ORCHESTRATOR_ACTOR, session),
+        }
+        if append_to_case(session, case_id, {"activities": entry}, wait=True) is None:
             raise LookupError(f"case {case_id} is gone")
-        case.activities = [
-            *(case.activities or []),
-            {
-                "timestamp": utcnow().isoformat() + "Z",
-                "activity_type": activity_type,
-                "description": description,
-                "details": details,
-                **activity_actor(ORCHESTRATOR_ACTOR, session),
-            },
-        ]
 
 
 def _record_merge_activity(
@@ -3808,6 +3808,7 @@ class Orchestrator:
         or was refused for budget and the key has room again
         (core/cases/run_retry.py), through the same path intake uses, while there
         is capacity and budget."""
+        from core.auth.permissions import builtin_reader
         from core.cases.run_retry import budget_room, note_retry, retries_due
 
         def due():
@@ -3850,7 +3851,8 @@ class Orchestrator:
             )
 
             def note():
-                with get_db_manager().session_scope() as session:
+                # As the run it notes: Vigil's own, so a restricted case too.
+                with builtin_reader(), get_db_manager().session_scope() as session:
                     note_retry(session, item)
 
             try:

@@ -239,11 +239,7 @@ type OutputCap = (typeof RUNGS)["output_cap"][number];
 // gateway or the model failing, not the model answering. Asked again after these
 // pauses; still empty, the call fails as a ModelSilent rather than handing the role
 // an empty answer it then blames on itself.
-let silentPauses: readonly number[] = [2_000, 8_000];
-
-export function setSilentPauses(pauses: readonly number[]): void {
-  silentPauses = pauses;
-}
+const silentPauses: readonly number[] = [2_000, 8_000];
 
 export class ModelSilent extends ProviderError {
   constructor(message: string, tokens: TokenCounts) {

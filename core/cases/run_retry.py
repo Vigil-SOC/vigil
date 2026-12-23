@@ -199,35 +199,35 @@ def _failures_in_a_row(runs: List[tuple]) -> int:
 
 
 def note_retry(session, item: Dict[str, Any]) -> None:
-    """Record on the case that its investigation was run again, and why."""
+    """Record on the case that its investigation was run again, and why.
+
+    Added under the case's lock, with its trail entry. Nothing retries the
+    note, so it waits for a busy case."""
     from core.agents.builtins import ORCHESTRATOR_ACTOR
     from core.cases.agent_closure import activity_actor
-    from core.storage.models import Case
+    from core.storage.service import append_to_case, in_database
 
-    case = session.get(Case, item["case_id"])
-    if case is None:
-        return
-    case.activities = [
-        *(case.activities or []),
-        {
-            "timestamp": utcnow().isoformat() + "Z",
-            "activity_type": RETRY_ACTIVITY,
-            "description": (
-                "The investigation was refused because the model budget was "
-                "spent and was run again after it had room"
-                if item.get("stop_cause") == BUDGET_REFUSED
-                else "The investigation failed for a passing reason"
-                + (f" ({item['stop_cause']})" if item.get("stop_cause") else "")
-                + f" and was run again: {str(item.get('reason') or '')[:200]}"
-            ),
-            "details": {
-                "failed_run_id": item["run_id"],
-                "failed_investigation_id": item["investigation_id"],
-                "stop_cause": item.get("stop_cause"),
-            },
-            **activity_actor(ORCHESTRATOR_ACTOR, session),
+    entry = {
+        "timestamp": utcnow().isoformat() + "Z",
+        "activity_type": RETRY_ACTIVITY,
+        "description": (
+            "The investigation was refused because the model budget was "
+            "spent and was run again after it had room"
+            if item.get("stop_cause") == BUDGET_REFUSED
+            else "The investigation failed for a passing reason"
+            + (f" ({item['stop_cause']})" if item.get("stop_cause") else "")
+            + f" and was run again: {str(item.get('reason') or '')[:200]}"
+        ),
+        "details": {
+            "failed_run_id": item["run_id"],
+            "failed_investigation_id": item["investigation_id"],
+            "stop_cause": item.get("stop_cause"),
         },
-    ]
+        **activity_actor(ORCHESTRATOR_ACTOR, session),
+    }
+    append_to_case(
+        in_database(session), item["case_id"], {"activities": entry}, wait=True
+    )
 
 
 # The Overview and the bell poll; one quota read serves them for this long.

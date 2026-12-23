@@ -854,7 +854,8 @@ export interface paths {
          *
          *     Declared before ``/approvals/{action_id}`` so the literal path is not
          *     read as an action id. Uncapped: the decisions list stops at 500.
-         *     Containments are resolved, and requested ones read again, first.
+         *     Containments are resolved, and requested ones read again, first. Each
+         *     proposal says whether the caller may approve and reject it.
          */
         get: operations["get_api_approvals_needs-you"];
         put?: never;
@@ -2904,6 +2905,9 @@ export interface paths {
         /**
          * Add Case Activity
          * @description Add an activity/action to a case.
+         *
+         *     Not async: the append waits for the case's lock, which must not stall the
+         *     event loop a holder needs to commit.
          *
          *     Args:
          *         case_id: The case ID
@@ -10768,7 +10772,8 @@ export interface paths {
          *
          *     Declared before ``/approvals/{action_id}`` so the literal path is not
          *     read as an action id. Uncapped: the decisions list stops at 500.
-         *     Containments are resolved, and requested ones read again, first.
+         *     Containments are resolved, and requested ones read again, first. Each
+         *     proposal says whether the caller may approve and reject it.
          */
         get: operations["get_api_v1_approvals_needs-you"];
         put?: never;
@@ -13938,6 +13943,12 @@ export interface components {
         CaseCommentsResponse: {
             /** Comments */
             comments: components["schemas"]["CaseCommentSchema"][];
+            /**
+             * Withheld From Runs
+             * @default off
+             * @enum {string}
+             */
+            withheld_from_runs: "off" | "parallel_run" | "unchecked";
         };
         /**
          * CaseConflictResponse
@@ -19341,10 +19352,25 @@ export interface components {
              */
             args?: string | null;
             /**
+             * Blocked
+             * @description Why can_approve is false: the caller lacks the permission to decide, or four-eyes refuses the proposer. None when nothing blocks.
+             */
+            blocked?: ("permission" | "four_eyes") | null;
+            /**
+             * Can Approve
+             * @description A proposal: whether the caller may approve (or accept) it now. False under four-eyes for who proposed it, or without the permission.
+             */
+            can_approve?: boolean | null;
+            /**
              * Can Carry Out
              * @description An approval or checkpoint: whether Vigil can carry the step out. False is a recommendation: Accept records it as accepted, not carried out.
              */
             can_carry_out?: boolean | null;
+            /**
+             * Can Reject
+             * @description A proposal: whether the caller may reject it.
+             */
+            can_reject?: boolean | null;
             /**
              * Case Id
              * @description The first of case_ids: the case that asked.

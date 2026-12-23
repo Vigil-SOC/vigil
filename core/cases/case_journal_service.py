@@ -2,7 +2,8 @@
 
 Activities, timeline entries, resolution steps and techniques are JSON lists on
 the Case record, so adding one is a read, an append and a write rather than an
-insert. Findings are not: each link is its own row, inserted or deleted on its
+insert. All three happen under the case's lock (``append_to_case``), so two
+additions made at the same moment both land. Findings are not lists: each link is its own row, inserted or deleted on its
 own, so an alert attached at the same moment is not written away.
 
 They live here because two callers perform them -- the `/api/v1` routes and
@@ -26,7 +27,7 @@ substitute, or test around.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from core.cases.agent_closure import activity_actor
 from core.storage.database_data_service import DatabaseDataService
@@ -65,18 +66,18 @@ def _now() -> str:
     return utcnow().isoformat() + "Z"
 
 
-def _existing(
-    service: DatabaseDataService, case_id: str, field: str
-) -> Optional[List[Any]]:
-    """The Case's current value for ``field``, or None when there is no Case.
-
-    An absent field reads as an empty list: a Case that has never had an
-    activity has no activities, which is not the same as not existing.
-    """
-    case = service.get_case(case_id)
-    if not case:
-        return None
-    return case.get(field) or []
+def _appended(
+    service: DatabaseDataService,
+    case_id: str,
+    column: str,
+    entry: Dict,
+) -> Optional[Dict]:
+    """``entry``, once added to the Case's ``column`` under its lock; None when
+    there is no Case or the write failed."""
+    written = service.append_to_case(case_id, {column: entry})
+    if written is False:
+        logger.error("Could not add to %s on case %s", column, case_id)
+    return entry if written else None
 
 
 def append_activity(
@@ -87,10 +88,6 @@ def append_activity(
     details: Optional[Dict] = None,
 ) -> Optional[Dict]:
     """Record that something happened on this Case. Returns the new entry."""
-    activities = _existing(service, case_id, "activities")
-    if activities is None:
-        return None
-
     # The actor is the session (cookie user, bound caller, or nobody). The
     # body does not name one: a client-supplied actor would be a claim.
     entry = {
@@ -100,12 +97,7 @@ def append_activity(
         "details": details or {},
         **activity_actor(),
     }
-    activities.append(entry)
-
-    if not service.update_case(case_id, activities=activities):
-        logger.error("Could not append an activity to case %s", case_id)
-        return None
-    return entry
+    return _appended(service, case_id, "activities", entry)
 
 
 def append_resolution_step(
@@ -116,22 +108,13 @@ def append_resolution_step(
     result: Optional[str] = None,
 ) -> Optional[Dict]:
     """Record a remediation step. Returns the new step."""
-    steps = _existing(service, case_id, "resolution_steps")
-    if steps is None:
-        return None
-
     step = {
         "timestamp": _now(),
         "description": description,
         "action_taken": action_taken,
         "result": result,
     }
-    steps.append(step)
-
-    if not service.update_case(case_id, resolution_steps=steps):
-        logger.error("Could not append a resolution step to case %s", case_id)
-        return None
-    return step
+    return _appended(service, case_id, "resolution_steps", step)
 
 
 def append_timeline_entry(
@@ -145,26 +128,16 @@ def append_timeline_entry(
     """Record when something happened, not when it was written down.
 
     ``event_time`` is the event's own time and defaults to now. The list is
-    kept in that order rather than insertion order, because a timeline read
-    out of order is worse than no timeline.
+    kept in that order rather than insertion order (the append sorts it),
+    because a timeline read out of order is worse than no timeline.
     """
-    timeline = _existing(service, case_id, "timeline")
-    if timeline is None:
-        return None
-
     entry = {
         "timestamp": event_time or _now(),
         "event_type": event_type,
         "description": event_description,
         "details": details or {},
     }
-    timeline.append(entry)
-    timeline.sort(key=lambda e: e["timestamp"])
-
-    if not service.update_case(case_id, timeline=timeline):
-        logger.error("Could not append a timeline entry to case %s", case_id)
-        return None
-    return entry
+    return _appended(service, case_id, "timeline", entry)
 
 
 def merge_mitre_techniques(
@@ -175,18 +148,11 @@ def merge_mitre_techniques(
     A union, not an append: naming a technique twice is not a second sighting
     of it. Returns which ids were new and the full set afterwards.
     """
-    existing = _existing(service, case_id, "mitre_techniques")
-    if existing is None:
-        return None
-
-    before = set(existing)
-    added = sorted(set(technique_ids) - before)
-    combined = sorted(before | set(technique_ids))
-
-    if not service.update_case(case_id, mitre_techniques=combined):
+    result = service.add_case_techniques(case_id, technique_ids)
+    if result is False:
         logger.error("Could not add techniques to case %s", case_id)
         return None
-    return {"added": added, "all": combined}
+    return result
 
 
 def link_finding(

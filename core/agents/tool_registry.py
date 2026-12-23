@@ -23,7 +23,7 @@ from core.auth.permissions import (
     permission_refusal,
     run_content_refusal,
 )
-from core.cases.agent_closure import actor, service_session, title_edited_activities
+from core.cases.agent_closure import actor, service_session, title_edited_activity
 from core.cases.assignee import OwnerNotReader, require_owner_reads
 from core.cases.case_handoff import (
     OwnerCannotWrite,
@@ -998,6 +998,8 @@ def update_case(
         return refusal
 
     updates: Args = {}
+    # One new entry per list, added under the case's lock with the rest.
+    entries: Args = {}
     claims = current_claims()
     # A run's own agent (no principal behind the call) renames through the run's
     # retitle rule, after the rest is written.
@@ -1014,8 +1016,8 @@ def update_case(
         updates["title"] = title
         # Marked only when a principal stands behind the call (chat, /mcp): a run's
         # own agent renaming the case must not hold off the run's retitle.
-        if current_caller() and (edited := title_edited_activities(case, title)):
-            updates["activities"] = edited
+        if current_caller() and (edited := title_edited_activity(case, title)):
+            entries["activities"] = edited
     if description:
         updates["description"] = description
     if status is not None:
@@ -1041,9 +1043,10 @@ def update_case(
             except (OwnerCannotWrite, OwnerOffTeam, OwnerNotReader) as exc:
                 return {"error": exc.message, "code": exc.code}
     if add_note:
-        notes = list(case.get("notes") or [])
-        notes.append({"timestamp": utcnow().isoformat() + "Z", "content": add_note})
-        updates["notes"] = notes
+        entries["notes"] = {
+            "timestamp": utcnow().isoformat() + "Z",
+            "content": add_note,
+        }
 
     # Open work keeps a current owner or none, refused before anything is
     # written. Demo mode has no accounts to judge against.
@@ -1064,7 +1067,9 @@ def update_case(
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
     with service_session() if change else nullcontext() as session:
-        if updates and not data.update_case(case_id, session=session, **updates):
+        if (updates or entries) and not data.append_to_case(
+            case_id, entries, session=session, **updates
+        ):
             return {"error": "Failed to update case"}
         if change:
             record_status_change(

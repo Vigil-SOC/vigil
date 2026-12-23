@@ -9,6 +9,7 @@ import SystemSection from './SystemSection'
 import FederationSection from './FederationSection'
 import UsersSection from './UsersSection'
 import SessionsSection from './SessionsSection'
+import TokensCard from './TokensCard'
 import AutoInvestigateSection from './AutoInvestigateSection'
 import DeveloperSection from './DeveloperSection'
 import AiConfigSection from './AiConfigSection'
@@ -26,7 +27,7 @@ import OperatorInstructionsSection, { OPERATOR_INSTRUCTIONS_DESC } from './Opera
 import SelectionSection from './SelectionSection'
 import NavigationSection from './NavigationSection'
 import AccountSection from './AccountSection'
-import { useAuth } from '../../contexts/AuthContext'
+import { useAuth, type RouteKey } from '../../contexts/AuthContext'
 import { ENTITIES_CLEAR } from '../../shell/landing'
 import type { SectionProps } from './types'
 
@@ -45,7 +46,7 @@ type NavKey =
   | 'entity-facts'
   | 'system'
 
-type SystemTabKey = 'services' | 'system' | 'general' | 'jurisdictions' | 'dev' | 'users' | 'sessions' | 'account' | 'appearance'
+type SystemTabKey = 'services' | 'system' | 'general' | 'jurisdictions' | 'dev' | 'users' | 'tokens' | 'sessions' | 'account' | 'appearance'
 
 interface NavDef {
   key: NavKey
@@ -57,6 +58,8 @@ interface NavDef {
   ownsHead?: boolean
   /** shown only to holders of this permission; absent, shown to everyone */
   perm?: string
+  /** shown when this says so, in place of perm: for an item more than one gate opens */
+  show?: (can: (route: RouteKey) => boolean) => boolean
 }
 
 interface SystemTabDef {
@@ -67,7 +70,15 @@ interface SystemTabDef {
   perm?: string
   /** shown only to a hidden-identity person */
   hiddenOnly?: boolean
+  /** left out for a hidden-identity person, whose own account page already holds it */
+  notHidden?: boolean
   Component: (props: SectionProps) => JSX.Element
+}
+
+function TokensSection({ notify }: SectionProps) {
+  const { hasPermission } = useAuth()
+  // acting on someone else's token is checked in the route's body, so no gate in the table says it
+  return <TokensCard notify={notify} canManage={hasPermission('users.write')} />
 }
 
 const SYSTEM_TAB_DEFS: SystemTabDef[] = [
@@ -77,6 +88,8 @@ const SYSTEM_TAB_DEFS: SystemTabDef[] = [
   { key: 'jurisdictions', label: 'Jurisdictions & kinds', perm: 'platform.read', Component: SelectionSection },
   { key: 'dev', label: 'Developer', devOnly: true, perm: 'platform.read', Component: DeveloperSection },
   { key: 'users', label: 'Team & access', perm: 'platform.read', Component: UsersSection },
+  // everyone's own tokens: the routes need only a sign-in, so the tab is not behind Team & access
+  { key: 'tokens', label: 'API tokens', notHidden: true, Component: TokensSection },
   { key: 'sessions', label: 'Sessions', perm: 'sessions.manage', Component: SessionsSection },
   // a hidden-identity person's own account, where they land
   { key: 'account', label: 'Your account', hiddenOnly: true, Component: AccountSection },
@@ -92,7 +105,7 @@ const SYSTEM_KEYS = new Set<string>([...SYSTEM_TABS.map((tab) => tab.key), 'navi
 // route the server refuses them until it hides identities (#6993).
 function visibleTabs(hasPermission: (perm: string) => boolean) {
   const hidden = !hasPermission(ENTITIES_CLEAR)
-  return SYSTEM_TABS.filter((item) => (hidden ? !item.perm : !item.hiddenOnly && (!item.perm || hasPermission(item.perm))))
+  return SYSTEM_TABS.filter((item) => (hidden ? !item.perm && !item.notHidden : !item.hiddenOnly && (!item.perm || hasPermission(item.perm))))
 }
 
 function SystemTabs({ notify }: SectionProps) {
@@ -132,7 +145,7 @@ const NAV: NavDef[] = [
   { key: 'mcp-clients', label: 'Connect clients to Vigil', desc: MCP_CLIENTS_DESC, icon: 'bot', Component: McpSurfacePanel, perm: 'integrations.read' },
   { key: 'alert-collection', label: 'Alert collection', desc: 'Pull alerts from your SIEM and EDR tools on a schedule, so agents can start on them without anyone forwarding them.', icon: 'graph', Component: FederationSection, perm: 'platform.read' },
   { key: 'sla', label: 'SLA policies', desc: SLA_DESC, icon: 'clock', Component: SlaPoliciesSection, ownsHead: true, perm: 'platform.read' },
-  { key: 'autoinvestigate', label: 'Limits & autonomy', desc: 'How much Vigil may do without you: whether agents start on their own, how many run at once, what they may spend, and which tools may act alone.', icon: 'bolt', Component: AutoInvestigateSection, perm: 'ai_autonomy.read' },
+  { key: 'autoinvestigate', label: 'Limits & autonomy', desc: 'How much Vigil may do without you: whether agents start on their own, how many run at once, what they may spend, and which tools may act alone.', icon: 'bolt', Component: AutoInvestigateSection, show: (can) => can('get /api/config/orchestrator') || can('post /api/orchestrator/kill') },
   { key: 'data', label: 'Data & uploads', desc: 'Bring data in without a live connector, and manage the detection rules applied to it.', icon: 'upload', Component: DataUploadsSection, perm: 'platform.read' },
   { key: 'audit', label: 'Audit', desc: AUDIT_DESC, icon: 'shield', Component: AuditSection, ownsHead: true, perm: 'audit.read' },
   { key: 'entity-facts', label: 'Entity facts', desc: 'What Vigil holds about the users, hosts and addresses in findings, from where, how old it is, how often triage reuses it, and the limits it is kept under.', icon: 'user', Component: EntityFactsSection, perm: 'findings.read' },
@@ -162,9 +175,10 @@ export default function SettingsScreen(props: ConsoleScreenProps) {
 function SettingsLayout({ setViewFull, openChat }: ConsoleScreenProps) {
   const [searchParams, setSearchParams] = useSearchParams()
   const sectionParam = searchParams.get('section')
-  const { hasPermission } = useAuth()
+  const { hasPermission, can } = useAuth()
   const hidden = !hasPermission(ENTITIES_CLEAR)
-  const nav = NAV.filter((item) => (hidden ? !item.perm : !item.perm || hasPermission(item.perm)))
+  // show() asks can(), which already refuses a hidden-identity person
+  const nav = NAV.filter((item) => (item.show ? item.show(can) : !item.perm || (!hidden && hasPermission(item.perm))))
   const active = resolveNav(sectionParam, searchParams.get('tab'), nav)
   const { notify } = useToast()
   const { attention } = useIntegrationsState()

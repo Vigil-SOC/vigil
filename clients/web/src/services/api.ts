@@ -3079,6 +3079,8 @@ export const orchestratorApi = {
   // What keeps alerts from moving, for the banners and the status line.
   getStatus: () => api.get<OrchestratorStatus>('/orchestrator/status'),
   kill: () => api.post('/orchestrator/kill'),
+  // The gentler turn-down: automatic investigation off, nothing else stopped. Its own gate, not the config save's.
+  disable: () => api.post('/orchestrator/disable'),
   purgeAll: () => api.post('/orchestrator/investigations/purge'),
   // Queues a run as a Human Ask. no_case is only for the MITRE analyst (Emulate).
   investigate: (body: { workflow_id: string; hypothesis: string; no_case?: boolean }) =>

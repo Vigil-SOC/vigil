@@ -8,7 +8,7 @@ import { serverUnreachable } from './chatCache'
 export type Phase = 'loading' | 'ready' | 'error'
 
 /** The current user's conversations, newest activity first. `query` is `q`. */
-export function useConversations(includeArchived = false, query = '', userId: string | null = null) {
+export function useConversations(includeArchived = false, query = '', userId: string | null = null, enabled = true) {
   const [items, setItems] = useState<ConversationSummary[]>([])
   const [phase, setPhase] = useState<Phase>('loading')
   const [offline, setOffline] = useState(false)
@@ -34,6 +34,7 @@ export function useConversations(includeArchived = false, query = '', userId: st
   }, [query])
 
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     const needle = q.trim()
     conversationsApi
@@ -52,7 +53,7 @@ export function useConversations(includeArchived = false, query = '', userId: st
     return () => {
       cancelled = true
     }
-  }, [includeArchived, q, reloadKey, userId])
+  }, [includeArchived, q, reloadKey, userId, enabled])
 
   return { items, phase, reload, offline }
 }

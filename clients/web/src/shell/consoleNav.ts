@@ -17,6 +17,17 @@ export const SCREEN_PERMS: Partial<Record<ConsoleScreenKey, string>> = {
   supervisory: 'ai_autonomy.read',
 }
 
+/** What each gated screen needs, in words for the Access denied page: a kind of access, never a permission key or a role. */
+export const SCREEN_ACCESS: Partial<Record<ConsoleScreenKey, string>> = {
+  cases: 'read cases',
+  detections: 'read detection rules',
+  home: 'approve the AI’s decisions',
+  medic: 'read Medic',
+  report: 'read platform settings',
+  review: 'read cases',
+  supervisory: 'read AI autonomy settings',
+}
+
 /** Each screen's first read, asked of can() for a hidden-identity person: a
  *  screen whose read the server refuses them is not offered (#6993). Settings is
  *  absent: it holds their own account. An extension screen reads its session token. */

@@ -33,6 +33,7 @@ import { RunModal, type RunSeed } from '../workflows/WorkflowsScreen'
 import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
 import { useFusedDecision } from '../../shell/useFusedDecision'
+import { keepReason, reasonFor, refusalOf, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
 import { EmptyState } from '../../shared/ui'
 import { Markdown } from '../../shared/Markdown'
 import { useAuth } from '../../contexts/AuthContext'
@@ -159,7 +160,6 @@ function TrustStrip({ row, ceiling, workflowId }: { row: WorkflowAgreement | und
   )
 }
 
-const decisionFailText = (error: unknown) => errorDetail(error, 'Could not update that decision')
 
 /** How long a decision has waited: "4 min 12 s", "7 h 5 min", "3 d 2 h". Empty when the stamp doesn't parse. */
 function waiting(since: string): string {
@@ -417,7 +417,7 @@ function ApproveButton({ item, busy, onApprove, label, picked = null }: NeedProp
 }
 
 function RejectForm({ item, busy, onReject }: NeedProps) {
-  const [reason, setReason] = useState('')
+  const [reason, setReason] = useState(() => reasonFor(item.source_id))
   return (
     <form
       className="needs-reject"
@@ -434,7 +434,10 @@ function RejectForm({ item, busy, onReject }: NeedProps) {
         className="feedback-box"
         aria-label="Rejection reason"
         value={reason}
-        onChange={(event) => setReason(event.target.value)}
+        onChange={(event) => {
+          setReason(event.target.value)
+          keepReason(item.source_id, event.target.value)
+        }}
         placeholder="Why is this being rejected?"
         autoFocus
       />
@@ -468,8 +471,9 @@ function OpenCaseNeed({ item }: { item: NeedsYouItem }) {
 
 function CaseNeed(props: NeedProps) {
   const { item, busy, board = [] } = props
-  const [rejecting, setRejecting] = useState(false)
+  const [rejecting, setRejecting] = useState(() => reasonFor(item.source_id) !== '')
   const [picked, setPicked] = useState<string | null>(null)
+  const offer = useDecisionOffer()(item)
   const waited = waiting(item.created_at)
   const approving = approvedRows(item, board)
   const containment = containmentOf(item.containment)
@@ -519,18 +523,20 @@ function CaseNeed(props: NeedProps) {
         )}
       </dl>
       <div className="needs-actions">
-        <ApproveButton {...props} picked={picked} />
-        <button
-          type="button"
-          className="btn neutral"
-          aria-expanded={rejecting}
-          disabled={busy}
-          onClick={() => setRejecting((open) => !open)}
-        >
-          Reject
-        </button>
+        {offer.approve ? <ApproveButton {...props} picked={picked} /> : offer.note && <span className="needs-blocked">{offer.note}</span>}
+        {offer.reject && (
+          <button
+            type="button"
+            className="btn neutral"
+            aria-expanded={rejecting}
+            disabled={busy}
+            onClick={() => setRejecting((open) => !open)}
+          >
+            Reject
+          </button>
+        )}
       </div>
-      {rejecting && <RejectForm {...props} />}
+      {rejecting && offer.reject && <RejectForm {...props} />}
     </article>
   )
 }
@@ -761,8 +767,9 @@ function BlockedNeed({ item, waited }: { item: NeedsYouItem; waited: string }) {
 /** One proposed action as a row: title, reversibility, its own Approve and Reject. */
 function CaseNeedRow(props: NeedProps) {
   const { item, busy } = props
-  const [rejecting, setRejecting] = useState(false)
+  const [rejecting, setRejecting] = useState(() => reasonFor(item.source_id) !== '')
   const [picked, setPicked] = useState<string | null>(null)
+  const offer = useDecisionOffer()(item)
   const containment = containmentOf(item.containment)
   // A containment says whether its carrier can be undone; anything else reads its stored class.
   const fact = undoFact(containment, picked)
@@ -775,17 +782,19 @@ function CaseNeedRow(props: NeedProps) {
           {fact ?? (reversible ? 'Reversible' : 'Cannot be undone')}
         </span>
         <div className="needs-actions">
-          <ApproveButton {...props} label={`Approve ${item.title}`} picked={picked} />
-          <button
-            type="button"
-            className="btn neutral"
-            aria-label={`Reject ${item.title}`}
-            aria-expanded={rejecting}
-            disabled={busy}
-            onClick={() => setRejecting((open) => !open)}
-          >
-            Reject
-          </button>
+          {offer.approve ? <ApproveButton {...props} label={`Approve ${item.title}`} picked={picked} /> : offer.note && <span className="needs-blocked">{offer.note}</span>}
+          {offer.reject && (
+            <button
+              type="button"
+              className="btn neutral"
+              aria-label={`Reject ${item.title}`}
+              aria-expanded={rejecting}
+              disabled={busy}
+              onClick={() => setRejecting((open) => !open)}
+            >
+              Reject
+            </button>
+          )}
         </div>
       </div>
       <CallArgs tool={item.tool} args={item.args} />
@@ -797,7 +806,7 @@ function CaseNeedRow(props: NeedProps) {
         </div>
       )}
       {reviewWords(item.review) && <p className="needs-row-reason">{reviewWords(item.review)}</p>}
-      {rejecting && <RejectForm {...props} />}
+      {rejecting && offer.reject && <RejectForm {...props} />}
     </li>
   )
 }
@@ -1141,9 +1150,9 @@ function StoppedCard({ stopped, runId, fold, watch, onRunAgain, onTab }: { stopp
 
 /** A question answered here, while the run has yet to read the answer: said at once, so the page never
  *  flips back to waiting. */
-function AnsweredCard({ answer, watch }: { answer: 'approve' | 'reject' | null; watch: ReactNode }) {
-  const word = answer === 'approve' ? 'Approved' : answer === 'reject' ? 'Rejected' : 'Answered'
-  const next = answer === 'reject' ? 'The run stops at its next turn.' : 'The run carries on at its next turn.'
+function AnsweredCard({ answer, sending, watch }: { answer: 'approve' | 'reject' | null; sending: boolean; watch: ReactNode }) {
+  const word = answer === 'approve' ? 'Approved' : answer === 'reject' ? 'Rejected' : sending ? 'Sending' : 'Answered'
+  const next = answer === 'reject' ? 'The run stops at its next turn.' : answer === 'approve' ? 'The run carries on at its next turn.' : sending ? 'Your decision is about to be sent.' : 'The run carries on or stops at its next turn.'
   return (
     <section className="case-stopped case-answered" aria-label="Run state">
       <div className="stopped-line">
@@ -1793,6 +1802,8 @@ export function CasePage({
     }
   }
 
+  // Fused decisions the server refused: they never left, so the settle effect keeps them in the block.
+  const refusedSends = useRef(new Set<string>())
   // a fused commit just landed or failed (maybe after this page was closed and reopened): refresh.
   // onChanged is a fresh closure each render, so it is read through a ref, not an effect dependency.
   const onChangedRef = useRef(onChanged)
@@ -1806,7 +1817,7 @@ export function CasePage({
     if (seenSettled.current === settled) return
     seenSettled.current = settled
     // What was just sent leaves the block now, not when the re-read lands; a failed one comes back with it.
-    const sent = before.filter((key) => !pending.includes(key))
+    const sent = before.filter((key) => !pending.includes(key) && !refusedSends.current.delete(key))
     if (sent.length > 0) setNeedsItems((items) => items.filter((it) => !sent.includes(it.source_id)))
     void loadNeeds()
     onChangedRef.current()
@@ -1814,7 +1825,8 @@ export function CasePage({
 
   // Reversible approve and every reject commit through the toast's undo fuse, the same path as
   // Home's card, and survive closing the case. A held (irreversible) approve commits at once via decide().
-  const fused = useFusedDecision(decisionFailText)
+  const failText = useDecisionFail('Could not update that decision')
+  const fused = useFusedDecision(failText)
 
   /** A decision drawn from the run before the queue served it is answered through the queue's own item. */
   const throughQueue = async (item: NeedsYouItem, act: (served: NeedsYouItem) => void) => {
@@ -1839,18 +1851,28 @@ export function CasePage({
     if (cp) setAnswers((held) => ({ ...held, [cp]: answer }))
   }
 
+  // "Approved" and "Rejected" are said once the server has confirmed, never before.
   const approve = (item: NeedsYouItem, candidate?: string) =>
     void throughQueue(item, (served) => {
-      answered(served, 'approve')
-      if (served.reversibility === 'reversible') fused.approve(served, candidate)
-      else void decide(served.source_id, () => approvalsApi.approve(served.source_id, candidate))
+      const done = () => answered(served, 'approve')
+      if (served.reversibility === 'reversible') fused.approve(served, candidate, { done, fail: () => refusedSends.current.add(served.source_id) })
+      else
+        void decide(served.source_id, async () => {
+          await approvalsApi.approve(served.source_id, candidate)
+          done()
+        })
     })
 
   const reject = (item: NeedsYouItem, reason: string) =>
-    void throughQueue(item, (served) => {
-      answered(served, 'reject')
-      fused.reject(served, reason)
-    })
+    void throughQueue(item, (served) =>
+      fused.reject(served, reason, {
+        done: () => {
+          keepReason(served.source_id, '')
+          answered(served, 'reject')
+        },
+        fail: () => refusedSends.current.add(served.source_id),
+      }),
+    )
 
   const decide = async (sourceId: string, act: () => Promise<unknown>) => {
     if (decisionBusyRef.current) return
@@ -1865,7 +1887,11 @@ export function CasePage({
         onChanged()
       }
     } catch (e) {
-      if (seenCase.current === forCase) setDecisionError(errorDetail(e, 'Could not update that decision'))
+      if (seenCase.current === forCase) {
+        setDecisionError(failText(e))
+        // A refusal by an item rule: read the item again to see what changed.
+        if (refusalOf(e)) await loadNeeds()
+      }
     } finally {
       if (seenCase.current === forCase && decisionBusyRef.current === sourceId) {
         decisionBusyRef.current = null
@@ -2108,7 +2134,7 @@ export function CasePage({
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
-  const containBlock = <CaseRecommendations key={`recs-${id}`} caseId={id} canDecide={hasPermission('ai_decisions.approve')} refreshKey={needsCount} />
+  const containBlock = <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} />
 
   return (
     <div className="detail-pane case-page">
@@ -2297,7 +2323,7 @@ export function CasePage({
                 {verdict && <VerdictBlock verdict={verdict} card />}
                 {startedCard}
                 {running && <NowCard fold={fold} phase={foldPhase} watch={watch} />}
-                {answeredHere && needsShown === 0 && <AnsweredCard answer={answer} watch={watch} />}
+                {answeredHere && needsShown === 0 && <AnsweredCard answer={answer} sending={queued !== undefined && pending.includes(queued.source_id)} watch={watch} />}
                 {stopped && <StoppedCard stopped={stopped} runId={runId} fold={fold} watch={watch} onRunAgain={canRunAgain ? () => setRerun(true) : undefined} onTab={chooseTab} />}
                 {rerun && rerunWf && (
                   <RunModal

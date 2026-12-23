@@ -22,7 +22,6 @@ import TeamsCard from './TeamsCard'
 import { CONFIRMED_BY, CompromiseBox, ResetLinkDialog } from './RecoveryDialogs'
 import ServiceAccountsCard from './ServiceAccountsCard'
 import SsoCard from './SsoCard'
-import TokensCard from './TokensCard'
 import UserMethodsDialog from './UserMethodsDialog'
 import UserSignInsDialog from './UserSignInsDialog'
 import {
@@ -93,7 +92,6 @@ function errText(e: unknown, fallback: string): string {
   return (e as { message?: string })?.message || fallback
 }
 
-// Everyone manages their own tokens, so they do not wait on, or hide behind, the user list.
 export default function UsersSection({ notify }: SectionProps) {
   const { hasPermission } = useAuth()
   // bumped by an account act in either place, so the table and the Service accounts card never disagree
@@ -112,7 +110,6 @@ export default function UsersSection({ notify }: SectionProps) {
           onChanged={changed}
         />
       )}
-      <TokensCard notify={notify} canManage={hasPermission('users.write')} />
     </>
   )
 }

@@ -3098,6 +3098,41 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     return {"count": _case_count(items, unreadable), "items": items}
 
 
+def add_decision_answers(
+    items: List[Dict[str, Any]], user_id: str, principal_id: Optional[str]
+) -> None:
+    """Whether this person may approve and reject each proposal, and why not.
+
+    The same checks the routes enforce: the approve permission (one for both
+    decisions), then four-eyes as ``approve_action`` applies it. Four-eyes never
+    stops a record-only accept of a step Vigil cannot carry out (#6463), nor a
+    reject. ``blocked`` is ``permission`` or ``four_eyes``; None when both are open.
+    """
+    from core.auth.permissions import APPROVE_PERMISSION, missing_permission
+    from core.response.ceiling import read_ceiling
+
+    asked = [
+        item
+        for item in items
+        if item["kind"] in ("approval", "checkpoint", "recommendation")
+        and not item.get("restricted")
+    ]
+    if not asked:
+        return
+    four_eyes = read_ceiling().four_eyes and principal_id is not None
+    with get_db_manager().session_scope() as session:
+        allowed = missing_permission(user_id, APPROVE_PERMISSION, session) is None
+        for item in asked:
+            blocked = None if allowed else "permission"
+            if allowed and four_eyes and item.get("can_carry_out") is not False:
+                row = session.get(ApprovalActionRow, item["source_id"])
+                if row is not None and principal_id in _proposers(session, row):
+                    blocked = "four_eyes"
+            item["can_approve"] = blocked is None
+            item["can_reject"] = allowed
+            item["blocked"] = blocked
+
+
 def needs_you_case_ids() -> set[str]:
     """Case ids that need a person, from one ``needs_you()`` read."""
     return {one for item in needs_you()["items"] for one in item["case_ids"]}
