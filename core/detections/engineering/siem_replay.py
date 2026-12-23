@@ -499,13 +499,6 @@ class Source:
     ) -> Read:
         raise NotImplementedError
 
-    async def case_events(
-        self, claim: Claim, start: datetime, end: datetime, size: int
-    ) -> Read:
-        """The newest of the Case's events, whatever fields they hold: what a rule
-        drafted from the Case gets to see."""
-        raise NotImplementedError
-
     async def close(self) -> None:
         close = getattr(self.service, "close", None)
         done = close() if close is not None else None
@@ -588,13 +581,6 @@ class ElasticSource(Source):
         self, fields: Sequence[str], start: datetime, end: datetime
     ) -> Read:
         return await self._search(_holding(fields), start, end, MAX_BENIGN)
-
-    async def case_events(
-        self, claim: Claim, start: datetime, end: datetime, size: int
-    ) -> Read:
-        return await self._search(
-            _entity(claim), max(start, claim.start), min(end, claim.end), size
-        )
 
 
 def _entity(claim: Claim) -> Dict[str, Any]:
@@ -706,19 +692,6 @@ class SplunkSource(Source):
     ) -> Read:
         return await self._search(
             f"search index={self.index}{_spl_holding(fields)}", start, end, MAX_BENIGN
-        )
-
-    async def case_events(
-        self, claim: Claim, start: datetime, end: datetime, size: int
-    ) -> Read:
-        terms = _claim_terms(claim)
-        if not terms:
-            return Read()
-        return await self._search(
-            f"search index={self.index} ({terms})",
-            max(start, claim.start),
-            min(end, claim.end),
-            size,
         )
 
 

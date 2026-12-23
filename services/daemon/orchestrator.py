@@ -247,21 +247,30 @@ MAX_OPEN_LINKS = (
 )
 
 
-# Whether an investigation's case is restricted, for a forward no reader check
+# Whether a notice's case is restricted, for a forward no reader check
 # can gate. Unreadable counts as restricted: a missed post beats a leaked one.
-def _on_restricted_case(inv_id: str) -> bool:
+# An investigation's case is found through its row; a run with no investigation
+# names the case itself.
+def _on_restricted_case(inv_id: Optional[str], case_id: Optional[str] = None) -> bool:
     from core.auth.permissions import case_restricted
     from core.storage.models import Case
 
     try:
         with get_db_manager().session_scope() as session:
-            inv = (
-                session.query(Investigation).filter_by(investigation_id=inv_id).first()
-            )
-            case = session.get(Case, inv.case_id) if inv and inv.case_id else None
+            if inv_id:
+                inv = (
+                    session.query(Investigation)
+                    .filter_by(investigation_id=inv_id)
+                    .first()
+                )
+                case = session.get(Case, inv.case_id) if inv and inv.case_id else None
+            else:
+                case = session.get(Case, case_id) if case_id else None
             return case_restricted(case)
     except Exception:  # noqa: BLE001
-        logger.warning("could not read the case of %s", inv_id, exc_info=True)
+        logger.warning(
+            "could not read the case of %s", inv_id or case_id, exc_info=True
+        )
         return True
 
 
@@ -2875,6 +2884,7 @@ class Orchestrator:
             case_id,
             f"No worker took: {label}",
             f"{self._named(run_id, inv_id)} was not taken by any worker and has been ended.",
+            run_id,
         )
         return True
 
@@ -2940,6 +2950,7 @@ class Orchestrator:
             f"Agent stuck: {label}",
             f"{self._named(run_id, inv_id)} ran {used_s:.0f}s, past its {limit_s:.0f}s "
             "runtime limit, and has been ended.",
+            run_id,
         )
         return True
 
@@ -2996,7 +3007,12 @@ class Orchestrator:
     # What an ending the supervisor itself wrote counts and tells: only for a
     # terminal that landed, never for a refused write or a run already ended.
     async def _note_stuck(
-        self, inv_id: Optional[str], case_id: Optional[str], title: str, body: str
+        self,
+        inv_id: Optional[str],
+        case_id: Optional[str],
+        title: str,
+        body: str,
+        run_id: Optional[str] = None,
     ) -> None:
         self.stats["stuck_agents_killed"] += 1
         if _stuck_agents is not None:
@@ -3010,7 +3026,9 @@ class Orchestrator:
             priority="high",
             case_id=case_id,
         )
-        await self._send_chat_for_notification(inv_id, title, body)
+        await self._send_chat_for_notification(
+            inv_id, title, body, case_id=case_id, run_id=run_id
+        )
 
     # -------------------------------------------------------------------------
     # The run: enqueued here, driven by the agent worker, read back as a projection
@@ -4005,7 +4023,14 @@ class Orchestrator:
         except Exception as e:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
 
-    async def _send_chat_for_notification(self, inv_id: str, title: str, message: str):
+    async def _send_chat_for_notification(
+        self,
+        inv_id: Optional[str],
+        title: str,
+        message: str,
+        case_id: Optional[str] = None,
+        run_id: Optional[str] = None,
+    ):
         """Forward an urgent notice to Slack and Teams through their MCP tools (#6224)."""
         try:
             slack = get_settings().daemon_slack_enabled is True
@@ -4014,15 +4039,23 @@ class Orchestrator:
                 return
             # No reader check is possible on a channel: a restricted case's
             # notices stay on its readers' bell (#4357).
-            if await asyncio.to_thread(_on_restricted_case, inv_id):
+            if await asyncio.to_thread(_on_restricted_case, inv_id, case_id):
                 return
             slack = slack and is_integration_enabled("slack")
             if slack or teams:
                 await slack_thread.send(
-                    inv_id, title, message, slack=slack, teams=teams
+                    inv_id,
+                    title,
+                    message,
+                    slack=slack,
+                    teams=teams,
+                    case_id=case_id,
+                    run_id=run_id,
                 )
         except Exception as e:
-            logger.warning(f"Chat notification for {inv_id} failed: {e}")
+            logger.warning(
+                "Chat notification for %s failed: %s", inv_id or run_id or case_id, e
+            )
 
     # -------------------------------------------------------------------------
     # Database Helpers

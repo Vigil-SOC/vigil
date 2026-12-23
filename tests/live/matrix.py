@@ -2,7 +2,7 @@
 
 ``python -m tests.live.matrix OUT.json REPORT.json...`` writes the merged matrix
 to ``OUT.json`` and prints it as a Markdown table (the workflow sends that to the
-job summary). Every connector in ``mcp-config.json`` gets a row: one with no
+job summary). Every connector in the catalogue gets a row: one with no
 probe reads ``no live check`` instead of being left out, so the table never
 implies coverage it does not have.
 """
@@ -27,17 +27,13 @@ _LABEL = {
 
 
 def _servers() -> dict[str, dict]:
-    return {
-        name: entry
-        for name, entry in json.loads((REPO_ROOT / "mcp-config.json").read_text())[
-            "mcpServers"
-        ].items()
-        if isinstance(entry, dict)
-    }
+    from core.integrations._base.descriptor import catalog_entries
+
+    return catalog_entries(REPO_ROOT)
 
 
 def connector_version(server: str) -> str:
-    """What ``mcp-config.json`` pins for ``server``: an upstream version, ``in-repo``,
+    """What the catalogue pins for ``server``: an upstream version, ``in-repo``,
     ``hosted`` (a vendor's remote server, reached by url or through mcp-remote), or ``unpinned``."""
     entry = _servers()[server]
     if "url" in entry:

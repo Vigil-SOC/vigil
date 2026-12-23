@@ -532,6 +532,44 @@
   .filter-row-summary { flex-basis: 100%; margin-left: 0; }
 }
 
+/* Saved views (Cases, Triage): the toolbar trigger opens a Filters-style panel listing Mine and each team's views */
+.saved-views-pop { min-width: 280px; }
+.saved-views-empty {
+  margin: 0;
+  padding: 12px 10px;
+  font-size: 13px;
+  color: var(--tx-2);
+}
+.saved-views-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.saved-views-list li {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 8px;
+}
+.saved-views-list li:hover { background: var(--hover); }
+.saved-views-list li.on .saved-views-name { color: var(--accent-2); font-weight: 600; }
+.saved-views-name {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  background: none;
+  border: 0;
+  color: var(--tx);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
 .stat-card {
   position: relative;
   display: flex;

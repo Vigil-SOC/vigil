@@ -42,6 +42,7 @@ import { NotMeasured } from '../../shared/NotMeasured'
 import { falseCloseText } from '../../shared/autonomy'
 import { withDrawer } from '../../shell/drawerCase'
 import { NeedsYouGroup, needsYouGroupWord } from '../../shared/NeedsYouGroup'
+import { SavedViews } from '../../shared/SavedViews'
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
@@ -652,6 +653,7 @@ function CasesTable({
         </StatCards>
         <div className="filter-row" role="group" aria-label="Filters">
           <div className="filter-row-picks">
+            <SavedViews screen="cases" />
             {(myTeams.length > 0 || teamChoices.length > 0) && (
               <Select
                 name="Team"

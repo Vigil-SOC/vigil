@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from core.agents.run_record import FIRST_TERMINAL
-from core.auth.permissions import CaseReader, case_read_clause
+from core.auth.permissions import case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
 from core.config import get_settings
 from core.llm.providers.registry import get_registry, infer_provider_type
@@ -93,23 +93,6 @@ CASE_METRICS = (
     "falsePositiveChange",
     "restrictedNotCounted",
 )
-
-
-def collect_insights_inputs(
-    db: Session, time_range: str
-) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    """Collect the metrics + time_series inputs that the insights model needs."""
-    start_time, end_time = get_time_range(time_range)
-    period_duration = end_time - start_time
-    prev_start = start_time - period_duration
-    # The insights are cached for every caller, so they count open cases only:
-    # the read rule for a reader named on no restricted case (#4356).
-    readable = case_read_clause(CaseReader())
-    metrics = calculate_metrics(
-        db, start_time, end_time, prev_start, start_time, readable
-    )
-    time_series = get_time_series_data(db, start_time, end_time, time_range, readable)
-    return metrics, time_series
 
 
 def _percent_change(now: float, before: float) -> float:

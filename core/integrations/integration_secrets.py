@@ -451,7 +451,7 @@ def destination_moved(
 
     One test for the Settings save and the declared ``integrations/`` applier.
     """
-    # A destination held as a secret (splunk-mcp's url) is compared with the
+    # A destination held as a secret is compared with the
     # stored value, so retyping the same one is not a move and a new one is.
     secrets = secret_fields_for(integration_id)
     stored = {
