@@ -4,10 +4,14 @@ Case IOC Service - Indicator of Compromise management.
 Handles IOC tracking, enrichment, deduplication, and export.
 """
 
+import ipaddress
 import json
 import logging
+import re
+import uuid
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
@@ -17,6 +21,7 @@ from core.cases.case_records_service import readable_case
 from core.cases.linked_entities import LINKED_SOURCE
 from core.exceptions import NotFoundError
 from core.storage.case_indicators import context_indicators, intake_use
+from core.storage.defang import defang, trim_edges
 from core.storage.models import (
     CaseIOC,
     Finding,
@@ -43,6 +48,20 @@ def is_marked(session: Session, case_id: str, ioc_type: str, value: str) -> bool
     key = mark_key(ioc_type, value)
     return key is not None and key in marked_keys(session, [case_id]).get(case_id, ())
 
+
+# Fixed namespace so a recorded IOC keeps one STIX id across exports.
+_STIX_NAMESPACE = uuid.UUID("6f1d3c2a-9b4e-5a7d-8c61-2e0f4b9a7d35")
+_STIX_IP_TYPES = frozenset({"ip", "ipv4", "ipv6", "src_ip", "dst_ip"})
+_STIX_HASH_TYPES = frozenset({"hash", "md5", "sha1", "sha256"})
+_STIX_HASH_PATHS = {
+    32: "file:hashes.MD5",
+    40: "file:hashes.'SHA-1'",
+    64: "file:hashes.'SHA-256'",
+}
+_HEX = re.compile(r"[0-9a-fA-F]+")
+# Dot-separated labels ending in an alphabetic TLD; light, not RFC-complete.
+_DOMAIN = re.compile(r"(?=.{1,253}$)(?:[\w-]{1,63}\.)+[A-Za-z][A-Za-z0-9-]*", re.ASCII)
+_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 # The entity list names these, not the IOC list.
 _ENTITY_TYPES = ("user", "process")
@@ -428,124 +447,124 @@ class CaseIOCService:
         )
         return {f"{t}:{v}" for t, v in rows}
 
+    def _export_rows(
+        self, case_id: str, session: Session
+    ) -> List[Tuple[CaseIOC, bool]]:
+        """Each recorded IOC with whether a false-positive mark covers it (any spelling or IP role)."""
+        iocs = self.get_case_iocs(case_id, session=session)
+        marked = marked_keys(session, [case_id]).get(case_id, set())
+        return [(i, mark_key(i.ioc_type, i.value) in marked) for i in iocs]
+
     def export_iocs_json(self, case_id: str, session: Optional[Session] = None) -> str:
-        """
-        Export case IOCs as JSON.
-
-        Args:
-            case_id: Case ID
-            session: Database session (optional)
-
-        Returns:
-            JSON string
-        """
+        """Export case IOCs as JSON, each with its false-positive mark."""
         with unit_of_work(session) as session:
-            iocs = self.get_case_iocs(case_id, session=session)
-
-            ioc_list = []
-            for ioc in iocs:
-                ioc_list.append(
-                    {
-                        "type": ioc.ioc_type,
-                        "value": ioc.value,
-                        "threat_level": ioc.threat_level,
-                        "confidence": ioc.confidence,
-                        "source": ioc.source,
-                        "first_seen": (
-                            ioc.first_seen.isoformat() if ioc.first_seen else None
-                        ),
-                        "last_seen": (
-                            ioc.last_seen.isoformat() if ioc.last_seen else None
-                        ),
-                        "tags": ioc.tags,
-                        "context": ioc.context,
-                    }
-                )
-
+            ioc_list = [
+                {
+                    "type": ioc.ioc_type,
+                    "value": ioc.value,
+                    "threat_level": ioc.threat_level,
+                    "confidence": ioc.confidence,
+                    "source": ioc.source,
+                    "first_seen": (
+                        ioc.first_seen.isoformat() if ioc.first_seen else None
+                    ),
+                    "last_seen": ioc.last_seen.isoformat() if ioc.last_seen else None,
+                    "tags": ioc.tags,
+                    "context": ioc.context,
+                    "is_false_positive": fp,
+                }
+                for ioc, fp in self._export_rows(case_id, session)
+            ]
             return json.dumps(ioc_list, indent=2)
 
     def export_iocs_csv(self, case_id: str, session: Optional[Session] = None) -> str:
-        """
-        Export case IOCs as CSV.
-
-        Args:
-            case_id: Case ID
-            session: Database session (optional)
-
-        Returns:
-            CSV string
-        """
+        """Export case IOCs as CSV; the mark is the last column so earlier positions hold."""
         with unit_of_work(session) as session:
-            iocs = self.get_case_iocs(case_id, session=session)
-
-            lines = ["type,value,threat_level,confidence,source,first_seen,last_seen"]
-            for ioc in iocs:
+            lines = [
+                "type,value,threat_level,confidence,source,first_seen,last_seen,"
+                "is_false_positive"
+            ]
+            for ioc, fp in self._export_rows(case_id, session):
                 lines.append(
                     f'{ioc.ioc_type},{ioc.value},{ioc.threat_level or ""},'
                     f'{ioc.confidence or ""},{ioc.source or ""},'
                     f'{ioc.first_seen.isoformat() if ioc.first_seen else ""},'
-                    f'{ioc.last_seen.isoformat() if ioc.last_seen else ""}'
+                    f'{ioc.last_seen.isoformat() if ioc.last_seen else ""},'
+                    f"{str(fp).lower()}"
                 )
-
             return "\n".join(lines)
 
-    def export_iocs_stix(self, case_id: str, session: Optional[Session] = None) -> Dict:
-        """
-        Export case IOCs in STIX 2.1 format.
+    def export_iocs_stix(
+        self, case_id: str, session: Optional[Session] = None
+    ) -> Tuple[Dict, int]:
+        """Export case IOCs as a STIX 2.1 bundle.
 
-        Args:
-            case_id: Case ID
-            session: Database session (optional)
-
-        Returns:
-            STIX bundle dictionary
+        Returns the bundle and how many values it left out for having no valid
+        STIX pattern. False positives are left out too, but not counted.
         """
         with unit_of_work(session) as session:
-            iocs = self.get_case_iocs(case_id, session=session)
-
-            # Build STIX bundle
-            bundle = {"type": "bundle", "id": f"bundle--{case_id}", "objects": []}
-
-            for ioc in iocs:
-                # Map IOC type to STIX type
-                stix_type = self._map_ioc_to_stix_type(ioc.ioc_type)
-
-                # STIX string literals escape backslash and single quote.
-                literal = str(ioc.value).replace("\\", "\\\\").replace("'", "\\'")
+            bundle = {
+                "type": "bundle",
+                "id": f"bundle--{uuid.uuid5(_STIX_NAMESPACE, f'case:{case_id}')}",
+                "objects": [],
+            }
+            skipped = 0
+            for ioc, fp in self._export_rows(case_id, session):
+                if fp:
+                    continue
+                pattern = self._map_ioc_to_stix_type(ioc.ioc_type, ioc.value)
+                if pattern is None:
+                    skipped += 1
+                    continue
+                # Naive UTC timestamps, so "Z" is the right suffix.
                 stix_obj = {
                     "type": "indicator",
-                    "id": f"indicator--{ioc.ioc_id}",
+                    "spec_version": "2.1",
+                    "id": f"indicator--{uuid.uuid5(_STIX_NAMESPACE, f'ioc:{ioc.ioc_id}')}",
                     "created": ioc.created_at.isoformat() + "Z",
                     "modified": ioc.updated_at.isoformat() + "Z",
-                    "pattern": f"[{stix_type}:value = '{literal}']",
+                    "pattern": pattern,
                     "pattern_type": "stix",
-                    "valid_from": (
-                        (ioc.first_seen.isoformat() + "Z")
-                        if ioc.first_seen
-                        else utcnow().isoformat() + "Z"
-                    ),
+                    "valid_from": (ioc.first_seen or utcnow()).isoformat() + "Z",
                 }
-
                 if ioc.threat_level:
                     stix_obj["labels"] = [ioc.threat_level]
-
                 bundle["objects"].append(stix_obj)
+            return bundle, skipped
 
-            return bundle
-
-    def _map_ioc_to_stix_type(self, ioc_type: str) -> str:
-        """Map IOC type to STIX observable type."""
-        mapping = {
-            "ip": "ipv4-addr",
-            "ipv4": "ipv4-addr",
-            "ipv6": "ipv6-addr",
-            "domain": "domain-name",
-            "url": "url",
-            "email": "email-addr",
-            "hash": "file",
-            "md5": "file",
-            "sha1": "file",
-            "sha256": "file",
-            "file_name": "file",
-        }
-        return mapping.get(ioc_type.lower(), "x-custom-observable")
+    @staticmethod
+    def _map_ioc_to_stix_type(ioc_type: str, value: str) -> Optional[str]:
+        """The STIX pattern for one IOC, or None when its type or value has none."""
+        t = (ioc_type or "").lower()
+        v = defang(trim_edges(str(value or "")))
+        if not v:
+            return None
+        if t in _STIX_IP_TYPES:
+            try:
+                addr = ipaddress.ip_address(v)
+            except ValueError:
+                return None
+            path = f"ipv{addr.version}-addr:value"
+            v = str(addr)
+        elif t in _STIX_HASH_TYPES:
+            path = _STIX_HASH_PATHS.get(len(v)) if _HEX.fullmatch(v) else None
+            v = v.lower()
+        elif t == "domain":
+            path = "domain-name:value" if _DOMAIN.fullmatch(v) else None
+        elif t == "url":
+            try:
+                parts = urlsplit(v)
+            except ValueError:  # e.g. an unbalanced IPv6 bracket
+                return None
+            path = "url:value" if parts.scheme and parts.netloc else None
+        elif t == "email":
+            path = "email-addr:value" if _EMAIL.fullmatch(v) else None
+        elif t == "file_name":
+            path = "file:name"
+        else:
+            path = None
+        if path is None:
+            return None
+        # STIX string literals escape backslash and single quote.
+        literal = v.replace("\\", "\\\\").replace("'", "\\'")
+        return f"[{path} = '{literal}']"

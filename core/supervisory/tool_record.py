@@ -26,6 +26,11 @@ kind. A call's entity kind is that of an opening entity key (the run's ``facts``
 event ``keys``, ``kind:value``) whose value is one of the call's argument
 values, compared without case. A call matching keys of two kinds counts under
 each; one matching none counts under no kind (``entity_kind`` null).
+
+Given a model id, it reads only the runs under that model
+(:mod:`core.supervisory.run_model`), and each workflow says how many it left
+out (``left_out``): the read the checks on a model's work make (#6956). The
+page's record reads every run.
 """
 
 from __future__ import annotations
@@ -61,28 +66,39 @@ from core.supervisory.checks.run_judge import (
 from core.supervisory.feedback import _naive
 from core.supervisory.run_model import AGENT_ONLY, SIDE_ROLES
 from core.supervisory.run_model import events as _events
-from core.supervisory.run_model import ledger_of
+from core.supervisory.run_model import ledger_of, run_model
 
 EARLY_TURNS = 3
 # classOf (services/agent/core/record.ts): a failure the estate caused, or might have (undetermined).
 _GAP_FAILURES = tuple(k for k, v in FAILURE_KIND_PROPS.items() if v["visibility_gap"])
 
 
-def record(now: datetime | None = None, days: int = WINDOW_DAYS) -> dict[str, Any]:
-    """The tool record: per workflow, its runs, tools and early lookups."""
+def record(
+    now: datetime | None = None, days: int = WINDOW_DAYS, model: str | None = None
+) -> dict[str, Any]:
+    """The tool record: per workflow, its runs, tools and early lookups. With
+    ``model``, only the runs under it, and per workflow the runs left out."""
     end = _naive(now or datetime.now(UTC))
-    runs = (
+    ledger = ledger_of(WorkflowRun.run_id)
+    if model is None:
+        under = true()
+    else:
+        its_model, models = run_model(run_kind(), ledger)
+        under = and_(models == 1, its_model == model)
+    every = (
         selection(
             end - timedelta(days=days),
             end,
             WorkflowRun.workflow_id.label("workflow_id"),
             WorkflowRun.workflow_name.label("workflow_name"),
             run_kind().label("kind"),
-            ledger_of(WorkflowRun.run_id).label("ledger"),
+            ledger.label("ledger"),
+            under.label("under"),
         )
-        .where(ledger_of(WorkflowRun.run_id).isnot(None))
-        .cte("tool_runs")
+        .where(ledger.isnot(None))
+        .cte("tool_every_run")
     )
+    runs = select(every).where(every.c.under).cte("tool_runs")
     key = (runs.c.workflow_id, runs.c.kind)
 
     # Held: one row per run, phase and tool its own frames offered.
@@ -224,14 +240,27 @@ def record(now: datetime | None = None, days: int = WINDOW_DAYS) -> dict[str, An
         .group_by(c.workflow_id, c.kind, c.tool, matched.c.entity_kind)
     )
 
-    per_run = select(*key, func.max(runs.c.workflow_name), func.count()).group_by(*key)
+    # Every run, so a workflow whose runs were all left out still says so.
+    per_run = select(
+        every.c.workflow_id,
+        every.c.kind,
+        func.max(every.c.workflow_name),
+        func.count().filter(every.c.under),
+        func.count().filter(~every.c.under),
+    ).group_by(every.c.workflow_id, every.c.kind)
 
     with unit_of_work() as session:
         workflow_rows = session.execute(per_run).all()
         held_rows = session.execute(held).all()
         called_rows = session.execute(called).all()
         early_rows = session.execute(early).all()
-    return _shape(days, workflow_rows, held_rows, called_rows, early_rows)
+    out = _shape(days, workflow_rows, held_rows, called_rows, early_rows)
+    if model is None:
+        for w in out["workflows"]:
+            del w["left_out"]
+    else:
+        out["model"] = model
+    return out
 
 
 def _shape(days, workflow_rows, held_rows, called_rows, early_rows) -> dict[str, Any]:
@@ -247,10 +276,11 @@ def _shape(days, workflow_rows, held_rows, called_rows, early_rows) -> dict[str,
             "name": name,
             "kind": kind,
             "runs": n,
+            "left_out": left,
             "tools": {},
             "early": [],
         }
-        for wid, kind, name, n in workflow_rows
+        for wid, kind, name, n, left in workflow_rows
     }
 
     def row(wid, kind, phase, tool):

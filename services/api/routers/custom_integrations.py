@@ -12,7 +12,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from core.auth.permissions import deny_unless
+from core.auth.permissions import permission_gate
 from core.integrations.custom_integration_service import CustomIntegrationService
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
@@ -51,13 +51,12 @@ class SaveIntegrationRequest(BaseModel):
     server_code: str
 
 
-@router.post("/generate")
+@router.post("/generate", dependencies=[permission_gate("integrations.install")])
 async def generate_custom_integration(
     request: CustomIntegrationRequest,
     current_user: User = Depends(get_current_active_user),
 ):
     """Generate a custom integration from API/MCP documentation using Claude AI."""
-    deny_unless(current_user.user_id, "integrations.install")
     service = CustomIntegrationService()
 
     # If there's a user response, add it to the conversation
@@ -84,7 +83,7 @@ async def generate_custom_integration(
     return result
 
 
-@router.post("/save")
+@router.post("/save", dependencies=[permission_gate("integrations.install")])
 async def save_custom_integration(
     request: SaveIntegrationRequest,
     current_user: User = Depends(get_current_active_user),
@@ -95,7 +94,6 @@ async def save_custom_integration(
     against a strict allowlist regex and resolves the final write path
     inside the custom-integrations directory before any disk I/O.
     """
-    deny_unless(current_user.user_id, "integrations.install")
     return await CustomIntegrationService().save_integration(
         integration_id=request.integration_id,
         metadata=request.metadata,
@@ -104,7 +102,7 @@ async def save_custom_integration(
     )
 
 
-@router.get("/list")
+@router.get("/list", dependencies=[permission_gate("integrations.install")])
 async def list_custom_integrations(
     current_user: User = Depends(get_current_active_user),
 ):
@@ -114,30 +112,31 @@ async def list_custom_integrations(
     (descriptions, configuration shape) that's useful for an attacker
     profiling the deployment.
     """
-    deny_unless(current_user.user_id, "integrations.install")
     service = CustomIntegrationService()
     custom_integrations = service.list_custom_integrations()
 
     return {"success": True, "integrations": custom_integrations}
 
 
-@router.delete("/{integration_id}")
+@router.delete(
+    "/{integration_id}", dependencies=[permission_gate("integrations.install")]
+)
 async def delete_custom_integration(
     integration_id: str,
     current_user: User = Depends(get_current_active_user),
 ):
     """Delete a custom integration."""
-    deny_unless(current_user.user_id, "integrations.install")
     return await CustomIntegrationService().delete_integration(
         integration_id, actor=str(current_user.user_id)
     )
 
 
-@router.post("/{integration_id}/validate")
+@router.post(
+    "/{integration_id}/validate", dependencies=[permission_gate("integrations.install")]
+)
 async def validate_custom_integration(
     integration_id: str,
     current_user: User = Depends(get_current_active_user),
 ):
     """Validate a custom integration's server code."""
-    deny_unless(current_user.user_id, "integrations.install")
     return await CustomIntegrationService().validate_integration(integration_id)

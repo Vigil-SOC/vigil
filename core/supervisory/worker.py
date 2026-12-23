@@ -17,7 +17,10 @@ About once an interval the daemon's scheduler runs :func:`tick`:
 5. With the autonomy ceiling's ``auto_model_changes`` on, Vigil undoes its own
    model changes that read worse and applies the model cards that qualify
    (:func:`core.supervisory.model_change.step`).
-6. When it ran, and when the next is due, go on the one-row state table.
+6. When it ran, and when the next is due, go on the one-row state table, with
+   the coverage record: what each check that counts a model's work counted
+   under the model in force (:func:`cover`). A check that did not report this
+   tick keeps its last entry.
 
 The scheduler asks every few minutes (:func:`poll_seconds`); the tick decides
 from the state table whether a check is due, so a restart or a slow pass of the
@@ -64,6 +67,9 @@ _TRY_LOCK = (
 _UNLOCK = "SELECT pg_advisory_unlock(hashtext('supervisory'), hashtext('worker-tick'))"
 
 _CHECKS: dict[str, Check] = {}
+# The check the tick is running, and what the checks reported this tick.
+_running: str | None = None
+_covered: dict[str, dict[str, Any]] = {}
 
 
 def register(name: str, check: Check) -> None:
@@ -73,6 +79,31 @@ def register(name: str, check: Check) -> None:
 
 def registered() -> list[str]:
     return list(_CHECKS)
+
+
+def cover(
+    fn: str,
+    model: str | None,
+    counted: int,
+    floor: int,
+    left_out: int,
+    subjects: dict[str, dict[str, int]] | None = None,
+) -> None:
+    """What the running check counted under ``model``, the model in force for
+    ``fn`` (None: it resolves to none, so nothing counts), against ``floor``;
+    ``left_out`` is the evidence under another model or none. ``subjects``: per
+    workflow or agent, where the floor is per subject. Outside a tick, nothing."""
+    if _running is None:
+        return
+    _covered[_running] = {
+        "fn": fn,
+        "model": model,
+        "counted": counted,
+        "floor": floor,
+        "left_out": left_out,
+        **({"subjects": subjects} if subjects is not None else {}),
+        "at": datetime.now(UTC).isoformat(),
+    }
 
 
 def enabled(settings: Settings | None = None) -> bool:
@@ -135,7 +166,10 @@ def _tick(settings: Settings, interval: int) -> dict[str, Any] | None:
     # Importing the package registers the built-in checks.
     import core.supervisory.checks  # noqa: F401
 
+    global _running
+    _covered.clear()
     for name, check in list(_CHECKS.items()):
+        _running = name
         try:
             for proposal in check():
                 try:
@@ -160,6 +194,8 @@ def _tick(settings: Settings, interval: int) -> dict[str, Any] | None:
             logger.exception("supervisory check %s failed", name)
             if name not in failed:
                 failed.append(name)
+        finally:
+            _running = None
     try:
         judged = followup.follow_up()
     except Exception:  # noqa: BLE001 - the next tick tries again
@@ -175,7 +211,8 @@ def _tick(settings: Settings, interval: int) -> dict[str, Any] | None:
         failed.append("auto_model")
     if automatic and automatic["failed"]:
         failed.append("auto_model")
-    _write_state(now, now + timedelta(seconds=interval), failed)
+    coverage = {**((state.coverage or {}) if state else {}), **_covered}
+    _write_state(now, now + timedelta(seconds=interval), failed, coverage)
     return {
         "medic_read": incidents is not None,
         "swept": swept,
@@ -194,11 +231,14 @@ def _read_state() -> SupervisoryWorkerState | None:
         return row
 
 
-def _write_state(at: datetime, next_at: datetime, failed: list[str]) -> None:
+def _write_state(
+    at: datetime, next_at: datetime, failed: list[str], coverage: dict[str, Any]
+) -> None:
     values = {
         "last_check_at": at,
         "next_check_at": next_at,
         "last_error": ", ".join(failed),
+        "coverage": coverage,
     }
     with unit_of_work() as session:
         session.execute(
@@ -252,6 +292,16 @@ def status(
         "next_check_at": state.next_check_at.isoformat(),
         "failed": [n for n in (state.last_error or "").split(", ") if n],
     }
+
+
+def coverage() -> dict[str, dict[str, Any]]:
+    """The coverage record the last tick wrote; empty when none was read."""
+    try:
+        state = _read_state()
+    except Exception:  # noqa: BLE001 - the page reads no coverage rather than failing
+        logger.exception("could not read the supervisory coverage record")
+        return {}
+    return (state.coverage or {}) if state is not None else {}
 
 
 _UNREAD: dict[str, Any] = {"last_check_at": None, "next_check_at": None, "failed": []}

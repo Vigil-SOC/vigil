@@ -2149,6 +2149,17 @@
           "format": {
             "title": "Format",
             "type": "string"
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped"
           }
         },
         "required": [
