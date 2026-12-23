@@ -14,6 +14,7 @@ import { fmtPercent } from '../../shared/percent'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from '../dashboard/SourceEvidenceSection'
+import { EmulationMark } from '../../shared/EmulationMark'
 import { findingsApi, triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck, type DismissPrecedent } from '../../services/api'
 import { SeverityMark } from '../../shared/SeverityMark'
 import FindingDetails from '../../shared/FindingDetails'
@@ -513,6 +514,7 @@ function Expanded({ row, data, autoOpsOff, openCase, onRescued }: { row: TriageR
   return (
     <div className="tq-panel" aria-label="Expanded row">
       {row.reason && <BreakdownRow label="Why it was not picked up">{row.reason}</BreakdownRow>}
+      {row.emulation && <BreakdownRow label="Explained by"><EmulationMark mark={row.emulation} /></BreakdownRow>}
       {row.payload?.dismiss_precedent && <BreakdownRow label="Triage dismissal">{precedentText(row.payload.dismiss_precedent)}</BreakdownRow>}
       <WorkDone row={row} openCase={openCase} />
       {row.triage && <VerdictPanel verdict={row.triage} findingId={row.finding_id} />}
@@ -628,7 +630,12 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
         const text = alertText(row)
         // the full description stays reachable when a title stands in for it
         const full = row.title && row.description ? row.description : text
-        return <span className="tq-alert" title={full === BLANK ? undefined : full}>{text}</span>
+        return (
+          <>
+            <span className="tq-alert" title={full === BLANK ? undefined : full}>{text}</span>
+            {row.emulation && <EmulationMark mark={row.emulation} />}
+          </>
+        )
       },
     },
     {

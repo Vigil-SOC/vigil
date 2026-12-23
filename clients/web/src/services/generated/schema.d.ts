@@ -14295,6 +14295,8 @@ export interface components {
         CaseLinkedFinding: {
             /** Description */
             description?: string | null;
+            /** Emulation */
+            emulation?: unknown | null;
             /**
              * Entities
              * @default []
