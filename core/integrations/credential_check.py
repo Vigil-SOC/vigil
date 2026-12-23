@@ -11,10 +11,12 @@ Each source that federation pulls alerts from has a direct check, built on the
 client and credentials its adapter uses, and so do Palo Alto and agentgateway,
 whose Tests read the setup a block needs. Anything else with a read-only call
 is one row in ``_READ_ONLY``: a fixed tool and fixed arguments, called through
-``execute_mcp_tool``. An id in ``_NO_READ_ONLY``, or a fixed call with no
-credential saved, is not checked: Test says so and stores nothing, and the
-judge does not withhold readiness. Anything left returns ``None``, and the
-test stays what the MCP probe said.
+``execute_mcp_tool``. An integration with a federation adapter and neither
+gets ``_adapter_fetch``: the adapter's own first fetch of at most one item.
+An id in ``_NO_READ_ONLY``, or a fixed call with no credential saved, is not
+checked: Test says so and stores nothing, and the judge does not withhold
+readiness. Anything left returns ``None``, and the test stays what the MCP
+probe said.
 """
 
 from __future__ import annotations
@@ -1176,6 +1178,45 @@ async def _identity_line(kind: str, integration_id: str, left: float) -> str:
     return await asyncio.to_thread(probe, resolve(descriptor, integration_id), left)
 
 
+def _adapter_backed(kind: str) -> bool:
+    """True when a federation adapter polls ``kind`` (no config read)."""
+    from core.federation.registry import adapter_keys
+
+    return kind in adapter_keys()
+
+
+async def _adapter_fetch(integration_id: str) -> Check:
+    """The default check: one fetch from an empty cursor, stores nothing.
+
+    ``get_adapter`` resolves an instance to its own adapter; a base is looked
+    up by its registry key, which is often not the integration id.
+    """
+    from core.federation.registry import adapter_keys, get_adapter
+
+    kind = label = _kind(integration_id)
+    key = integration_id if integration_id != kind else adapter_keys().get(kind)
+    adapter = get_adapter(key) if key else None
+    if adapter is None and integration_id == kind:
+        return failed(f"{label} adapter could not be built")
+    # get_adapter resolves only an enabled instance.
+    if adapter is None or not adapter.is_configured():
+        return NotChecked("not checked: the integration is not configured")
+    try:
+        await adapter.fetch(cursor={}, max_items=1)
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (401, 403):
+            return failed(f"{label} rejected the credential", status=status, exc=exc)
+        return failed(f"{label} answered {status}", status=status, exc=exc)
+    except httpx.HTTPError as exc:
+        # The class name only: the text can carry the URL.
+        logger.warning(
+            "Credential check for %s failed (%s)", integration_id, type(exc).__name__
+        )
+        return failed(f"{label} could not be reached", exc=exc)
+    return True, f"{label} answered a fetch"
+
+
 async def check_credentials(integration_id: str) -> Optional[Check]:
     """``(ok, message)`` for the saved settings, ``NotChecked`` when nothing
     ran, or ``None`` when no check exists."""
@@ -1183,7 +1224,7 @@ async def check_credentials(integration_id: str) -> Optional[Check]:
     if skipped is not None:
         return NotChecked(f"not checked: {skipped}")
     kind = _kind(integration_id)
-    if kind not in _CHECKS and kind not in _READ_ONLY:
+    if not has_check(integration_id):
         return None
 
     async def run() -> Check:
@@ -1191,6 +1232,8 @@ async def check_credentials(integration_id: str) -> Optional[Check]:
             return await _CHECKS[kind](
                 None if kind == integration_id else integration_id
             )
+        if kind not in _READ_ONLY:  # a bespoke check always wins
+            return await _adapter_fetch(integration_id)
         started = time.monotonic()
         outcome = await _mcp_read(integration_id)
         if kind in _IDENTITY and isinstance(outcome, tuple) and outcome[0]:
@@ -1217,4 +1260,5 @@ async def check_credentials(integration_id: str) -> Optional[Check]:
 
 def has_check(integration_id: str) -> bool:
     """True when Test makes a real read for this integration."""
-    return _kind(integration_id) in _CHECKS or _kind(integration_id) in _READ_ONLY
+    kind = _kind(integration_id)
+    return kind in _CHECKS or kind in _READ_ONLY or _adapter_backed(kind)

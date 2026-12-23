@@ -334,6 +334,9 @@ export interface ConclusionPayload {
   // Refs of failed calls removed from the cited field of an answer that did not come through
   // conclude, which could not be asked to cite again.
   dropped_refs?: string[];
+  // Set when the provider cut the prose answer off before the model finished it, so the
+  // terminal says the answer is incomplete even on a resume that reads only this.
+  stop_cause?: StopCause;
   // What the run could not settle, off the ledger: open questions, what its answer said it
   // could not settle, and every call the estate failed. Absent on older ledgers.
   declared_gaps?: {

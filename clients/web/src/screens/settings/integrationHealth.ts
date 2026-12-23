@@ -239,11 +239,11 @@ export function keepConnected(rows: ServerRow[], kept: Set<string>): ServerRow[]
 const DAY_MS = 86_400_000
 
 /** LogLM is shown once anything about it is set up or seen: a saved row (on or
- *  off), its agent tools, or a LogLM finding in the last 30 days. */
+ *  off) or a LogLM finding in the last 30 days. */
 export function loglmSeen(s: LoglmStatus | null, now = Date.now()): boolean {
   if (!s) return false
   const last = s.receiving.last_at ? Date.parse(s.receiving.last_at) : NaN
-  return s.saved || s.mcp.configured || now - last < 30 * DAY_MS
+  return s.saved || now - last < 30 * DAY_MS
 }
 
 /** "LogLM findings are being refused (3 so far)"; no count when the daemon could not be read. */
@@ -273,8 +273,8 @@ export function withLoglm(rows: ServerRow[], s: LoglmStatus | null): ServerRow[]
       // no Remove: the server has no loglm descriptor to remove it by, and removing would switch intake on unseen
       saved: false,
       word: off ? 'Off' : s.receiving.hour_count ? 'Receiving' : '',
-      // the agent-tools fault only matters once they are set up; a Poor row keeps its reason
-      note: off ? `${loglmRefused(s)}.` : s.mcp.configured || r.level === 'poor' ? r.note : '',
+      // a Poor row keeps its reason
+      note: off ? `${loglmRefused(s)}.` : r.level === 'poor' ? r.note : '',
     }
   })
 }

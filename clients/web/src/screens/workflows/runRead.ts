@@ -175,7 +175,11 @@ export interface ModelAttempt { attempt: number; outcome: 'ok' | 'failed' | 'emp
  *  priced the call or its usage is unknown. */
 export interface ModelRow {
   role: string
+  /** The model that answered. When the gateway fell back to the assignment's fallback: `served_via`, the provider
+   *  it answered on, and `fallback_from`, the route asked for (`<provider>/<model>`). */
   model_id: string
+  served_via?: string
+  fallback_from?: string
   outcome: 'ok' | 'failed' | 'unrecorded' | 'no_outcome'
   duration_ms?: number
   tokens: { input: number; output: number } | null

@@ -27,14 +27,6 @@
       }
     },
 
-    "loglm": {
-      "url": "${LOGLM_MCP_URL}",
-      "headers": {
-        "Authorization": "Bearer ${LOGLM_MCP_TOKEN}"
-      },
-      "_note": "Remote: the backend and daemon connect over streamable HTTP themselves (https only), no process and no runner. LOGLM_MCP_URL is derived from the LogLM connector URL; LOGLM_MCP_TOKEN is saved from the LogLM card."
-    },
-
     "_comment_tier1": "--- Tier 1: Official Vendor MCP Servers (replacing legacy tools/*) ---",
 
     "crowdstrike": {

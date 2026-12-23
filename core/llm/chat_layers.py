@@ -135,6 +135,7 @@ def chat_config(
     effort: Optional[str] = None,
     context_window: Optional[int] = None,
     instructions: str = "",
+    fallback: Optional[str] = None,
 ) -> str:
     """Render the agent layer's config document.
 
@@ -147,11 +148,14 @@ def chat_config(
     (0 or None); the agent layer only uses it to lower how much history it sends.
     ``instructions`` is the deployment's operator instructions, left out when empty.
     ``profile`` is the route's effective request shapes (core/llm/target.py).
+    ``fallback`` is the assignment's fallback route (``<provider>/<model>``),
+    which the agent hands the gateway on every call; left out when unset.
     """
     document = {
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        **({"fallback": fallback} if fallback else {}),
         "profile": route_profile(provider, model),
         **(
             {"context_window": context_window}

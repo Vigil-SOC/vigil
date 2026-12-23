@@ -4,6 +4,7 @@ import inspect
 import json
 import logging
 import re
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Annotated, Any, Awaitable, Callable, Literal, Optional
 
@@ -116,6 +117,10 @@ def jdump(obj, indent=2):
     return json.dumps(obj, cls=_JsonEncoder, indent=indent)
 
 
+# Set while a tool runs, so a tool another tool calls is not checked again.
+_in_tool: ContextVar[bool] = ContextVar("vigil_mcp_in_tool", default=False)
+
+
 def requires(permission: str, *also: str):
     """Refuse a bound principal whose live role lacks ``permission`` or any of ``also``.
 
@@ -125,27 +130,51 @@ def requires(permission: str, *also: str):
     """
 
     def deco(fn):
-        def refused():
+        # A case write names its case as case_id; a run may name only its own.
+        signature = inspect.signature(fn)
+        own_case_only = (
+            "cases.write" in (permission, *also) and "case_id" in signature.parameters
+        )
+
+        def refused(args, kwargs):
             for name in (permission, *also):
                 if (refusal := permission_refusal(name)) is not None:
                     return jdump(refusal)
+            # Checked at the outermost tool only: a tool writing to the case it
+            # just created (create_case_from_killchain) calls others itself.
+            if own_case_only and not _in_tool.get():
+                bound = signature.bind_partial(*args, **kwargs)
+                case_id = bound.arguments.get("case_id")
+                if (
+                    case_id is not None
+                    and (failure := _own_case_refusal(case_id)) is not None
+                ):
+                    return failure
             return None
 
         if inspect.iscoroutinefunction(fn):
 
             @functools.wraps(fn)
             async def wrapped(*args, **kwargs):
-                if (refusal := refused()) is not None:
+                if (refusal := refused(args, kwargs)) is not None:
                     return refusal
-                return await fn(*args, **kwargs)
+                token = _in_tool.set(True)
+                try:
+                    return await fn(*args, **kwargs)
+                finally:
+                    _in_tool.reset(token)
 
         else:
 
             @functools.wraps(fn)
             def wrapped(*args, **kwargs):
-                if (refusal := refused()) is not None:
+                if (refusal := refused(args, kwargs)) is not None:
                     return refusal
-                return fn(*args, **kwargs)
+                token = _in_tool.set(True)
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    _in_tool.reset(token)
 
         wrapped.permission = permission
         return wrapped
@@ -432,24 +461,14 @@ def _not_found(case_id: str) -> Any:
         return _failed(e)
 
 
-def _not_own_case(case_id: str) -> Any:
+def _own_case_refusal(case_id: str) -> Any:
     """A run started on a case writes to that case only (#6686). /mcp callers and
     people carry no run, so this never refuses them."""
-    from core.auth.tool_principal import current_claims
-    from core.memory.recall import _run_case
-
     try:
-        own = _run_case(current_claims())
+        failure = tool_registry.not_own_case(case_id)
     except Exception as e:
         return _failed(e)
-    if own and case_id != own:
-        return _failed(
-            MCPFailure(
-                "denied",
-                f"case_id {case_id} is not this run's own case; this run's case is {own}",
-            )
-        )
-    return None
+    return None if failure is None else _failed(failure)
 
 
 @tool("Add finding to case")
@@ -963,8 +982,6 @@ def add_case_ioc(
     """
     if (refused := _not_found(case_id)) is not None:
         return refused
-    if (refused := _not_own_case(case_id)) is not None:
-        return refused
     try:
         from core.cases.case_ioc_service import CaseIOCService
 
@@ -1237,6 +1254,8 @@ def update_case_task(
             held = session.get(CaseTask, task_id)
             if held is None or not readable(held.case_id):
                 raise tool_registry.no_such("task", task_id)
+            if (failure := tool_registry.not_own_case(held.case_id)) is not None:
+                raise failure
             task = case_records_service.update_task(
                 session, task_id, updates, signed_in=actor()
             )

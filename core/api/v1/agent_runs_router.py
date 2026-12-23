@@ -110,6 +110,10 @@ class RunStatusResponse(BaseModel):
     )
     outcome: Optional[str] = None
     reason: Optional[str] = None
+    stop_cause: Optional[str] = Field(
+        default=None,
+        description="Why it stopped, beside the outcome. On a completed run: the answer was cut off and is incomplete.",
+    )
 
 
 class RunListItem(BaseModel):
@@ -359,7 +363,7 @@ def get_run(run_id: str, session: UnitOfWorkSession) -> RunStatusResponse:
         # events is not picked up yet, or ended before its ledger opened (the mirror's).
         row = session.execute(
             text(
-                "SELECT status, outcome, error, reason FROM workflow_runs WHERE run_id = :run_id"
+                "SELECT status, outcome, error, reason, stop_cause FROM workflow_runs WHERE run_id = :run_id"
             ),
             {"run_id": run_id},
         ).one_or_none()
@@ -372,6 +376,7 @@ def get_run(run_id: str, session: UnitOfWorkSession) -> RunStatusResponse:
                 events=0,
                 outcome=row.outcome or row.status,
                 reason=row.reason or row.error,
+                stop_cause=row.stop_cause,
             )
         return RunStatusResponse(run_id=run_id, status="queued", events=0)
 
@@ -392,6 +397,7 @@ def get_run(run_id: str, session: UnitOfWorkSession) -> RunStatusResponse:
         events=events,
         outcome=payload.get("outcome"),
         reason=payload.get("reason"),
+        stop_cause=payload.get("stop_cause"),
     )
 
 

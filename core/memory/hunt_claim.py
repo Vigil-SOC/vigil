@@ -111,7 +111,7 @@ async def model_claim(report: str) -> Optional[str]:
     model is assigned or the call fails. A reply cut off at the token limit, or
     with nothing in it, is a failure, and logged as one."""
     from core.llm.router.router import LLMRouter
-    from core.llm.target import resolve_dispatch, resolve_effort
+    from core.llm.target import fallback_route, resolve_dispatch, resolve_effort
 
     resolved = resolve_dispatch(COMPONENT)
     if resolved is None:
@@ -128,6 +128,7 @@ async def model_claim(report: str) -> Optional[str]:
             max_tokens=MODEL_MAX_TOKENS,
             effort=resolve_effort(COMPONENT),
             caller="hunt_claim",
+            fallback=fallback_route(COMPONENT, provider.provider_type, model),
         )
     except Exception as exc:  # noqa: BLE001 -- the template is the fallback
         logger.warning("writing a hunt claim with %s failed: %s", model, exc)
