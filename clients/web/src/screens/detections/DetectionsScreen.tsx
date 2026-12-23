@@ -376,7 +376,7 @@ function ReadsImpact({ report, field, siem }: { report: RulesReport; field: stri
       <p>
         <b>Fields not known · {n(unknown)}</b>{' '}
         {unknown
-          ? `${unknown === 1 ? 'rule' : 'rules'} in this view whose Sees recorded no fields (other SIEMs’ and repo rules, data-model or unchecked searches): ${unknown === 1 ? 'it' : 'they'} may read “${field}” too.`
+          ? `${unknown === 1 ? 'rule' : 'rules'} in this view whose Sees recorded no fields (Sentinel, Defender and repo rules, ML rules, rules declaring no fields, data-model or unchecked searches): ${unknown === 1 ? 'it' : 'they'} may read “${field}” too.`
           : 'every rule in this view has its fields recorded.'}
       </p>
       <p>
