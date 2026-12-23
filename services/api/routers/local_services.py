@@ -98,9 +98,8 @@ def get_splunk_status():
     }
 
 
-@router.post("/splunk/start")
+@router.post("/splunk/start", dependencies=[permission_gate("platform.write")])
 def start_splunk(current_user: User = Depends(get_current_active_user)):
-    deny_unless(current_user.user_id, "platform.write")
     r = service_manager.start("splunk")
     if not r.success:
         raise HTTPException(status_code=500, detail=r.message)
@@ -122,18 +121,16 @@ def start_splunk(current_user: User = Depends(get_current_active_user)):
     }
 
 
-@router.post("/splunk/stop")
+@router.post("/splunk/stop", dependencies=[permission_gate("platform.write")])
 def stop_splunk(current_user: User = Depends(get_current_active_user)):
-    deny_unless(current_user.user_id, "platform.write")
     r = service_manager.stop("splunk")
     if not r.success:
         raise HTTPException(status_code=500, detail=r.message)
     return {"success": True, "message": "Splunk stopped successfully"}
 
 
-@router.post("/splunk/restart")
+@router.post("/splunk/restart", dependencies=[permission_gate("platform.write")])
 def restart_splunk(current_user: User = Depends(get_current_active_user)):
-    deny_unless(current_user.user_id, "platform.write")
     r = service_manager.restart("splunk")
     if not r.success:
         raise HTTPException(status_code=500, detail=r.message)
@@ -166,11 +163,10 @@ def read_autostart():
     return {"services": get_autostart_services(), "available": list(SERVICES)}
 
 
-@router.put("/autostart")
+@router.put("/autostart", dependencies=[permission_gate("platform.write")])
 def write_autostart(
     body: AutostartRequest, current_user: User = Depends(get_current_active_user)
 ):
-    deny_unless(current_user.user_id, "platform.write")
     try:
         return {"services": set_autostart_services(body.services)}
     except ValueError as e:
@@ -201,13 +197,12 @@ def service_status(name: ServiceName):
     return _status_payload(service_manager.status(name))
 
 
-@router.post("/{name}/start")
+@router.post("/{name}/start", dependencies=[permission_gate("platform.write")])
 def service_start(
     name: ServiceName,
     wait: bool = Query(False),
     current_user: User = Depends(get_current_active_user),
 ):
-    deny_unless(current_user.user_id, "platform.write")
     _resolve(name)
     # Composition root: the API may depend on both tiers, so it hands the LLM
     # catalog refresh to the platform supervisor, which must not import it.
