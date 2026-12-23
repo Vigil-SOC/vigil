@@ -28,7 +28,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from sqlalchemy import and_, bindparam, select, tuple_, update
 
@@ -47,6 +47,26 @@ INTEGRATION = ELASTIC.id
 
 Key = Tuple[Tuple[str, ...], str]  # (patterns, timestamp field)
 RuleKey = Tuple[int, int]  # (rule id, version)
+
+
+def _bare(name: str) -> str:
+    return re.sub(r"[_\-.]", "", name).lower()
+
+
+def renamed_to(old: str, names: Iterable[str]) -> List[str]:
+    """The names in ``names`` that may be ``old`` renamed, on the full path, both
+    ways: equal ignoring case, ``_`` and ``-`` (and the ``.`` between path parts,
+    so ``src_ip`` / ``src.ip``), or one is the other with a parent path in front
+    (``ip`` / ``source.ip``). Shared by every Sees that reads field names."""
+
+    def tails(name: str) -> Set[str]:
+        parts = name.split(".")
+        return {_bare(".".join(parts[i:])) for i in range(len(parts))}
+
+    want, want_tails = _bare(old), tails(old)
+    return [
+        n for n in names if n != old and (_bare(n) in want_tails or want in tails(n))
+    ]
 
 
 def _budget_key(group: Key) -> str:
@@ -288,15 +308,26 @@ def _overlay_rows(session: Any, language: str) -> List[tuple]:
     ).all()
 
 
-def overlay_copies(language: str, siem: str) -> List[Tuple[RuleKey, Mapping[str, Any]]]:
+def overlay_copies(
+    language: str, siem: str, prior: Optional[Dict[RuleKey, Mapping[str, Any]]] = None
+) -> List[Tuple[RuleKey, Mapping[str, Any]]]:
     """Active overlay copies of ``language`` at their latest version whose current
     stage is shadow or live, less those an active SIEM copy runs instead
-    (``rollout.handed_off``: a ``siem`` rule, since ``language`` picks it)."""
+    (``rollout.handed_off``: a ``siem`` rule, since ``language`` picks it). With
+    ``prior``, each copy's stored Sees result is put in it."""
     from core.detections.inventory.rollout import handed_off
 
     with get_db_manager().session_scope() as session:
         rows = [r for r in _overlay_rows(session, language) if r[4] in STAGEFUL]
     gone = handed_off([r[0] for r in rows])
+    if prior is not None:
+        prior.update(
+            {
+                (r[0], r[1]): (r[3] or {}).get("sees") or {}
+                for r in rows
+                if r[0] not in gone
+            }
+        )
     return [
         ((rid, ver), content or {})
         for rid, ver, content, _, _ in rows
@@ -353,6 +384,10 @@ def _overlay_rule(content: Mapping[str, Any]) -> Dict[str, Any]:
     if rule.get("language") == "esql":
         rule["type"] = "esql"
     return rule
+
+
+# Keys a result may drop (a field back, a parse gone): their absence is a change.
+DROPPABLE = ("reads", "held", "renamed")
 
 
 def _logged(new: Mapping[str, Any], before: Optional[tuple]) -> bool:
@@ -413,7 +448,9 @@ def write_check(
                         new.get("missing_fields") or None,
                     )
                 )
-            if all(old.get(k) == v for k, v in new.items()):
+            if all(old.get(k) == v for k, v in new.items()) and not any(
+                k in old and k not in new for k in DROPPABLE
+            ):
                 continue
             changed.append(
                 {

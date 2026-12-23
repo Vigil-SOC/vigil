@@ -235,6 +235,8 @@ CAPABILITY_BOUNDS: Dict[str, Dict[str, int]] = {
     # An emulator runs one technique on one host; a runner's own limit is 180s.
     # Its answer is a step or a few; the row cap is the bounds model's shape.
     EMULATION: {"timeout_ms": 240_000, "max_rows": 200},
+    # A read of one YAML file in the operator's atomics folder.
+    "emulation_tests": {"timeout_ms": 30_000, "max_rows": 200},
 }
 
 
@@ -711,6 +713,8 @@ OPTIONAL_CAPABILITIES = (
     "topology_graph",
     "topology_focus",
     "topology_legend",
+    # An emulator's test list is opt-in with the emulator.
+    "emulation_tests",
 )
 
 # A hunt is bounded by iterations rather than phases. Separate ceilings: max_calls

@@ -54,6 +54,7 @@ A call that starts work takes:
 | `technique` | string | An ATT&CK technique id, such as `T1003` or `T1003.001`. Anything else is refused before it leaves. |
 | `hostname` | string | The host to run on, as sensors report it. Must be a listed host. |
 | `target` | string | Optional. The host a step acts toward, for a step that reaches from `hostname` to another host. Must be a listed host; it may equal `hostname`. |
+| `test` | string | Optional, Atomic Red Team only. The `auto_generated_guid` of one atomic test the operator's atomics folder holds for `technique`. Refused when `atomics_path` is empty or the technique's file holds no such test. |
 | `allowed_hosts` | list of strings | Optional. Declare it in your input schema and Vigil sends the listed hosts in it, so the tool can check them too. |
 
 A tool whose work outlasts one call answers with a `handle`. A later call that
@@ -74,6 +75,15 @@ that reason, never sent without it, since the step would then act toward no
 one. Atomic Red Team declares it and passes the runner `--target <host>` only
 when one is given; a runner that does not take the flag should exit non-zero,
 and the step reads unknown.
+
+Atomic Red Team passes the runner `--test-guid <guid>` only when a call names a
+`test`, as it passes `--target`; a runner that does not take the flag should
+exit non-zero, and the step reads unknown. The step it returns echoes
+`variation` (the GUID) and `variation_name` (the test's name, evidence only).
+`atomic_red_team_list_tests` lists a technique's tests from
+`<atomics_path>/<T>/<T>.yaml` (number, name, `auto_generated_guid`,
+`supported_platforms`, executor) and runs nothing. It is bound to the
+`emulation_tests` capability, never as an emulator, since it names no host.
 
 ## The answer
 
@@ -102,7 +112,7 @@ An answer is either one bare step, or an object holding a list of them:
 | `handle` | string | Optional. Where to read the rest. |
 | `done` | boolean | With a handle: `false` while work is still running, `true` when the answer is complete. |
 
-Each step is read for seven fields only:
+Each step is read for eight fields only:
 
 | Field | | |
 |---|---|---|
@@ -112,9 +122,36 @@ Each step is read for seven fields only:
 | `started_at`, `ended_at` | ISO 8601 time, or epoch seconds or milliseconds | When it ran. One of the two is enough. |
 | `exit` | integer or null | The step's exit code. Null or non-zero leaves the step unknown rather than missed. A step a rule cited stays caught, but the map by layer reads it unknown with that reason unless a layer other than LogLM credits its own technique. |
 | `id` | string | Optional. A step reported again under the same id counts once. |
+| `variation` | string | Optional. Which variation of the technique the step ran, such as an atomic test's GUID. Read below. |
 
 Anything else on a step or an answer — commands, output, logs — is evidence
 for the analyst to read and is never scored.
+
+## Variations
+
+A step that carries a non-empty `variation` is one variation of its technique.
+A step without one scores as before and enters no count. In the coverage report
+for a run (`analyze_coverage` with its `run_id`, never hand-written `steps`),
+each technique row with labelled steps gains:
+
+- `variations`: `caught`, `total`, `unknown`, `not_separable`, the `missed`
+  labels, and `labels`, each label's verdict (caught, missed, unknown or
+  not_separable), the rules that caught it and its layers;
+- `by_rule`: the same counts for each rule in view: every rule that caught a
+  variation, and every rule whose latest version holds a Caught pass for the
+  technique (parent level) on a host the variations ran on, which can read 0 of
+  n. A rule caught a variation when a version that fired on its step belongs to a
+  rule declaring the technique at parent level, as Caught requires;
+- `by_layer`: the same counts for each layer, a layer being a cited Finding's
+  `data_source` (`loglm` its own; a probe never one).
+
+A label run more than once is decided by its latest step that read caught or
+missed; a label whose steps all read unknown is unknown. Two steps with
+different labels on the same host whose windows overlap cannot be told apart:
+both leave the count, and a label left with no step reads `not_separable`.
+Unknown and not-separable labels stay out of `total`. `caught` and `total` are
+given only when `total` is 2 or more; one variation reads as Caught does. The
+map by layer still counts steps, as before.
 
 ## What the report sets aside
 
@@ -395,6 +432,8 @@ This shape changes only by addition: a field is never removed or given a new
 meaning, so a tool that answers in it today keeps working.
 
 - An emulator step may carry `target`, read on a crown jewel's path (#6437).
+- An emulator step may carry `variation`, which test of its technique it ran,
+  counted in a run's coverage report (#6787).
 - An engagement step may carry `subject`, one Entity Key it targets (#5592):
   an AI agent's identity or its MCP server, so an ATLAS step against an agent
   with no host is scored rather than set aside. An emulator's answer is not

@@ -1150,7 +1150,11 @@ def siem_rules_by_technique() -> Dict[str, Set[int]]:
 
 def blind_spots() -> List[Dict[str, Any]]:
     """Each data source an active SIEM rule fails Sees on, and the rules it starves:
-    one per ``source_key`` (SIEM and source), as the bell's source items are."""
+    one per ``source_key`` (SIEM and source), as the bell's source items are. Its
+    ``renames``: one item per old field its failing rules' Sees paired with new
+    names (``renamed``), with the candidates, when events last held it, and the
+    rules reading it. One candidate is a likely rename; two or more are shown,
+    none claimed; none reads "no name match found"."""
     with get_db_manager().session_scope() as session:
         rows = session.execute(
             select(DetectionRule, DetectionRuleVersion.checks["sees"])
@@ -1159,6 +1163,7 @@ def blind_spots() -> List[Dict[str, Any]]:
             .order_by(DetectionRule.id)
         ).all()
         spots: Dict[tuple, List[Dict[str, Any]]] = {}
+        renames: Dict[tuple, Dict[str, Dict[str, Any]]] = {}
         for rule, sees in rows:
             key = source_key(
                 siem_of(rule.source, rule.language), sees.get("data_source")
@@ -1173,8 +1178,28 @@ def blind_spots() -> List[Dict[str, Any]]:
                     "checked_at": sees.get("checked_at"),
                 }
             )
+            for old, pair in (sees.get("renamed") or {}).items():
+                item = renames.setdefault(key, {}).setdefault(
+                    old, {"field": old, "to": [], "last_held": None, "rules": []}
+                )
+                item["to"] += [n for n in pair.get("to") or [] if n not in item["to"]]
+                held = pair.get("last_held")
+                if held and (not item["last_held"] or held > item["last_held"]):
+                    item["last_held"] = held  # the latest any rule's Sees recorded
+                item["rules"].append(
+                    {
+                        "rule_id": rule.id,
+                        "title": rule.name,
+                        "tool": tool_of(rule.source),
+                    }
+                )
     return [
-        {"siem": siem, "data_source": source, "rules": rules}
+        {
+            "siem": siem,
+            "data_source": source,
+            "rules": rules,
+            "renames": list(renames.get((siem, source), {}).values()),
+        }
         for (siem, source), rules in sorted(spots.items(), key=lambda kv: -len(kv[1]))
     ]
 
@@ -1474,6 +1499,218 @@ def _where(checks: Dict[str, Any], tool: str) -> Optional[str]:
     return source or None
 
 
+# A listed copy's evidence within the proof age (#6783), read from stored checks
+# only: no SIEM search, no Findings query beyond the listing's own Fires.
+EVIDENCE = ("unable_to_fire", "has_evidence", "not_tested", "unknown", "no_evidence")
+# The tools whose rows keep a last-alert (Quiet) or last-hit (rollout) fact and
+# that Caught judges: Quiet counts no Sentinel or Defender alert, and a repo rule
+# or an overlay rule's Sigma form fires only through its SIEM copies.
+_ALERT_FACT_TOOLS = ("elastic", "splunk", "wazuh", OVERLAY)
+SIEM_NAMES = {"azure_sentinel": "Sentinel", "microsoft_defender": "Defender"}
+
+
+def _day_of(value: Any) -> Optional[str]:
+    at = _when(value)
+    return at.date().isoformat() if at else None
+
+
+def _evidence(
+    rule: Any,
+    stage: Optional[str],
+    handed: Set[int],
+    health: str,
+    fired_days: Dict[str, int],
+    now: datetime,
+    max_days: int,
+) -> Dict[str, Any]:
+    """``{state, reason, facts}``: the first of EVIDENCE that holds, with the
+    stored facts it read. ``unknown`` wins over ``no_evidence`` while any fact
+    that could show evidence has not covered the whole proof age."""
+    from core.detections.inventory.caught import MISS_CHECK, stale
+
+    checks = rule.checks or {}
+    tool = tool_of(rule.source)
+    since = now - timedelta(days=max_days)
+    since_day = since.date().isoformat()
+    first_seen = _when(getattr(rule, "first_seen", None))
+    caught = (
+        checks.get(CAUGHT_CHECK) if isinstance(checks.get(CAUGHT_CHECK), dict) else {}
+    )
+    miss = checks.get(MISS_CHECK) if isinstance(checks.get(MISS_CHECK), dict) else {}
+    quiet = checks.get("quiet") if isinstance(checks.get("quiet"), dict) else {}
+    replay = checks.get("replay") if isinstance(checks.get("replay"), dict) else {}
+    # An overlay copy's hits, in shadow then live (one version, so one span of
+    # counting); a SIEM rule's alerts are Quiet's.
+    blocks = [
+        b
+        for b in (checks.get("shadow"), checks.get("live"))
+        if tool == OVERLAY and isinstance(b, dict)
+    ]
+    hits = [b["last_hit_at"] for b in blocks if _when(b.get("last_hit_at"))]
+    starts = [
+        b["last_hit_counted_since"]
+        for b in blocks
+        if _when(b.get("last_hit_counted_since"))
+    ]
+    life = [d for d in fired_days if d >= max(since_day, _day_of(first_seen) or "")]
+    facts = {
+        k: v
+        for k, v in {
+            "first_seen": first_seen.isoformat() if first_seen else None,
+            "last_finding_day": max(life, default=None),
+            "last_alert_day": quiet.get("last_alert_day"),
+            "last_alert_counted_since": quiet.get("last_alert_counted_since"),
+            "last_hit_at": max(hits, key=_when, default=None),
+            "last_hit_counted_since": min(starts, key=_when, default=None),
+            "caught_result": caught.get("result"),
+            "caught_at": caught.get("at"),
+            "replay_at": (
+                replay.get("checked_at")
+                if replay.get("result") == "pass" and replay.get("source") == "siem"
+                else None
+            ),
+            "miss_at": miss.get("at"),
+            "miss_technique": miss.get("technique"),
+            "miss_counted_since": miss.get("counted_since"),
+        }.items()
+        if v is not None
+    }
+
+    def out(state: str, reason: str) -> Dict[str, Any]:
+        return {"state": state, "reason": reason, "facts": facts}
+
+    if rule.status == "disabled" or stage == "off":
+        return out("unable_to_fire", "Switched off: it fires nowhere.")
+    if rule.id in handed:
+        return out(
+            "unable_to_fire",
+            "Handed off: a SIEM rule runs in its place, and that rule's row carries the evidence.",
+        )
+    if health in CANT_FIRE:
+        check = "Runs" if health == "fails_to_run" else "Sees"
+        return out("unable_to_fire", f"Its {check} check fails: it cannot alert.")
+    seen = []
+    if facts.get("last_finding_day"):
+        seen.append(f"a finding on {facts['last_finding_day']}")
+    if (facts.get("last_alert_day") or "") >= since_day:
+        seen.append(f"an alert in the SIEM on {facts['last_alert_day']}")
+    hit = _when(facts.get("last_hit_at"))
+    if hit and hit >= since:
+        seen.append(f"a hit on {hit.date().isoformat()}")
+    if caught.get("result") == "pass" and not stale(caught, max_days, now):
+        seen.append(f"a Caught pass on {_day_of(caught.get('at')) or 'an unknown day'}")
+    replayed = _when(facts.get("replay_at"))
+    if "replay_at" in facts and (replayed is None or replayed >= since):
+        seen.append("a replay pass in its SIEM")
+    if seen:
+        return out("has_evidence", f"Within {max_days} days: {', '.join(seen)}.")
+    if tool == "repo" or (tool == OVERLAY and rule.language == "sigma"):
+        return out(
+            "unknown",
+            "It fires only through its SIEM copies: their rows carry the evidence.",
+        )
+    if tool not in _ALERT_FACT_TOOLS:
+        name = SIEM_NAMES.get(tool, tool)
+        return out(
+            "unknown",
+            f"Vigil keeps no last-alert fact or Caught result for {name} rules, "
+            "so neither an alert nor a test can be ruled out.",
+        )
+    if MISS_CHECK not in checks and caught.get("result") not in ("pass", "fail"):
+        return out(
+            "unknown",
+            "Caught has not judged this version yet, so whether it was tested is unknown.",
+        )
+    if not facts.get("miss_at") and caught.get("result") not in ("pass", "fail"):
+        counted = _day_of(facts.get("miss_counted_since"))
+        return out(
+            "not_tested",
+            "No emulated step on its technique was scored against this version"
+            + (f" since {counted}" if counted else "")
+            + ": Caught holds neither a miss nor a pass.",
+        )
+    if first_seen and first_seen > since:
+        return out(
+            "unknown",
+            f"This version was first seen on {first_seen.date().isoformat()}, "
+            f"inside the {max_days}-day proof age.",
+        )
+    kind, counted = (
+        ("hit", facts.get("last_hit_counted_since"))
+        if tool == OVERLAY
+        else ("alert", facts.get("last_alert_counted_since"))
+    )
+    start = _when(counted)
+    if start is None:
+        return out("unknown", f"No last-{kind} fact is stored for it yet.")
+    if start > since:
+        return out(
+            "unknown",
+            f"Its last {kind} is counted only since {start.date().isoformat()}, "
+            f"inside the {max_days}-day proof age.",
+        )
+    missed = (
+        f" It missed {facts.get('miss_technique') or 'its technique'} on "
+        f"{_day_of(facts['miss_at'])}."
+        if facts.get("miss_at")
+        else ""
+    )
+    if caught.get("result") == "pass":  # stale, or it would be evidence
+        missed += f" Its Caught pass of {_day_of(caught.get('at'))} is older than that."
+
+    return out(
+        "no_evidence",
+        f"No alert, hit, Caught pass or SIEM replay pass since {since_day}.{missed}",
+    )
+
+
+def _overlaps(
+    rule_id: int, lists: Dict[int, List[Dict[str, Any]]], by_id: Dict[int, Any]
+) -> List[Dict[str, Any]]:
+    """The rules whose cited steps hold this one's (``inside``), whose steps this
+    one's hold (``contains``), or that caught the same steps (``same``), from the
+    stored overlap lists: a rule lists another only when its own steps are all
+    among the other's."""
+    mine = {o["rule_id"]: o for o in lists.get(rule_id, [])}
+    out = []
+    for other, entry in mine.items():
+        back = any(o["rule_id"] == rule_id for o in lists.get(other, []))
+        out.append((other, entry, "same" if back else "inside"))
+    for other, theirs in lists.items():
+        if other not in mine:
+            entry = next((o for o in theirs if o["rule_id"] == rule_id), None)
+            if entry is not None:
+                out.append((other, entry, "contains"))
+    return [
+        {
+            "rule_id": other,
+            "name": by_id[other].name if other in by_id else None,
+            "tool": tool_of(by_id[other].source) if other in by_id else None,
+            "steps": entry.get("steps"),
+            "runs": entry.get("runs"),
+            "relation": relation,
+        }
+        for other, entry, relation in sorted(out, key=lambda o: o[0])
+    ]
+
+
+def _evidence_counts(
+    rows: Iterable[Dict[str, Any]],
+) -> Dict[str, Dict[Optional[str], Any]]:
+    """Copies per evidence state and copies with an overlap, across every tool
+    (None) and per tool."""
+    counts: Dict[Optional[str], Dict[str, int]] = {None: dict.fromkeys(EVIDENCE, 0)}
+    overlaps: Dict[Optional[str], int] = {None: 0}
+    for row in rows:
+        state = row["evidence"]["state"]
+        counts[None][state] += 1
+        counts.setdefault(row["tool"], dict.fromkeys(EVIDENCE, 0))[state] += 1
+        if row["overlaps"]:
+            overlaps[None] += 1
+            overlaps[row["tool"]] = overlaps.get(row["tool"], 0) + 1
+    return {"evidence_counts": counts, "overlap_counts": overlaps}
+
+
 # The listing reads every listed copy (about 2 s on 19k copies), so it is built
 # once and reused for every page, filter and search until a table it reads is
 # written, by this process or the daemon's syncs, runs and sweeps.
@@ -1541,6 +1778,7 @@ def _copy_rows(session: Any, rule_ids: Optional[Set[int]] = None) -> List[Any]:
             DetectionRule.techniques,
             DetectionRule.latest_version,
             DetectionRuleVersion.checks,
+            DetectionRuleVersion.first_seen,
         )
         .join(DetectionRuleVersion, _latest_join())
         .where(LISTED)
@@ -1570,9 +1808,13 @@ def _active_exceptions(
 
 def _copies_listed(session: Any) -> Dict[str, Any]:
     """Every listed copy with its checks, which rule each belongs to, and the blind spots."""
+    from core.detections.inventory.rollout import handed_off
+
     rows = _copy_rows(session)
     return {
         "rows": rows,
+        # Overlay copies an active SIEM copy runs instead: unable to fire here.
+        "handed": handed_off([r.id for r in rows if r.source == OVERLAY_SOURCE]),
         "exceptions": _active_exceptions(session),
         "stages": {
             rid: (stage, at)
@@ -1588,14 +1830,32 @@ def _copies_listed(session: Any) -> Dict[str, Any]:
 
 def _blind_by_tool() -> List[Dict[str, Any]]:
     """Each blind spot's rules per tool, one row per (source, tool): an overlay
-    copy's spots on two SIEMs under one source name count as one row."""
+    copy's spots on two SIEMs under one source name count as one row. A spot's
+    rename items go on its SIEM's row, naming every rule that reads the old
+    field, Vigil's own copies too."""
     rows: Dict[tuple, int] = {}
+    renames: Dict[tuple, List[Dict[str, Any]]] = {}
     for spot in blind_spots():
         for rule in spot["rules"]:
             key = (spot["data_source"], rule["tool"])
             rows[key] = rows.get(key, 0) + 1
+        for item in spot["renames"]:
+            renames.setdefault((spot["data_source"], spot["siem"]), []).append(
+                {
+                    **{k: item[k] for k in ("field", "to", "last_held")},
+                    "rule_ids": [r["rule_id"] for r in item["rules"]],
+                }
+            )
+    for (source, siem), items in list(renames.items()):
+        if (source, siem) not in rows:  # only Vigil's copies fail there: on their row
+            renames[(source, OVERLAY)] = items
     return [
-        {"data_source": source, "tool": tool, "rules": count}
+        {
+            "data_source": source,
+            "tool": tool,
+            "rules": count,
+            "renames": renames.get((source, tool), []),
+        }
         for (source, tool), count in rows.items()
     ]
 
@@ -1659,12 +1919,36 @@ def _silenced(checks: Dict[str, Any], exception_ids: List[int], since_day: str) 
     return total
 
 
+def _overlap_lists(rows: Iterable[Any]) -> Dict[int, List[Dict[str, Any]]]:
+    """Each copy's stored overlap list (``checks.overlaps.rules``), well-formed entries only."""
+    from core.detections.inventory.caught import OVERLAP_CHECK
+
+    out = {}
+    for r in rows:
+        stored = (r.checks or {}).get(OVERLAP_CHECK)
+        pairs = stored.get("rules") if isinstance(stored, dict) else None
+        out[r.id] = [
+            o
+            for o in pairs or []
+            if isinstance(o, dict) and type(o.get("rule_id")) is int
+        ]
+    return out
+
+
 def _health_rows(
-    copies: Dict[str, Any], fires: Dict[str, int], today: Optional[date] = None
+    copies: Dict[str, Any],
+    fires: Dict[str, int],
+    today: Optional[date] = None,
+    max_days: Optional[int] = None,
+    now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Each copy's health row, worst first, and the totals that don't depend on a filter."""
     rule_of = copies["rule_of"]
     since_day = _window_start(today)
+    now = now or datetime.now(timezone.utc)
+    max_days = max_days or _caught_max_days()
+    by_id = {r.id: r for r in copies["rows"]}
+    lists = _overlap_lists(copies["rows"])
     excepted = copies.get("exceptions") or {}
     listed = []
     fired: Dict[int, List[Dict[str, Any]]] = {}
@@ -1695,6 +1979,7 @@ def _health_rows(
         state, why, raw = _health(rule.status, checks, count)
         flags, caught = _check_flags(checks)
         results = _results(checks)
+        staged = _stage_fields(rule.id, copies)
         listed.append(
             {
                 "rule_id": rule.id,
@@ -1736,7 +2021,18 @@ def _health_rows(
                 # as ``held`` here is a person's Revert hold on the stage.
                 "import_result": (checks.get("import") or {}).get("result"),
                 "import_reason": (checks.get("import") or {}).get("reason"),
-                **_stage_fields(rule.id, copies),
+                **staged,
+                # Its evidence within the proof age, and the rules doing the same work (#6783).
+                "evidence": _evidence(
+                    rule,
+                    staged["stage"],
+                    copies.get("handed") or set(),
+                    state,
+                    days,
+                    now,
+                    max_days,
+                ),
+                "overlaps": _overlaps(rule.id, lists, by_id),
             }
         )
     listed.sort(key=lambda row: (HEALTH_ORDER.index(row["health"]), row["rule_id"]))
@@ -1762,6 +2058,9 @@ def _health_rows(
         "counts": counts,
         "flag_counts": flag_counts,
         "stage_counts": stage_counts,
+        **_evidence_counts(listed),
+        # What the evidence was read against, for a stage patch to read the same.
+        "evidence_at": (now, max_days),
         "never_fired_rules": len(
             {
                 rule_of[row["rule_id"]]
@@ -1893,10 +2192,24 @@ def _restaged(
     is the full rebuild's answer without reading every copy again. New lists and
     rows, never edits: a reader may still hold the old ones."""
     moved = set(STAGE_MOVE_FIELDS)
+    by_id = {r.id: r for r in copies["rows"] if r.id in changed}
+    now, max_days = health["evidence_at"]
 
     def patched(page_row: Dict[str, Any]) -> Dict[str, Any]:
         kept = {k: v for k, v in page_row.items() if k not in moved}
-        return {**kept, **_stage_fields(page_row["rule_id"], copies)}
+        staged = _stage_fields(page_row["rule_id"], copies)
+        rule = by_id.get(page_row["rule_id"])
+        if rule is not None:  # an off copy, or a hit's stage, reads the new stage
+            kept["evidence"] = _evidence(
+                rule,
+                staged["stage"],
+                copies.get("handed") or set(),
+                page_row["health"],
+                health["fired_days"].get(rule.id, {}),
+                now,
+                max_days,
+            )
+        return {**kept, **staged}
 
     by_state = {
         state: [
@@ -1905,12 +2218,12 @@ def _restaged(
         ]
         for state, rows in health["by_state"].items()
     }
+    every = [row for rows in by_state.values() for _, _, row in rows]
     return {
         **health,
         "by_state": by_state,
-        "stage_counts": _stage_counts(
-            row for rows in by_state.values() for _, _, row in rows
-        ),
+        "stage_counts": _stage_counts(every),
+        **_evidence_counts(every),
     }
 
 
@@ -1927,7 +2240,7 @@ def listing_changed() -> None:
             _listing["scanned"] = float("-inf")
 
 
-def _listing_now() -> Dict[str, Any]:
+def _listing_now(max_days: Optional[int] = None) -> Dict[str, Any]:
     """The health rows, rebuilt only when a table they read was written: the
     copies on a rules or checks write, the fire counts on a findings write or a
     new day (the window rolls). A stage write alone (a Revert, a release, a
@@ -1958,12 +2271,15 @@ def _listing_now() -> Dict[str, Any]:
                 # The move came with a new version or new checks (a sync, or a
                 # run then the sweep) that the throttled marks don't show yet.
                 _rebuild(session, stage_marks)
-        fires_marks = (
-            written,
-            datetime.now(timezone.utc).date(),
-        )
+        max_days = max_days or _caught_max_days()
+        # Evidence ages by the hour (a pass or a version crossing the proof age),
+        # and moves with the proof age's setting.
+        hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        fires_marks = (written, hour, max_days)
         if _listing.get("fires_marks") != fires_marks or "health" not in _listing:
-            _listing["health"] = _health_rows(_listing["copies"], _fires(session))
+            _listing["health"] = _health_rows(
+                _listing["copies"], _fires(session), max_days=max_days
+            )
             _listing["fires_marks"] = fires_marks
         return {**_listing["health"], "blind_spots": _listing["copies"]["blind_spots"]}
 
@@ -2034,6 +2350,8 @@ def health_listing(
     stage: Optional[str] = None,
     import_held: bool = False,
     now: Optional[datetime] = None,
+    evidence: Optional[str] = None,
+    overlaps: bool = False,
 ) -> Dict[str, Any]:
     """Every listed copy's health, ``RULE_ROWS`` from ``offset``, narrowed to one
     ``health`` (or "attention", the states to act on), one ``tool``, one ``stage``
@@ -2045,7 +2363,10 @@ def health_listing(
     fewest fires, or by name. ``has_exceptions`` lists every copy with an active
     exception, whatever its health. ``import_held`` keeps only copies the import
     check holds from coverage (``import_result`` in IMPORT_HELD), not a row's
-    ``held``, which is a person's shadow hold.
+    ``held``, which is a person's shadow hold. ``evidence`` keeps one of
+    EVIDENCE (each row's ``evidence.state`` within the proof age,
+    ``caught_max_days``); ``overlaps`` keeps copies that share caught steps with
+    another rule of their SIEM (each row's ``overlaps``).
 
     The counts cover every copy of ``tool`` (every copy when none); rule_total
     and mapped count each rule once, across every tool. With ``q``,
@@ -2054,8 +2375,8 @@ def health_listing(
     ``exceptions_elsewhere`` the ones the search keeps that this view leaves out,
     so a healthy rule's exceptions are never out of sight.
     """
-    built = _listing_now()
     max_days = _caught_max_days()
+    built = _listing_now(max_days)
     states = (
         HEALTH_ORDER
         if has_exceptions
@@ -2086,6 +2407,8 @@ def health_listing(
         and (flag is None or flag in _row_flags(row))
         and (not has_exceptions or row.get("exceptions"))
         and (not import_held or row.get("import_result") in IMPORT_HELD)
+        and (evidence is None or row["evidence"]["state"] == evidence)
+        and (not overlaps or row["overlaps"])
     ]
     shown_ids = {row["rule_id"] for row in shown}
     excepted = [
@@ -2118,6 +2441,11 @@ def health_listing(
         "stage_counts": built.get("stage_counts", {}).get(
             tool, dict.fromkeys(STAGES, 0)
         ),
+        "evidence_counts": built["evidence_counts"].get(
+            tool, dict.fromkeys(EVIDENCE, 0)
+        ),
+        "overlap_count": built["overlap_counts"].get(tool, 0),
+        "proof_age_days": max_days,
         "never_fired_rules": built.get("never_fired_rules", 0),
         "matched": len(shown),
         "matched_elsewhere": elsewhere,
@@ -2144,7 +2472,12 @@ def health_listing(
             "(Quiet) still fires; with neither, and a Silent check that saw no alert, it "
             "never fired; with no count at all it reads No fire data. Never fired "
             "counts rules once, however many copies. Runs and Sees results exist only "
-            "for rules Vigil reads from Kibana, Wazuh and Splunk."
+            "for rules Vigil reads from Kibana, Wazuh and Splunk. Evidence reads "
+            f"stored facts over the {max_days}-day proof age: unknown, never no "
+            "evidence, while the version or its last-alert or last-hit count is "
+            "younger than that, and for Sentinel, Defender and repo rules, whose "
+            "alerts no stored fact counts. Overlaps are Caught's daily list of "
+            "rules cited on the same emulated steps."
         ),
     }
 

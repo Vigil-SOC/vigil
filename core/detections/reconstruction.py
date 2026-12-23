@@ -505,6 +505,8 @@ STEP_FIELDS = (
     "ended_at",
     "exit",
     "id",
+    # Which test of the technique a step ran (#6787): a non-empty string, or dropped.
+    "variation",
 )
 # A step's target that is not listed now: kept as evidence, it tests no path.
 UNLISTED_TARGET = "unlisted_target"
@@ -609,6 +611,9 @@ def steps_from_dispatch_results(projection: Any) -> EmulatedSteps:
                 }
                 continue
             step["technique_id"] = step["technique_id"].strip().upper()
+            label = step.pop("variation", None)
+            if isinstance(label, str) and label.strip():
+                step["variation"] = label.strip()
             target = step.pop("target", None)
             target = target.strip() if isinstance(target, str) else ""
             if target:
@@ -731,7 +736,7 @@ def judge_step(
     hosts = _entities_from_step(raw)["hostnames"]
     if hosts:
         out["hostname"] = hosts[0]
-    for key in ("target", UNLISTED_TARGET):
+    for key in ("target", UNLISTED_TARGET, "variation"):
         if isinstance(raw.get(key), str) and raw[key]:
             out[key] = raw[key]
     if "exit" in raw:
@@ -780,6 +785,93 @@ def step_reason(
     elif cut_off:
         reason = cut_off
     return reason
+
+
+def step_layers(step: Dict[str, Any]) -> List[str]:
+    """The layers a scored step's citations name: each ``data_source``, LogLM its
+    own, a probe never one (#6787)."""
+    sources = {
+        cite.get("data_source")
+        for cite in step.get("citations") or []
+        if isinstance(cite, dict)
+    }
+    return sorted(s for s in sources if isinstance(s, str) and s and s != "probe")
+
+
+# The smallest number of variations read as a ratio; one reads as Caught does.
+MIN_VARIATIONS = 2
+
+
+def variation_counts(
+    steps: Iterable[Dict[str, Any]],
+    caught_by: Callable[[Dict[str, Any]], bool],
+    layers_of: Optional[Callable[[Dict[str, Any]], List[str]]] = None,
+) -> Dict[str, Any]:
+    """One technique's scored steps counted by ``variation`` (#6787), the one
+    place variations are counted: the run report and Caught both call it.
+
+    A step reads unknown when its verdict is unknown, else caught when
+    ``caught_by`` says so, else missed. An unlabelled step enters nothing.
+    Steps with different labels on one host whose windows overlap cannot be told
+    apart and are dropped; a label left with none is ``not_separable``. A label's
+    latest step that read caught or missed decides it; one whose steps all read
+    unknown is unknown. ``caught`` and ``total`` (unknown and not separable left
+    out) are given only when ``total`` is at least MIN_VARIATIONS. ``labels`` holds
+    each label's verdict and deciding step (``layers`` too, given ``layers_of``).
+    """
+    labelled = [
+        s for s in steps if isinstance(s, dict) and isinstance(s.get("variation"), str)
+    ]
+    timed = [(s, _window(s), str(s.get("hostname") or "").casefold()) for s in labelled]
+    tangled: Set[int] = set()
+    for i, (a, wa, ha) in enumerate(timed):
+        for b, wb, hb in timed[i + 1 :]:
+            if (
+                wa
+                and wb
+                and ha
+                and ha == hb
+                and a["variation"] != b["variation"]
+                and wa[0] <= wb[1]
+                and wb[0] <= wa[1]
+            ):
+                tangled.update((id(a), id(b)))
+    by_label: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for s in labelled:
+        by_label[s["variation"]].append(s)
+
+    def when(s: Dict[str, Any]) -> datetime:
+        w = _window(s)
+        return w[1] if w else datetime.min
+
+    labels: List[Dict[str, Any]] = []
+    for label, group in by_label.items():
+        kept = sorted((s for s in group if id(s) not in tangled), key=when)
+        if not kept:
+            labels.append({"variation": label, "verdict": "not_separable"})
+            continue
+        read = [s for s in kept if s.get("verdict") != "unknown"]
+        step = read[-1] if read else kept[-1]
+        verdict = "unknown" if not read else ("caught" if caught_by(step) else "missed")
+        entry = {"variation": label, "verdict": verdict, "step": step}
+        if layers_of is not None:
+            entry["layers"] = layers_of(step) if verdict == "caught" else []
+        labels.append(entry)
+
+    tally = {v: [e for e in labels if e["verdict"] == v] for v in VARIATION_VERDICTS}
+    total = len(tally["caught"]) + len(tally["missed"])
+    out: Dict[str, Any] = {
+        "unknown": len(tally["unknown"]),
+        "not_separable": len(tally["not_separable"]),
+        "missed": [e["variation"] for e in tally["missed"]],
+        "labels": labels,
+    }
+    if total >= MIN_VARIATIONS:
+        out.update(caught=len(tally["caught"]), total=total)
+    return out
+
+
+VARIATION_VERDICTS = ("caught", "missed", "unknown", "not_separable")
 
 
 def _caught_in(steps: List[Dict[str, Any]]) -> List[str]:
