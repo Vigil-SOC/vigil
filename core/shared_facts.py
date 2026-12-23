@@ -57,13 +57,14 @@ def is_call_class(value: object) -> bool:
     return isinstance(value, str) and value in CALL_CLASSES
 
 
-# Why a run stopped, a model call, the hunt's own subjects or a person's or the system's stop, beside the outcome and never instead of it. own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.
+# Why a run stopped, a model call, the hunt's own subjects or a person's or the system's stop, beside the outcome and never instead of it. A completed run carries one only when its prose answer was cut off (output_truncated, content_filtered). own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.
 STOP_CAUSES = (
     "rate_limited",
     "provider_auth_refused",
     "model_unavailable",
     "gateway_budget_refused",
     "output_truncated",
+    "content_filtered",
     "nothing_left_to_hunt",
     "operator_stop",
     "containment",
@@ -78,6 +79,7 @@ STOP_CAUSE_PROPS = {
     "model_unavailable": {"own_reason": True},
     "gateway_budget_refused": {"own_reason": False},
     "output_truncated": {"own_reason": True},
+    "content_filtered": {"own_reason": True},
     "nothing_left_to_hunt": {"own_reason": True},
     "operator_stop": {"own_reason": True},
     "containment": {"own_reason": True},

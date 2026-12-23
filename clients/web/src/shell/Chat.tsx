@@ -48,6 +48,7 @@ import { useNavigate } from 'react-router-dom'
 import type { ChatAgent, ChatSeed, SeedDocument } from '../shared/types'
 import { caseLabel } from '../shared/caseLabel'
 import { prettyHandle } from '../data/appData'
+import { stopCauseOf } from '../shared/stopCause'
 
 type Role = 'user' | 'vigil' | 'error'
 interface ChatMsg {
@@ -55,6 +56,8 @@ interface ChatMsg {
   text: string
   /** What the model thought before answering, when it says. Kept for this session only. */
   reasoning?: string
+  /** Why the provider cut the answer off, when it did: the text stands, and is incomplete. */
+  cut?: string
 }
 
 // randomUUID exists only in secure contexts (HTTPS or localhost); plain HTTP at a LAN address lacks it.
@@ -109,7 +112,7 @@ function toChatMsgs(msgs: ConversationDetail['messages']): ChatMsg[] {
         ? { role: 'user' as Role, text: m.content }
         : m.complete === false
           ? { role: 'error' as Role, text: m.content || 'This turn did not finish.' }
-          : { role: 'vigil' as Role, text: m.content || '_(no response)_' },
+          : { role: 'vigil' as Role, text: m.content || '_(no response)_', ...(m.stop_cause && { cut: m.stop_cause }) },
     )
 }
 
@@ -230,6 +233,18 @@ function AnswerText({ text, citations, onCite }: { text: string; citations?: rea
   return <div className="body"><Markdown cite={cite}>{text}</Markdown></div>
 }
 
+/** Under an answer the provider cut off: it is shown whole and stays in the history, but says it is incomplete. */
+function CutLine({ cause }: { cause: string }) {
+  const read = stopCauseOf(cause)
+  if (!read) return null
+  return (
+    <div className="flex items-start gap-2 min-w-0 pt-2 text-[12.5px] text-tx-2" role="note" aria-label="The answer is incomplete">
+      <Icon name="alert" size={14} className="shrink-0 mt-[3px] text-[var(--med)]" />
+      <span className="min-w-0">{read.sentence}</span>
+    </div>
+  )
+}
+
 /** The model's reasoning, folded above its answer. */
 function Thinking({ text, live = false }: { text: string; live?: boolean }) {
   return (
@@ -243,12 +258,14 @@ function Thinking({ text, live = false }: { text: string; live?: boolean }) {
 function VigilMessage({
   text,
   reasoning,
+  cut,
   citations,
   onCite,
   pinned,
 }: {
   text: string
   reasoning?: string
+  cut?: string
   citations?: readonly Citation[]
   onCite?: (cite: Citation) => void
   pinned?: boolean
@@ -260,6 +277,7 @@ function VigilMessage({
     <>
       {reasoning && <Thinking text={reasoning} />}
       <AnswerText text={text} citations={citations} onCite={onCite} />
+      {cut && <CutLine cause={cut} />}
       <div className="msg-actions">
         {copy}
       </div>
@@ -773,6 +791,7 @@ export default function Chat({
       const decoder = new TextDecoder()
       let curText = ''
       let curReasoning = ''
+      let curCut = ''
       let buf = ''
       if (reader) {
         for (;;) {
@@ -789,6 +808,7 @@ export default function Chat({
               type?: string
               content?: string
               error?: string
+              stop_cause?: string
             }
             try {
               ev = JSON.parse(data)
@@ -807,13 +827,15 @@ export default function Chat({
             } else if (ev.type === 'reasoning') {
               curReasoning += ev.content || ''
               setStreamReasoning(curReasoning)
+            } else if (ev.type === 'stop') {
+              curCut = ev.stop_cause || ''
             }
           }
         }
       }
       if (gen === turnGen.current) {
         setMessages((m) => {
-          const vigil: ChatMsg = { role: 'vigil', text: curText || '_(no response)_', ...(curReasoning && { reasoning: curReasoning }) }
+          const vigil: ChatMsg = { role: 'vigil', text: curText || '_(no response)_', ...(curReasoning && { reasoning: curReasoning }), ...(curCut && { cut: curCut }) }
           const next = [...m, vigil]
           messagesRef.current = next
           return next
@@ -868,7 +890,7 @@ export default function Chat({
       title: (firstUser?.text || 'Conversation').replace(/\s+/g, ' ').trim().slice(0, 70) || 'Conversation',
       ts: Date.now(),
       // the cache keeps what the server keeps: no reasoning
-      messages: messages.map(({ role, text }) => ({ role, text })),
+      messages: messages.map(({ role, text, cut }) => ({ role, text, ...(cut && { cut }) })),
       key: currentKeyRef.current || undefined,
       agent: agentRef.current ?? undefined,
     }
@@ -1194,7 +1216,7 @@ export default function Chat({
             )}
           </div>
         ) : (
-          <VigilMessage key={i} text={m.text} reasoning={m.reasoning} citations={citations} onCite={onCite} pinned={pinned} />
+          <VigilMessage key={i} text={m.text} reasoning={m.reasoning} cut={m.cut} citations={citations} onCite={onCite} pinned={pinned} />
         )
       )}
       {/* read only while the dock is open: it polls the case */}

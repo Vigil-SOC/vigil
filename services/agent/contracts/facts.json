@@ -34,13 +34,14 @@
   },
   "stop_causes": {
     "singular": "stop_cause",
-    "doc": "Why a run stopped, a model call, the hunt's own subjects or a person's or the system's stop, beside the outcome and never instead of it. own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.",
+    "doc": "Why a run stopped, a model call, the hunt's own subjects or a person's or the system's stop, beside the outcome and never instead of it. A completed run carries one only when its prose answer was cut off (output_truncated, content_filtered). own_reason: core/supervisory/failures.py reports the cause under its own name rather than as a model error.",
     "values": {
       "rate_limited": { "own_reason": true },
       "provider_auth_refused": { "own_reason": true },
       "model_unavailable": { "own_reason": true },
       "gateway_budget_refused": { "own_reason": false },
       "output_truncated": { "own_reason": true },
+      "content_filtered": { "own_reason": true },
       "nothing_left_to_hunt": { "own_reason": true },
       "operator_stop": { "own_reason": true },
       "containment": { "own_reason": true },

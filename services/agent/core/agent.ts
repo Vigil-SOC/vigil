@@ -376,7 +376,7 @@ export async function* streamAgent(harness: Harness<Kinds>, given: AgentOptions)
         const answered = await harness.state.read(run_id);
         await harness.state.append(run_id, [event(options, "review", await reviewOf(ctx, loop.conclusion, callsIn(answered)))]);
       }
-      return end(ctx, ending.outcome, ending.reason, { summary: ending.summary, handoffs: ending.handoffs, stop_cause: causeOfEnding(ending, loop.outcome.stop_cause) });
+      return end(ctx, ending.outcome, ending.reason, { summary: ending.summary, handoffs: ending.handoffs, stop_cause: causeOfEnding(ending, loop.outcome.stop_cause, loop.outcome.status === "completed") });
     }
     if (loop.outcome.status !== "completed" || loop.outcome.value === null) {
       return end(ctx, loop.outcome.refusal === null ? "failed" : "budget_exhausted", loop.outcome.reason, { stop_cause: loop.outcome.stop_cause });
@@ -408,6 +408,7 @@ export async function* streamAgent(harness: Harness<Kinds>, given: AgentOptions)
     disposition: dispositionOf(options.plugin, conclusion, review),
     title: why === null ? titleOf(options.plugin, conclusion) : undefined,
     confidence: confidenceOf(options.plugin, conclusion),
+    stop_cause: conclusion.stop_cause,
   });
 }
 
@@ -846,6 +847,7 @@ async function* work(ctx: PluginContext, held: Ledger, clock: { turn: number }):
     cost_usd: outcome.cost_usd,
     // The answering call's: the last model call's.
     ...(reasoning === "" ? {} : { reasoning }),
+    ...(outcome.stop_cause === undefined ? {} : { stop_cause: outcome.stop_cause }),
   };
   return { kind: "answered", outcome, conclusion };
 }
@@ -1847,9 +1849,10 @@ async function wait(ctx: PluginContext, parked: Parked): Promise<AgentReport> {
   return report(ctx, "waiting_approval", parked.parked, parked.checkpoint_id === undefined ? null : { checkpoint_id: parked.checkpoint_id, tool: null, args: null });
 }
 
-// A plugin may still conclude after the call failed, and then the failure is not why it ended.
-function causeOfEnding(ending: Ending, cause: StopCause | undefined): StopCause | undefined {
-  return ending.outcome === "completed" ? undefined : cause;
+// A plugin may still conclude after the call failed, and then the failure is not why it ended. An
+// answer that completed with a cause was cut off by the provider, and keeps it: it is incomplete.
+function causeOfEnding(ending: Ending, cause: StopCause | undefined, answered = false): StopCause | undefined {
+  return ending.outcome === "completed" && !answered ? undefined : cause;
 }
 
 interface EndFields {

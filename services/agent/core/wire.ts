@@ -487,7 +487,7 @@ class OpenAiSurface implements Provider {
   }
 
   private *ended(turn: Turn, attempts: ModelAttempt[], served?: Served): Generator<ProviderEvent> {
-    yield { type: "usage", tokens: turn.tokens, attempts, ...(served === undefined ? {} : { served }) };
+    yield { type: "usage", tokens: turn.tokens, attempts, ...(served === undefined ? {} : { served }), ...(turn.cut === undefined ? {} : { cut: turn.cut }) };
     for (const call of turn.tool_calls) yield { type: "tool_call", call };
   }
 
@@ -988,11 +988,13 @@ function turnOf(response: OpenAI.Chat.ChatCompletion): Turn {
   const message = response.choices[0]?.message;
   if (message === undefined) throw new ProviderError("the model returned no message", tokens);
   const reasoning = (message as { reasoning?: unknown }).reasoning;
+  const finish = response.choices[0]?.finish_reason;
   return {
     content: textOf(message.content),
     tool_calls: callsOf(message.tool_calls),
     tokens,
     ...(typeof reasoning === "string" && reasoning.trim() !== "" ? { reasoning } : {}),
+    ...(finish === "length" || finish === "content_filter" ? { cut: finish } : {}),
   };
 }
 

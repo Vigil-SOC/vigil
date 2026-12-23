@@ -50,6 +50,8 @@ export interface Turn {
   tokens: TokenCounts;
   // What a reasoning model reasoned before answering, when the gateway returned it as text.
   reasoning?: string;
+  // Set when the provider stopped the reply before the model finished it: its output limit or its content filter.
+  cut?: Cut;
 }
 
 // The model that answered when the gateway fell back to the run's fallback route.
@@ -57,6 +59,9 @@ export interface Served {
   model_id: string;
   provider_type: string;
 }
+
+// The provider's finish reasons that leave an answer unfinished. stop and tool_calls are a model that finished.
+export type Cut = "length" | "content_filter";
 
 // Usage arrives before the stream ends, so a call that dies afterwards has still
 // reported what it spent. Tool calls come last, once the model has asked for them.
@@ -66,7 +71,8 @@ export type ProviderEvent =
   | { type: "reasoning_delta"; text: string }
   // attempts: every request the call took, where the surface records them.
   // served: who answered, set only when the gateway fell back from the asked-for model.
-  | { type: "usage"; tokens: TokenCounts; attempts?: ModelAttempt[]; served?: Served }
+  // cut: the provider stopped the reply before the model finished it.
+  | { type: "usage"; tokens: TokenCounts; attempts?: ModelAttempt[]; served?: Served; cut?: Cut }
   | { type: "tool_call"; call: ToolCall };
 
 // Exactly one model call, streamed. The loop belongs to the harness, which keeps
