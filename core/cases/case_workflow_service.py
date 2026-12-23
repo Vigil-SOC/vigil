@@ -29,8 +29,8 @@ from core.cases.case_handoff import (
     require_merge_source,
 )
 from core.cases.closure import (
-    CHANNEL_COOKIE,
     CHANNEL_AGENT,
+    CHANNEL_COOKIE,
     ClosureCategory,
     closed_by_person,
     false_positive_cause_value,
