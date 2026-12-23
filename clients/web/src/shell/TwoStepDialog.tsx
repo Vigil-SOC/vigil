@@ -68,13 +68,17 @@ export default function TwoStepDialog({
   onClose,
   required = false,
   note,
+  loseTypedText = false,
 }: {
   open: boolean
   onClose: () => void
   required?: boolean
   /** why it opened, above the setup prompt (a privileged change needs it) */
   note?: string
+  /** this trip leaves a privileged-change form: warn before going to the provider */
+  loseTypedText?: boolean
 }) {
+  const [leaveWarn, setLeaveWarn] = useState(false)
   const { user, refreshUser, logout } = useAuth()
   const enabled = !!user?.mfa_enabled
   const [view, setView] = useState<View>('main')
@@ -147,6 +151,7 @@ export default function TwoStepDialog({
       setViaKey(false)
       setJustAdded(null)
       setProof(null)
+      setLeaveWarn(false)
       dropProviderReturn()
       cancelPrompt()
     }
@@ -178,6 +183,10 @@ export default function TwoStepDialog({
 
   // Off to the provider; the dialog comes back at this step.
   const leave = (step: View) => {
+    if (loseTypedText && !leaveWarn) {
+      setLeaveWarn(true)
+      return
+    }
     setBusy(true)
     confirmAtProvider({ view: step, keyName, target, justAdded })
   }
@@ -325,9 +334,22 @@ export default function TwoStepDialog({
         You sign in through SSO, so you confirm at {provider} in place of a password. You'll come back here.
       </p>
       {/* wraps: a provider's host can be long */}
-      <button type="button" className="btn ghost self-start max-w-full break-all" disabled={busy} onClick={() => leave(view)}>
-        Confirm at {provider}
-      </button>
+      {leaveWarn && (
+        <p className="m-0 text-sm text-tx-2 leading-relaxed" role="alert">
+          Confirming at {provider} leaves this page. What you typed here will be lost, and the change won't be
+          made.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2.5">
+        {leaveWarn && (
+          <button type="button" className="btn ghost" disabled={busy} onClick={() => setLeaveWarn(false)}>
+            Keep what I typed
+          </button>
+        )}
+        <button type="button" className="btn ghost self-start max-w-full break-all" disabled={busy} onClick={() => leave(view)}>
+          {leaveWarn ? `Continue to ${provider}` : `Confirm at ${provider}`}
+        </button>
+      </div>
     </div>
   )
   // What every method change asks, in the help text.
