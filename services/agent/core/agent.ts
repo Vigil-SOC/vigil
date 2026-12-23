@@ -936,6 +936,13 @@ export function deniedPark(events: readonly { kind: string; ts: string; payload:
   return { at, reason: detail ?? `${call.tool} was denied` };
 }
 
+// Whether the run is waiting on its refusal: the denial park, with no checkpoint raised since
+// (a run that then asked for an approval waits on that instead).
+export function blockedOn(events: readonly { kind: string; ts: string; payload: unknown }[]): boolean {
+  const at = events.findLastIndex((one) => one.kind === "call");
+  return at >= 0 && deniedPark(events) !== null && !events.slice(at + 1).some((one) => one.kind === "checkpoint");
+}
+
 // Which calls park on a person's approval before they go out. A run no person
 // started has nobody to ask: the invoke door holds it to the autonomy ceiling
 // instead, and a denial parks it (#3306). A run whose origin is not known keeps
@@ -1464,7 +1471,10 @@ function link(...signals: readonly (AbortSignal | undefined)[]): { signal: Abort
 async function stopped(ctx: PluginContext, directive: DirectivePayload): Promise<AgentReport> {
   await ctx.harness.state.append(ctx.options.run_id, [event(ctx.options, "directive", directive)]);
   const text = directive.text.trim();
-  const reason = text === "" ? "an operator stopped the run" : `an operator stopped the run: ${text}`;
+  // A run parked on a refusal was waiting on a person, and the ending says so.
+  const blocked = ctx.options.conversation === undefined && blockedOn(await ctx.harness.state.read(ctx.options.run_id));
+  const lead = blocked ? `${directive.actor} stopped the run while it was blocked` : "an operator stopped the run";
+  const reason = text === "" ? lead : `${lead}: ${text}`;
   const summary = await ctx.options.hooks?.stopped?.(ctx, directive);
   return end(ctx, "aborted", reason, { summary, stop_cause: "operator_stop", stopped_by: directive.actor });
 }

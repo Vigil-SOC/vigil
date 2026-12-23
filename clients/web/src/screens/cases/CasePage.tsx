@@ -128,6 +128,12 @@ function closedBy(closure: CaseClosureView | null): string {
   return time || who ? `Closed${time}${who}` : ''
 }
 
+/** Whose reason the closed summary shows. A close from before closes kept their own reasons names nobody. */
+function reasonSource(closure: CaseClosureView): string {
+  if (closure.verdict_state === 'before') return 'Recorded before closes kept their own reasons; may be from an earlier close'
+  return closure.verdict_by ? `Reason given by ${closure.verdict_by}` : ''
+}
+
 /** The whole Closed line, shared by the header reason and the Summary: time, closer, category, closer kind. */
 function closedLine(closure: CaseClosureView | null): string {
   const kind = closure?.closed_by_kind === 'agent' ? 'agent · awaiting your review' : closure?.closed_by_kind
@@ -254,8 +260,8 @@ function ExplanationRow({ row, rootCauseRunId, cites, onCite, tag }: { row: Hypo
   )
 }
 
-/** A paused run's question, or a hunt stopped at a limit: each gets the full block. */
-const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'parked'
+/** A paused run's question, a hunt stopped at a limit, or a blocked run: each gets the full block. */
+const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'parked' || it.kind === 'blocked'
 
 /** What's waiting, in a line: a paused run's ask, else the one proposal, else how many there are.
  *  An open case is not an ask: with nothing else waiting, the line is why it waits. */
@@ -350,7 +356,7 @@ function CaseNeeds({
   // An open case is why the case waits. It is not a proposal, so it is not in the action rows.
   const openCases = items.filter((it) => it.kind === 'open_case')
   const decisions = items.filter((it) => it.kind !== 'open_case')
-  // Checkpoints and parked hunts keep the full card. With none, the first of the rest does; the others collapse.
+  // Checkpoints, parked hunts and blocked runs keep the full card. With none, the first of the rest does; the others collapse.
   const fullCards = decisions.filter(blocks)
   const rest = decisions.filter((it) => !blocks(it))
   const lead = fullCards.length > 0 ? fullCards : rest.slice(0, 1)
@@ -484,6 +490,7 @@ function CaseNeed(props: NeedProps) {
   const containment = containmentOf(item.containment)
 
   if (item.kind === 'open_case') return <OpenCaseNeed item={item} />
+  if (item.kind === 'blocked') return <BlockedNeed item={item} waited={waited} />
   if (item.kind === 'parked') return <ParkedNeed item={item} waited={waited} fold={props.foldOf?.(item.run_id || item.source_id) ?? null} onTab={props.onTab ?? (() => {})} />
   return (
     <article>
@@ -640,8 +647,9 @@ function ParkedFacts({ fold, onTab }: { fold: RunFold | null; onTab: (tab: Tab) 
   )
 }
 
-/** Keep going on a hunt stopped at a limit, or Stop here with a reason: the run page's grants, and the run's own cancel. */
-function KeepGoingRow({ runId }: { runId: string }) {
+/** Keep going on a hunt stopped at a limit, or Stop here with a reason: the run page's grants, and the run's own cancel.
+ *  A blocked run has only Stop: Keep going cannot lift a refusal, and autonomy is changed where it is set. */
+function KeepGoingRow({ runId, blocked = false }: { runId: string; blocked?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
   // Read once off the run: a run whose calls are not billed gets no dollar grant. Until it answers (null)
@@ -680,18 +688,18 @@ function KeepGoingRow({ runId }: { runId: string }) {
     setSaid(null)
     workflowApi
       .cancelRun(runId, text)
-      .then(() => setSaid({ ok: true, text: 'Stop sent. The hunt is stopping and keeps what it found; the case stays open.' }))
-      .catch((e) => setSaid({ ok: false, text: errorDetail(e, 'Could not stop the hunt') }))
+      .then(() => setSaid({ ok: true, text: blocked ? 'Stop sent. The run is stopping and keeps what it had recorded; the case stays open.' : 'Stop sent. The hunt is stopping and keeps what it found; the case stays open.' }))
+      .catch((e) => setSaid({ ok: false, text: errorDetail(e, blocked ? 'Could not stop the run' : 'Could not stop the hunt') }))
       .finally(() => setBusy(false))
   }
   if (said?.ok) return <p className="needs-sent" role="status">{said.text}</p>
   return (
     <>
       <div className="needs-actions needs-keep-going">
-        {unbilled !== null && <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />}
+        {!blocked && unbilled !== null && <KeepGoing busy={busy} unbilled={unbilled} className="btn neutral" onGrant={grant} />}
         {canStop && (
           <button type="button" className="btn neutral" aria-expanded={stopping} disabled={busy} onClick={() => setStopping((open) => !open)}>
-            Stop here
+            {blocked ? 'Stop run' : 'Stop here'}
           </button>
         )}
         {refused && <span className="muted">{STOP_NEEDS_APPROVER}</span>}
@@ -705,14 +713,14 @@ function KeepGoingRow({ runId }: { runId: string }) {
             if (reason.trim()) stop(reason.trim())
           }}
         >
-          <label htmlFor={`stop-${runId}`}>Why stop here? The reason goes into the case Record.</label>
+          <label htmlFor={`stop-${runId}`}>{blocked ? 'Why stop this run? The reason goes into the case Record.' : 'Why stop here? The reason goes into the case Record.'}</label>
           <textarea
             id={`stop-${runId}`}
             className="feedback-box"
             aria-label="Stop reason"
             value={reason}
             onChange={(event) => setReason(event.target.value)}
-            placeholder="Why is more time not worth it?"
+            placeholder={blocked ? 'Why is this run not worth waiting for?' : 'Why is more time not worth it?'}
             autoFocus
           />
           <button type="submit" className="btn neutral" disabled={busy || !reason.trim()}>
@@ -741,6 +749,26 @@ function ParkedNeed({ item, waited, fold, onTab }: { item: NeedsYouItem; waited:
         <dd>It keeps everything it found and waits here.</dd>
       </dl>
       <KeepGoingRow runId={item.run_id || item.source_id} />
+    </article>
+  )
+}
+
+/** A run whose last call was refused. It waits on a person to change what blocks it, so there is no Approve and no Keep going: Stop is the one thing to do here. */
+function BlockedNeed({ item, waited }: { item: NeedsYouItem; waited: string }) {
+  return (
+    <article>
+      <span className="needs-head">
+        <span className="needs-dot" aria-hidden="true" />
+        Needs you{waited && ` · waiting ${waited}`}
+      </span>
+      <h3>{item.title}</h3>
+      <dl className="needs-facts">
+        <dt>Why it is blocked</dt>
+        <dd>{item.reason}</dd>
+        <dt>If you do nothing</dt>
+        <dd>About every 15 minutes Vigil asks the agent again what to do next. If the block has been lifted by then, the agent can take the step. If not, it may carry on another way, or end with what it has, without the refused step.</dd>
+      </dl>
+      <KeepGoingRow runId={item.run_id || item.source_id} blocked />
     </article>
   )
 }
@@ -2211,7 +2239,8 @@ export function CasePage({
                   <span className="case-closed-line">
                     {closedLine(closure)}
                   </span>
-                  <p className="case-closed-verdict">{closure?.verdict || '—'}</p>
+                  <p className="case-closed-verdict">{closure?.verdict || 'No reason given'}</p>
+                  {closure?.verdict && reasonSource(closure) && <span className="case-closed-line">{reasonSource(closure)}</span>}
                   {closedScore && <DismissalScore score={closedScore} />}
                   {verdict && closureFlag(closure, verdict.word) && <VerdictBlock verdict={verdict} card={false} />}
                   <ClosedRows fold={fold} phase={foldPhase} shown={[report, closure?.verdict ?? '']} />
