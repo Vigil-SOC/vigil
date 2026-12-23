@@ -61,6 +61,9 @@ _STIX_TOKEN = re.compile(
 )
 _STIX_ESCAPE = re.compile(r"\\(.)", re.S)
 
+# OpenCTI's STIX extension; its `score` is the platform's threat score (0-100).
+OPENCTI_EXTENSION_ID = "extension-definition--ea279b3e-5c71-4632-ac08-831c66a786ba"
+
 
 @dataclass
 class NormalizedIndicator:
@@ -93,7 +96,8 @@ def parse_stix_indicator(
 
     out: List[NormalizedIndicator] = []
     confidence = obj.get("confidence")
-    threat_level = _confidence_to_level(confidence)
+    score = _extension_score(obj)
+    threat_level = _confidence_to_level(confidence if score is None else score)
     labels = list(obj.get("labels") or [])
     valid_from = _parse_dt(obj.get("valid_from"))
     valid_until = _parse_dt(obj.get("valid_until"))
@@ -124,6 +128,15 @@ def parse_stix_indicator(
             )
         )
     return out
+
+
+def _extension_score(obj: Dict[str, Any]) -> Optional[float]:
+    """OpenCTI's score from its STIX extension, when the object carries one."""
+    ext = (obj.get("extensions") or {}).get(OPENCTI_EXTENSION_ID)
+    score = ext.get("score") if isinstance(ext, dict) else None
+    if isinstance(score, (int, float)) and not isinstance(score, bool):
+        return float(score)
+    return None
 
 
 def _extract_observables(pattern: str) -> Iterable[Tuple[str, str]]:
@@ -286,6 +299,12 @@ def _confidence_to_level(confidence: Optional[Any]) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 
+class FetchedIndicators(List[NormalizedIndicator]):
+    """A collection's parsed indicators, with how many objects would not parse."""
+
+    malformed: int = 0
+
+
 class _BearerAuth(requests.auth.AuthBase):
     def __init__(self, token: str):
         self.token = token
@@ -345,7 +364,7 @@ def fetch_taxii_collection(
     since: Optional[datetime] = None,
     verify: Union[bool, str] = True,
     proxies: Optional[Dict[str, str]] = None,
-) -> List[NormalizedIndicator]:
+) -> FetchedIndicators:
     """Pull a single TAXII 2.1 collection and return normalized indicators.
 
     ``verify`` (True, False or a CA bundle path) and ``proxies`` go to
@@ -354,7 +373,10 @@ def fetch_taxii_collection(
     A transport, auth, discovery, or missing-collection failure raises. The
     poller already isolates each collection, and a raised error leaves that
     collection's watermark on the last good poll. An empty envelope is a real
-    answer and returns []. A missing taxii2-client wheel raises too: it is in
+    answer and returns []. Objects that fail to parse are dropped and counted
+    in the result's ``malformed``, so a full read can tell it is incomplete. A
+    pattern Vigil does not map (e.g. YARA) parses to nothing and is not counted.
+    A missing taxii2-client wheel raises too: it is in
     requirements.txt, so its absence is a broken deploy, not an empty feed.
     """
     from taxii2client.v21 import Server  # type: ignore[import-untyped]
@@ -384,7 +406,7 @@ def fetch_taxii_collection(
         envelope = collection.get_objects(next=envelope["next"], **params)
         objects.extend(envelope.get("objects") or [])
 
-    out: List[NormalizedIndicator] = []
+    out = FetchedIndicators()
     malformed = 0
     first_error: Optional[Exception] = None
     for obj in objects:
@@ -405,6 +427,7 @@ def fetch_taxii_collection(
             len(objects),
             first_error,
         )
+    out.malformed = malformed
     return out
 
 
@@ -473,7 +496,14 @@ def upsert_indicators(indicators: List[NormalizedIndicator]) -> Dict[str, int]:
                             )
                         )
                     else:
-                        existing.last_seen = now
+                        # Only a changed object moves last_seen: a full read
+                        # re-serves every row, and hunt proposals read the
+                        # newest by last_seen.
+                        if ind.raw_stix and ind.raw_stix != existing.raw_stix:
+                            existing.last_seen = now
+                            existing.raw_stix = ind.raw_stix
+                        # Derived fields are rewritten regardless, so a parser
+                        # change (e.g. OpenCTI's score) reaches unchanged rows.
                         if ind.confidence is not None:
                             existing.confidence = ind.confidence
                         if ind.threat_level:
@@ -484,8 +514,6 @@ def upsert_indicators(indicators: List[NormalizedIndicator]) -> Dict[str, int]:
                         # valid_until no longer expires, and keeping the old
                         # past date would hide a hit the feed still reports.
                         existing.valid_until = ind.valid_until
-                        if ind.raw_stix:
-                            existing.raw_stix = ind.raw_stix
                 if existing is None:
                     inserted += 1
                 else:
@@ -510,6 +538,55 @@ def upsert_indicators(indicators: List[NormalizedIndicator]) -> Dict[str, int]:
             *first_error,
         )
     return {"inserted": inserted, "updated": updated, "skipped": skipped}
+
+
+def reconcile_source(
+    source: str, served: Dict[Tuple[str, str], Iterable[str]]
+) -> Dict[str, int]:
+    """Expire ``source``'s live rows its feed no longer serves after a full read.
+
+    ``served`` maps each (indicator_type, normalized value) the full read saw to
+    the collection ids serving it. A live row not in it gets ``valid_until =
+    now``; one still served, but naming a collection that no longer serves it,
+    is re-pointed to one that does. Expired rows and other sources are untouched.
+    """
+    from core.storage.connection import get_db_manager
+    from core.storage.models import ThreatIndicator
+
+    now = utcnow()
+    expire: List[int] = []
+    repoint: Dict[str, List[int]] = {}
+    with get_db_manager().session_scope() as session:
+        rows = (
+            session.query(
+                ThreatIndicator.id,
+                ThreatIndicator.indicator_type,
+                ThreatIndicator.indicator_value,
+                ThreatIndicator.collection_id,
+            )
+            .filter(ThreatIndicator.source == source)
+            .filter(_unexpired_clause(now))
+            .all()
+        )
+        for row_id, itype, value, cid in rows:
+            serving = served.get((itype, value))
+            if not serving:
+                expire.append(row_id)
+            elif cid not in serving:
+                repoint.setdefault(min(serving), []).append(row_id)
+        if expire:
+            session.query(ThreatIndicator).filter(
+                ThreatIndicator.id.in_(expire)
+            ).update({"valid_until": now}, synchronize_session=False)
+        for cid, ids in repoint.items():
+            session.query(ThreatIndicator).filter(ThreatIndicator.id.in_(ids)).update(
+                {"collection_id": cid}, synchronize_session=False
+            )
+    return {
+        "live": len(rows),
+        "expired": len(expire),
+        "repointed": sum(len(ids) for ids in repoint.values()),
+    }
 
 
 def _unexpired_clause(now: datetime):

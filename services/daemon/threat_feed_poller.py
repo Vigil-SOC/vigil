@@ -54,6 +54,12 @@ class _IntelIntake(NamedTuple):
 # which is fine because indicator upserts are idempotent.
 _last_polled: Dict[str, datetime] = {}
 
+# How often each source gets a full read (no `added_after`), compared with
+# the table so rows the feed stopped serving expire. In memory like
+# _last_polled: the first poll after a restart is always a full read.
+FULL_READ_INTERVAL = timedelta(days=1)
+_last_full_read: Dict[str, datetime] = {}
+
 # Per source, what was missing from its feed the last time a poll skipped it,
 # so the WARNING fires once per distinct state instead of every interval.
 # Holds field names only, never the token.
@@ -330,14 +336,25 @@ def _intel_intake_state() -> _IntelIntake:
 
 
 def _poll_feed(source: str, declared: TaxiiFeed) -> Dict[str, Any]:
-    """Fetch and upsert each collection of one feed; a failed one keeps its watermark."""
+    """Fetch and upsert each collection of one feed; a failed one keeps its watermark.
+
+    When a full read is due, every collection is read in full and, only if all
+    of them read and stored completely, the source's rows the feed no longer
+    serves are expired (`feed.reconcile_source`).
+    """
     proxy = integration_proxy(source)
     proxies = {"http": proxy, "https": proxy} if proxy else None
     per_collection: Dict[str, Dict[str, Any]] = {}
     totals = {"seen": 0, "inserted": 0, "updated": 0, "skipped": 0, "errors": 0}
+    started = utcnow()
+    last_full = _last_full_read.get(source)
+    full = last_full is None or started - last_full >= FULL_READ_INTERVAL
+    complete = full
+    # (type, normalized value) -> the collections serving it this full read.
+    served: Dict[Tuple[str, str], Set[str]] = {}
     for cid in declared.collection_ids:
         key = f"{source}::{cid}"
-        since: Optional[datetime] = _last_polled.get(key)
+        since: Optional[datetime] = None if full else _last_polled.get(key)
         try:
             indicators = feed.fetch_taxii_collection(
                 server_url=str(declared.server_url),
@@ -353,11 +370,24 @@ def _poll_feed(source: str, declared: TaxiiFeed) -> Dict[str, Any]:
             logger.error("%s poll failed for collection %s: %s", source, cid, e)
             totals["errors"] += 1
             per_collection[cid] = {"error": str(e)}
+            complete = False
             continue
-        per_collection[cid] = {"seen": len(indicators), **counts}
+        malformed = getattr(indicators, "malformed", 0)
+        per_collection[cid] = {
+            "seen": len(indicators),
+            "malformed": malformed,
+            **counts,
+        }
         totals["seen"] += len(indicators)
         for name in ("inserted", "updated", "skipped"):
             totals[name] += counts.get(name, 0)
+        if full:
+            complete = complete and not malformed and not counts.get("skipped")
+            for ind in indicators:
+                value = feed.normalize_indicator_value(
+                    ind.indicator_type, ind.indicator_value
+                )
+                served.setdefault((ind.indicator_type, value), set()).add(cid)
         # Upserts are idempotent, so holding the watermark re-pulls the
         # rejected indicators next poll instead of losing them.
         if counts.get("skipped", 0) == 0:
@@ -370,4 +400,23 @@ def _poll_feed(source: str, declared: TaxiiFeed) -> Dict[str, Any]:
                 cid,
                 counts["skipped"],
             )
-    return {"collections": per_collection, "totals": totals}
+    result: Dict[str, Any] = {"collections": per_collection, "totals": totals}
+    if full:
+        # Stamped on every attempt, so a failing collection costs one full
+        # read per interval rather than one per poll.
+        _last_full_read[source] = started
+        result["full_read"] = (
+            _reconcile(source, served) if complete else {"skipped": "incomplete_read"}
+        )
+    return result
+
+
+def _reconcile(source: str, served: Dict[Tuple[str, str], Set[str]]) -> Dict[str, Any]:
+    try:
+        swept = feed.reconcile_source(source, served)
+    except Exception as e:  # noqa: BLE001 — a failed sweep is retried next full read
+        logger.error("%s full-read sweep failed: %s", source, e)
+        return {"error": str(e)}
+    if swept["expired"] or swept["repointed"]:
+        logger.info("%s full read: %s", source, swept)
+    return swept
