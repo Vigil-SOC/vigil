@@ -13,14 +13,12 @@ from types import SimpleNamespace
 
 
 def check_catalog(root: Path) -> dict:
+    from core.integrations.integration_bridge_service import catalog_entries
     from core.integrations.mcp.service import MCPService
 
-    entries = json.loads((root / "mcp-config.json").read_text())["mcpServers"]
     # A url entry is reached over HTTP by the backend: nothing to install.
     expected = {
-        name
-        for name, value in entries.items()
-        if isinstance(value, dict) and "url" not in value
+        name for name, value in catalog_entries(root).items() if "url" not in value
     }
     if not expected:
         raise RuntimeError("Packaged connector catalog is empty")

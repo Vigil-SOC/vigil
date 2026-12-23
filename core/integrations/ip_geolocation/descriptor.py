@@ -10,7 +10,13 @@ IP_GEOLOCATION = register_descriptor(
     IntegrationDescriptor(
         id="ip-geolocation",
         category="Threat Intelligence",
-        mcp_server_names=("ip-geolocation",),
+        mcp_servers={
+            "ip-geolocation": {
+                "command": "python3",
+                "args": ["core/integrations/ip_geolocation/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(IntegrationField("api_key", secret=True),),
     )
 )

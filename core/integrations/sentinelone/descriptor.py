@@ -13,7 +13,22 @@ SENTINELONE = register_descriptor(
     IntegrationDescriptor(
         id="sentinelone",
         category="EDR/XDR",
-        mcp_server_names=("sentinelone",),
+        mcp_servers={
+            "sentinelone": {
+                "command": "uvx",
+                "args": [
+                    "--from",
+                    "git+https://github.com/Sentinel-One/purple-mcp.git@v0.7.0",
+                    "purple-mcp",
+                    "--mode",
+                    "stdio",
+                ],
+                "env": {
+                    "PURPLEMCP_CONSOLE_TOKEN": "${SENTINELONE_API_TOKEN}",
+                    "PURPLEMCP_CONSOLE_BASE_URL": "${SENTINELONE_API_URL}",
+                },
+            },
+        },
         fields=(
             IntegrationField("api_url"),
             IntegrationField("api_token", secret=True),

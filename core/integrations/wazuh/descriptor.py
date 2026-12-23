@@ -22,7 +22,19 @@ WAZUH = register_descriptor(
     IntegrationDescriptor(
         id="wazuh",
         category="SIEM",
-        mcp_server_names=("wazuh",),
+        mcp_servers={
+            # Wazuh manager server API (port 55000), read-only: rules, agents' log
+            # collection, logtest. Configure in Settings (API URL, username/password,
+            # optional CA path). The tool reads via resolve(); there is no required env
+            # placeholder, so the server stays dormant until the API URL, username and
+            # password resolve. Alerts come from the Wazuh indexer through the Elastic
+            # or OpenSearch integration.
+            "wazuh": {
+                "command": "python3",
+                "args": ["core/integrations/wazuh/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
             IntegrationField("api_url"),
             IntegrationField("username"),

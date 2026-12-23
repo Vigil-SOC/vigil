@@ -10,7 +10,13 @@ CARBON_BLACK = register_descriptor(
     IntegrationDescriptor(
         id="carbon-black",
         category="EDR/XDR",
-        mcp_server_names=("carbon-black",),
+        mcp_servers={
+            "carbon-black": {
+                "command": "python3",
+                "args": ["core/integrations/carbon_black/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
             IntegrationField("url"),
             IntegrationField("api_id"),

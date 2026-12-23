@@ -18,7 +18,22 @@ CRIBL_STREAM = register_descriptor(
     IntegrationDescriptor(
         id="cribl-stream",
         category="Data Pipeline",
-        mcp_server_names=("cribl-stream",),
+        mcp_servers={
+            # Cribl Stream MCP (community, MIT). See:
+            # https://docs.cribl.io/copilot/cribl-mcp-server/
+            "cribl-stream": {
+                "command": "npx",
+                "args": ["-y", "@pebbletek/cribl-mcp@0.1.12"],
+                "env": {
+                    "CRIBL_BASE_URL": "${CRIBL_BASE_URL}",
+                    "CRIBL_AUTH_TYPE": "${CRIBL_AUTH_TYPE:-cloud}",
+                    "CRIBL_CLIENT_ID": "${CRIBL_CLIENT_ID:-}",
+                    "CRIBL_CLIENT_SECRET": "${CRIBL_CLIENT_SECRET:-}",
+                    "CRIBL_USERNAME": "${CRIBL_USERNAME:-}",
+                    "CRIBL_PASSWORD": "${CRIBL_PASSWORD:-}",
+                },
+            },
+        },
         fields=(
             IntegrationField("server_url"),
             IntegrationField("auth_type"),

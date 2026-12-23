@@ -10,7 +10,16 @@ ALIENVAULT_OTX = register_descriptor(
     IntegrationDescriptor(
         id="alienvault-otx",
         category="Threat Intelligence",
-        mcp_server_names=("alienvault-otx",),
+        mcp_servers={
+            # Kept as custom tool. Consider consolidating with FastMCP ThreatIntel
+            # (multi-source: OTX + VT + AbuseIPDB + IPinfo) when available as a stable
+            # package.
+            "alienvault-otx": {
+                "command": "python3",
+                "args": ["core/integrations/alienvault_otx/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(IntegrationField("api_key", secret=True),),
     )
 )
