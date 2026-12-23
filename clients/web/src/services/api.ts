@@ -890,13 +890,6 @@ export interface LoglmStatus {
   receiving: { last_at: string | null; hour_count: number }
   /** pushes the daemon refused while LogLM was off, since it started; null when the daemon could not be read */
   rejected_while_off: number | null
-  connector: {
-    url_set: boolean
-    secrets_set: Record<string, boolean>
-    last_test: { at: string; success: boolean | null; error: string | null } | null
-  }
-  mcp: { configured: boolean }
-  extension: { allowlisted: boolean }
 }
 
 export const configApi = {

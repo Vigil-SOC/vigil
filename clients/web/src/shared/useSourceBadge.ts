@@ -19,7 +19,7 @@ export function useSourceBadge(): (source?: string | null) => SourceBadge {
   const { extensions } = useExtensions()
   const catalog = useIntegrations()
   // the integration whose findings carry `key`: a served definition names it, else CATALOG_TO_SOURCE;
-  // a data_source with no mapping is tried as the catalog id itself (loglm)
+  // a data_source with no mapping is tried as the catalog id itself
   const integrationOf = (key: string): IntegrationMetadata | undefined =>
     catalog.find((i) => i.data_source === key) ?? catalog.find((i) => i.id === (SOURCE_TO_CATALOG[key] ?? key))
   return (source) => {

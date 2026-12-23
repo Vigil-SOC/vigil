@@ -1911,16 +1911,10 @@ def check_integration_draft(integration_id: str, draft: DraftConfig) -> Dict[str
 @router.get("/integrations/loglm/status", dependencies=_INTEGRATIONS_READ)
 async def get_loglm_status() -> Dict[str, Any]:
     """LogLM's one status (#6089): intake on/off (the ``loglm`` row's
-    ``enabled``), findings received, pushes refused while off, and the
-    connector, agent-tools and admin-panel facts."""
+    ``enabled``), findings received, and pushes refused while off."""
     refused = await loglm_status.rejected_while_off()
-
-    def read() -> Dict[str, Any]:
-        last_test = _last_tests({"loglm": {}}).get("loglm")
-        return loglm_status.read(refused, last_test)
-
     try:
-        return await run_in_threadpool(read)
+        return await run_in_threadpool(loglm_status.read, refused)
     except Exception:
         logger.exception("LogLM status read failed")
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None

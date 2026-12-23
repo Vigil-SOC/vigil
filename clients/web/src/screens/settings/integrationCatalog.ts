@@ -68,7 +68,8 @@ export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], 
   })
   const described = new Set(fromCatalog.map((e) => e.server))
   const serverOnly = rows
-    .filter((r) => !r.integration && !described.has(r.name))
+    // LogLM's intake row is a switch, not something to add
+    .filter((r) => !r.integration && !r.loglm && !described.has(r.name))
     .map((r): CatalogEntry => ({
       key: `s:${r.name}`,
       server: r.name,

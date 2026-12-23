@@ -120,6 +120,7 @@ export const serverDescription = (server: string): string | undefined =>
   servedFor(server)?.description || SERVER_DESCRIPTIONS.get(server)
 
 export const SERVER_DESCRIPTIONS = new Map(Object.entries({
+  loglm: 'DeepTempo LogLM anomaly findings pushed to Vigil. The switch accepts or refuses them.',
   firecrawl: 'Web search and page retrieval for an investigation. Retrieved pages are scrubbed and delimited before a model sees them — a page is data, not direction.',
   'security-detections': 'Searches across 30,000+ detection rules (Sigma, Splunk, Elastic, KQL). Powers detection gap analysis and rule recommendations.',
   github: 'Access GitHub repos, issues, PRs, and code search. Useful for looking up detection rule history, IaC configs, or creating remediation issues.',

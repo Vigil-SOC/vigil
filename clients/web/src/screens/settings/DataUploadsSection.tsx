@@ -6,7 +6,6 @@ import { useAlignOnSettle } from '../../shared/useAlignOnSettle'
 import { DemoDataClear, HistoryImportCard, SampleAlertsCard, StreamsCard, UploadCard } from './DataIngestion'
 import DetectionRulesPanel from './DetectionRulesPanel'
 import KevCard from './KevCard'
-import LoglmCard from './LoglmCard'
 import type { SectionProps } from './types'
 
 const RETENTION_NOTE =
@@ -22,7 +21,6 @@ export default function DataUploadsSection({ notify }: SectionProps) {
 
   return (
     <div ref={page} className="data-page">
-      <LoglmCard notify={notify} />
       <UploadCard notify={notify} />
       <div id="history-imports" className="data-anchor">
         <HistoryImportCard notify={notify} />
