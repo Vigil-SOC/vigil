@@ -3708,10 +3708,11 @@ async def get_gaps_report(mine: bool = False) -> str:
 async def get_emulate_next() -> str:
     """The coverage map's techniques in the order to emulate next: no rule,
     unproven, proven with nothing caught, caught with every catch stale (each
-    caught rule's pass older than caught_max_days), then the rest. Each row
-    has technique, name, tactic, state, rules, caught, caught_stale and
-    caught_at (the newest pass). Says nothing about which tests an emulation
-    runner holds."""
+    caught rule's pass older than caught_max_days), caught with a fresh
+    variation result that missed one, then the rest. Each row has technique,
+    name, tactic, state, rules, caught, caught_stale, caught_at (the newest
+    pass) and caught_variations (the lowest fresh caught/total with a miss, and
+    its date). Says nothing about which tests an emulation runner holds."""
     from core.detections.tools import get_security_detection_tools
 
     return await _acall(get_security_detection_tools().emulate_next)

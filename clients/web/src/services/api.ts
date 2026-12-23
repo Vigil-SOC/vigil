@@ -1638,6 +1638,8 @@ export interface CoverageCell {
   caught_stale: boolean
   /** The newest caught pass, or null. */
   caught_at: string | null
+  /** The lowest fresh variation result a caught rule holds with a miss (null when none); caught/total null under 2 decided. */
+  caught_variations?: { caught: number | null; total: number | null; at: string } | null
   siems: Partial<Record<CoverageSiemName, CoverageSiem>>
 }
 
@@ -2196,7 +2198,7 @@ export interface DetectionCoverage {
   caught_stale_techniques: number
   /** Days a Caught pass counts as fresh (the rollout limit in force). */
   caught_max_days: number
-  /** Technique ids in the order to emulate next: no rule, unproven, proven with nothing caught, caught with every catch stale, then the rest. */
+  /** Technique ids in the order to emulate next: no rule, unproven, proven with nothing caught, caught with every catch stale, caught with a fresh result that missed a variation, then the rest. */
   emulate_next: string[]
   rule_total: number
   mapped: number

@@ -436,7 +436,9 @@ class SecurityDetectionsTools:
             List of matching detection rules, each with its status, checks,
             caught_at (its stored Caught result's time) and stale (that result is
             a pass older than the rollout limits' caught_max_days), and
-            whether it is flagged and held; an overlay rule also with its stage and stage
+            whether it is flagged and held; checks.resilience, when held, is the
+            version's newest compose run's variation result (caught of total
+            labelled tests, the labels missed) with its own ``stale``; an overlay rule also with its stage and stage
             rows; a single hit also carries its recent check changes. With
             rule_id, that one rule plus ``judged_false``.
         """
@@ -624,8 +626,9 @@ class SecurityDetectionsTools:
     async def emulate_next(self, **_kwargs: object) -> Dict:
         """The coverage map's techniques in the order to emulate next (no rule,
         unproven, proven with nothing caught, caught with every catch stale,
-        then the rest), as coverage() orders them. Says nothing about which
-        tests an emulation runner holds."""
+        caught with a fresh result that missed a variation (``caught_variations``,
+        the lowest fresh ratio), then the rest), as coverage() orders them. Says
+        nothing about which tests an emulation runner holds."""
         report = await asyncio.to_thread(coverage.coverage)
         rows = {row["technique"]: row for row in report["techniques"]}
         keys = (
@@ -637,6 +640,7 @@ class SecurityDetectionsTools:
             "caught",
             "caught_stale",
             "caught_at",
+            "caught_variations",
         )
         return {
             "techniques": [

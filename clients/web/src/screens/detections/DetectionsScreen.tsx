@@ -74,6 +74,8 @@ interface RuleRow extends StageFields {
   /** Its stored Caught result's time, and whether that pass is older than the rollout limit. */
   caught_at?: string | null
   stale?: boolean
+  /** Its newest compose run's labelled variations (checks.resilience): caught/total null under 2 decided. */
+  resilience?: Variations | null
   /** Its worst problem across every check: a health state, a flag, or caught. */
   worst: RuleHealth | Flag | 'caught'
   why: string
@@ -101,6 +103,29 @@ interface RuleRow extends StageFields {
   /** Its evidence within the proof age, read from stored facts, with the reason and the facts it read. */
   evidence?: { state: EvidenceState; reason: string; facts: Record<string, string> }
   overlaps?: Overlap[]
+}
+
+interface Variations {
+  technique: string
+  caught: number | null
+  total: number | null
+  unknown: number
+  not_separable: number
+  missed: string[]
+  at: string
+  stale: boolean
+}
+
+/** "caught N of M · <date>" beside the Caught chip, as its staleness is shown; nothing without a ratio. */
+function VariationsLine({ v }: { v?: Variations | null }) {
+  if (!v || v.total == null || v.caught == null) return null
+  const more = [v.unknown && `${v.unknown} unknown`, v.not_separable && `${v.not_separable} not separable`].filter(Boolean).join(', ')
+  const title = `${v.technique}: caught ${v.caught} of ${v.total} variations in its newest emulation${v.missed.length ? `; missed ${v.missed.join(', ')}` : ''}${more ? `; ${more} left out` : ''}`
+  return (
+    <span className="de-stale" title={title}>
+      caught <span>{v.caught} of {v.total}</span> <span>· {v.at.slice(0, 10)}</span>{v.stale && <> <span>· stale</span></>}
+    </span>
+  )
 }
 
 interface FalseSplit {
@@ -777,6 +802,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                           <span className={`de-flag ${FLAG[f].tone}`} title={FLAG[f].note}>{FLAG[f].label}</span>
                           {f === 'accurate' && split && <span className="de-split">{split}</span>}
                           {f === 'caught' && staleSince && <span className="de-stale">stale since <span>{staleSince}</span></span>}
+                          {f === 'caught' && <VariationsLine v={r.resilience} />}
                         </span>
                       ))}
                     </div>
@@ -852,6 +878,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                   <span className={`de-health ${h.tone}`}><i />{h.label}</span>
                   {/* the chip stays one line in a narrow column: its staleness wraps under it */}
                   {r.worst === 'caught' && staleSince && <span className="de-stale">stale since <span>{staleSince}</span></span>}
+                  {r.worst === 'caught' && <VariationsLine v={r.resilience} />}
                   {r.worst === 'accurate' && split && <span className="de-split">{split}</span>}
                 </div>
                 <div className={`de-right de-fires${r.fires > 0 ? ' de-fired' : ''}`}>
