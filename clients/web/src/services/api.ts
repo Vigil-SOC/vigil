@@ -1324,7 +1324,6 @@ export interface BifrostRateLimit {
 export interface BudgetQuotaResponse {
   configured: boolean
   available?: boolean
-  virtual_key_id?: string
   message?: string
   quota?: {
     virtual_key_name: string
