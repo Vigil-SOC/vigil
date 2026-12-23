@@ -5,7 +5,7 @@ The ``loglm`` row and its ``enabled`` are kept: that switch is finding intake
 a connector URL was cleared. Literals only: this does not read
 ``core.auth.permissions``.
 
-Chains after ``0189_atomic_list_tests_class``.
+Chains after ``0190_chat_message_stop_cause``.
 """
 
 from alembic import op
@@ -13,8 +13,8 @@ from sqlalchemy import text
 
 from core.upgrade.revision import run_sql, stash_report
 
-revision = "0190_drop_loglm_connector"
-down_revision = "0189_atomic_list_tests_class"
+revision = "0191_drop_loglm_connector"
+down_revision = "0190_chat_message_stop_cause"
 
 
 def upgrade() -> None:

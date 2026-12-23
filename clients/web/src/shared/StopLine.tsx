@@ -10,7 +10,7 @@ export function StopAction({ cause, className }: { cause: StopRead; className: s
 /** The sentence and its action on one line, with the provider's own words behind the ⓘ. */
 export function StopLine({ cause, raw }: { cause: StopRead; raw?: string | null }) {
   return (
-    <div className="flex items-center gap-2 min-w-0 pt-2 text-[12.5px]" aria-label="Why the run stopped">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0 pt-2 text-[12.5px]" aria-label="Why the run stopped">
       <span className="min-w-0 text-tx-2">{cause.sentence}</span>
       {raw && <InfoTip label="What the run reported" text={raw} align="start" />}
       <StopAction cause={cause} className="btn ghost shrink-0" />

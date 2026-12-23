@@ -346,6 +346,10 @@ class ChatMessage(Base):
     complete: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
     )
+    # Set when the provider cut a finished answer off (a stop cause from
+    # services/agent/contracts/facts.json): the text stands but is incomplete.
+    # Not ``complete=False``, which is a turn that failed.
+    stop_cause: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     model: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     input_tokens: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"

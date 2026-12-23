@@ -3462,6 +3462,8 @@ interface ConversationMessage {
   thinking: string | null
   tool_calls: unknown[]
   complete: boolean
+  /** Set when the provider cut the answer off: the text stands, and is incomplete. */
+  stop_cause?: string | null
   model: string | null
   input_tokens: number
   output_tokens: number

@@ -122,6 +122,7 @@ LABELS = {
     "provider_auth_refused": "Model provider refused the key",
     "model_unavailable": "Model did not answer",
     "output_truncated": "Model output was cut off",
+    "content_filtered": "Provider's content filter cut the model off",
     "nothing_left_to_hunt": "Nothing left to hunt: every subject was refused",
     "operator_stop": "Stopped by an operator",
     "containment": "Ended by containment (a key emergency or a restore)",

@@ -5,7 +5,7 @@ import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import { GatewayExhausted } from "./limiter.js";
 import { ModelSilent, OutputCapReached, UnparsedCall } from "./wire.js";
 import { ZERO_TOKENS, type Refusal, type SpendPayload, type TokenCounts } from "../contracts/budget.js";
-import type { CallPayload, CheckpointPayload, DispatchPayload, FramePayload, NewEvent, ResolutionPayload, TerminalPayload } from "../contracts/events.js";
+import type { CallPayload, CheckpointPayload, DispatchPayload, FramePayload, NewEvent, ResolutionPayload, StopCause, TerminalPayload } from "../contracts/events.js";
 import { factsPayloadOf, type FactsPayload } from "../contracts/facts.js";
 import { hasRecall, isRecalled, recalledNotesOf, recalledNotes, type RecallPayload } from "../contracts/memory.js";
 import { ToolBoundsViolation, type RegisteredTool, type ToolResult } from "../contracts/tool.js";
@@ -19,7 +19,7 @@ import {
   type Status,
   type TurnConfig,
 } from "./loop.js";
-import { ProviderError, stopCauseOf, type Message, type ToolCall, type ToolSchema, type Turn, type TurnRequest } from "./provider.js";
+import { ProviderError, stopCauseOf, type Cut, type Message, type ToolCall, type ToolSchema, type Turn, type TurnRequest } from "./provider.js";
 import { assemble, canonical, DEFAULT_FOLD, maskedMessage, prefixOf, renderFacts, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
 import { failuresOf, renderBrief, type Failed, type Phase, type Recorded } from "./brief.js";
 import { createHash } from "node:crypto";
@@ -126,6 +126,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
   private capped = false;
   private spent = 0;
   private prose = "";
+  // Why the provider stopped the turn the prose answer came from before the model finished it.
+  private cut: Cut | undefined;
   private results = 0;
   // Set once the model has been asked to keep going, and the ask it is carrying.
   private nudged = false;
@@ -186,7 +188,11 @@ class Run<T, Kinds extends Record<string, unknown>> {
     if (ended !== null) return yield* announce(ended);
     // Prose was already streamed as it arrived, so asking for it again would bill
     // a second call to be told the same thing.
-    if (schema === null) return yield* announce(this.done("completed", this.prose as T, "the role answered"));
+    // A cut-off answer still stands, with its cause beside it: the reader is told it is incomplete.
+    if (schema === null) {
+      const stop_cause = this.cut === undefined ? undefined : CUT_CAUSE[this.cut];
+      return yield* announce({ ...this.done("completed", this.prose as T, "the role answered"), ...(stop_cause === undefined ? {} : { stop_cause }) });
+    }
     return yield* announce(yield* this.emit(schema));
   }
 
@@ -356,6 +362,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
         return null;
       }
       this.prose = turn.content;
+      this.cut = turn.cut;
       const submitted = submit ? turn.tool_calls.find((call) => call.tool === SUBMIT_TOOL) : undefined;
       // A search asked for beside the answer is what the answer waits on; one asked for
       // past the cap is not run. Any further submit is an answer too, not a search.
@@ -744,6 +751,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     const tool_calls: ToolCall[] = [];
     let content = "";
     let reasoning = "";
+    let cut: Cut | undefined;
     let billed = false;
     let settled = false;
     // Flagged between the record and the write, because those are two failures with
@@ -772,6 +780,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
         }
         else {
           billed = true;
+          cut = event.cut;
           yield { type: "usage", payload: await settle(event.tokens, { outcome: "ok", ...(event.attempts === undefined ? {} : { attempts: event.attempts }) }) };
         }
       }
@@ -797,7 +806,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       if (!settled) this.harness.budget.release();
     }
 
-    return { content, tool_calls, ...(reasoning === "" ? {} : { reasoning }) };
+    return { content, tool_calls, ...(reasoning === "" ? {} : { reasoning }), ...(cut === undefined ? {} : { cut }) };
   }
 
   private frame(request: Omit<TurnRequest, "signal">, tail: string | null): FrameSeen {
@@ -933,6 +942,9 @@ export function hardStop(error: unknown): boolean {
   if (error instanceof TypeError || error instanceof ReferenceError || error instanceof SyntaxError) return true;
   return error instanceof GatewayExhausted || error instanceof ToolBoundsViolation;
 }
+
+// The stop cause of a prose answer the provider cut off.
+const CUT_CAUSE: Record<Cut, StopCause> = { length: "output_truncated", content_filter: "content_filtered" };
 
 // The last event a run yields and the outcome it returns are the same thing, so
 // a caller that reads only the stream and one that awaits it agree.
@@ -1142,7 +1154,7 @@ function tryParse(content: string): unknown {
 }
 
 // Truncation, read off the content rather than a token count: the ceiling lives in
-// the wire layer and no finish_reason is carried this far. Both halves are load-
+// the wire layer and only a prose answer reads the finish_reason. Both halves are load-
 // bearing. An emission the model finished closes its own JSON, so unclosed is the
 // ceiling and malformed-but-closed is a shape error that takes the correction which
 // shows it back. And it has to have *started* an object, or a model answering in

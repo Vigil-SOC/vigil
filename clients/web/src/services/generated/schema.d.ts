@@ -20968,6 +20968,11 @@ export interface components {
              * @description queued, running or terminal.
              */
             status: string;
+            /**
+             * Stop Cause
+             * @description Why it stopped, beside the outcome. On a completed run: the answer was cut off and is incomplete.
+             */
+            stop_cause?: string | null;
         };
         /**
          * S3Config

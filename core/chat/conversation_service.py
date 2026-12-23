@@ -148,6 +148,7 @@ def append_message(
     input_tokens: int = 0,
     output_tokens: int = 0,
     cost_usd: float = 0.0,
+    stop_cause: Optional[str] = None,
 ) -> Optional[int]:
     """Append a message to a conversation; return its row id or None.
 
@@ -188,6 +189,7 @@ def append_message(
                 thinking=thinking or None,
                 tool_calls=tool_calls or [],
                 complete=complete,
+                stop_cause=(stop_cause or None) and str(stop_cause)[:80],
                 model=model,
                 input_tokens=int(input_tokens or 0),
                 output_tokens=int(output_tokens or 0),
