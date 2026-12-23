@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 
 # Every list is capped so a graph walk cannot flood an agent's context.
 MAX_LIMIT = 50
+# Notes (newest first) kept per object, and the characters kept of a note's text
+# or a description; each cut is flagged in the result.
+MAX_NOTES = 5
+MAX_TEXT = 1500
 
 # OpenCTI ids are UUIDs (internal ids) or STIX ids ("indicator--<uuid>").
 _ID = re.compile(r"^[A-Za-z0-9_\-]{8,80}$")
@@ -33,7 +37,7 @@ ENTITY_QUERIES = {
 }
 
 _OBSERVABLE_FIELDS = """
-  id entity_type observable_value x_opencti_score
+  id entity_type observable_value x_opencti_score x_opencti_description
   objectLabel { value }
   indicators(first: 10) {
     edges { node { id name pattern valid_from valid_until x_opencti_score } }
@@ -91,6 +95,28 @@ def _limit(value: Any) -> int:
 def _nodes(connection: Any) -> List[Dict[str, Any]]:
     edges = (connection or {}).get("edges") or []
     return [e["node"] for e in edges if isinstance(e, dict) and e.get("node")]
+
+
+def _clip(obj: Dict[str, Any], key: str) -> None:
+    """Cap ``obj[key]`` at MAX_TEXT, setting ``<key>_truncated`` when it was cut."""
+    text = obj.get(key)
+    if isinstance(text, str) and len(text) > MAX_TEXT:
+        obj[key] = text[:MAX_TEXT]
+        obj[f"{key}_truncated"] = True
+
+
+def _note(node: Dict[str, Any]) -> Dict[str, Any]:
+    note = {
+        "abstract": node.get("attribute_abstract"),
+        "content": node.get("content"),
+        "author": (node.get("createdBy") or {}).get("name"),
+        "authors": node.get("authors") or [],
+        "created": node.get("created"),
+        "confidence": node.get("confidence"),
+    }
+    _clip(note, "abstract")
+    _clip(note, "content")
+    return note
 
 
 def _target(node: Dict[str, Any]) -> Dict[str, Any]:
@@ -186,6 +212,39 @@ class OpenCTIService:
         data = body.get("data") if isinstance(body, dict) else None
         return data if isinstance(data, dict) else {}
 
+    async def _attach_notes(self, objects: List[Dict[str, Any]]) -> None:
+        """Set ``notes`` (newest MAX_NOTES), ``note_count`` and ``notes_truncated``
+        on each object, in one query. The nested ``notes`` connection takes no
+        ordering, so this reads the top-level one, which matches internal ids."""
+        ids = [o["id"] for o in objects if o.get("id")]
+        if not ids:
+            return
+        params = ", ".join(f"$f{i}: FilterGroup" for i in range(len(ids)))
+        fields = " ".join(
+            f"n{i}: notes(first: {MAX_NOTES}, orderBy: created, orderMode: desc,"
+            f" filters: $f{i}) {{ pageInfo {{ globalCount }} edges {{ node {{"
+            " attribute_abstract content authors created confidence"
+            " createdBy { name } } } }"
+            for i in range(len(ids))
+        )
+        variables = {
+            f"f{i}": {
+                "mode": "and",
+                "filters": [{"key": ["objects"], "values": [oid]}],
+                "filterGroups": [],
+            }
+            for i, oid in enumerate(ids)
+        }
+        data = await self._query(f"query({params}) {{ {fields} }}", variables)
+        by_id = {oid: data.get(f"n{i}") or {} for i, oid in enumerate(ids)}
+        for obj in objects:
+            connection = by_id.get(obj.get("id")) or {}
+            notes = [_note(n) for n in _nodes(connection)]
+            total = (connection.get("pageInfo") or {}).get("globalCount")
+            obj["notes"] = notes
+            obj["note_count"] = total if isinstance(total, int) else len(notes)
+            obj["notes_truncated"] = obj["note_count"] > len(notes)
+
     async def test_connection(self) -> Tuple[bool, str]:
         """``(ok, message)`` for Settings: who the token is, then the version if
         the role may read it (OpenCTI 7 wants SETTINGS_SETPARAMETERS for that)."""
@@ -269,6 +328,10 @@ class OpenCTIService:
         observables = _nodes(data.get("stixCyberObservables"))
         for obs in observables:
             obs["indicators"] = _nodes(obs.get("indicators"))
+            _clip(obs, "x_opencti_description")
+        # Notes say why an analyst scored it so; not read for the nested
+        # indicators (opencti_get_indicator reads those).
+        await self._attach_notes(observables)
         # Search is fuzzy; say which results are the exact value asked for.
         wanted = value.strip().lower()
         for obs in observables:
@@ -294,6 +357,8 @@ class OpenCTIService:
         indicator = data.get("indicator")
         if not indicator:
             return {"found": False, "id": indicator_id}
+        _clip(indicator, "description")
+        await self._attach_notes([indicator])
         return {"found": True, "indicator": indicator}
 
     async def search_entities(

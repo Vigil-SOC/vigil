@@ -180,6 +180,16 @@
 .de-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 20px; font-size: 12.5px; color: var(--tx2); }
 /* An inline action inside running text: the search's matches in other views. */
 .de-picked { font-size: 12.5px; color: var(--tx1); }
+/* The reads field: a short input labelled by its prefix; its impact under the header. */
+.de-reads { width: 200px; }
+.de-reads > span { flex: none; font-size: 12px; font-weight: 600; color: var(--tx2); }
+.de-reads-impact { display: grid; gap: 6px; font-size: 12.5px; color: var(--tx1); }
+.de-reads-impact p { margin: 0; overflow-wrap: anywhere; }
+.de-reads-impact b { font-weight: 650; color: var(--tx0); }
+.de-lose { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.de-lose li { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 6px 10px; border-radius: 8px; background: var(--bg2); }
+.de-lose code { flex: none; color: var(--sev-high); }
+.de-lose span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx2); }
 .de-link { padding: 0; border: 0; background: none; color: var(--ac); font: inherit; font-weight: 600; cursor: pointer; }
 .de-link:hover { text-decoration: underline; }
 

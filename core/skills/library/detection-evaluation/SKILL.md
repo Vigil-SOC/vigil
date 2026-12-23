@@ -42,7 +42,8 @@ read in already; do not pass a `run_id`. In it:
   the read alone, and name the setting to change: Settings → Limits &
   autonomy. Otherwise, how to emulate is `attack-emulation`, and the order
   within a scope is `emulate_next` (no rule, unproven, proven with nothing
-  caught, caught with every catch stale, then the rest). A declaring rule
+  caught, caught with every catch stale, caught with a fresh result that
+  missed a variation, then the rest). A declaring rule
   whose evidence reads `stale` caught the technique longer ago than
   `caught_max_days`: say so with its `caught_at`, not as fresh proof.
 - An `unknown` step is not a miss. A call waiting for approval did not run.

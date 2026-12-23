@@ -64,7 +64,7 @@ logger = logging.getLogger(__name__)
 _pending_gauge: Any = None
 
 # Rollout acts on these once approved (rollout_approval).
-ROLLOUT_ACTION_TYPES = frozenset({"promote_rule", "deploy_rule"})
+ROLLOUT_ACTION_TYPES = frozenset({"promote_rule", "deploy_rule", "switch_off_rule"})
 # A drafted cloud fix (#6587): Vigil opens its PR or ticket once approved, with no
 # carrier (core/response/open_fix.py). Not containment: it has no done state.
 OPEN_FIX = "open_fix"
@@ -237,6 +237,7 @@ class ActionType(Enum):
     WORKFLOW_PHASE = "workflow_phase"  # #128 — phase with approval_required=True
     PROMOTE_RULE = "promote_rule"  # shadow -> live under Assist (#4068)
     DEPLOY_RULE = "deploy_rule"  # open a live rule's deploy PR under Assist (#4068)
+    SWITCH_OFF_RULE = "switch_off_rule"  # a copy with no evidence, or covered (#6785)
     OPEN_FIX = "open_fix"  # a cloud fix's PR or ticket (#6587)
     WAF_BLOCK = "waf_block"  # Cloudflare WAF IP Access Rule
     GATEWAY_BLOCK = "gateway_block"  # Cloudflare Zero Trust Gateway DNS/HTTP rule

@@ -66,6 +66,13 @@ OVERLAP_MIN_RUNS runs; the list is replaced each day.
 
 Each sync also marks the findings a finished compose run's caught steps explain
 (``emulated.mark_episodes``, #6773). The mark changes nothing Caught credits.
+
+And, with no change rows, each rule in view of a compose run's labelled
+variations (``tools._count_variations``, #6788) keeps ``resilience`` on its
+latest version: from its newest run read, the technique it caught the lowest
+share of (caught, total, unknown, not_separable, missed labels, run id, host,
+``at``). It is written again each sync while the run is read; Caught's pass or
+fail never reads it.
 """
 
 from __future__ import annotations
@@ -186,6 +193,8 @@ class CaughtReport:
     held: bool = False
     # Findings an emulated step explains, marked this sync (#6773).
     marked: int = 0
+    # Versions whose variation result was written (no change rows, #6788).
+    resilience: int = 0
     # Defender's WMI blocks without an alert (#6452): runs, hosts read, stopped.
     event_blocks: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
@@ -873,6 +882,77 @@ def facts(
     report.overlaps = sees.write_check(OVERLAP_CHECK, found, _never_logged)
 
 
+def resilience(episodes: List[Dict[str, Any]]) -> int:
+    """Store each rule's variation result from its newest compose run read
+    (``checks["resilience"]`` on its latest version, no change rows): the run
+    report's own count (``tools._name_rules``), the technique with the lowest
+    caught/total when the rule is in view for several. A result older than the
+    one stored is not written."""
+    import copy
+
+    from core.detections.tools import _name_rules
+
+    best: Dict[int, Tuple[Tuple[Any, ...], Dict[str, Any]]] = {}
+    for episode in episodes:
+        payload = episode.get("payload") or {}
+        rows = payload.get("techniques") or []
+        # Variations are read on a compose run's stored emulator answers only.
+        if episode.get("engagement_id") or not any(
+            s.get("variation") for t in rows for s in t.get("steps") or []
+        ):
+            continue
+        payload = copy.deepcopy(payload)
+        _name_rules(payload, variations=True)
+        at = _utc(episode.get("concluded_at"))
+        for row in payload.get("techniques") or []:
+            hosts = sorted(
+                {
+                    s["hostname"]
+                    for s in row["steps"]
+                    if s.get("variation") and s.get("hostname")
+                }
+            )
+            for counts in row.get("by_rule") or []:
+                total = counts.get("total")
+                # Newest run first, then the lowest share caught; no ratio last.
+                rank = (at, -(counts["caught"] / total) if total else -2.0)
+                rid = counts["rule_id"]
+                if rid in best and best[rid][0] >= rank:
+                    continue
+                best[rid] = (
+                    rank,
+                    {
+                        "technique": row["technique_id"],
+                        "caught": counts.get("caught"),
+                        "total": total,
+                        "unknown": counts["unknown"],
+                        "not_separable": counts["not_separable"],
+                        "missed": counts["missed"],
+                        "run_id": episode["investigation_id"],
+                        "hostname": ", ".join(hosts) or None,
+                        "at": at.isoformat(),
+                    },
+                )
+    if not best:
+        return 0
+    with get_db_manager().session_scope() as session:
+        latest = session.execute(
+            select(
+                DetectionRule.id,
+                DetectionRule.latest_version,
+                DetectionRuleVersion.checks[catalog.RESILIENCE_CHECK]["at"].astext,
+            )
+            .outerjoin(DetectionRuleVersion, catalog._latest_join())
+            .where(DetectionRule.id.in_(list(best)))
+        ).all()
+    results = {
+        (rid, version): best[rid][1]
+        for rid, version, stored_at in latest
+        if not stored_at or _utc(stored_at) <= best[rid][0][0]
+    }
+    return sees.write_check(catalog.RESILIENCE_CHECK, results, _never_logged)
+
+
 def sweep() -> CaughtReport:
     """Credit each rule version cited on a matching attack step, and fail one an
     emulation shows no longer catches. Verdicts are read at most once per hold.
@@ -930,6 +1010,11 @@ def sweep() -> CaughtReport:
         except Exception as exc:  # noqa: BLE001 -- tried again on the next pass
             logger.warning("detection rules: Caught misses/overlaps failed: %s", exc)
             report.error = report.error or f"facts: {type(exc).__name__}: {exc}"
+        try:  # Caught's results above are written whatever happens here
+            report.resilience = resilience(episodes)
+        except Exception as exc:  # noqa: BLE001 -- tried again on the next pass
+            logger.warning("detection rules: variation results not written: %s", exc)
+            report.error = report.error or f"resilience: {type(exc).__name__}: {exc}"
         try:  # Defender's PsExec/WMI rule, for compose runs' WMI steps (#6452)
             from core.detections.inventory import defender_blocks
 

@@ -426,7 +426,8 @@ class SecurityDetectionsTools:
             caught: Optional filter: "pass" for versions that alerted on a real
                 attack step, "fail" for those a later emulation showed missing it,
                 "untested" for those with no result
-            rule_id: When set, return that one rule plus a page of its judged-false
+            rule_id: When set, return that one rule with its latest version's
+                query and parsed content (its text), plus a page of its judged-false
                 determinations. Without it the call stays a list and builds no page.
             offset: Where that page starts. Ignored without rule_id.
             held: Optional filter: repo rules the import check holds from
@@ -436,20 +437,24 @@ class SecurityDetectionsTools:
             List of matching detection rules, each with its status, checks,
             caught_at (its stored Caught result's time) and stale (that result is
             a pass older than the rollout limits' caught_max_days), and
-            whether it is flagged and held; an overlay rule also with its stage and stage
+            whether it is flagged and held; checks.resilience, when held, is the
+            version's newest compose run's variation result (caught of total
+            labelled tests, the labels missed) with its own ``stale``; an overlay rule also with its stage and stage
             rows; a single hit also carries its recent check changes. With
-            rule_id, that one rule plus ``judged_false``.
+            rule_id, that one rule with ``query``, ``content`` and
+            ``description``, plus ``judged_false``.
         """
         try:
             rid = _rule_id(rule_id)
         except ValueError:
             return {"error": "rule_id must be a detection rule id"}
         if rid is not None:
-            hits = catalog.search("", None, 1, rule_id=rid)
-            if not hits:
+            # The hit with its latest version's query and parsed content, to redraft from.
+            detail = catalog.rule_detail(rid)
+            if detail is None:
                 return {"error": f"No detection rule {rid}"}
             return {
-                **hits[0],
+                **detail,
                 "judged_false": judged_false_page(
                     rid, _offset(offset), _page_size(limit)
                 ),
@@ -624,8 +629,9 @@ class SecurityDetectionsTools:
     async def emulate_next(self, **_kwargs: object) -> Dict:
         """The coverage map's techniques in the order to emulate next (no rule,
         unproven, proven with nothing caught, caught with every catch stale,
-        then the rest), as coverage() orders them. Says nothing about which
-        tests an emulation runner holds."""
+        caught with a fresh result that missed a variation (``caught_variations``,
+        the lowest fresh ratio), then the rest), as coverage() orders them. Says
+        nothing about which tests an emulation runner holds."""
         report = await asyncio.to_thread(coverage.coverage)
         rows = {row["technique"]: row for row in report["techniques"]}
         keys = (
@@ -637,6 +643,7 @@ class SecurityDetectionsTools:
             "caught",
             "caught_stale",
             "caught_at",
+            "caught_variations",
         )
         return {
             "techniques": [
