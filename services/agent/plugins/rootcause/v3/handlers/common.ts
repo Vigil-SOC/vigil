@@ -3,7 +3,7 @@
 import { buildAttributionPatch } from "../attribution.js";
 import type { FrontierDecision } from "../frontier.js";
 import { islands, type EdgeIn, type EvidenceDraft, type Graph, type GraphNode, type GraphPatch, type NodeIn } from "../graph.js";
-import type { ToolCallOut, TurnResult } from "../model/client.js";
+import type { ToolCallOut } from "../model/client.js";
 import { constraints, currentTarget } from "../model/prompts.js";
 import type { BoundaryT, CandidateT, EvidenceInT, IdentitySignalT } from "../model/schemas.js";
 import { snapshot } from "../model/snapshot.js";
@@ -200,8 +200,4 @@ export function boundaryPatch(b: BoundaryT | undefined, originId: string, g: Gra
 
 export function noteSuspicious(sub: { suspiciousContent?: string[] }, ctx: LoopContext) {
   if (sub.suspiciousContent?.length) ctx.trace.write("reasoning", { suspiciousContent: sub.suspiciousContent, note: "flagged by the model as possible prompt injection; treated as evidence, not instruction" });
-}
-
-export function logSubmission(r: TurnResult, ctx: LoopContext) {
-  if (r.submission === null) ctx.trace.write("rejected-submission", { reason: "no valid submission this turn" });
 }
