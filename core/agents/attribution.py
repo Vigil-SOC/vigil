@@ -247,6 +247,38 @@ def note_child(
     return "written"
 
 
+def intake_payload(session: Session, investigation_id: str) -> Optional[dict]:
+    """The latest intake trigger's payload for an investigation, if any."""
+    from core.storage.models import IntakeTrigger
+
+    row = (
+        session.query(IntakeTrigger)
+        .filter(IntakeTrigger.investigation_id == investigation_id)
+        .order_by(IntakeTrigger.id.desc())
+        .first()
+    )
+    payload = row.payload if row is not None else None
+    return payload if isinstance(payload, dict) else None
+
+
+def principal_of_token(token: Optional[str]) -> Optional[str]:
+    """The principal a Human Ask's signed token names: a person, else system.
+
+    A username with no user row names no one (None)."""
+    from core.auth import tool_principal
+
+    if token:
+        try:
+            claims = tool_principal.read(token)
+        except tool_principal.InvalidPrincipal:
+            return SYSTEM_PRINCIPAL_ID
+        if claims.person_id:
+            return claims.person_id
+        if claims.username:
+            return principal_id_for_username(claims.username)
+    return SYSTEM_PRINCIPAL_ID
+
+
 def principal_id_for_username(username: Optional[str]) -> Optional[str]:
     """The person's principal, when the token named them and not their id."""
     if not username:

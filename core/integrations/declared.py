@@ -97,6 +97,9 @@ def kind_of(integration_id: str) -> Tuple[Optional[str], Optional[str]]:
         return None, f"{integration_id} is the audit feed; it has its own route"
     if integration_id.startswith(INTEGRATION_PREFIX):
         return None, "a declared source is spelled in sources/, not integrations/"
+    if integration_id == "loglm":
+        # its descriptor is display data only; the switch is finding intake, set in Settings
+        return None, "loglm's switch is its finding intake; switch it in Settings"
     if get_descriptor(integration_id) is not None:
         return "descriptor", None
     if base_of(integration_id):

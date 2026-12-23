@@ -1,20 +1,16 @@
 import type { IntegrationMetadata } from '../../config/integrationSchema'
-import { getServedDefinition } from '../../config/integrations'
 import {
   MCP_CATEGORIES,
   OTHER_CATEGORY,
-  SERVER_DISPLAY_NAMES,
   categoryOf,
   categoryRank,
-  logoForServer,
-  prettyServerName,
   serverDescription,
   serverForIntegration,
 } from './integrationsData'
 import { OAUTH_CONNECT, type ServerRow } from './integrationHealth'
 
 /** One card of Add integration. `integration` is set when Connect opens the
- *  setup drawer; a server with no integration descriptor is only switched on. */
+ *  setup drawer; a definition with no fields is only switched on. */
 export interface CatalogEntry {
   key: string
   server: string
@@ -45,46 +41,28 @@ export function savedCustomWithoutServer(integration: IntegrationMetadata, rows:
   return isCustomIntegration(integration) && !rows.some((r) => r.name === serverForIntegration(integration.id))
 }
 
-/** What the console really offers: the client catalog plus servers that have no
- *  descriptor, in category order. */
+/** What the console really offers: the served definitions and saved custom integrations, in category order. */
 export function buildCatalog(catalog: IntegrationMetadata[], rows: ServerRow[], connectedIds: Set<string>): CatalogEntry[] {
-  const fromCatalog = catalog.map((i): CatalogEntry => {
-    const server = serverForIntegration(i.id)
-    const row = rows.find((r) => r.name === server)
-    return {
-      key: `i:${i.id}`,
-      server,
-      // a served definition's own text first, then the console's tables
-      name: getServedDefinition(i.id)?.name ?? SERVER_DISPLAY_NAMES.get(server) ?? i.name,
-      category: categoryOf(server),
-      description: serverDescription(server) ?? i.description,
-      connected: connectedIds.has(i.id) || !!row?.connected,
-      notRunning: savedCustomWithoutServer(i, rows),
-      awaitsSignIn: row?.setupAction === OAUTH_CONNECT,
-      logo: i.logo,
-      signsIn: row?.signsIn,
-      integration: i.fields?.length ? i : undefined,
-    }
-  })
-  const described = new Set(fromCatalog.map((e) => e.server))
-  const serverOnly = rows
-    // LogLM's intake row is a switch, not something to add
-    .filter((r) => !r.integration && !r.loglm && !described.has(r.name))
-    .map((r): CatalogEntry => ({
-      key: `s:${r.name}`,
-      server: r.name,
-      name: SERVER_DISPLAY_NAMES.get(r.name) ?? prettyServerName(r.name),
-      category: categoryOf(r.name),
-      description: serverDescription(r.name) ?? 'Custom MCP integration.',
-      connected: r.connected,
-      notRunning: false,
-      awaitsSignIn: r.setupAction === OAUTH_CONNECT,
-      signsIn: r.signsIn,
-      logo: logoForServer(r.name),
-    }))
-  return [...fromCatalog, ...serverOnly]
-    // an entry with no descriptor fields is only offered if its server exists to switch on
-    .filter((e) => e.integration || rows.some((r) => r.name === e.server))
+  return catalog
+    .map((i): CatalogEntry => {
+      const server = serverForIntegration(i.id)
+      const row = rows.find((r) => r.name === server)
+      return {
+        key: `i:${i.id}`,
+        server,
+        name: i.name,
+        category: categoryOf(server),
+        description: serverDescription(server) ?? i.description,
+        connected: connectedIds.has(i.id) || !!row?.connected,
+        notRunning: savedCustomWithoutServer(i, rows),
+        awaitsSignIn: row?.setupAction === OAUTH_CONNECT,
+        logo: i.logo,
+        signsIn: row?.signsIn,
+        integration: i.fields?.length ? i : undefined,
+      }
+    })
+    // an entry with no fields is only offered if its server exists to switch on; LogLM's intake row is a switch, not something to add
+    .filter((e) => e.integration || rows.some((r) => r.name === e.server && !r.loglm))
     .sort((a, b) => categoryRank(a.server) - categoryRank(b.server))
 }
 

@@ -24,6 +24,7 @@ from core.cases.case_handoff import (
 )
 from core.cases.closure import (
     CHANNEL_AGENT,
+    CHANNEL_COOKIE,
     ClosureCategory,
     closed_by_person,
     false_positive_cause_value,
@@ -317,6 +318,12 @@ class CaseWorkflowService:
             )
             if determining and take_ownership:
                 self._take_on_close(session, case)
+        # The console's close stops the runs working the case, once this commits.
+        # Not a merge's close, nor Jira's or an agent's.
+        if on_trail and channel == CHANNEL_COOKIE and (person := closing_person()):
+            from core.cases import close_stop
+
+            close_stop.queue(session, case_id, person, principal)
         from core.response.approval_service import settle_for_close
 
         # Its unanswered asks end with it, not taken, in this transaction (#5107).

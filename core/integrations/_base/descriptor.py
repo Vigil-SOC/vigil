@@ -207,8 +207,8 @@ class IntegrationDescriptor:
 
     # Display data for the console's card (``integrationSchema.ts``
     # IntegrationMetadata). A descriptor with no ``name`` is not served, and
-    # the console keeps its static entry. When served, ``category`` is the
-    # card's group label (``MCP_CATEGORIES`` in the console).
+    # has no card. When served, ``category`` is the card's group label
+    # (``MCP_CATEGORIES`` in the console).
     name: Optional[str] = None
     # The drawer's text; ``summary`` is the card's line when it is shorter.
     description: Optional[str] = None

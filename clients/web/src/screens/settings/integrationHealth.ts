@@ -270,7 +270,7 @@ export function withLoglm(rows: ServerRow[], s: LoglmStatus | null): ServerRow[]
       connected: r.connected || loglmSeen(s),
       masterOn: !off,
       masterMixed: false,
-      // no Remove: the server has no loglm descriptor to remove it by, and removing would switch intake on unseen
+      // no Remove: removing the row would switch intake on unseen
       saved: false,
       word: off ? 'Off' : s.receiving.hour_count ? 'Receiving' : '',
       // a Poor row keeps its reason

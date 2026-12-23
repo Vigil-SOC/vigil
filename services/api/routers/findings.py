@@ -6,11 +6,13 @@ This module keeps the routes that are *not* part of that contract, such as
 the destructive wipe. They remain under ``/api/findings`` only.
 """
 
+import asyncio
 import logging
 from datetime import datetime
-from typing import Annotated, Optional
+from typing import Annotated, Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, StringConstraints
 
 from core.audit import trail
@@ -20,6 +22,7 @@ from core.cases.closure import ClosedByKind, FalsePositiveCause
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
 from core.storage.call_bodies import clear_finding_bodies
 from core.storage.config_service import get_config_service
+from core.storage.database_data_service import DatabaseDataService
 from core.storage.intake_queue import insert_intake_trigger, intake_severity_band
 from core.storage.models import Finding, User
 from core.time import utcnow
@@ -254,3 +257,78 @@ def launch_finding_into_intake(
         already_queued=trigger_id is None,
         trigger_id=trigger_id,
     )
+
+
+# A links read waits this long for OpenCTI before it is "could not be read".
+_LINKS_TIMEOUT = 15.0
+
+
+@router.get("/{finding_id}/feed-links")
+async def feed_match_links(
+    finding_id: str,
+    key: Annotated[str, Query(min_length=1, max_length=600)],
+) -> Dict[str, Any]:
+    """What OpenCTI links to the indicator behind one of this finding's feed
+    matches, read on request. ``key`` names the saved match (``"<type>:<value>"``);
+    the OpenCTI id is only ever the one saved on it, never one the caller sends."""
+    finding = await asyncio.to_thread(DatabaseDataService().get_finding, finding_id)
+    if not finding:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    hits = ((finding.get("ai_enrichment") or {}).get("enrichment") or {}).get(
+        "threat_indicators"
+    ) or {}
+    hit = hits.get(key) if isinstance(hits, dict) else None
+    opencti_id = hit.get("opencti_id") if isinstance(hit, dict) else None
+    if not isinstance(hit, dict) or hit.get("source") != "opencti" or not opencti_id:
+        raise HTTPException(
+            status_code=404, detail="No OpenCTI indicator on that match"
+        )
+
+    from core.config import is_integration_enabled
+    from core.integrations.opencti.client import OpenCTIError, configured_service
+
+    def unread(kind: str, detail: str) -> Dict[str, Any]:
+        return {"state": "unreadable", "error_kind": kind, "detail": detail}
+
+    if not is_integration_enabled("opencti"):
+        return unread("disabled", "The OpenCTI integration is off")
+    try:
+        service, absent = configured_service(timeout=_LINKS_TIMEOUT)
+    except Exception as e:  # noqa: BLE001 - settings unreadable is still an answer
+        logger.warning("OpenCTI settings unreadable: %s", e)
+        return unread("not_configured", "OpenCTI's settings could not be read")
+    if service is None:
+        return unread("not_configured", f"OpenCTI is missing {', '.join(absent)}")
+    try:
+        related = await asyncio.wait_for(
+            service.get_related(opencti_id), _LINKS_TIMEOUT + 5
+        )
+    except (asyncio.TimeoutError, httpx.TimeoutException):
+        return unread("timeout", "OpenCTI did not answer in time")
+    except OpenCTIError as e:
+        cause = e.__cause__
+        if isinstance(cause, httpx.TimeoutException):
+            return unread("timeout", "OpenCTI did not answer in time")
+        if isinstance(cause, httpx.HTTPError):
+            return unread("unreachable", str(e))
+        if isinstance(cause, OSError):  # an unusable CA path, which the message names
+            return unread(
+                "not_configured", "OpenCTI's CA certificate could not be read"
+            )
+        return unread("opencti_error", str(e))
+    except (httpx.HTTPError, OSError) as e:
+        return unread(
+            "unreachable", f"OpenCTI could not be reached ({type(e).__name__})"
+        )
+    finally:
+        await service.close()
+
+    out = {
+        "state": "links",
+        "relationships": related.get("relationships") or [],
+        "incoming": related.get("incoming") or [],
+        "objects": related.get("objects") or [],
+    }
+    if not (out["relationships"] or out["incoming"] or out["objects"]):
+        out["state"] = "none"
+    return out
