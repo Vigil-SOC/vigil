@@ -5822,7 +5822,9 @@ export interface paths {
          *     Accurate, Silent, drift or kept check, or a passing Caught), the search ``q`` and
          *     ``rules`` (comma-separated rule ids, as a rule-health entry links them), in
          *     ``sort`` order (worst first by default); with ``has_exceptions``, every copy
-         *     with an active exception whatever its health. The counts, the per-SIEM
+         *     with an active exception whatever its health; ``evidence`` (the row's
+         *     evidence state within the proof age, from stored facts) and ``overlaps``
+         *     (copies that share caught steps with another rule). The counts, the per-SIEM
          *     tallies and the blind spots cover them all. Read-only.
          */
         get: operations["get_api_detection-rules_rules"];
@@ -34681,6 +34683,8 @@ export interface operations {
                 rules?: string | null;
                 has_exceptions?: boolean;
                 stage?: ("shadow" | "live" | "off") | null;
+                evidence?: ("unable_to_fire" | "has_evidence" | "not_tested" | "unknown" | "no_evidence") | null;
+                overlaps?: boolean;
             };
             header?: {
                 authorization?: string | null;
