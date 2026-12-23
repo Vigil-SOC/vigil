@@ -7,8 +7,7 @@ endpoints) and `core/integrations/vstrike/tool.py` (MCP server).
 
 Auth is username + password (`VSTRIKE_USERNAME`, `VSTRIKE_PASSWORD`): the
 service POSTs to `/mcp-login` to exchange them for a JSON Web Token, then uses
-the JWT for REST calls and for MCP tools (`ui-login-token`, `network-list`,
-`ui-network-load`) at `MCP_RPC_PATH` via JSON-RPC.
+the JWT for REST calls and for MCP tools at `MCP_RPC_PATH` via JSON-RPC.
 """
 
 from __future__ import annotations
@@ -59,15 +58,6 @@ _jwt_lock = threading.Lock()
 # Per-credential lock so concurrent requests for the same account
 # don't race _mcp_login() and end up with different JWTs.
 _jwt_login_locks: Dict[Tuple[str, str], threading.Lock] = {}
-
-
-class VStrikeToolNotImplemented(RuntimeError):
-    """Raised when the remote VStrike MCP server doesn't expose a tool we call.
-
-    Surfaced by the API layer as a 501 with the offending message, so the
-    frontend can show a "VStrike server needs an upgrade" notice instead of
-    a generic transport error.
-    """
 
 
 def _parse_response_body(resp: httpx.Response) -> Any:
@@ -206,15 +196,6 @@ class VStrikeService:
         self.timeout = timeout
         self.username = username
         self.password = password
-
-    # ------------------------------------------------------------------ #
-    # Credential predicates (used by API layer to branch cleanly)
-    # ------------------------------------------------------------------ #
-
-    @property
-    def has_ui_credentials(self) -> bool:
-        """True when we can perform mcp-login + MCP tool calls for UI control."""
-        return bool(self.username and self.password)
 
     # ------------------------------------------------------------------ #
     # REST topology helpers (JWT auth, with one-shot 401 retry)
@@ -548,85 +529,6 @@ class VStrikeService:
             )
         return tools
 
-    def get_ui_login_token(self) -> str:
-        """Return a short-lived auto-login token for the iframe URL.
-
-        Always fetches fresh — this token is meant to be one-shot.
-        """
-        result = self._call_mcp_tool("ui-login-token", {})
-        token = _extract_string(result, ("token", "ui_login_token", "value"))
-        if not token:
-            raise RuntimeError(f"VStrike ui-login-token returned no token: {result!r}")
-        return token
-
-    def list_networks(self) -> List[Dict[str, Any]]:
-        """Enumerate networks visible to the configured account."""
-        result = self._call_mcp_tool("network-list", {})
-        networks = _extract_list(result, ("networks", "items", "data"))
-        return networks or []
-
-    def load_network_in_ui(self, network_id: str) -> Any:
-        """Tell VStrike to load a given network into the active iframe.
-
-        VStrike pushes the actual UI command to its iframe via its own
-        WebSocket — this call only triggers that push.
-        """
-        return self._call_mcp_tool("ui-network-load", {"networkId": network_id})
-
-    def killchain_replay_in_ui(
-        self,
-        network_id: str,
-        steps: List[Dict[str, Any]],
-        *,
-        loop: bool = False,
-        auto_play: bool = True,
-    ) -> Any:
-        """Tell VStrike to walk a kill-chain through the active iframe.
-
-        Calls the VStrike-side ``ui-killchain-replay`` MCP tool. VStrike
-        animates the supplied step sequence over its WebSocket — node
-        highlights, edge transitions, MITRE technique labels.
-
-        Raises ``VStrikeToolNotImplemented`` when the VStrike server has
-        not shipped the tool yet (so callers can convert that to a 501
-        with a useful hint).
-        """
-        try:
-            return self._call_mcp_tool(
-                "ui-killchain-replay",
-                {
-                    "networkId": network_id,
-                    "steps": steps,
-                    "loop": loop,
-                    "auto_play": auto_play,
-                },
-            )
-        except RuntimeError as e:
-            msg = str(e).lower()
-            # JSON-RPC method-not-found → -32601. VStrike's MCP also tends
-            # to surface "tool not found" / "unknown tool" in the error
-            # text or as a tool-level isError. Treat all of those as
-            # "engineer hasn't shipped this yet".
-            if (
-                "-32601" in msg
-                or "method not found" in msg
-                or "tool not found" in msg
-                or "unknown tool" in msg
-                or "ui-killchain-replay" in msg
-                and ("not implemented" in msg or "unsupported" in msg)
-            ):
-                raise VStrikeToolNotImplemented(
-                    "VStrike server does not yet implement "
-                    "ui-killchain-replay. Update the VStrike MCP server "
-                    "to a version that ships the kill-chain tool."
-                ) from e
-            raise
-
-    def iframe_url(self) -> str:
-        """Build the auto-login iframe URL using a fresh ui-login-token."""
-        token = self.get_ui_login_token()
-        return f"{self.base_url}/login?token={token}"
-
     # ------------------------------------------------------------------ #
     # Data-plane MCP tools (node search, drift, storylines, legends)
     # ------------------------------------------------------------------ #
@@ -742,64 +644,6 @@ class VStrikeService:
         except RuntimeError as e:
             logger.error("VStrike legend-run-results-get failed: %s", e)
             return None
-
-    # ------------------------------------------------------------------ #
-    # UI control-plane MCP tools (camera, storyline, VCR)
-    # ------------------------------------------------------------------ #
-
-    def ui_camera_node(
-        self, node_ids: List[str], *, network_id: Optional[str] = None
-    ) -> Any:
-        """Move the camera to focus on the nodes provided."""
-        args: Dict[str, Any] = {"nodeIds": node_ids}
-        if network_id:
-            args["networkId"] = network_id
-        return self._call_mcp_tool("ui-camera-node", args)
-
-    def ui_camera_position(
-        self,
-        position: Dict[str, float],
-        rotation: Optional[Dict[str, float]] = None,
-        *,
-        network_id: Optional[str] = None,
-    ) -> Any:
-        """Set the camera position and rotation explicitly."""
-        args: Dict[str, Any] = {"position": position}
-        if rotation:
-            args["rotation"] = rotation
-        if network_id:
-            args["networkId"] = network_id
-        return self._call_mcp_tool("ui-camera-position", args)
-
-    def ui_storyline_apply(
-        self, storyline_id: str, *, network_id: Optional[str] = None
-    ) -> Any:
-        """Apply the specified storyline to the active network view."""
-        args: Dict[str, Any] = {"storylineId": storyline_id}
-        if network_id:
-            args["networkId"] = network_id
-        return self._call_mcp_tool("ui-storyline-apply", args)
-
-    def ui_storyline_mode(self, mode: str, *, network_id: Optional[str] = None) -> Any:
-        """Set the timeslice mode for the VCR controls and reset frame counters."""
-        args: Dict[str, Any] = {"mode": mode}
-        if network_id:
-            args["networkId"] = network_id
-        return self._call_mcp_tool("ui-storyline-mode", args)
-
-    def ui_storyline_forward(self, *, network_id: Optional[str] = None) -> Any:
-        """Step forward in the storyline timeline."""
-        args: Dict[str, Any] = {}
-        if network_id:
-            args["networkId"] = network_id
-        return self._call_mcp_tool("ui-storyline-forward", args)
-
-    def ui_storyline_backward(self, *, network_id: Optional[str] = None) -> Any:
-        """Step backward in the storyline timeline."""
-        args: Dict[str, Any] = {}
-        if network_id:
-            args["networkId"] = network_id
-        return self._call_mcp_tool("ui-storyline-backward", args)
 
     # ------------------------------------------------------------------ #
     # Defensive wrappers for VStrike's net-new MCP tools.

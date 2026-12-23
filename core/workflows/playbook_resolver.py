@@ -235,6 +235,8 @@ CAPABILITY_BOUNDS: Dict[str, Dict[str, int]] = {
     # An emulator runs one technique on one host; a runner's own limit is 180s.
     # Its answer is a step or a few; the row cap is the bounds model's shape.
     EMULATION: {"timeout_ms": 240_000, "max_rows": 200},
+    # A read of one YAML file in the operator's atomics folder.
+    "emulation_tests": {"timeout_ms": 30_000, "max_rows": 200},
 }
 
 
@@ -593,6 +595,7 @@ def resolve(
     registry: Optional["MCPRegistry"] = None,
     provider: Optional[str] = None,
     effort: Optional[str] = None,
+    fallback: Optional[str] = None,
 ) -> Tuple[str, str]:
     """Return the playbook and config layers for ``workflow_id``, as YAML text."""
     from core.workflows.workflows_service import WorkflowsService
@@ -647,6 +650,8 @@ def resolve(
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        # The assignment's fallback route, handed to the gateway on every call.
+        **({"fallback": fallback} if fallback else {}),
         "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": (
@@ -711,6 +716,8 @@ OPTIONAL_CAPABILITIES = (
     "topology_graph",
     "topology_focus",
     "topology_legend",
+    # An emulator's test list is opt-in with the emulator.
+    "emulation_tests",
 )
 
 # A hunt is bounded by iterations rather than phases. Separate ceilings: max_calls
@@ -860,19 +867,13 @@ def capability_report(
     }
 
 
-# Mirrors integrationsData.ts (SERVER_DISPLAY_NAMES, SERVER_TO_INTEGRATION), so a
-# blind spot names a source as the Integrations row it links to is titled.
+# Mirrors integrationsData.ts (serverTitle: a served descriptor's name, then
+# SERVER_DISPLAY_NAMES; SERVER_TO_INTEGRATION), so a blind spot names a source as
+# the Integrations row it links to is titled.
 _SERVER_TITLES = {
     "loglm": "LogLM",
-    "http-feed": "HTTP Feed",
-    "http-push": "HTTP Push",
-    "sqs-relay": "SQS Webhook Relay",
     "gcp-scc": "Google Security Command Center",
-    "splunk": "Splunk (Official MCP)",
-    "splunk-selfhosted": "Splunk (Self-Hosted)",
     "opencti": "OpenCTI",
-    "amazon-security-lake": "Amazon Security Lake",
-    "aws-mcp": "AWS MCP",
     "netbox": "NetBox",
     "metrics-endpoint": "Metrics endpoint",
     "rss": "RSS",
@@ -887,10 +888,18 @@ _INTEGRATION_SERVERS = {
 }
 
 
+_SERVER_INTEGRATIONS = {s: i for i, s in _INTEGRATION_SERVERS.items()}
+
+
 def _server_title(server: str, instances: Dict[str, str]) -> str:
+    from core.integrations._base.descriptor import get_descriptor
+
     def title(name: str) -> str:
-        return _SERVER_TITLES.get(name) or " ".join(
-            w[:1].upper() + w[1:] for w in name.split("-")
+        served = get_descriptor(_SERVER_INTEGRATIONS.get(name, name))
+        return (
+            (served and served.name)
+            or _SERVER_TITLES.get(name)
+            or " ".join(w[:1].upper() + w[1:] for w in name.split("-"))
         )
 
     base = instances.get(server)
@@ -985,6 +994,7 @@ def resolve_hunt(
     registry: Optional["MCPRegistry"] = None,
     provider: Optional[str] = None,
     effort: Optional[str] = None,
+    fallback: Optional[str] = None,
 ) -> Tuple[str, str]:
     from core.workflows.workflows_service import WorkflowsService
 
@@ -1027,6 +1037,8 @@ def resolve_hunt(
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        # The assignment's fallback route, handed to the gateway on every call.
+        **({"fallback": fallback} if fallback else {}),
         "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": hunt_budgets,
@@ -1059,6 +1071,7 @@ def resolve_root_cause(
     registry: Optional["MCPRegistry"] = None,
     provider: Optional[str] = None,
     effort: Optional[str] = None,
+    fallback: Optional[str] = None,
 ) -> Tuple[str, str]:
     from core.workflows.workflows_service import WorkflowsService
 
@@ -1081,6 +1094,8 @@ def resolve_root_cause(
         "model": model,
         **({"provider": provider} if provider else {}),
         **({"effort": effort} if effort else {}),
+        # The assignment's fallback route, handed to the gateway on every call.
+        **({"fallback": fallback} if fallback else {}),
         "profile": route_profile(provider, model),
         **_instructions(),
         "budgets": {

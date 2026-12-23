@@ -42,6 +42,7 @@ from core.llm.system_prompt import operator_instructions
 from core.llm.target import (
     NO_PROVIDER_DETAIL,
     component_fallback,
+    fallback_route,
     model_for,
     provider_for,
     resolve_effort,
@@ -100,12 +101,14 @@ def _persist_chat_turn(
     complete: bool,
     case_id: Optional[str] = None,
     page_context: Optional[str] = None,
+    stop_cause: Optional[str] = None,
 ) -> None:
     """Fail-open write-through of one chat turn to the conversation store.
 
     Sync — invoked via ``asyncio.to_thread`` from the SSE generator. Persists
     the user turn (always complete) and the assistant turn (``complete=False``
-    on abort/error). Each ``conversation_service`` call is itself fail-open;
+    on abort/error; ``stop_cause`` when the provider cut a finished answer
+    off, which keeps it complete). Each ``conversation_service`` call is itself fail-open;
     this wrapper adds a final guard so nothing here can surface into the
     request path. The text is stored in ``conversations`` / ``chat_messages``.
     Tool calls, results, and cost are recorded in the agent ledger under this
@@ -136,6 +139,7 @@ def _persist_chat_turn(
             tool_calls=tool_calls,
             complete=complete,
             model=model,
+            stop_cause=stop_cause,
         )
     except Exception as exc:  # noqa: BLE001 — fail-open, never break the chat
         logger.warning("chat history write-through failed (non-fatal): %s", exc)
@@ -413,6 +417,7 @@ async def chat_stream(
             raise HTTPException(status_code=503, detail=NO_PROVIDER_DETAIL)
         model = model_for(active_provider, resolved_model, fallback, component)
         provider_type = active_provider.provider_type
+        route = fallback_route(component, provider_type, model)
 
         # Whatever MCP integrations are connected right now (VirusTotal, OTX,
         # MISP, Shodan, …), refreshed per turn, no restart. Not declared one by
@@ -428,6 +433,7 @@ async def chat_stream(
             integrations_line(mcp_tools, registry.tool_servers()),
             _context_window(provider_id, provider_type, model),
             run_content,
+            route,
         )
 
     (
@@ -439,6 +445,7 @@ async def chat_stream(
         connected,
         context_window,
         run_content,
+        fallback,
     ) = await asyncio.to_thread(setup)
 
     turns = _turns_of(request.messages)
@@ -491,6 +498,7 @@ async def chat_stream(
             provider=provider_type,
             effort=resolve_effort("chat_default"),
             context_window=context_window,
+            fallback=fallback,
             # Per turn, so a saved change reaches the next message.
             instructions=await asyncio.to_thread(operator_instructions),
         ),
@@ -571,6 +579,8 @@ async def _relay(
     finished = False
     # The turn's own failure, stored as the failed reply so a reload shows it.
     failure: Optional[str] = None
+    # Why the provider cut the answer off, stored beside it so a reload says so.
+    cut: Optional[str] = None
     try:
         async with client.stream(
             "POST",
@@ -587,9 +597,11 @@ async def _relay(
                 if not line.startswith("data: "):
                     continue
                 said.append(_text_in(line[6:]))
-                error = _event_in(line[6:]).get("error")
-                if error:
-                    failure = str(error)
+                event = _event_in(line[6:])
+                if event.get("error"):
+                    failure = str(event["error"])
+                if event.get("type") == "stop" and event.get("stop_cause"):
+                    cut = str(event["stop_cause"])
                 yield f"{line}\n\n"
         finished = True
     except Exception as exc:  # noqa: BLE001 — the reader gets a frame, not a 500
@@ -616,6 +628,7 @@ async def _relay(
                 complete=finished and failure is None,
                 case_id=case_id,
                 page_context=request.page_context,
+                stop_cause=cut if finished and failure is None else None,
             )
         except Exception as exc:  # noqa: BLE001 — history never breaks the chat
             logger.error("chat history persist failed (non-fatal): %s", exc)

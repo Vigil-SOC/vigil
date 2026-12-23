@@ -7,6 +7,7 @@ the TAXII 2.1 collections the threat feed poller pulls into threat_indicators.
 from typing import Any, Dict, Optional
 
 from core.integrations._base.descriptor import (
+    CA_CERT_HELP,
     IntegrationDescriptor,
     IntegrationField,
     TaxiiFeed,
@@ -36,17 +37,73 @@ OPENCTI = register_descriptor(
     IntegrationDescriptor(
         id="opencti",
         category="Threat Intelligence",
-        mcp_server_names=("opencti",),
+        mcp_servers={
+            # OpenCTI GraphQL API, read-only: observable, indicator and entity lookups.
+            # Configure in Settings (platform URL, API token, optional CA path). The
+            # tool reads via resolve(); there is no required env placeholder, so the
+            # server stays dormant until the URL and token resolve.
+            "opencti": {
+                "command": "python3",
+                "args": ["core/integrations/opencti/tool.py"],
+                "cwd": "${workspaceFolder}",
+            },
+        },
         fields=(
-            IntegrationField("url"),
-            IntegrationField("api_token", secret=True),
+            IntegrationField(
+                "url",
+                kind="url",
+                label="OpenCTI Platform URL",
+                required=True,
+                placeholder="https://opencti.example.com",
+                help="The platform's base URL. Vigil calls /graphql on it.",
+            ),
+            IntegrationField(
+                "api_token",
+                secret=True,
+                label="API Token",
+                required=True,
+                placeholder="Your OpenCTI API token",
+                help=(
+                    "From your OpenCTI profile. The user's role needs Access knowledge "
+                    "(KNOWLEDGE) and Allow token usage (APIACCESS_USETOKEN); add Access "
+                    "connectors (MODULES) to show the ingest backlog. Vigil never writes."
+                ),
+            ),
             # Unset verifies: skipping it sends the API token to whoever answers.
-            IntegrationField("verify_ssl", value_type="bool", default=True),
-            IntegrationField("ca_cert_path"),
+            IntegrationField(
+                "verify_ssl",
+                value_type="bool",
+                default=True,
+                label="Verify SSL Certificate",
+            ),
+            IntegrationField(
+                "ca_cert_path",
+                label="CA Certificate Path",
+                placeholder="/etc/vigil/certs/root-ca.pem",
+                help=CA_CERT_HELP,
+            ),
             # Comma-separated TAXII collection ids the threat feed poller pulls
             # from {url}/taxii2/. Blank: lookups only, nothing is polled.
-            IntegrationField("collection_ids"),
+            IntegrationField(
+                "collection_ids",
+                label="TAXII Collection IDs",
+                placeholder="collection-uuid-1,collection-uuid-2",
+                help=(
+                    "Comma-separated TAXII 2.1 collection IDs to pull from /taxii2/ on "
+                    "the platform URL into Vigil's indicator table, with the token, SSL "
+                    "and proxy settings above. Leave blank for lookups only."
+                ),
+            ),
         ),
         taxii_feed=_taxii_feed,
+        name="OpenCTI",
+        description=(
+            "Read-only lookups in OpenCTI: observables and their indicators, threat "
+            "actors, intrusion sets, malware, attack patterns and the relationships "
+            "between them. Optionally pulls TAXII collections into Vigil's "
+            "indicator feed."
+        ),
+        functionality_type="Data Enrichment",
+        docs_url="https://docs.opencti.io/latest/reference/api/",
     )
 )

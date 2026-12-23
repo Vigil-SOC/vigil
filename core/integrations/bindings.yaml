@@ -124,7 +124,7 @@ elastic:
 amazon-security-lake:
   security_lake_query: telemetry_search
 # Failing controls on a Google Cloud resource (#6710): active misconfiguration
-# findings on it, as scc-mcp at the mcp-config.json pin answers them. A
+# findings on it, as scc-mcp at the gcp-scc descriptor's pin answers them. A
 # gcp_resource name names no project, so reads are scoped by the card's
 # organization_id; unset, the server answers an error, read as "not checked".
 # set_finding_mute is never bound (0182 classes it reversible).
@@ -289,7 +289,7 @@ azure-ad:
       default: failed
     undo: aad_restore_grant
     undo_from: restore
-# fctr-id/okta-mcp-server's names at the tag mcp-config.json pins.
+# fctr-id/okta-mcp-server's names at the tag the okta descriptor pins.
 okta:
   get_okta_user:
     capability: identity_lookup
@@ -317,7 +317,7 @@ okta:
               groups: {each: profile.name}
         email: *okta
 
-# Systems of record. netbox-mcp-server (mcp-config.json pins 1.3.1); its other
+# Systems of record. netbox-mcp-server (the netbox descriptor pins 1.3.1); its other
 # tools stay unbound and reachable by name from chat. Paths and ordering checked
 # against NetBox 4.7.6 (netbox-docker 5.1.2); site.name on a prefix is the
 # pre-4.2 form, from NetBox's schema, not run.
@@ -404,6 +404,8 @@ opensearch:
 # Settings -> Limits & autonomy -> Emulators.
 atomic-red-team:
   atomic_red_team_execute: emulation
+  # Lists the operator's atomic tests for a technique; runs nothing (#6787).
+  atomic_red_team_list_tests: emulation_tests
 
 # Act carriers (#5313, docs/acts.md): what an approved act of each kind calls
 # on the server, keyed by the act tool. Every tool named is the server's own.

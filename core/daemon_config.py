@@ -109,6 +109,9 @@ class OrchestratorConfig:
     # Findings of one detection per UTC hour that launch alone; past it they
     # share a storm case. 0 turns storms off.
     storm_threshold: int = 20
+    # Alerts since a Case's last run before it is looked at again, once the Case
+    # has also doubled since that run. 0 turns it off.
+    case_review_threshold: int = 50
     # How long a queued trigger may wait, the last-quarter promotion
     # window, and the queued depth that warrants one human signal.
     # Constants, not settings: one policy, not an operator dial.

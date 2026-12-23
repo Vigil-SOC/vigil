@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { stepUpDetailOf } from '../../services/stepUp'
 import { factReadText } from '../../shared/factRead'
 import { Icon } from '../../shared/icons'
 import { utcDayClock } from '../../shared/utc'
@@ -109,7 +110,7 @@ export function SuggestionCard({
   const run = (what: 'apply' | 'undo' | 'dismiss', call: () => Promise<void>) => {
     setBusy(what)
     setFailed(null)
-    call().then(() => setBusy(null), () => { setBusy(null); setFailed(what) })
+    call().then(() => setBusy(null), (e) => { setBusy(null); if (!stepUpDetailOf(e)) setFailed(what) })
   }
   const applying = busy === 'apply' || busy === 'dismiss'
   const back = useModelUndo(applied)

@@ -981,6 +981,14 @@ def sync_repos() -> List[Any]:
         # Verdicts at most once a day; each sync, a shadow copy not yet passing is
         # searched once per matching emulated step, from its SIEM's budget.
         reports.append(caught.sweep())
+    # Outside the lock: telling owners never holds up, nor fails, a sync.
+    try:
+        from core.detections.inventory.health_inbox import notify_owners
+
+        if sent := notify_owners():
+            logger.info("detection rules: %d rule source notices sent", sent)
+    except Exception:  # noqa: BLE001
+        logger.exception("detection rules: telling source owners failed")
     if removed:
         logger.info(
             "detection rules: %d rules of unconfigured sources removed", removed

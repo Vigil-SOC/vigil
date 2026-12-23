@@ -105,12 +105,11 @@ class SourcesRefused(Exception):
 
 
 def catalogue_names() -> frozenset[str]:
-    """The baked ``mcp-config.json`` server names, read as the runner and
-    ``verify_catalog`` read them (core may not import the runner)."""
-    root = Path(__file__).resolve().parents[1]
-    raw = json.loads((root / "mcp-config.json").read_text())["mcpServers"]
-    # String values are the file's _comment_* section headers.
-    return frozenset(k for k, v in raw.items() if isinstance(v, dict))
+    """The baked catalogue's server names (descriptors plus ``mcp-config.json``),
+    read as the runner and ``verify_catalog`` read them."""
+    from core.integrations._base.descriptor import catalog_entries
+
+    return frozenset(catalog_entries())
 
 
 def reserved_names(own_tools: Iterable[str]) -> Dict[str, str]:

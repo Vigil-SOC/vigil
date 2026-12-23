@@ -3,7 +3,7 @@ import { InfoTip } from '../../shared/InfoTip'
 import { UtcTime } from '../../shared/UtcTime'
 import type { OverviewOpenNow, OverviewPayload } from '../../services/api'
 
-const EVERY = 'teams=all'
+const EVERY = 'team=all'
 const NEEDS_HREF = `/cases?needs_you=1&${EVERY}`
 const WORKING_HREF = `/cases?working=1&${EVERY}`
 const IDLE_HREF = `/cases?idle=1&${EVERY}`

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { EmptyState, Field, Popup, Select, SettingsCard, TextInput } from '../../shared/ui'
 import api from '../../services/api'
+import { stepUpDetailOf } from '../../services/stepUp'
 import { useAuth } from '../../contexts/AuthContext'
 import AccountActDialog, { type AccountAct } from './AccountActDialog'
 import RowMenu, { type RowItem } from './RowMenu'
@@ -103,7 +104,7 @@ export default function ServiceAccountsCard({
       setCreating(false)
       onChanged()
     } catch (e) {
-      setError(errText(e, 'Could not create the service account'))
+      if (!stepUpDetailOf(e)) setError(errText(e, 'Could not create the service account'))
     } finally {
       setSaving(false)
     }
@@ -119,7 +120,7 @@ export default function ServiceAccountsCard({
       setReassign(null)
       onChanged()
     } catch (e) {
-      setError(errText(e, 'Could not reassign'))
+      if (!stepUpDetailOf(e)) setError(errText(e, 'Could not reassign'))
     } finally {
       setSaving(false)
     }

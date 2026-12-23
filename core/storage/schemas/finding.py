@@ -32,6 +32,8 @@ class FindingSchema(ORMSchema):
     cluster_id: Optional[str] = None
     severity: Optional[str] = None
     ai_enrichment: Optional[Any] = None
+    # The emulated step that explains the alert, when one does (#6773).
+    emulation: Optional[Any] = None
     created_at: OptDateTime = None
     updated_at: OptDateTime = None
 

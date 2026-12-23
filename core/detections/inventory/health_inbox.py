@@ -23,6 +23,14 @@ Read state is per person: the change ids they read, in their
 open, so the list never outgrows the open flags. An item is read when all its
 flags are; the client marks an item read by sending its ``change_ids``.
 
+A source or field item names its owners (#6776): each ``owners`` entry of the
+applied site with a ``data_source:<siem>:<source>`` selector matching the item's
+(SIEM, source), resolved against active teams. An item no owner matches carries
+``declare``, the selector line to add under ``owners``. ``mine`` keeps the items
+a person's teams own. When such an item opens, each member of its owning team
+who holds ``detections.read`` gets one notice per sync naming every new item
+(``notify_owners``); the notice rows are the record of who was told.
+
 What the bell's panel shows is kept short. Source and field items always list.
 Up to ``SUMMARY_AT`` unread rule and drift items are listed one per flag; past
 that they fold into one summary instead: the unread count by check and the rules
@@ -33,14 +41,21 @@ kept under "Earlier", with their count.
 
 from __future__ import annotations
 
+import json
+import logging
 from collections import Counter
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
+from core import site
 from core.detections.inventory import catalog
 from core.storage.connection import get_db_manager
-from core.storage.models import UserPreference
+from core.storage.models import CaseNotification, TeamMembership, UserPreference
+
+logger = logging.getLogger(__name__)
 
 READ_KEY = "rule_health_read"
 SUMMARY_AT = 5
@@ -53,23 +68,47 @@ READ_AT_ONCE = 1000
 GROUPED = ("source", "field")
 # A rule's flags that go under its source item: the outage causes them too.
 UNDER_SOURCE = ("runs", "silent")
+# The notice an owning team's members get when its source or field items open.
+NOTICE_KIND = "rule_source_down"
 
 
-def inbox(user_id: str) -> Dict[str, Any]:
-    """The open flags, newest first, each marked read or not for ``user_id``."""
-    return _inbox(items(_open()), _read_ids(user_id))
+def inbox(user_id: str, mine: Optional[str] = None) -> Dict[str, Any]:
+    """The open flags, newest first, each marked read or not for ``user_id``;
+    with ``mine`` (a principal id), only the items that principal's teams own."""
+    return _inbox(_mine(items(_open()), mine), _read_ids(user_id))
 
 
 def mark_read(
-    user_id: str, change_ids: Optional[Iterable[int]] = None
+    user_id: str, change_ids: Optional[Iterable[int]] = None, mine: Optional[str] = None
 ) -> Dict[str, Any]:
     """Marks ``change_ids`` read for ``user_id``, or every open flag when None;
-    returns the inbox after. An id that names no open flag is ignored."""
+    returns the inbox after (``mine`` as for ``inbox``). An id that names no open
+    flag is ignored."""
     flags = _open()
     open_ids = {flag["change_id"] for flag in flags}
     picked = open_ids if change_ids is None else open_ids & set(change_ids)
     read = _update_read(user_id, lambda before: (before & open_ids) | picked)
-    return _inbox(items(flags), read)
+    return _inbox(_mine(items(flags), mine), read)
+
+
+def owned_by(
+    listed: List[Dict[str, Any]], principal_id: Optional[str]
+) -> List[Dict[str, Any]]:
+    """The items one of ``principal_id``'s teams owns; none with no principal."""
+    from core.auth.permissions import teams_of
+
+    teams = teams_of(principal_id)
+    return [
+        i
+        for i in listed
+        if any(o.get("team_id") in teams for o in i.get("owners") or [])
+    ]
+
+
+def _mine(
+    listed: List[Dict[str, Any]], principal_id: Optional[str]
+) -> List[Dict[str, Any]]:
+    return listed if principal_id is None else owned_by(listed, principal_id)
 
 
 def _open() -> List[Dict[str, Any]]:
@@ -113,8 +152,10 @@ def items(flags: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "change_ids": [flag["change_id"]],
                 }
             )
+    owned = _owners() if groups else lambda siem, source: ([], None)
     for key, members in groups.items():
         sees = [m for m in members if m["check"] == "sees"]
+        owners, declare = owned(key[1], key[2])
         item = {
             "key": ":".join(key),
             "cause": key[0],
@@ -143,8 +184,43 @@ def items(flags: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         }
         if len(key) > 3:
             item["field"] = key[3]
+        item["owners"] = owners
+        if declare:
+            item["declare"] = declare
         out.append(item)
     return sorted(out, key=lambda i: i["since"], reverse=True)
+
+
+def _owners() -> Callable[[str, str], tuple]:
+    """(siem, source) -> (its owners, the ``declare`` line when none matches), read
+    from the applied site's ``owners`` with teams resolved once."""
+    row = site.applied_site()
+    declared = (
+        (row.get("items") or {}).get("owners") or [] if site.declared(row) else []
+    )
+    declared = [
+        o for o in declared if any(s.startswith("data_source:") for s in o["selectors"])
+    ]
+    teams = site._active_teams() if declared else {}
+    resolved = [site.resolve_owner(o, teams) for o in declared]
+
+    def owned(siem: str, source: str) -> tuple:
+        key = site.data_source_key(siem, source)
+        owners = [
+            {
+                k: o[k]
+                for k in ("team", "team_id", "resolved", "unassigned", "file", "line")
+                if k in o
+            }
+            for o in resolved
+            if any(site.selector_matches(s, key) for s in o["selectors"])
+        ]
+        # Quoted, so a source opening with * or holding ": " is still one string.
+        return owners, (
+            None if owners else f"- {json.dumps(f'data_source:{siem}:{source}')}"
+        )
+
+    return owned
 
 
 def _inbox(listed: List[Dict[str, Any]], read: Set[int]) -> Dict[str, Any]:
@@ -208,3 +284,98 @@ def _update_read(user_id: str, update: Callable[[Set[int]], Set[int]]) -> Set[in
         preferences[READ_KEY] = sorted(read)
         row.preferences = preferences
         return read
+
+
+# --- Telling the owners (#6776) ----------------------------------------------
+
+
+def _naive(iso: str) -> datetime:
+    at = datetime.fromisoformat(iso)
+    return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
+
+
+def _line(item: Dict[str, Any]) -> str:
+    siem = item["siem"].capitalize()
+    what = (
+        f"{siem} {item['data_source']}"
+        if item["cause"] == "source"
+        else f"{siem} {item['data_source']}, field {item['field']}"
+    )
+    reason = (item.get("reason") or "").removeprefix("fail: ").strip()
+    rules = f"{item['rules']} active {'rule' if item['rules'] == 1 else 'rules'}"
+    return f"{what}: {reason or 'failing'}; blinds {rules}."
+
+
+def notify_owners() -> int:
+    """Tells each owning team's members of its source and field items opened since
+    it was last told; returns the notices written. One notice per member per sync
+    names every new item. An item is new to a team unless a notice of this kind to
+    that team holds its key and was created at or after its Sees flags opened, so
+    a source that recovers and stops again is told again."""
+    from core.auth.permissions import holders
+    from core.platform import notices
+
+    by_team: Dict[str, List[Dict[str, Any]]] = {}
+    for item in items(_open()):
+        if item["cause"] not in GROUPED:
+            continue
+        for owner in item["owners"]:
+            if owner.get("team_id"):
+                by_team.setdefault(owner["team_id"], []).append(item)
+    if not by_team:
+        return 0
+    readers = set(holders("detections.read"))
+    sent = 0
+    for team_id, owned in by_team.items():
+        owned = list({i["key"]: i for i in owned}.values())
+        # The item's own outage: its Sees flags, not a Silent flag left from before.
+        opened = {
+            i["key"]: _naive(
+                min(f["since"] for f in i["flags"] if f["check"] == "sees")
+            )
+            for i in owned
+        }
+        with get_db_manager().session_scope() as session:
+            told = session.execute(
+                select(
+                    CaseNotification.created_at, CaseNotification.notification_metadata
+                ).where(
+                    CaseNotification.notification_type == NOTICE_KIND,
+                    CaseNotification.notification_metadata["team_id"].astext == team_id,
+                    CaseNotification.created_at >= min(opened.values()),
+                )
+            ).all()
+            members = set(
+                session.scalars(
+                    select(TeamMembership.principal_id).where(
+                        TeamMembership.team_id == team_id
+                    )
+                )
+            )
+        new = [
+            i
+            for i in owned
+            if not any(
+                at >= opened[i["key"]] and i["key"] in (meta or {}).get("item_keys", [])
+                for at, meta in told
+            )
+        ]
+        recipients = sorted(members & readers)
+        if not new or not recipients:
+            continue
+        team = next(o for o in new[0]["owners"] if o.get("team_id") == team_id)
+        rule_ids = list(dict.fromkeys(r for i in new for r in i["rule_ids"]))
+        title = f"Rules went blind on data {team['resolved']} owns"
+        message = "\n".join(_line(i) for i in new)
+        for principal_id in recipients:
+            notices.notify(
+                principal_id,
+                NOTICE_KIND,
+                title,
+                message,
+                link=f"/detections?rules={','.join(map(str, rule_ids[:RULES_LINKED]))}",
+                priority="high",
+                metadata={"team_id": team_id, "item_keys": [i["key"] for i in new]},
+            )
+            sent += 1
+    return sent

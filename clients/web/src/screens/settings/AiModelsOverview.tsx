@@ -38,7 +38,7 @@ import { useBifrostProviders } from './useBifrost'
 import { ROUTABILITY_CHANGED } from './routabilityChanged'
 import { useInvestigateWorkflows, useModelAssignment } from './useSettings'
 import { dropWhy } from '../../shared/autonomy'
-import { COMPONENT_LABELS, CHAT_DEFAULT_KEY, FALLBACK_KEY } from '../../config/aiComponents'
+import { COMPONENT_LABELS, CHAT_DEFAULT_KEY, FALLBACK_KEY, FALLBACK_PROVIDER_KEY } from '../../config/aiComponents'
 import { ModelComparison } from './ModelComparison'
 import { ModelRecordTable } from './ModelRecord'
 import { PICK_AGENT_MODEL } from './modelPrompt'
@@ -603,10 +603,10 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
         // Other settings keys are carried over; the PUT replaces the whole object.
         const rest = { ...a?.settings }
         delete rest.effort
-        // A fallback never crosses a provider or equals the new model; null clears it.
-        if (rest[FALLBACK_KEY] && (a?.provider_id !== next.providerId || rest[FALLBACK_KEY] === next.modelId)) {
-          rest[FALLBACK_KEY] = null
-        }
+        // Left out, so the server keeps the stored fallback on the provider it named,
+        // and drops it if it is now the model itself.
+        delete rest[FALLBACK_KEY]
+        delete rest[FALLBACK_PROVIDER_KEY]
         await assign(component, next.providerId, next.modelId, next.effort ? { ...rest, effort: next.effort } : rest)
       } finally {
         lock(component, false)
@@ -688,13 +688,21 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
   }
 
   // Saves on select, no confirm: a fallback only acts once the model is unavailable.
+  // `fallback` is `<provider_id>/<model_id>`, split on the first slash; '' clears it.
   const setFallback = async (component: string, fallback: string) => {
     const a = assignments[component]
     if (!a) return
+    const cut = fallback.indexOf('/')
+    const [pid, model] = cut < 0 ? ['', ''] : [fallback.slice(0, cut), fallback.slice(cut + 1)]
     lock(component, true)
     try {
       // The PUT replaces the whole settings object, so the effort rides along.
-      await assign(component, a.provider_id, a.model_id, { ...a.settings, [FALLBACK_KEY]: fallback || null })
+      await assign(component, a.provider_id, a.model_id, {
+        ...a.settings,
+        [FALLBACK_KEY]: model || null,
+        // Unset means the row's own provider.
+        [FALLBACK_PROVIDER_KEY]: model && pid !== a.provider_id ? pid : null,
+      })
       notify('ok', `${component} fallback ${fallback ? 'saved' : 'cleared'}.`)
     } catch (e) {
       notify('err', (e as { message?: string })?.message || `Failed to save ${component} fallback.`)
@@ -800,16 +808,30 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
       ? { providerId: replayOf.provider_id, modelId: replayOf.model_id, effort: savedEffort(replayOf) }
       : null
 
-  // An inheriting row runs on chat_default's row, so it shows that fallback
-  const fallbackOf = (c: string) =>
-    (assignments[inheritsOf(c) ? CHAT_DEFAULT_KEY : c]?.settings?.[FALLBACK_KEY] as string | undefined) || ''
-  // The row's provider models but the selected one; a stored fallback the provider
-  // no longer lists stays in the list so it still shows
-  const fallbackModels = (c: string) => {
+  // An inheriting row runs on chat_default's row, so it shows that fallback, as
+  // `<provider_id>/<model_id>` (no provider stored is the row's own)
+  const fallbackOf = (c: string) => {
     const a = assignments[inheritsOf(c) ? CHAT_DEFAULT_KEY : c]
-    const list = (modelsByProvider[a?.provider_id ?? ''] || []).filter((m) => m.model_id !== a?.model_id)
+    const model = a?.settings?.[FALLBACK_KEY] as string | undefined
+    return a && model ? `${(a.settings?.[FALLBACK_PROVIDER_KEY] as string | undefined) || a.provider_id}/${model}` : ''
+  }
+  // Every active provider's models but the row's own model, its own provider first and each
+  // labelled by provider, since a fallback behind the same key doesn't help when that key is
+  // refused. A stored fallback no provider lists any more stays so it still shows.
+  const fallbackOptions = (c: string) => {
+    const a = assignments[inheritsOf(c) ? CHAT_DEFAULT_KEY : c]
+    const own = a?.provider_id ?? ''
+    const order = [...providerIds.filter((pid) => pid === own), ...providerIds.filter((pid) => pid !== own)]
+    const list = order.flatMap((pid) =>
+      (modelsByProvider[pid] || [])
+        .filter((m) => !(pid === own && m.model_id === a?.model_id))
+        .map((m) => ({ value: `${pid}/${m.model_id}`, label: `${m.display_name || m.model_id} · ${providerName(pid)}` })),
+    )
     const stored = fallbackOf(c)
-    if (stored && !list.some((m) => m.model_id === stored)) list.push({ model_id: stored } as AIModelInfo)
+    if (stored && !list.some((o) => o.value === stored)) {
+      const cut = stored.indexOf('/')
+      list.push({ value: stored, label: `${stored.slice(cut + 1)} · ${providerName(stored.slice(0, cut))}` })
+    }
     return list
   }
 
@@ -904,11 +926,9 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
                               label={`Fallback model for ${meta.label}`}
                               value={fallbackOf(c)}
                               placeholder="Stops"
+                              searchable
                               disabled={saving.includes(c)}
-                              options={[
-                                { value: '', label: 'Stops' },
-                                ...fallbackModels(c).map((m) => ({ value: m.model_id, label: m.display_name || m.model_id })),
-                              ]}
+                              options={[{ value: '', label: 'Stops' }, ...fallbackOptions(c)]}
                               onSelect={(v) => setFallback(c, v)}
                             />
                           ) : (

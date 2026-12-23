@@ -653,9 +653,14 @@ jobs:
           before=$(restic_ids)
           hup
           kubectl -n vigil logs job/vigil-upgrade-apply | tee "$WORK/apply-restart.log"
-          grep -q '^vigil-upgrade: no restore point due$' "$WORK/apply-restart.log" || die "4: a restart-only upgrade did not log 'no restore point due'"
-          grep -q 'taking a restore point' "$WORK/apply-restart.log" && ! grep -q 'restore point [0-9a-f]\{64\}' "$WORK/apply-restart.log" \
-            || die "4: the restart-only upgrade took a restore point"
+          grep -q 'verdict restart, passwords unchanged: nothing stopped, no restore point' "$WORK/apply-restart.log" \
+            || die "4: a restart-only upgrade did not log the restart skip"
+          # #6469: this path returns before the stop and restore_point().
+          if grep -q 'scaled to 0' "$WORK/apply-restart.log" \
+            || grep -q 'taking a restore point' "$WORK/apply-restart.log" \
+            || grep -q 'restore point [0-9a-f]\{64\}' "$WORK/apply-restart.log"; then
+            die "4: the restart-only upgrade stopped the release or took a restore point"
+          fi
           serving "4 restart-only" "$IMG" "$(cat "$WORK/head")"
           [[ $(restic_ids) == "$before" ]] || die "4: the restart-only upgrade changed the snapshots in the repository"
 

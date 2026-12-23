@@ -7,6 +7,7 @@ import api, {
   type SsoSettings,
   type SsoSettingsBody,
 } from '../../services/api'
+import { stepUpDetailOf } from '../../services/stepUp'
 import { errorText } from '../../shared/errorText'
 import { utcDay } from '../../shared/utc'
 import { Icon } from '../../shared/icons'
@@ -179,7 +180,7 @@ export default function SsoCard({ notify }: SectionProps) {
       if (r?.status === 412 && r.data?.current) {
         setSaved(r.data.current)
         setProblem('These settings changed after you opened them, so nothing was saved. Your edits are kept; save again to replace them.')
-      } else {
+      } else if (!stepUpDetailOf(e)) {
         setProblem(errorText(e, 'The single sign-on settings were not saved.'))
       }
     } finally {
@@ -205,7 +206,7 @@ export default function SsoCard({ notify }: SectionProps) {
       setConfirmOn(false)
       notify('ok', res.data.sync_enabled ? 'Directory sync is on.' : 'Directory sync saved.')
     } catch (e) {
-      setProblem(errorText(e, 'Directory sync was not changed.'))
+      if (!stepUpDetailOf(e)) setProblem(errorText(e, 'Directory sync was not changed.'))
     } finally {
       setSyncBusy(false)
     }

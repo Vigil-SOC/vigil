@@ -818,31 +818,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/analytics/insights": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Analytics Insights
-         * @description Return cached AI insights for the given time_range.
-         *
-         *     Always returns immediately. If the cache is empty or stale, kicks off a
-         *     background regeneration so the next poll will see fresh data. Callers
-         *     should display ``insights`` as-is and show a staleness indicator when
-         *     ``is_stale`` is true or ``generated_at`` is null.
-         */
-        get: operations["get_api_analytics_insights"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/approvals": {
         parameters: {
             query?: never;
@@ -2840,117 +2815,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/cases/templates/": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Templates
-         * @description List all case templates.
-         *
-         *     Args:
-         *         template_type: Filter by template type
-         *         active_only: Only return active templates
-         *
-         *     Returns:
-         *         List of templates
-         */
-        get: operations["get_api_cases_templates"];
-        put?: never;
-        /**
-         * Create Template
-         * @description Create a new case template.
-         *
-         *     Args:
-         *         data: Template creation data
-         *
-         *     Returns:
-         *         Created template
-         */
-        post: operations["post_api_cases_templates"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/cases/templates/{template_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Template
-         * @description Get a specific template.
-         *
-         *     Args:
-         *         template_id: Template ID
-         *
-         *     Returns:
-         *         Template details
-         */
-        get: operations["get_api_cases_templates_template_id"];
-        /**
-         * Update Template
-         * @description Update a template.
-         *
-         *     Args:
-         *         template_id: Template ID
-         *         data: Update data
-         *
-         *     Returns:
-         *         Success status
-         */
-        put: operations["put_api_cases_templates_template_id"];
-        post?: never;
-        /**
-         * Delete Template
-         * @description Delete (deactivate) a template.
-         *
-         *     Args:
-         *         template_id: Template ID
-         *
-         *     Returns:
-         *         Success status
-         */
-        delete: operations["delete_api_cases_templates_template_id"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/cases/templates/{template_id}/create-case": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Case From Template
-         * @description Create a new case from a template.
-         *
-         *     Args:
-         *         template_id: Template ID
-         *         data: Case creation data
-         *
-         *     Returns:
-         *         Created case
-         */
-        post: operations["post_api_cases_templates_template_id_create-case"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/cases/{case_id}": {
         parameters: {
             query?: never;
@@ -4006,6 +3870,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/integration-definitions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Integration Definitions
+         * @description Each descriptor's card and form (``core.integrations._base.definitions``).
+         *
+         *     Definitions only: no saved value, so no config row or secret is read.
+         */
+        get: operations["get_api_config_integration-definitions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/integration-definitions/{integration_id}/logo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Integration Logo
+         * @description The SVG a descriptor names, read from that descriptor's own folder.
+         */
+        get: operations["get_api_config_integration-definitions_integration_id_logo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/integrations": {
         parameters: {
             query?: never;
@@ -4110,8 +4016,7 @@ export interface paths {
         /**
          * Get Loglm Status
          * @description LogLM's one status (#6089): intake on/off (the ``loglm`` row's
-         *     ``enabled``), findings received, pushes refused while off, and the
-         *     connector, agent-tools and admin-panel facts.
+         *     ``enabled``), findings received, and pushes refused while off.
          */
         get: operations["get_api_config_integrations_loglm_status"];
         put?: never;
@@ -4140,6 +4045,29 @@ export interface paths {
          *     its catalogue servers are switched off rather than dropped.
          */
         delete: operations["delete_api_config_integrations_integration_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/config/integrations/{integration_id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Integration Draft
+         * @description The refusal a save of ``draft`` would answer, without saving it.
+         *
+         *     Compared against the stored config as the save does, so a rule that checks
+         *     only a changed value is held to the same here.
+         */
+        post: operations["post_api_config_integrations_integration_id_check"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -5150,23 +5078,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/detection-engineering/proposals/draft-with-vigil": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Draft With Vigil */
-        post: operations["post_api_detection-engineering_proposals_draft-with-vigil"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/detection-engineering/proposals/from-rule": {
         parameters: {
             query?: never;
@@ -5554,7 +5465,9 @@ export interface paths {
          * Get Health Inbox
          * @description The open rule-health flags as items, newest first: one per stopped data
          *     source, one per missing field, one per other flag; each read or unread for the
-         *     signed-in person, with a summary when many rule items are unread. Read-only.
+         *     signed-in person, with a summary when many rule items are unread. Source and
+         *     field items name their owners from the site, or the ``declare`` line to add;
+         *     ``mine`` keeps the items the person's teams own. Read-only.
          */
         get: operations["get_api_detection-rules_health-inbox"];
         put?: never;
@@ -5576,7 +5489,8 @@ export interface paths {
         put?: never;
         /**
          * Read Health Inbox
-         * @description Marks entries read for the signed-in person only; returns the inbox.
+         * @description Marks entries read for the signed-in person only; returns the inbox
+         *     (``mine`` as for GET).
          */
         post: operations["post_api_detection-rules_health-inbox_read"];
         delete?: never;
@@ -5816,11 +5730,17 @@ export interface paths {
          * @description Every listed rule copy's health with its reason and data source, capped at
          *     catalog.RULE_ROWS rows from ``offset``, narrowed by ``health`` ("attention"
          *     is every state to act on), ``tool``, ``stage`` (the copy's rollout stage), ``flag`` (a failing Noisy, Quiet,
-         *     Accurate, Silent or drift check, or a passing Caught), the search ``q`` and
+         *     Accurate, Silent, drift or kept check, or a passing Caught), the search ``q`` and
          *     ``rules`` (comma-separated rule ids, as a rule-health entry links them), in
          *     ``sort`` order (worst first by default); with ``has_exceptions``, every copy
-         *     with an active exception whatever its health. The counts, the per-SIEM
-         *     tallies and the blind spots cover them all. Read-only.
+         *     with an active exception whatever its health; ``evidence`` (the row's
+         *     evidence state within the proof age, from stored facts) and ``overlaps``
+         *     (copies that share caught steps with another rule). ``reads`` (a field
+         *     name, exact, any case) keeps the copies whose stored Sees recorded reading
+         *     it, and adds ``fields_unknown`` (copies in the view with no recorded fields:
+         *     not known, never "reads no field") and ``would_lose`` (each ATT&CK technique
+         *     whose every proven rule reads it). The counts, the per-SIEM tallies and the
+         *     blind spots cover them all. Read-only; no SIEM search.
          */
         get: operations["get_api_detection-rules_rules"];
         put?: never;
@@ -5966,6 +5886,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/detection-rules/rules/{rule_id}/kept-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Rule Kept Events
+         * @description The events kept as an overlay copy's proof at save, each whole, with the
+         *     active exception ids that match it (``dropped_by``) and, on a Sigma copy,
+         *     whether its current form still matches (``form_matches``), as the kept check
+         *     judges them. Event content, so ``findings.read`` too. Read-only.
+         */
+        get: operations["get_api_detection-rules_rules_rule_id_kept-events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/detection-rules/rules/{rule_id}/release": {
         parameters: {
             query?: never;
@@ -5977,10 +5920,8 @@ export interface paths {
         put?: never;
         /**
          * Release Rule
-         * @description Lifts a person's hold; the normal rollout applies again. A rule a person
-         *     switched off is switched back on into shadow, its shadow days counted from
-         *     now (409 when its latest version fails lint or the rule was removed); any
-         *     other held rule stays in its current stage.
+         * @description Lifts a person's hold, leaving the rule in its current stage; the normal
+         *     rollout applies again. An off rule is refused with 409: switch it on.
          */
         post: operations["post_api_detection-rules_rules_rule_id_release"];
         delete?: never;
@@ -6053,6 +5994,28 @@ export interface paths {
          *     neither is refused with 409.
          */
         post: operations["post_api_detection-rules_rules_rule_id_switch-off"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/detection-rules/rules/{rule_id}/switch-on": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Switch On Rule
+         * @description Switches an off rule back on: it returns to shadow with no hold, and the
+         *     normal rollout applies. A rule that is not off, whose source was removed, or
+         *     whose latest version fails lint is refused with 409.
+         */
+        post: operations["post_api_detection-rules_rules_rule_id_switch-on"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7195,13 +7158,14 @@ export interface paths {
         put?: never;
         /**
          * Reload Servers
-         * @description Reload the catalog from ``mcp-config.json`` and apply it to running servers.
+         * @description Reload the catalog (the descriptors' ``mcp_servers`` plus ``mcp-config.json``)
+         *     and apply it to running servers.
          *
-         *     The new catalog is built first; if the file does not parse, the old
-         *     catalog and every session stay as they were and the route answers 422
-         *     naming the error. Otherwise, for each server with a live session:
+         *     The new catalog is built first; if the file does not parse, or a server
+         *     name is defined in two places, the old catalog and every session stay as
+         *     they were and the route answers 422 naming the error. Otherwise, for each server with a live session:
          *
-         *     * removed from the file, or now disabled: disconnected (stopped in the
+         *     * removed from the catalog, or now disabled: disconnected (stopped in the
          *       runner too) and its tools withdrawn from agents;
          *     * changed spawn config: reconnected on the new config. A stdio child
          *       compares command, args, cwd and declared env; a server in the MCP runner
@@ -8589,6 +8553,54 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/saved-views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Views
+         * @description This person's views on ``screen`` and its teams' views, by name.
+         */
+        get: operations["get_api_saved-views"];
+        put?: never;
+        /**
+         * Create View
+         * @description Save a list's query under a name, private or on one of this person's live teams.
+         */
+        post: operations["post_api_saved-views"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/saved-views/{view_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete View
+         * @description Delete a view this person owns, or one on a team it is on.
+         */
+        delete: operations["delete_api_saved-views_view_id"];
+        options?: never;
+        head?: never;
+        /**
+         * Change View
+         * @description Rename a view (owner or a member of its team), or change its sharing (owner only).
+         */
+        patch: operations["patch_api_saved-views_view_id"];
         trace?: never;
     };
     "/api/search": {
@@ -14121,22 +14133,6 @@ export interface components {
             field: "title" | "description" | "status" | "priority" | "assignee";
         };
         /**
-         * CaseFromTemplate
-         * @description Create case from template.
-         */
-        CaseFromTemplate: {
-            /** Assignee */
-            assignee?: string | null;
-            /** Description */
-            description?: string | null;
-            /** Finding Ids */
-            finding_ids?: string[] | null;
-            /** Override Priority */
-            override_priority?: string | null;
-            /** Title */
-            title: string;
-        };
-        /**
          * CaseHandoffView
          * @description A handoff waiting on the owner's acknowledgment (#6750). Read only.
          *
@@ -14296,6 +14292,8 @@ export interface components {
         CaseLinkedFinding: {
             /** Description */
             description?: string | null;
+            /** Emulation */
+            emulation?: unknown | null;
             /**
              * Entities
              * @default []
@@ -15542,7 +15540,10 @@ export interface components {
             model_id: string;
             /** Provider Id */
             provider_id: string;
-            /** Settings */
+            /**
+             * Settings
+             * @description Free-form per-assignment settings: effort, fallback_model_id, and fallback_provider_id (the fallback's provider row; absent is this row's own provider).
+             */
             settings?: {
                 [key: string]: unknown;
             };
@@ -16375,20 +16376,12 @@ export interface components {
              */
             reason: "Too risky" | "Evidence looks wrong" | "Not now" | "Already handled";
         };
-        /** DraftRequest */
-        DraftRequest: {
-            /** Case Id */
-            case_id: string;
-            /**
-             * Days
-             * @default 30
-             */
-            days: number;
-            /**
-             * Notes
-             * @default
-             */
-            notes: string;
+        /** DraftConfig */
+        DraftConfig: {
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            };
         };
         /** DroppedColumn */
         DroppedColumn: {
@@ -16894,6 +16887,8 @@ export interface components {
             detection_rule?: {
                 [key: string]: unknown;
             } | null;
+            /** Emulation */
+            emulation?: unknown | null;
             entity_context?: components["schemas"]["EntityContext"] | null;
             /** Evidence Links */
             evidence_links?: unknown | null;
@@ -19473,6 +19468,11 @@ export interface components {
             bounds: {
                 [key: string]: components["schemas"]["OrchestratorFieldBounds"];
             };
+            /**
+             * Case Review Threshold
+             * @default 50
+             */
+            case_review_threshold: number;
             /** Defaults */
             defaults: {
                 [key: string]: boolean | number | string;
@@ -19555,6 +19555,11 @@ export interface components {
          *     daemon (``_running() >= max_concurrent_agents``), it is the tightest cap.
          */
         OrchestratorSettingsConfig: {
+            /**
+             * Case Review Threshold
+             * @default 50
+             */
+            case_review_threshold: number;
             /**
              * Dry Run
              * @default false
@@ -21031,6 +21036,11 @@ export interface components {
              * @description queued, running or terminal.
              */
             status: string;
+            /**
+             * Stop Cause
+             * @description Why it stopped, beside the outcome. On a completed run: the answer was cut off and is incomplete.
+             */
+            stop_cause?: string | null;
         };
         /**
          * S3Config
@@ -21192,6 +21202,62 @@ export interface components {
             };
             /** Server Code */
             server_code: string;
+        };
+        /**
+         * SavedViewChange
+         * @description Only the fields sent change; ``team_id`` null makes the view private.
+         */
+        SavedViewChange: {
+            /** Name */
+            name?: string | null;
+            /** Team Id */
+            team_id?: string | null;
+        };
+        /** SavedViewCreate */
+        SavedViewCreate: {
+            /** Name */
+            name: string;
+            /** Query */
+            query: string;
+            /**
+             * Screen
+             * @enum {string}
+             */
+            screen: "cases" | "triage";
+            /** Team Id */
+            team_id?: string | null;
+        };
+        /** SavedViewList */
+        SavedViewList: {
+            /** Teams */
+            teams: components["schemas"]["ShareTeam"][];
+            /** Views */
+            views: components["schemas"]["SavedViewOut"][];
+        };
+        /** SavedViewOut */
+        SavedViewOut: {
+            /** Id */
+            id: string;
+            /** Mine */
+            mine: boolean;
+            /** Name */
+            name: string;
+            /** Query */
+            query: string;
+            /**
+             * Screen
+             * @enum {string}
+             */
+            screen: "cases" | "triage";
+            /**
+             * Team Archived
+             * @default false
+             */
+            team_archived: boolean;
+            /** Team Id */
+            team_id?: string | null;
+            /** Team Name */
+            team_name?: string | null;
         };
         /** ScanFindingsRequest */
         ScanFindingsRequest: {
@@ -21521,6 +21587,13 @@ export interface components {
             deployment_survey?: components["schemas"]["SurveyHelp"] | null;
             /** Steps */
             steps: components["schemas"]["SetupStep"][];
+        };
+        /** ShareTeam */
+        ShareTeam: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
         };
         /** SharedFigures */
         SharedFigures: {
@@ -22734,7 +22807,7 @@ export interface components {
         };
         /**
          * StageChangeRequest
-         * @description Why a person reverts a rule, switches it off, releases its hold, or
+         * @description Why a person reverts a rule, switches it off or on, releases its hold, or
          *     approves it as coverage.
          */
         StageChangeRequest: {
@@ -23113,72 +23186,6 @@ export interface components {
              * @default false
              */
             synced: boolean;
-        };
-        /**
-         * TemplateCreate
-         * @description Create template request.
-         */
-        TemplateCreate: {
-            /** Applicable Mitre Techniques */
-            applicable_mitre_techniques?: string[] | null;
-            /**
-             * Default Priority
-             * @default medium
-             */
-            default_priority: string;
-            /** Default Sla Policy Id */
-            default_sla_policy_id?: string | null;
-            /**
-             * Default Status
-             * @default open
-             */
-            default_status: string;
-            /** Description */
-            description?: string | null;
-            /** Name */
-            name: string;
-            /** Playbook Steps */
-            playbook_steps?: {
-                [key: string]: unknown;
-            }[] | null;
-            /** Tags */
-            tags?: string[] | null;
-            /** Task Templates */
-            task_templates?: {
-                [key: string]: unknown;
-            }[] | null;
-            /** Template Type */
-            template_type: string;
-        };
-        /**
-         * TemplateUpdate
-         * @description Update template request.
-         */
-        TemplateUpdate: {
-            /** Applicable Mitre Techniques */
-            applicable_mitre_techniques?: string[] | null;
-            /** Default Priority */
-            default_priority?: string | null;
-            /** Default Sla Policy Id */
-            default_sla_policy_id?: string | null;
-            /** Default Status */
-            default_status?: string | null;
-            /** Description */
-            description?: string | null;
-            /** Is Active */
-            is_active?: boolean | null;
-            /** Name */
-            name?: string | null;
-            /** Playbook Steps */
-            playbook_steps?: {
-                [key: string]: unknown;
-            }[] | null;
-            /** Tags */
-            tags?: string[] | null;
-            /** Task Templates */
-            task_templates?: {
-                [key: string]: unknown;
-            }[] | null;
         };
         /** TerminalHandoff */
         TerminalHandoff: {
@@ -25813,41 +25820,6 @@ export interface operations {
                 outcome?: string | null;
                 model?: string | null;
                 limit?: number;
-            };
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_api_analytics_insights: {
-        parameters: {
-            query?: {
-                time_range?: string;
             };
             header?: {
                 authorization?: string | null;
@@ -29082,215 +29054,6 @@ export interface operations {
             };
         };
     };
-    get_api_cases_templates: {
-        parameters: {
-            query?: {
-                template_type?: string | null;
-                active_only?: boolean;
-            };
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    post_api_cases_templates: {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TemplateCreate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_api_cases_templates_template_id: {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path: {
-                template_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    put_api_cases_templates_template_id: {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path: {
-                template_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TemplateUpdate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_api_cases_templates_template_id: {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path: {
-                template_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "post_api_cases_templates_template_id_create-case": {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path: {
-                template_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CaseFromTemplate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     get_api_cases_case_id: {
         parameters: {
             query?: never;
@@ -31321,6 +31084,72 @@ export interface operations {
             };
         };
     };
+    "get_api_config_integration-definitions": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_config_integration-definitions_integration_id_logo": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_config_integrations: {
         parameters: {
             query?: never;
@@ -31510,6 +31339,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_config_integrations_integration_id_check: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                integration_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftConfig"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -33517,41 +33385,6 @@ export interface operations {
             };
         };
     };
-    "post_api_detection-engineering_proposals_draft-with-vigil": {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DraftRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     "post_api_detection-engineering_proposals_from-rule": {
         parameters: {
             query?: never;
@@ -34226,7 +34059,9 @@ export interface operations {
     };
     "get_api_detection-rules_health-inbox": {
         parameters: {
-            query?: never;
+            query?: {
+                mine?: boolean;
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -34257,7 +34092,9 @@ export interface operations {
     };
     "post_api_detection-rules_health-inbox_read": {
         parameters: {
-            query?: never;
+            query?: {
+                mine?: boolean;
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -34626,10 +34463,13 @@ export interface operations {
                 q?: string | null;
                 offset?: number;
                 sort?: "worst" | "most_fires" | "fewest_fires" | "name";
-                flag?: ("noisy" | "quiet" | "accurate" | "silent" | "drift" | "caught") | null;
+                flag?: ("noisy" | "quiet" | "accurate" | "silent" | "drift" | "kept" | "caught") | null;
                 rules?: string | null;
                 has_exceptions?: boolean;
                 stage?: ("shadow" | "live" | "off") | null;
+                evidence?: ("unable_to_fire" | "has_evidence" | "not_tested" | "unknown" | "no_evidence") | null;
+                overlaps?: boolean;
+                reads?: string | null;
             };
             header?: {
                 authorization?: string | null;
@@ -34901,6 +34741,39 @@ export interface operations {
             };
         };
     };
+    "get_api_detection-rules_rules_rule_id_kept-events": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                rule_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "post_api_detection-rules_rules_rule_id_release": {
         parameters: {
             query?: never;
@@ -35009,6 +34882,43 @@ export interface operations {
         };
     };
     "post_api_detection-rules_rules_rule_id_switch-off": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                rule_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StageChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_detection-rules_rules_rule_id_switch-on": {
         parameters: {
             query?: never;
             header?: {
@@ -39671,6 +39581,142 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TicketOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_saved-views": {
+        parameters: {
+            query: {
+                screen: "cases" | "triage";
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_saved-views": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavedViewCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "delete_api_saved-views_view_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                view_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "patch_api_saved-views_view_id": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                view_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SavedViewChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedViewOut"];
                 };
             };
             /** @description Validation Error */

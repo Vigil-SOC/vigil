@@ -1310,53 +1310,6 @@ def _agent_cannot_run(agent_id: str) -> Optional[str]:
         return None
 
 
-def _queue_case_review(case_id: str, finding: Dict) -> List[str]:
-    """Queue a second look at the Case for this alert, or add the alert to the one
-    already queued. Raises on failure. Only the daemon's drain writes these rows,
-    so reading before inserting keeps one per Case. Returns the notes of routes
-    skipped choosing its workflow."""
-    from core.storage.intake_queue import insert_intake_trigger
-
-    finding_id = finding.get("finding_id")
-    priority = intake_severity_band(
-        "detection", finding_severity=finding.get("severity")
-    )
-    with get_db_manager().session_scope() as session:
-        row = (
-            session.query(IntakeTrigger)
-            .filter(
-                IntakeTrigger.kind == "case_review",
-                IntakeTrigger.state == "queued",
-                IntakeTrigger.payload["case_id"].astext == case_id,
-            )
-            .order_by(IntakeTrigger.id)
-            .first()
-        )
-        if row is not None:
-            payload = dict(row.payload or {})
-            ids = list(payload.get("finding_ids") or [])
-            if finding_id not in ids:
-                ids.append(finding_id)
-            # A new dict, so SQLAlchemy sees the change.
-            row.payload = {**payload, "finding_ids": ids}
-            row.priority = min(
-                (row.priority or "unknown", priority), key=SEVERITY_BANDS.index
-            )
-            return []
-        workflow_id, notes = _route_workflow(finding)
-        insert_intake_trigger(
-            kind="case_review",
-            priority=priority,
-            payload={
-                "case_id": case_id,
-                "finding_ids": [finding_id],
-                "workflow_id": workflow_id,
-            },
-            session=session,
-        )
-    return notes
-
-
 def _attach_finding(case_id: str, finding_id: str) -> bool:
     """Link the finding to the case. False on any failure, never raises."""
     from core.auth.permissions import builtin_reader
@@ -2160,8 +2113,9 @@ class Orchestrator:
 
     def _queue_review_if_new(self, case_id: str, finding: Dict) -> Optional[str]:
         """Raise the Case's priority to the merged alert's, and queue a second look
-        when the alert is a new detection there or raised it. Why it was queued, or
-        None. Never raises: the merge stands either way."""
+        when the alert is a new detection there, raised it, or brought the alerts
+        since the last run to ``case_review_threshold`` with the Case doubled. Why
+        it was queued, or None. Never raises: the merge stands either way."""
         finding_id = finding.get("finding_id", "unknown")
         reasons = []
         try:
@@ -2182,10 +2136,33 @@ class Orchestrator:
                 finding_id,
                 case_id,
             )
+        try:
+            unread = self._unread_due(case_id, finding_id)
+            if unread is not None:
+                reasons.append(
+                    f"{unread} alert{'' if unread == 1 else 's'} since the last run"
+                )
+        except Exception:
+            logger.exception(
+                "Finding %s merged into case %s but its unread alerts could not be counted",
+                finding_id,
+                case_id,
+            )
         if not reasons:
             return None
         try:
-            skipped = _queue_case_review(case_id, finding)
+            from core.storage.intake_queue import queue_case_review
+
+            with get_db_manager().session_scope() as session:
+                _, skipped = queue_case_review(
+                    session,
+                    case_id,
+                    [finding_id],
+                    intake_severity_band(
+                        "detection", finding_severity=finding.get("severity")
+                    ),
+                    route=lambda: _route_workflow(finding),
+                )
         except Exception:
             logger.exception(
                 "Finding %s merged into case %s but its review could not be queued",
@@ -2199,6 +2176,17 @@ class Orchestrator:
             "Queued a review of case %s for finding %s: %s", case_id, finding_id, review
         )
         return review
+
+    def _unread_due(self, case_id: str, finding_id: str) -> Optional[int]:
+        """Alerts since the Case's last run when they call for a review on volume,
+        else None. The joining alert counts: its ledger row is decided after."""
+        from core.cases.case_records_service import review_volume_due
+
+        threshold = self._live_setting(
+            "case_review_threshold", int, self.config.case_review_threshold
+        )
+        with get_db_manager().session_scope() as session:
+            return review_volume_due(session, case_id, threshold, [finding_id])
 
     def _count_dedup_prevented(self) -> None:
         self.stats["dedup_prevented"] += 1
@@ -2241,6 +2229,8 @@ class Orchestrator:
                 logger.warning(
                     "intake row %s has no finding to launch; leaving queued", trigger_id
                 )
+                return
+            if await self._explained_by_emulation(row, finding):
                 return
             if "_lead" in row:
                 lead = row["_lead"]
@@ -2288,6 +2278,28 @@ class Orchestrator:
             )
         else:
             logger.warning(f"Unknown intake kind: {kind}")
+
+    async def _explained_by_emulation(self, row: Dict, finding: Dict) -> bool:
+        """Settle a row the gate queued as not offered when an emulated step
+        explains its finding (#6773). A row a person queued is their later word;
+        a check that fails launches as before."""
+        from core.detections.inventory import emulated
+
+        if not (row.get("payload") or {}).get(emulated.GATE_KEY):
+            return False
+        try:
+            mark = await emulated.explain(finding)
+        except Exception as e:  # noqa: BLE001 - never holds an alert back
+            logger.warning(
+                "Emulation check failed for %s: %s", finding.get("finding_id"), e
+            )
+            return False
+        if not mark:
+            return False
+        self._decide_trigger(
+            row.get("id"), state="not_offered", reason=emulated.reason_of(mark)
+        )
+        return True
 
     async def _create_investigation_for_finding(
         self,
@@ -3769,14 +3781,16 @@ class Orchestrator:
             await self._sleep(shutdown_event, self._loop_interval())
 
     async def _run_retry_tick(self, after: timedelta, attempts: int) -> int:
-        """Launch again each case investigation that failed for a passing reason
+        """Launch again each case investigation that failed for a passing reason,
+        or was refused for budget and the key has room again
         (core/cases/run_retry.py), through the same path intake uses, while there
         is capacity and budget."""
-        from core.cases.run_retry import note_retry, retries_due
+        from core.cases.run_retry import budget_room, note_retry, retries_due
 
         def due():
+            room = budget_room()  # one quota read per tick
             with get_db_manager().session_scope() as session:
-                return retries_due(session, after, attempts)
+                return retries_due(session, after, attempts, budget_room=room)
 
         launched = 0
         for item in await asyncio.to_thread(due):
@@ -4050,7 +4064,7 @@ class Orchestrator:
             from sqlalchemy import update
 
             from core.storage.connection import get_db_manager
-            from core.storage.models import IntakeTrigger, Investigation
+            from core.storage.models import Finding, IntakeTrigger, Investigation
 
             with get_db_manager().session_scope() as session:
                 if mint_case is not None:
@@ -4080,7 +4094,18 @@ class Orchestrator:
                 if trigger_id is None:
                     return True
                 session.flush()
-                trigger = session.get(IntakeTrigger, trigger_id)
+                trigger = session.get(IntakeTrigger, trigger_id, with_for_update=True)
+                if trigger is not None and trigger.kind == "case_review":
+                    # A case merge may have added alerts since the drain read the
+                    # row: leave it queued, and the next drain launches with them.
+                    extra = set((trigger.payload or {}).get("finding_ids") or [])
+                    extra -= set(inv_record.get("trigger_ids") or [])
+                    if extra and session.scalar(
+                        select(Finding.finding_id)
+                        .where(Finding.finding_id.in_(extra))
+                        .limit(1)
+                    ):
+                        raise _TriggerAlreadyDecided()
                 reason = _lead_note(trigger.payload if trigger else None, reason)
                 claimed = session.execute(
                     update(IntakeTrigger)

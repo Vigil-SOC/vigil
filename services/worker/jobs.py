@@ -39,6 +39,7 @@ async def llm_call(
     provider_id: Optional[str] = None,
     caller: str = "gateway",
     served: Optional[str] = None,
+    fallback: Optional[str] = None,
 ) -> Dict[str, Any]:
     # One stateless completion through LLMRouter.dispatch, which writes the
     # call's llm_interaction_logs row. Failures come back as an error dict.
@@ -73,7 +74,15 @@ async def llm_call(
             scope = trace.use_span(worker_span, end_on_exit=False)
         with scope:
             return await _dispatch(
-                ctx, spec, prompt, model, max_tokens, temperature, caller, served
+                ctx,
+                spec,
+                prompt,
+                model,
+                max_tokens,
+                temperature,
+                caller,
+                served,
+                fallback,
             )
     except BudgetExceeded as exc:
         report_outage(
@@ -133,6 +142,7 @@ async def _dispatch(
     temperature: Optional[float],
     caller: str,
     served: Optional[str],
+    fallback: Optional[str] = None,
 ) -> Dict[str, Any]:
     in_flight: asyncio.Semaphore = ctx["in_flight"]
     await in_flight.acquire()
@@ -145,6 +155,7 @@ async def _dispatch(
             temperature=temperature,
             caller=caller,
             served=served,
+            fallback=fallback,
         )
     finally:
         in_flight.release()

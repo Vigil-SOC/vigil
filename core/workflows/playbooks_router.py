@@ -107,6 +107,7 @@ def get_playbook(
             registry=registry,
             provider=provider,
             effort=target.resolve_effort("investigation"),
+            fallback=target.fallback_route("investigation", provider, model),
         )
     except UnknownPlaybook as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None

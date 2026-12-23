@@ -181,7 +181,7 @@ class LLMProviderConfig(Base):
     """LLM provider configuration (Anthropic, OpenAI, Ollama, ...).
 
     Keys are not stored here — `api_key_ref` points to a secrets_manager key.
-    See infra/database/init/09_llm_providers.sql for the table definition.
+    See core/upgrade/versions/0001_baseline.sql for the table definition.
     """
 
     __tablename__ = "llm_provider_configs"
@@ -210,7 +210,7 @@ class LLMProviderConfig(Base):
         Index("idx_llm_provider_active", "is_active"),
         # Partial unique index — enforces "one default per provider_type"
         # for non-Docker deployments too (Base.metadata.create_all path).
-        # Mirrors the SQL in infra/database/init/07_llm_providers.sql.
+        # Mirrors the SQL in core/upgrade/versions/0001_baseline.sql.
         Index(
             "llm_provider_default_per_type",
             "provider_type",
@@ -229,7 +229,7 @@ class AIModelConfig(Base):
     `chat_default` row; if that is missing, callers fall back to the
     default active provider (of any type) and its default_model.
 
-    See infra/database/init/10_ai_model_configs.sql for the table definition.
+    See core/upgrade/versions/0001_baseline.sql for the table definition.
     """
 
     __tablename__ = "ai_model_configs"
@@ -346,6 +346,10 @@ class ChatMessage(Base):
     complete: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
     )
+    # Set when the provider cut a finished answer off (a stop cause from
+    # services/agent/contracts/facts.json): the text stands but is incomplete.
+    # Not ``complete=False``, which is a turn that failed.
+    stop_cause: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     model: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     input_tokens: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"

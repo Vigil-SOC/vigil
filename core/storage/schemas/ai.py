@@ -131,6 +131,7 @@ class ChatMessageSchema(ORMSchema):
     thinking: Optional[str] = None
     tool_calls: JsonList = Field(default_factory=list)
     complete: Optional[bool] = None
+    stop_cause: Optional[str] = None
     model: Optional[str] = None
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None

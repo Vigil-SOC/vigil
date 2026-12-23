@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { ConfirmDialog, SettingsCard, ToggleRow } from '../../shared/ui'
 import { casesApi, findingsApi, orchestratorApi } from '../../services/api'
+import { stepUpDetailOf } from '../../services/stepUp'
 import { notificationService } from '../../services/notifications'
 import { useAuth } from '../../contexts/AuthContext'
 import { useGeneralSettings } from './useSettings'
@@ -12,8 +13,12 @@ type ClearAction = 'findings' | 'investigations' | 'cases' | 'workspace'
 export default function GeneralSection({ notify }: SectionProps) {
   const { config, setConfig, phase, error, reload, save } = useGeneralSettings()
   const { hasPermission } = useAuth()
-  const canDeleteFindings = hasPermission('findings.delete')
-  const canDeleteCases = hasPermission('cases.delete')
+  const can = (...perms: string[]) => perms.every((p) => hasPermission(p))
+  // Each button matches the gates on the request it sends.
+  const canClearFindings = can('findings.read', 'findings.delete')
+  const canClearInvestigations = can('platform.write', 'automation.read')
+  const canClearCases = can('cases.read', 'cases.write', 'cases.delete')
+  const canClearWorkspace = canClearFindings && canClearInvestigations && canClearCases
 
   const [saving, setSaving] = useState(false)
   const [clearAction, setClearAction] = useState<ClearAction | null>(null)
@@ -37,7 +42,7 @@ export default function GeneralSection({ notify }: SectionProps) {
       await save(config)
       notify('ok', 'General settings saved.')
     } catch (e) {
-      notify('err', (e as { message?: string })?.message || 'Failed to save general settings.')
+      if (!stepUpDetailOf(e)) notify('err', (e as { message?: string })?.message || 'Failed to save general settings.')
     } finally {
       setSaving(false)
     }
@@ -81,23 +86,26 @@ export default function GeneralSection({ notify }: SectionProps) {
             (kept ? ` ${kept} restricted case${kept === 1 ? '' : 's'} kept.` : ''),
         )
       } else {
-        const failed: string[] = []
-        for (const [label, clear] of [
+        const steps = [
           ['investigations', () => orchestratorApi.purgeAll()],
           ['cases', () => casesApi.deleteAll()],
           ['findings', () => findingsApi.deleteAll()],
-        ] as const) {
+        ] as const
+        const cleared: string[] = []
+        for (let i = 0; i < steps.length; i++) {
+          const [label, clear] = steps[i]
           try {
             await clear()
+            cleared.push(label)
           } catch {
-            failed.push(label)
+            // Stop here: a refused or cancelled investigations step must not
+            // go on to delete cases and findings.
+            notify('err', workspaceClearFailed(cleared, steps.slice(i).map(([name]) => name)))
+            setClearAction(null)
+            return
           }
         }
-        if (failed.length) {
-          notify('err', `Workspace cleanup completed, but failed to clear ${failed.join(', ')}.`)
-        } else {
-          notify('ok', 'Workspace data cleared.')
-        }
+        notify('ok', 'Workspace data cleared.')
       }
       setClearAction(null)
     } catch (e) {
@@ -137,27 +145,27 @@ export default function GeneralSection({ notify }: SectionProps) {
         desc="Clear generated findings, investigations, cases, and metrics while preserving configuration."
       >
         <div className="flex gap-2 flex-wrap">
-          {canDeleteFindings && (
+          {canClearFindings && (
             <button className="btn danger" onClick={() => setClearAction('findings')} disabled={clearing}>
               <Icon name="trash" /> Clear Findings
             </button>
           )}
-          {canDeleteFindings && (
+          {canClearInvestigations && (
             <button className="btn danger" onClick={() => setClearAction('investigations')} disabled={clearing}>
               <Icon name="trash" /> Clear Investigations
             </button>
           )}
-          {canDeleteCases && (
+          {canClearCases && (
             <button className="btn danger" onClick={() => setClearAction('cases')} disabled={clearing}>
               <Icon name="trash" /> Clear Cases &amp; Metrics
             </button>
           )}
-          {canDeleteCases && canDeleteFindings && (
+          {canClearWorkspace && (
             <button className="btn danger" onClick={() => setClearAction('workspace')} disabled={clearing}>
               <Icon name="trash" /> Clear Workspace Data
             </button>
           )}
-          {!canDeleteFindings && !canDeleteCases && (
+          {!canClearFindings && !canClearInvestigations && !canClearCases && (
             <span className="text-sm text-tx-3">
               You do not have permission to clear workspace data.
             </span>
@@ -176,6 +184,17 @@ export default function GeneralSection({ notify }: SectionProps) {
       />
     </>
   )
+}
+
+function joinAnd(items: string[]): string {
+  if (items.length <= 1) return items[0] ?? ''
+  if (items.length === 2) return `${items[0]} and ${items[1]}`
+  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`
+}
+
+function workspaceClearFailed(cleared: string[], notCleared: string[]): string {
+  if (!cleared.length) return 'Nothing was cleared.'
+  return `Cleared ${joinAnd(cleared)}, but ${joinAnd(notCleared)} were not.`
 }
 
 function clearDialogTitle(action: ClearAction | null): string {

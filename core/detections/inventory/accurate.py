@@ -162,6 +162,11 @@ def _sources(sources: Optional[Sequence[str]]) -> List[Any]:
     return [Finding.data_source.in_(tuple(sources))]
 
 
+# A finding an emulated step explains counts neither for nor against its rule
+# (#6773): judge and _false_of read through it; other _findings readers do not.
+_NOT_EMULATED = Finding.emulation.is_(None)
+
+
 def _findings(
     session: Any, *where: Any, sources: Optional[Sequence[str]] = FINDING_SOURCES
 ) -> Dict[str, Dict[str, Any]]:
@@ -312,7 +317,7 @@ def judge(session: Any) -> Tuple[Dict[Tuple[int, int], Dict[str, int]], int]:
             )
         )
     }
-    findings = _findings(session)
+    findings = _findings(session, _NOT_EMULATED)
     resolved = catalog.resolve_findings(session, findings, full=False)
     closes = _closes(session)
     counted = 0
@@ -354,7 +359,7 @@ def _false_of(session: Any, rule: Any) -> List[Dict[str, Any]]:
     any version, including a Wazuh copy's ``wazuh`` findings. A repo rule has none.
     """
     if rule.source in catalog.RESOLVES:
-        findings = _findings(session)
+        findings = _findings(session, _NOT_EMULATED)
         resolved = catalog.resolve_findings(session, findings, full=False)
         closes = _closes(session)
         picked = []
@@ -370,7 +375,7 @@ def _false_of(session: Any, rule: Any) -> List[Dict[str, Any]]:
                 picked.append((fid, won))
     elif rule.source == OVERLAY_SOURCE:
         named = Finding.entity_context["detection_rule"].contains({"rule_id": rule.id})
-        findings = _findings(session, named, sources=None)
+        findings = _findings(session, named, _NOT_EMULATED, sources=None)
         closes = _closes(session, named, sources=None)
         picked = []
         for fid, found in findings.items():

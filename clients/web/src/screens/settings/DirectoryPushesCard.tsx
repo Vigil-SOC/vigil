@@ -3,6 +3,7 @@ import { Icon } from '../../shared/icons'
 import '../../shared/kit.css'
 import { ConfirmDialog, Field, Select, SettingsCard } from '../../shared/ui'
 import api, { directoryPushesApi } from '../../services/api'
+import { stepUpDetailOf } from '../../services/stepUp'
 import type { Schema } from '../../services/apiTypes'
 import type { User } from './useSettings'
 import { DIRECTORY_PUSHES_ID, type SectionProps } from './types'
@@ -101,7 +102,7 @@ export default function DirectoryPushesCard({ notify, onChanged }: SectionProps 
       reload()
       onChanged()
     } catch (e) {
-      notify('err', errText(e, 'Failed to link'))
+      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to link'))
     } finally {
       setBusy(false)
     }
@@ -121,7 +122,7 @@ export default function DirectoryPushesCard({ notify, onChanged }: SectionProps 
       setWindowOpen(false)
       onChanged()
     } catch (e) {
-      notify('err', errText(e, 'Failed to reactivate'))
+      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to reactivate'))
     } finally {
       setBusy(false)
     }

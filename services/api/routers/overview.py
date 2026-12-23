@@ -53,6 +53,12 @@ def get_overview(
             line["last_run_ended_at"] = None
             line["last_run_denied"] = True
         missing.append("automation.read")
+    # Agreement scores case closures: the same reads as the analytics agreement block.
+    elif missing_permission(user.user_id, "cases.read") or missing_permission(
+        user.user_id, "platform.read"
+    ):
+        for agent in payload["agents"]:
+            agent["agreement"] = None
     if missing_permission(user.user_id, "ai_decisions.read"):
         if isinstance(line, dict):
             line["needs_you"] = None

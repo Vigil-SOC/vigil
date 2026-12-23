@@ -522,22 +522,35 @@ def get_rules(
     offset: int = Query(default=0, ge=0),
     sort: Literal["worst", "most_fires", "fewest_fires", "name"] = "worst",
     flag: Optional[
-        Literal["noisy", "quiet", "accurate", "silent", "drift", "caught"]
+        Literal["noisy", "quiet", "accurate", "silent", "drift", "kept", "caught"]
     ] = None,
     rules: Optional[str] = Query(
         default=None, max_length=4000, pattern=r"^[0-9]{1,12}(,[0-9]{1,12})*$"
     ),
     has_exceptions: bool = False,
     stage: Optional[Literal["shadow", "live", "off"]] = None,
+    evidence: Optional[
+        Literal[
+            "unable_to_fire", "has_evidence", "not_tested", "unknown", "no_evidence"
+        ]
+    ] = None,
+    overlaps: bool = False,
+    reads: Optional[str] = Query(default=None, max_length=200),
 ):
     """Every listed rule copy's health with its reason and data source, capped at
     catalog.RULE_ROWS rows from ``offset``, narrowed by ``health`` ("attention"
     is every state to act on), ``tool``, ``stage`` (the copy's rollout stage), ``flag`` (a failing Noisy, Quiet,
-    Accurate, Silent or drift check, or a passing Caught), the search ``q`` and
+    Accurate, Silent, drift or kept check, or a passing Caught), the search ``q`` and
     ``rules`` (comma-separated rule ids, as a rule-health entry links them), in
     ``sort`` order (worst first by default); with ``has_exceptions``, every copy
-    with an active exception whatever its health. The counts, the per-SIEM
-    tallies and the blind spots cover them all. Read-only."""
+    with an active exception whatever its health; ``evidence`` (the row's
+    evidence state within the proof age, from stored facts) and ``overlaps``
+    (copies that share caught steps with another rule). ``reads`` (a field
+    name, exact, any case) keeps the copies whose stored Sees recorded reading
+    it, and adds ``fields_unknown`` (copies in the view with no recorded fields:
+    not known, never "reads no field") and ``would_lose`` (each ATT&CK technique
+    whose every proven rule reads it). The counts, the per-SIEM tallies and the
+    blind spots cover them all. Read-only; no SIEM search."""
     rule_ids = [int(i) for i in rules.split(",")] if rules else None
     return catalog.health_listing(
         health,
@@ -549,6 +562,9 @@ def get_rules(
         rule_ids=rule_ids,
         has_exceptions=has_exceptions,
         stage=stage,
+        evidence=evidence,
+        overlaps=overlaps,
+        reads=reads,
     )
 
 
@@ -559,22 +575,33 @@ class HealthReadRequest(BaseModel):
     all: bool = False
 
 
+def _mine(user: User, mine: bool) -> Optional[str]:
+    return (user.principal_id or "") if mine else None
+
+
 @router.get("/health-inbox")
-def get_health_inbox(user: User = Depends(get_current_active_user)):
+def get_health_inbox(mine: bool = False, user: User = Depends(get_current_active_user)):
     """The open rule-health flags as items, newest first: one per stopped data
     source, one per missing field, one per other flag; each read or unread for the
-    signed-in person, with a summary when many rule items are unread. Read-only."""
-    return health_inbox.inbox(user.user_id)
+    signed-in person, with a summary when many rule items are unread. Source and
+    field items name their owners from the site, or the ``declare`` line to add;
+    ``mine`` keeps the items the person's teams own. Read-only."""
+    return health_inbox.inbox(user.user_id, _mine(user, mine))
 
 
 @router.post("/health-inbox/read")
 def read_health_inbox(
-    body: HealthReadRequest, user: User = Depends(get_current_active_user)
+    body: HealthReadRequest,
+    mine: bool = False,
+    user: User = Depends(get_current_active_user),
 ):
-    """Marks entries read for the signed-in person only; returns the inbox."""
+    """Marks entries read for the signed-in person only; returns the inbox
+    (``mine`` as for GET)."""
     if body.all == (body.change_ids is not None):
         raise HTTPException(status_code=422, detail="Send change_ids or all, not both.")
-    return health_inbox.mark_read(user.user_id, None if body.all else body.change_ids)
+    return health_inbox.mark_read(
+        user.user_id, None if body.all else body.change_ids, _mine(user, mine)
+    )
 
 
 @router.get("/metrics")
@@ -750,7 +777,7 @@ def get_rule_stages(rule_id: int):
 
 
 class StageChangeRequest(BaseModel):
-    """Why a person reverts a rule, switches it off, releases its hold, or
+    """Why a person reverts a rule, switches it off or on, releases its hold, or
     approves it as coverage."""
 
     reason: str = Field(min_length=1, max_length=2000)
@@ -813,16 +840,26 @@ def switch_off_rule(
     return _stage_change(change, rule_id, body, current_user)
 
 
+@router.post("/rules/{rule_id}/switch-on", dependencies=_SETTINGS_WRITE)
+def switch_on_rule(
+    rule_id: int,
+    body: StageChangeRequest,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Switches an off rule back on: it returns to shadow with no hold, and the
+    normal rollout applies. A rule that is not off, whose source was removed, or
+    whose latest version fails lint is refused with 409."""
+    return _stage_change(stages.switch_on, rule_id, body, current_user)
+
+
 @router.post("/rules/{rule_id}/release", dependencies=_SETTINGS_WRITE)
 def release_rule(
     rule_id: int,
     body: StageChangeRequest,
     current_user: User = Depends(get_current_active_user),
 ):
-    """Lifts a person's hold; the normal rollout applies again. A rule a person
-    switched off is switched back on into shadow, its shadow days counted from
-    now (409 when its latest version fails lint or the rule was removed); any
-    other held rule stays in its current stage."""
+    """Lifts a person's hold, leaving the rule in its current stage; the normal
+    rollout applies again. An off rule is refused with 409: switch it on."""
     return _stage_change(stages.release, rule_id, body, current_user)
 
 
@@ -1192,6 +1229,24 @@ def get_rule_exceptions(rule_id: int):
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get(
+    "/rules/{rule_id}/kept-events",
+    dependencies=[Depends(require_permission("findings.read"))],
+)
+def get_rule_kept_events(rule_id: int):
+    """The events kept as an overlay copy's proof at save, each whole, with the
+    active exception ids that match it (``dropped_by``) and, on a Sigma copy,
+    whether its current form still matches (``form_matches``), as the kept check
+    judges them. Event content, so ``findings.read`` too. Read-only."""
+    from core.detections import proof_events
+
+    with unit_of_work() as session:
+        kept = proof_events.events(session, rule_id)
+    if kept is None:
+        raise HTTPException(status_code=404, detail=f"No detection rule {rule_id}")
+    return {"rule_id": rule_id, "events": kept}
 
 
 @router.post("/rules/{rule_id}/exceptions", dependencies=_SETTINGS_WRITE)

@@ -58,6 +58,22 @@ as each of its decoders that hold each field. A field none of them holds fails
 the rule with ``missing_fields``, which the Rules page shows as Missing field. A
 rule that alerted itself in the window, or that reads no decoded field, keeps
 its pass.
+
+Each result records ``reads``, every field the rule reads (on 4.x its and its
+``if_sid`` ancestors' decoded fields, negated ones too; on 5.x every field its
+``detection`` names, under ``not`` / ``or`` and null matches too), and, once its
+field search answers, ``held``: the fields asked that events hold. With no field
+answer this sweep, the stored ``held`` stands. When a field the stored result
+held is now in no event, the names the indexer maps in the same pattern (read
+from ``_field_caps``: metadata, no search) that ``sees.renamed_to`` pairs with it
+are counted in one more size-0 search, spent under ``wazuh:fieldnames:<pattern>``
+and held 24 h, over the old field's decoders (4.x) or the events (5.x). A name
+only mapped is no candidate. The result gains ``renamed: {old: {"to": [names
+events hold], "last_held": the stored checked_at}}``, kept while the old field
+stays missing and dropped once it is back. With the mapping unread, that search
+waiting on the budget, failed, or its shards failed, the rule keeps its fail with
+no ``renamed``, and the field stays in ``held`` so a later sweep still asks. A
+sweep with no field answer keeps the stored ``held`` and ``renamed``.
 """
 
 from __future__ import annotations
@@ -106,6 +122,8 @@ failed: Set[Tuple[str, str]] = set()
 held_fields: Dict[Tuple[str, str, str, str], Tuple[float, bool]] = {}
 FIELDS_KEY = f"wazuh:fields:{ARCHIVES}"
 FIELDS_KEY5 = f"wazuh:fields:{wazuh.EVENTS}"
+NAMES_KEY = f"wazuh:fieldnames:{ARCHIVES}"
+NAMES_KEY5 = f"wazuh:fieldnames:{wazuh.EVENTS}"
 # Field pairs one search counts; the rest wait for the next sync.
 MAX_PAIRS = 2000
 
@@ -143,14 +161,15 @@ NOT_FIELDS = frozenset(
 )
 
 
-def rule_fields(details: Mapping[str, Any]) -> List[str]:
+def rule_fields(details: Mapping[str, Any], negated: bool = False) -> List[str]:
     """The decoded fields a rule's own conditions read, as the manager lists them:
-    a ``<field name="x">`` is the key ``x`` with a pattern."""
+    a ``<field name="x">`` is the key ``x`` with a pattern. A negated one only
+    with ``negated``."""
     out: List[str] = []
     for key, value in details.items():
         if not isinstance(value, Mapping) or "pattern" not in value:
             continue
-        if str(value.get("negate") or "").strip().lower() == "yes":
+        if not negated and str(value.get("negate") or "").strip().lower() == "yes":
             continue
         if key in NOT_FIELDS or key in out:
             continue
@@ -159,12 +178,15 @@ def rule_fields(details: Mapping[str, Any]) -> List[str]:
 
 
 def lineage_fields(
-    rid: str, anc: Set[str], details: Mapping[str, Mapping[str, Any]]
+    rid: str,
+    anc: Set[str],
+    details: Mapping[str, Mapping[str, Any]],
+    negated: bool = False,
 ) -> List[str]:
     """The rule's own fields, then its ancestors': it fires only after they match."""
     out: List[str] = []
     for one in [rid, *sorted(anc - {rid}, key=lambda r: (len(r), r))]:
-        for name in rule_fields(details.get(one) or {}):
+        for name in rule_fields(details.get(one) or {}, negated):
             if name not in out:
                 out.append(name)
     return out
@@ -174,8 +196,10 @@ def _paths(name: str) -> Tuple[str, ...]:
     return STATIC_FIELDS.get(name) or (f"data.{name}",)
 
 
-def _pair_query(decoder: str, name: str) -> Dict[str, Any]:
-    exists = [{"exists": {"field": p}} for p in _paths(name)]
+def _pair_query(
+    decoder: str, name: str, paths: Optional[Tuple[str, ...]] = None
+) -> Dict[str, Any]:
+    exists = [{"exists": {"field": p}} for p in paths or _paths(name)]
     return {
         "bool": {
             "filter": [
@@ -239,8 +263,11 @@ def _lineage(rows: Dict[str, Mapping[str, Any]]):
     return of
 
 
-def _rules() -> Tuple[List[Tuple[RuleKey, str]], Dict[str, Mapping[str, Any]]]:
-    """The active rules' (key, native id), and every non-removed rule's content."""
+def _rules(
+    prior: Dict[RuleKey, Mapping[str, Any]],
+) -> Tuple[List[Tuple[RuleKey, str]], Dict[str, Mapping[str, Any]]]:
+    """The active rules' (key, native id), and every non-removed rule's content;
+    each active rule's stored Sees result goes in ``prior``."""
     with get_db_manager().session_scope() as session:
         rows = session.execute(
             select(
@@ -249,6 +276,7 @@ def _rules() -> Tuple[List[Tuple[RuleKey, str]], Dict[str, Mapping[str, Any]]]:
                 DetectionRule.native_key,
                 DetectionRule.status,
                 DetectionRuleVersion.content,
+                DetectionRuleVersion.checks,
             )
             .join(
                 DetectionRuleVersion,
@@ -263,11 +291,14 @@ def _rules() -> Tuple[List[Tuple[RuleKey, str]], Dict[str, Mapping[str, Any]]]:
             .order_by(DetectionRule.id)
         ).all()
     active = [
-        ((rid, ver), key) for rid, ver, key, status, _ in rows if status == "active"
+        ((rid, ver), key) for rid, ver, key, status, *_ in rows if status == "active"
     ]
+    prior.update(
+        {(r[0], r[1]): (r[5] or {}).get("sees") or {} for r in rows if r[3] == "active"}
+    )
     return active, {
         key: content if isinstance(content, dict) else {}
-        for _, _, key, _, content in rows
+        for _, _, key, _, content, _ in rows
     }
 
 
@@ -435,6 +466,34 @@ async def _field_answers(
     return out
 
 
+def _asked(
+    verdict: Mapping[str, Any],
+    rid: str,
+    decs: Set[str],
+    fields: List[str],
+    archive: Any,
+    alerts: Any,
+) -> Set[str]:
+    """The archived decoders a decoder pass's fields are asked of; none when it
+    reads no field, alerted (its fields arrive) or passed on alerts alone."""
+    if not fields or verdict["result"] != "pass":
+        return set()
+    if isinstance(alerts, dict) and rid in alerts[RULE]["values"]:
+        return set()
+    return _archived(decs, archive)
+
+
+def _held(
+    streams: Set[str], fields: List[str], answers: Mapping[Pair, bool]
+) -> Optional[Dict[str, bool]]:
+    """Per field, whether events of any of ``streams`` hold it; None when the
+    fields aren't asked or a pair has no answer."""
+    pairs = [(s, name) for s in streams for name in fields]
+    if not pairs or any(p not in answers for p in pairs):
+        return None
+    return {n: any(answers[(s, n)] for s in streams) for n in fields}
+
+
 def _with_fields(
     verdict: Dict[str, Any],
     rid: str,
@@ -446,17 +505,13 @@ def _with_fields(
 ) -> Optional[Dict[str, Any]]:
     """A decoder pass, failed when no archived event of its decoders holds a field
     the rule reads; None while a pair it needs has no answer."""
-    if not fields or verdict["result"] != "pass":
-        return verdict
-    if isinstance(alerts, dict) and rid in alerts[RULE]["values"]:
-        return verdict  # it alerted: its fields arrive
-    archived = _archived(decs, archive)
+    archived = _asked(verdict, rid, decs, fields, archive, alerts)
     if not archived:
-        return verdict  # passed on alerts alone: the archive can't say
-    pairs = [(dec, name) for dec in sorted(archived) for name in fields]
-    if any(p not in answers for p in pairs):
+        return verdict
+    held = _held(archived, fields, answers)
+    if held is None:
         return None
-    missing = [n for n in fields if not any(answers[(d, n)] for d in archived)]
+    missing = [n for n in fields if not held[n]]
     if not missing:
         return verdict
     return {
@@ -468,6 +523,136 @@ def _with_fields(
         "data_source": verdict["data_source"],
         "missing_fields": missing,
     }
+
+
+# --- Field renames (both paths) ----------------------------------------------------
+
+# (old field, the decoders or stream its new name is counted in)
+Gone = Tuple[str, Tuple[str, ...]]
+
+
+def _gone(answer: Optional[Mapping[str, bool]], old: Mapping[str, Any]) -> List[str]:
+    """Fields the stored result saw in events that none holds now, not yet paired."""
+    if answer is None:
+        return []
+    paired = old.get("renamed") or {}
+    return [
+        f for f in old.get("held") or [] if answer.get(f) is False and f not in paired
+    ]
+
+
+async def _renames(
+    service: Any,
+    url: str,
+    per_hour: int,
+    report: WazuhSeesReport,
+    gone: Set[Gone],
+    pattern: str,
+    prefix: str,
+    names_key: str,
+    query: Callable[[str, str], Dict[str, Any]],
+) -> Dict[Gone, List[str]]:
+    """Per gone field, the names ``pattern`` maps that ``sees.renamed_to`` pairs with
+    it and its events hold; absent while that can't be told."""
+    try:
+        mapped = await service.field_types(pattern, [f"{prefix}*"])
+    except Exception as exc:  # noqa: BLE001 -- no renamed this sweep
+        logger.warning("detection rules: Wazuh field names unread: %s", exc)
+        return {}
+    names = [
+        n[len(prefix) :]
+        for n, types in mapped.items()
+        if n.startswith(prefix)
+        and not n.startswith("_")
+        and not set(types) <= {"object", "nested"}
+    ]
+    cands = {g: sees.renamed_to(g[0], names) for g in gone}
+    # Mapped is not held: each candidate is counted in the old field's events.
+    pairs = {(s, c) for g in gone for s in g[1] for c in cands[g]}
+    found = (
+        await _field_answers(
+            service, url, per_hour, pairs, report, pattern, names_key, query
+        )
+        if pairs
+        else {}
+    )
+    out: Dict[Gone, List[str]] = {}
+    for g in gone:
+        held = _held(set(g[1]), cands[g], found)
+        if not cands[g]:
+            out[g] = []
+        elif held is not None:
+            out[g] = [c for c in cands[g] if held[c]]
+    return out
+
+
+def _lookup(
+    config: Mapping[str, Any], report: WazuhSeesReport, gone: Set[Gone], *args: Any
+) -> Dict[Gone, List[str]]:
+    """:func:`_renames` on a service of its own."""
+    service = kibana.service_of(config)
+
+    async def run() -> Dict[Gone, List[str]]:
+        try:
+            return await _renames(
+                service,
+                config["elasticsearch_url"],
+                _per_hour(config),
+                report,
+                gone,
+                *args,
+            )
+        finally:
+            await service.close()
+
+    return asyncio.run(run())
+
+
+def _fielded(
+    after: Dict[str, Any],
+    reads: List[str],
+    asked: List[str],
+    answer: Optional[Mapping[str, bool]],
+    old: Mapping[str, Any],
+    found: Mapping[str, List[str]],
+) -> Dict[str, Any]:
+    """``after`` with ``reads``, ``held`` and ``renamed``, as splunk_sees records them."""
+    if reads:
+        after["reads"] = reads
+    if answer is None:
+        # No field answer this sweep: the last recorded held and pairs stand, so
+        # a pair isn't lost to an unreadable sweep (none is raised without one).
+        if old.get("held") and reads:
+            after["held"] = old["held"]
+        if old.get("renamed") and reads:
+            after["renamed"] = old["renamed"]
+        return after
+    # A pair stays while its old field is asked and events don't hold it.
+    renamed = {
+        f: pair
+        for f, pair in (old.get("renamed") or {}).items()
+        if f in asked and answer.get(f) is False
+    }
+    waiting = []
+    for f in _gone(answer, old):
+        if f in found:
+            renamed[f] = {"to": found[f], "last_held": old.get("checked_at")}
+        else:  # no lookup yet: kept in held, so a later sweep asks
+            waiting.append(f)
+    after["held"] = [f for f in asked if answer.get(f) or f in waiting]
+    if renamed:
+        after["renamed"] = renamed
+    return after
+
+
+def _per_hour(config: Mapping[str, Any]) -> int:
+    per_hour = config.get("max_searches_per_hour")
+    return sees.DEFAULT_PER_HOUR if per_hour is None else max(int(per_hour), 0)
+
+
+def _mapped_query(decoder: str, name: str) -> Dict[str, Any]:
+    """A candidate is counted at its mapped path, not a static element's."""
+    return _pair_query(decoder, name, (f"data.{name}",))
 
 
 def _verdict(
@@ -713,19 +898,29 @@ def _judge5(
     active: List[Tuple[RuleKey, str]],
     contents: Dict[str, Mapping[str, Any]],
     report: WazuhSeesReport,
+    prior: Mapping[RuleKey, Mapping[str, Any]],
 ) -> Dict[RuleKey, Dict[str, Any]]:
     """Sees for the rules a Wazuh 5 engine runs."""
+    from core.detections.engineering.siem_replay import rule_fields as sigma_fields
+
     products = {rid: _product(contents.get(rid)) for _, rid in active}
-    reads = {
-        rid: detection_fields((contents.get(rid) or {}).get("detection"))
-        for _, rid in active
-    }
+    asks: Dict[str, List[str]] = {}
+    reads: Dict[str, List[str]] = {}
+    for _, rid in active:
+        detection = (contents.get(rid) or {}).get("detection")
+        asks[rid] = detection_fields(detection)
+        # Every field it names, under not / or and null matches too.
+        every = (
+            sigma_fields(yaml.safe_dump({"detection": detection}))
+            if isinstance(detection, Mapping)
+            else []
+        )
+        reads[rid] = list(dict.fromkeys([*asks[rid], *every]))
     parts: Dict[str, Any] = {}
     answers: Dict[Pair, bool] = {}
     why, config = indexer()
     if why is None:
-        per_hour = config.get("max_searches_per_hour")
-        per_hour = sees.DEFAULT_PER_HOUR if per_hour is None else max(int(per_hour), 0)
+        per_hour = _per_hour(config)
         service = kibana.service_of(config)
         url = config["elasticsearch_url"]
 
@@ -740,7 +935,7 @@ def _judge5(
                     (wazuh.EVENTS, name)
                     for _, rid in active
                     if not _fired(rid, findings)
-                    for name in reads[rid]
+                    for name in asks[rid]
                 }
                 if not pairs:
                     return why, parts, {}
@@ -760,17 +955,42 @@ def _judge5(
 
         why, parts, answers = asyncio.run(_run())
     results: Dict[RuleKey, Dict[str, Any]] = {}
+    pending: Dict[RuleKey, Tuple[Dict[str, Any], str, Optional[Dict[str, bool]]]] = {}
     findings, events = parts.get(wazuh.FINDINGS), parts.get(wazuh.EVENTS)
     for key, rid in active:
         product = products[rid]
         if why:
-            results[key] = _unknown(why, _source5(product))
+            verdict: Optional[Dict[str, Any]] = _unknown(why, _source5(product))
+            pending[key] = (verdict, rid, None)
             continue
-        verdict = _verdict5(rid, product, reads[rid], findings, events, answers)
+        verdict = _verdict5(rid, product, asks[rid], findings, events, answers)
         if verdict is None:
             report.left += 1
-        else:
-            results[key] = verdict
+            continue
+        # The fields decide only a rule that didn't fire, judged on events.
+        asked = verdict["result"] != "unknown" and not _fired(rid, findings)
+        answer = _held({wazuh.EVENTS}, asks[rid], answers) if asked else None
+        pending[key] = (verdict, rid, answer)
+    stream = (wazuh.EVENTS,)
+    gone = {
+        (f, stream)
+        for k, (_, _, a) in pending.items()
+        for f in _gone(a, prior.get(k) or {})
+    }
+    found = (
+        _lookup(config, report, gone, wazuh.EVENTS, "", NAMES_KEY5, _exists)
+        if gone
+        else {}
+    )
+    for key, (verdict, rid, answer) in pending.items():
+        results[key] = _fielded(
+            verdict,
+            reads[rid],
+            asks[rid],
+            answer,
+            prior.get(key) or {},
+            {f: names for (f, _), names in found.items()},
+        )
     return results
 
 
@@ -778,26 +998,26 @@ def sweep() -> WazuhSeesReport:
     """Check Sees for the active Wazuh rules against the elastic-siem indexer."""
     report = WazuhSeesReport()
     try:
-        active, contents = _rules()
+        prior: Dict[RuleKey, Mapping[str, Any]] = {}
+        active, contents = _rules(prior)
         report.rules = len(active)
         if wazuh.is_v5():
-            results5 = _judge5(active, contents, report)
+            results5 = _judge5(active, contents, report, prior)
             report.written = sees.write_check("sees", results5, source=wazuh.SOURCE)
             logger.info("detection rules: Wazuh Sees %s", report)
             return report
         details = {k: c.get("details") or {} for k, c in contents.items()}
         lineage = _lineage(details)
+        asks = {rid: lineage_fields(rid, lineage(rid)[1], details) for _, rid in active}
         reads = {
-            rid: lineage_fields(rid, lineage(rid)[1], details) for _, rid in active
+            rid: lineage_fields(rid, lineage(rid)[1], details, negated=True)
+            for _, rid in active
         }
         parts: Dict[str, Any] = {}
         answers: Dict[Pair, bool] = {}
         why, config = indexer()
         if why is None:
-            per_hour = config.get("max_searches_per_hour")
-            per_hour = (
-                sees.DEFAULT_PER_HOUR if per_hour is None else max(int(per_hour), 0)
-            )
+            per_hour = _per_hour(config)
             service = kibana.service_of(config)
             url = config["elasticsearch_url"]
 
@@ -815,7 +1035,7 @@ def sweep() -> WazuhSeesReport:
                         (dec, name)
                         for _, rid in active
                         for dec in _archived(lineage(rid)[0], archive)
-                        for name in reads[rid]
+                        for name in asks[rid]
                     }
                     if why or not pairs:
                         return why, parts, {}
@@ -835,21 +1055,46 @@ def sweep() -> WazuhSeesReport:
 
             why, parts, answers = asyncio.run(_run())
         results: Dict[RuleKey, Dict[str, Any]] = {}
+        # key -> (result, rule id, its field answer, the decoders it was asked of)
+        pending: Dict[RuleKey, Tuple[Dict[str, Any], str, Any, Tuple[str, ...]]] = {}
+        archive, alerts = parts.get(ARCHIVES), parts.get(ALERTS)
         for key, rid in active:
             decs, anc = lineage(rid)
             if why:
-                results[key] = _unknown(why, _source(decs))
+                pending[key] = (_unknown(why, _source(decs)), rid, None, ())
                 continue
-            archive, alerts = parts.get(ARCHIVES), parts.get(ALERTS)
             verdict = _verdict(decs, anc, archive, alerts)
-            if verdict is not None:
-                verdict = _with_fields(
-                    verdict, rid, decs, reads[rid], archive, alerts, answers
-                )
             if verdict is None:
                 report.left += 1
-            else:
-                results[key] = verdict
+                continue
+            streams = _asked(verdict, rid, decs, asks[rid], archive, alerts)
+            answer = _held(streams, asks[rid], answers)
+            after = _with_fields(
+                verdict, rid, decs, asks[rid], archive, alerts, answers
+            )
+            if after is None:
+                report.left += 1
+                continue
+            pending[key] = (after, rid, answer, tuple(sorted(streams)))
+        gone = {
+            (f, decs)
+            for k, (_, _, answer, decs) in pending.items()
+            for f in _gone(answer, prior.get(k) or {})
+        }
+        found = (
+            _lookup(config, report, gone, ARCHIVES, "data.", NAMES_KEY, _mapped_query)
+            if gone
+            else {}
+        )
+        for key, (after, rid, answer, decs) in pending.items():
+            results[key] = _fielded(
+                after,
+                reads[rid],
+                asks[rid],
+                answer,
+                prior.get(key) or {},
+                {f: names for (f, d), names in found.items() if d == decs},
+            )
         report.written = sees.write_check("sees", results, source=wazuh.SOURCE)
     except Exception as exc:  # noqa: BLE001 -- the sync's own report stands
         logger.warning("detection rules: Wazuh Sees sweep failed: %s", exc)

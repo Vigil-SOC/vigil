@@ -7,7 +7,7 @@ manager run, as core/detections/inventory syncs them into Postgres.
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from core.agents.projections import read_projection
 from core.detections.exceptions import edit_exception
@@ -31,16 +31,20 @@ from core.detections.reconstruction import (
     coverage_report,
     reconstruct,
     span_for_steps,
+    step_layers,
     steps_from_dispatch_results,
+    variation_counts,
 )
 from core.detections.replay import replay_sigma
 from core.workflows.workflow_run_service import run_unreadable
 
 
-def _name_rules(report: Dict[str, Any]) -> None:
+def _name_rules(report: Dict[str, Any], variations: bool = False) -> None:
     """Each step's rule-origin citations named by the version that fired them
     (``catalog.resolve_findings``), as ``rules`` on the step; LogLM and probe
-    citations are never a rule."""
+    citations are never a rule. With ``variations`` (a run's stored emulator
+    answers only), each technique row with labelled steps is counted by variation
+    in the same session (``_count_variations``)."""
     from core.detections.inventory.caught import _SKIPPED, resolve_cited
     from core.storage.connection import get_db_manager
 
@@ -51,10 +55,21 @@ def _name_rules(report: Dict[str, Any]) -> None:
         for c in s.get("citations") or []
         if c.get("finding_id") and c.get("data_source") not in _SKIPPED
     ]
-    if not cites:
+    labelled = variations and any(s.get("variation") for s in steps)
+    if not cites and not labelled:
         return
     with get_db_manager().session_scope() as session:
         resolved = resolve_cited(session, {c["finding_id"] for c in cites})
+        _attach_rules(steps, cites, resolved)
+        if labelled:
+            _count_variations(session, report)
+
+
+def _attach_rules(
+    steps: List[Dict[str, Any]],
+    cites: List[Dict[str, Any]],
+    resolved: Dict[str, Dict[str, Any]],
+) -> None:
     for c in cites:
         r = resolved.get(c["finding_id"]) or {}
         if r.get("resolved"):
@@ -70,6 +85,137 @@ def _name_rules(report: Dict[str, Any]) -> None:
             if "rule" in c
         }
         s["rules"] = list(named.values())
+
+
+def _held_passes(session: Any, hosts: Set[str]) -> List[Dict[str, Any]]:
+    """Rules whose latest version holds a Caught pass from a run on one of
+    ``hosts`` (casefold): each rule's id, name, source and the pass's technique.
+    A copy still in shadow whose pass came from its own search is left out: it
+    writes no Findings, so it would always read 0 of n (as Caught's miss path)."""
+    from sqlalchemy import func, or_, select
+
+    from core.detections.inventory.caught import _JUDGED, CHECK
+    from core.storage.models import DetectionRule, DetectionRuleVersion
+
+    held = DetectionRuleVersion.checks[CHECK]
+    stage = catalog.CURRENT_STAGE
+    return [
+        {
+            "rule_id": rid,
+            "name": name,
+            "source": source,
+            "technique": technique,
+            "hostname": host.casefold(),
+        }
+        for rid, name, source, technique, host in session.execute(
+            select(
+                DetectionRule.id,
+                DetectionRule.name,
+                DetectionRule.source,
+                held["technique"].astext,
+                held["hostname"].astext,
+            )
+            .join(DetectionRule, DetectionRule.id == DetectionRuleVersion.rule_id)
+            .outerjoin(stage, stage.c.rule_id == DetectionRule.id)
+            .where(
+                _JUDGED,
+                or_(
+                    held["shadow"].astext.is_(None),
+                    stage.c.stage.is_distinct_from("shadow"),
+                ),
+                DetectionRuleVersion.version == DetectionRule.latest_version,
+                held["result"].astext == "pass",
+                func.lower(held["hostname"].astext).in_(hosts),
+                held["technique"].astext.isnot(None),
+            )
+        )
+    ]
+
+
+def _count_variations(session: Any, report: Dict[str, Any]) -> None:
+    """Each technique row with labelled steps gains ``variations`` (each label's
+    verdict, the rules that caught it and its layers, with the counts),
+    ``by_rule`` and ``by_layer``, all through ``variation_counts`` (#6787).
+
+    A rule caught a step when a version the step names in ``rules`` belongs to a
+    rule declaring the technique at parent level, as Caught requires. Rules in
+    view: those that caught a variation, and those whose latest version holds a
+    Caught pass for the technique on a host the variations ran on (0 of n)."""
+    from core.detections.inventory.caught import declared_versions
+    from core.threat_intel.mitre_lookup import technique_parent
+
+    rows = [
+        t
+        for t in report.get("techniques") or []
+        if any(s.get("variation") for s in t.get("steps") or [])
+    ]
+    keys = {
+        (r["rule_id"], r["version"])
+        for t in rows
+        for s in t["steps"]
+        for r in s.get("rules") or []
+    }
+    declared = declared_versions(session, keys)
+    hosts = {
+        str(s["hostname"]).casefold()
+        for t in rows
+        for s in t["steps"]
+        if s.get("variation") and s.get("hostname")
+    }
+    passes = _held_passes(session, hosts) if hosts else []
+
+    for row in rows:
+        parent = technique_parent(row["technique_id"])
+        steps = row["steps"]
+        mine = [s for s in steps if s.get("variation")]
+        on = {str(s.get("hostname") or "").casefold() for s in mine}
+
+        def caught_rules(step: Dict[str, Any]) -> Dict[int, Dict[str, Any]]:
+            return {
+                r["rule_id"]: r
+                for r in step.get("rules") or []
+                if parent in (declared.get((r["rule_id"], r["version"])) or ("", ()))[1]
+            }
+
+        in_view = {
+            rid: {k: r[k] for k in ("rule_id", "name", "source")}
+            for s in mine
+            for rid, r in caught_rules(s).items()
+        }
+        for p in passes:
+            if technique_parent(p["technique"]) == parent and p["hostname"] in on:
+                in_view.setdefault(
+                    p["rule_id"], {k: p[k] for k in ("rule_id", "name", "source")}
+                )
+
+        # Caught by some layer; a probe-only citation is none (decision 6).
+        overall = variation_counts(steps, lambda s: bool(step_layers(s)), step_layers)
+        for entry in overall["labels"]:
+            step = entry.pop("step", None)
+            if step is not None:
+                entry["rules"] = [
+                    {k: r[k] for k in ("rule_id", "version", "name")}
+                    for r in (
+                        caught_rules(step).values()
+                        if entry["verdict"] == "caught"
+                        else ()
+                    )
+                ]
+        row["variations"] = overall
+
+        by_rule = []
+        for rid, rule in in_view.items():
+            counts = variation_counts(steps, lambda s, r=rid: r in caught_rules(s))
+            counts.pop("labels")
+            by_rule.append({**rule, **counts})
+        row["by_rule"] = by_rule
+
+        layers = sorted({layer for s in mine for layer in step_layers(s)})
+        row["by_layer"] = {}
+        for layer in layers:
+            counts = variation_counts(steps, lambda s, x=layer: x in step_layers(s))
+            counts.pop("labels")
+            row["by_layer"][layer] = counts
 
 
 async def _readable_emulations(
@@ -238,7 +384,8 @@ class SecurityDetectionsTools:
         if read is not None:
             # What the run's emulators reported that is not scored, beside the techniques.
             report.update(read.notes())
-        await asyncio.to_thread(_name_rules, report)
+        # Variations are counted only from a run's stored emulator answers.
+        await asyncio.to_thread(_name_rules, report, read is not None)
         if run_id:
             report["run_id"] = run_id
         return report
@@ -279,7 +426,8 @@ class SecurityDetectionsTools:
             caught: Optional filter: "pass" for versions that alerted on a real
                 attack step, "fail" for those a later emulation showed missing it,
                 "untested" for those with no result
-            rule_id: When set, return that one rule plus a page of its judged-false
+            rule_id: When set, return that one rule with its latest version's
+                query and parsed content (its text), plus a page of its judged-false
                 determinations. Without it the call stays a list and builds no page.
             offset: Where that page starts. Ignored without rule_id.
             held: Optional filter: repo rules the import check holds from
@@ -289,20 +437,24 @@ class SecurityDetectionsTools:
             List of matching detection rules, each with its status, checks,
             caught_at (its stored Caught result's time) and stale (that result is
             a pass older than the rollout limits' caught_max_days), and
-            whether it is flagged and held; an overlay rule also with its stage and stage
+            whether it is flagged and held; checks.resilience, when held, is the
+            version's newest compose run's variation result (caught of total
+            labelled tests, the labels missed) with its own ``stale``; an overlay rule also with its stage and stage
             rows; a single hit also carries its recent check changes. With
-            rule_id, that one rule plus ``judged_false``.
+            rule_id, that one rule with ``query``, ``content`` and
+            ``description``, plus ``judged_false``.
         """
         try:
             rid = _rule_id(rule_id)
         except ValueError:
             return {"error": "rule_id must be a detection rule id"}
         if rid is not None:
-            hits = catalog.search("", None, 1, rule_id=rid)
-            if not hits:
+            # The hit with its latest version's query and parsed content, to redraft from.
+            detail = catalog.rule_detail(rid)
+            if detail is None:
                 return {"error": f"No detection rule {rid}"}
             return {
-                **hits[0],
+                **detail,
                 "judged_false": judged_false_page(
                     rid, _offset(offset), _page_size(limit)
                 ),
@@ -361,6 +513,8 @@ class SecurityDetectionsTools:
         since_days: int = 30,
         techniques: Any = None,
         since: Optional[datetime] = None,
+        mine: bool = False,
+        principal_id: Optional[str] = None,
         **_kwargs: object,
     ) -> Dict:
         """Techniques seen on stored alerts that no active rule declares, with what it cannot say,
@@ -379,6 +533,9 @@ class SecurityDetectionsTools:
                 its reason, never as a gap.
             since: The daily gaps run's marker: only alerts stored, and proven
                 Verdicts concluded, at or after it are counted. Not offered to the model.
+            mine: rule_health lists only the source and field items a team of the
+                caller (the tool principal's person, or ``principal_id``) owns; with
+                no caller, none.
         """
         # A model may send "30"; keep the window within what timedelta can hold.
         since_days = min(max(int(since_days), 0), 3650)
@@ -431,7 +588,14 @@ class SecurityDetectionsTools:
             since,
             await _readable_emulations(since_days, since),
         )
-        report["rule_health"] = catalog.rule_health()
+        if mine and principal_id is None:
+            from core.auth.tool_principal import current_claims
+
+            claims = current_claims()
+            principal_id = claims.person_id if claims else None
+        report["rule_health"] = catalog.rule_health(
+            mine=(principal_id or "") if mine else None
+        )
         return report
 
     async def get_coverage_stats(self, source_type: Optional[str] = None) -> Dict:
@@ -465,8 +629,9 @@ class SecurityDetectionsTools:
     async def emulate_next(self, **_kwargs: object) -> Dict:
         """The coverage map's techniques in the order to emulate next (no rule,
         unproven, proven with nothing caught, caught with every catch stale,
-        then the rest), as coverage() orders them. Says nothing about which
-        tests an emulation runner holds."""
+        caught with a fresh result that missed a variation (``caught_variations``,
+        the lowest fresh ratio), then the rest), as coverage() orders them. Says
+        nothing about which tests an emulation runner holds."""
         report = await asyncio.to_thread(coverage.coverage)
         rows = {row["technique"]: row for row in report["techniques"]}
         keys = (
@@ -478,6 +643,7 @@ class SecurityDetectionsTools:
             "caught",
             "caught_stale",
             "caught_at",
+            "caught_variations",
         )
         return {
             "techniques": [

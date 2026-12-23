@@ -8,14 +8,14 @@ an alert back (#4850). A second queued row for the same finding is a no-op:
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from core.storage.connection import get_db_manager
-from core.storage.models import IntakeTrigger
+from core.storage.models import Case, IntakeTrigger
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -82,6 +82,57 @@ def insert_intake_trigger(
     # A refused insert rolls back to here, so the caller's transaction stays usable.
     with session.begin_nested():
         return _run(session)
+
+
+def queue_case_review(
+    session: Session,
+    case_id: str,
+    finding_ids: Iterable[str],
+    priority: str,
+    route: Optional[Callable[[], Tuple[str, List[str]]]] = None,
+) -> Tuple[bool, List[str]]:
+    """Queue a second look at the Case for these alerts, or add them to the one
+    already queued, raising its priority and keeping its workflow. The daemon and
+    a case merge both write these rows, so the Case row is locked first and one
+    stays queued per Case. ``route`` picks the workflow of a new row (without it
+    the drain falls back). Joins the caller's session and does not commit it.
+    Returns ``(inserted, notes of routes skipped choosing the workflow)``."""
+    session.query(Case.case_id).filter(
+        Case.case_id == case_id
+    ).with_for_update().first()
+    row = (
+        session.query(IntakeTrigger)
+        .filter(
+            IntakeTrigger.kind == "case_review",
+            IntakeTrigger.state == "queued",
+            IntakeTrigger.payload["case_id"].astext == case_id,
+        )
+        .order_by(IntakeTrigger.id)
+        # Held to commit, so a drain claiming it sees what this adds.
+        .with_for_update()
+        .first()
+    )
+    if row is not None:
+        payload = dict(row.payload or {})
+        ids = list(payload.get("finding_ids") or [])
+        ids += [i for i in dict.fromkeys(finding_ids) if i not in ids]
+        # A new dict, so SQLAlchemy sees the change.
+        row.payload = {**payload, "finding_ids": ids}
+        row.priority = min(
+            (row.priority or "unknown", priority), key=SEVERITY_BANDS.index
+        )
+        return False, []
+    payload: Dict[str, Any] = {
+        "case_id": case_id,
+        "finding_ids": list(dict.fromkeys(finding_ids)),
+    }
+    notes: List[str] = []
+    if route is not None:
+        payload["workflow_id"], notes = route()
+    insert_intake_trigger(
+        kind="case_review", priority=priority, payload=payload, session=session
+    )
+    return True, notes
 
 
 def finding_has_intake_row(finding_id: str) -> bool:
