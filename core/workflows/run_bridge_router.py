@@ -770,23 +770,18 @@ def _add_activity(
 ) -> None:
     from core.storage.database_data_service import DatabaseDataService
 
-    data = DatabaseDataService()
-    case = data.get_case(case_id)
-    if not case:
+    entry = {
+        "timestamp": utcnow().isoformat() + "Z",
+        "activity_type": activity_type,
+        "description": description,
+        "details": details,
+        **activity_actor(),
+    }
+    # Added under the case's lock, so an entry written meanwhile stays.
+    written = DatabaseDataService().append_to_case(case_id, {"activities": entry})
+    if written is None:
         logger.warning("case %s is gone; %s not recorded on it", case_id, activity_type)
-        return
-
-    activities = list(case.get("activities") or [])
-    activities.append(
-        {
-            "timestamp": utcnow().isoformat() + "Z",
-            "activity_type": activity_type,
-            "description": description,
-            "details": details,
-            **activity_actor(),
-        }
-    )
-    if not data.update_case(case_id, activities=activities):
+    elif not written:
         # Not written: a caller that retries (the delivery) must hear of it.
         raise RuntimeError(f"could not write {activity_type} on case {case_id}")
 
@@ -1281,8 +1276,8 @@ def _names_something(title: str) -> bool:
 # when it was or there was nothing to apply.
 def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[str]:
     from core.cases.agent_closure import service_session
-    from core.storage.database_data_service import DatabaseDataService
     from core.storage.models import Case
+    from core.storage.service import append_to_case, case_for_write, in_database
 
     new = " ".join((title or "").split())[:TITLE_MAX]
     if not new:
@@ -1290,9 +1285,12 @@ def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[s
     try:
         # The case row stays locked from the read to the write, so a person's
         # edit made meanwhile is waited for and then seen, never overwritten.
+        # A run's own write, so waited for without a limit; Postgres in demo mode too.
         with service_session() as session:
-            case = session.get(Case, case_id, with_for_update=True)
-            if case is None or str(case.status or "").lower() == "closed":
+            case = case_for_write(in_database(session), case_id, wait=True)
+            if not isinstance(case, Case):
+                return "the case is gone"
+            if str(case.status or "").lower() == "closed":
                 return "the case is closed"
             activities = list(case.activities or [])
             if any(a.get("activity_type") == TITLE_EDITED for a in activities):
@@ -1327,17 +1325,14 @@ def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[s
                     "details": {"run_id": run_id, "title": new, "reason": refusal},
                 }
                 changes = {}
-            activities.append(
-                {
-                    "timestamp": utcnow().isoformat() + "Z",
-                    **entry,
-                    **activity_actor(session=session),
-                }
+            entry = {
+                "timestamp": utcnow().isoformat() + "Z",
+                **entry,
+                **activity_actor(session=session),
+            }
+            append_to_case(
+                session, case_id, {"activities": entry}, wait=True, **changes
             )
-            if not DatabaseDataService().update_case(
-                case_id, session=session, activities=activities, **changes
-            ):
-                logger.error("could not retitle case %s", case_id)
             return refusal
     except Exception:
         logger.exception("could not apply the title of %s to case %s", run_id, case_id)

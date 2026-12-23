@@ -615,6 +615,61 @@ def case_for_write(session, case_id: str, *, wait: bool = False):
     return case
 
 
+def in_database(session):
+    """``session``, its gate taking the database row even in demo mode: for
+    Vigil's own writers to cases that live in Postgres whatever the toggle
+    (#2236), which would otherwise find the demo case, or none."""
+    session.info["case_demo"] = False
+    return session
+
+
+# Lists kept in an order of their own rather than the order written: a timeline
+# runs by when things happened.
+_LIST_ORDER = {"timeline": "timestamp"}
+
+
+def write_case(session, case: Case, updates: Dict[str, Any]) -> None:
+    """Assign ``updates`` to a case taken through ``case_for_write``, with one
+    trail entry for the write. Unknown names are ignored."""
+    before, after = {}, {}
+    for key, value in updates.items():
+        if hasattr(case, key):
+            before[key], after[key] = getattr(case, key), value
+            setattr(case, key, value)
+    case.updated_at = utcnow()
+    session.flush()
+    if writer := case_trail_hook.writer(session):
+        writer.append_update(session, case.case_id, before, after)
+
+
+def append_to_case(
+    session,
+    case_id: str,
+    entries: Dict[str, Any],
+    *,
+    wait: bool = False,
+    **updates,
+) -> Optional[Case]:
+    """Add one entry to each named list column, read and written under the
+    case's lock, so an addition made at the same moment is not written away.
+
+    ``updates`` are other columns set in the same write (a title with its
+    title-edit entry). One trail entry; an activity or step appended alone
+    keeps its own index on it. The case, or None when there is none to write.
+    """
+    case = case_for_write(session, case_id, wait=wait)
+    if not isinstance(case, Case):
+        return None
+    for column, entry in entries.items():
+        # A new list, so the old one stays as the trail's "before".
+        items = [*(getattr(case, column) or []), entry]
+        if key := _LIST_ORDER.get(column):
+            items.sort(key=lambda e: e.get(key) or "")
+        updates[column] = items
+    write_case(session, case, updates)
+    return case
+
+
 class DatabaseService:
     """Service layer for database operations."""
 
@@ -1580,18 +1635,50 @@ class DatabaseService:
             # Finding links are their own rows (add_finding_to_case), not a
             # column this update can assign.
             updates.pop("finding_ids", None)
-            before, after = {}, {}
-            for key, value in updates.items():
-                if hasattr(case, key):
-                    before[key], after[key] = getattr(case, key), value
-                    setattr(case, key, value)
-
-            case.updated_at = utcnow()
-            session.flush()
-            if writer := case_trail_hook.writer(session):
-                writer.append_update(session, case_id, before, after)
+            write_case(session, case, updates)
             logger.info(f"Updated case: {case_id}")
             return True
+
+    @default_on_error(False, passthrough=case_trail_hook.RAISED)
+    def append_to_case(
+        self,
+        case_id: str,
+        entries: Dict[str, Any],
+        *,
+        session=None,
+        wait: bool = False,
+        **updates,
+    ) -> Optional[bool]:
+        """Add one entry to each list in ``entries`` (column -> entry), under
+        the case's lock. See the module's ``append_to_case``.
+
+        True when written, None when there is no case to write, False when the
+        write failed.
+        """
+        with self._scope(session) as session:
+            if append_to_case(session, case_id, entries, wait=wait, **updates) is None:
+                logger.warning(f"Case not found: {case_id}")
+                return None
+            return True
+
+    @default_on_error(False, passthrough=case_trail_hook.RAISED)
+    def add_case_techniques(
+        self, case_id: str, technique_ids: Sequence[str], *, wait: bool = False
+    ) -> Optional[Dict[str, List[str]]] | bool:
+        """Union ``technique_ids`` into the case's techniques under its lock.
+
+        ``{"added": [...], "all": [...]}``; None when there is no case, False
+        when the write failed.
+        """
+        with self.db_manager.session_scope() as session:
+            case = case_for_write(session, case_id, wait=wait)
+            if not isinstance(case, Case):
+                return None
+            before = set(case.mitre_techniques or [])
+            combined = sorted(before | set(technique_ids))
+            if combined != sorted(before):
+                write_case(session, case, {"mitre_techniques": combined})
+            return {"added": sorted(set(technique_ids) - before), "all": combined}
 
     @default_on_error(False, passthrough=case_trail_hook.RAISED)
     def delete_case(self, case_id: str) -> bool:

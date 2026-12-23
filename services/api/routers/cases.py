@@ -135,9 +135,12 @@ async def clear_all_cases(
 @router.post(
     "/{case_id}/activities", dependencies=_CASES_WRITE, response_model=CaseSchema
 )
-async def add_case_activity(case_id: str, activity: ActivityAdd):
+def add_case_activity(case_id: str, activity: ActivityAdd):
     """
     Add an activity/action to a case.
+
+    Not async: the append waits for the case's lock, which must not stall the
+    event loop a holder needs to commit.
 
     Args:
         case_id: The case ID
@@ -170,7 +173,7 @@ async def add_case_activity(case_id: str, activity: ActivityAdd):
 @router.post(
     "/{case_id}/resolution-steps", dependencies=_CASES_WRITE, response_model=CaseSchema
 )
-async def add_resolution_step(case_id: str, step: ResolutionStepAdd):
+def add_resolution_step(case_id: str, step: ResolutionStepAdd):
     """
     Add a resolution step to a case.
 

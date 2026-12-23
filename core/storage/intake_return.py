@@ -172,14 +172,15 @@ def _note(
     finding_id: str,
     actor: dict,
 ) -> None:
-    case.activities = [
-        *(case.activities or []),
-        {
-            "timestamp": utcnow().isoformat() + "Z",
-            "activity_type": activity_type,
-            "description": description,
-            "details": {"finding_id": finding_id},
-            **actor,
-        },
-    ]
-    session.flush()
+    # Imported here: the gate's module imports this one.
+    from core.storage.service import append_to_case
+
+    entry = {
+        "timestamp": utcnow().isoformat() + "Z",
+        "activity_type": activity_type,
+        "description": description,
+        "details": {"finding_id": finding_id},
+        **actor,
+    }
+    # The removal already holds the case; this adds the note and its trail entry.
+    append_to_case(session, case.case_id, {"activities": entry}, wait=True)

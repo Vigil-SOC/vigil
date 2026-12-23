@@ -34,7 +34,7 @@ from core.cases import (
     case_records_service,
     case_trail,
 )
-from core.cases.agent_closure import title_edited_activities
+from core.cases.agent_closure import title_edited_activity
 from core.cases.assignee import (
     owner_states,
     require_current_owner,
@@ -1038,10 +1038,12 @@ def update_case(
 
     # Build updates dict
     updates = {}
+    # One new entry per list, added under the lock with the rest of the write.
+    entries = {}
     if case_data.title is not None:
         updates["title"] = case_data.title
-        if edited := title_edited_activities(case, case_data.title):
-            updates["activities"] = edited
+        if edited := title_edited_activity(case, case_data.title):
+            entries["activities"] = edited
     if case_data.description is not None:
         updates["description"] = case_data.description
     if case_data.status is not None:
@@ -1065,13 +1067,10 @@ def update_case(
             require_case_owner_on_team(session, case, named, case_id)
             require_owner_reads(session, case, named)
     if case_data.notes is not None:
-        updates["notes"] = [
-            *(case.get("notes") or []),
-            {
-                "timestamp": utcnow().isoformat() + "Z",
-                "content": case_data.notes,
-            },
-        ]
+        entries["notes"] = {
+            "timestamp": utcnow().isoformat() + "Z",
+            "content": case_data.notes,
+        }
 
     # Open work keeps a current owner or none, whatever this save changed.
     require_current_owner(
@@ -1092,7 +1091,7 @@ def update_case(
 
     # The write and a close share this session: a refused trail append raises
     # (500, nothing written); Paused is a 503.
-    if not data_service.update_case(case_id, session=session, **updates):
+    if not data_service.append_to_case(case_id, entries, session=session, **updates):
         raise HTTPException(status_code=500, detail="Failed to update case")
 
     if "assignee" in updates:
