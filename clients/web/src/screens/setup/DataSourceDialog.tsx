@@ -96,9 +96,10 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
   // only sources with a live MCP server behind them and a form to fill; the rest are dead ends
   const dataSources = useMemo(() => {
     if (!availableServers) return []
-    return catalog.filter(
-      (i) => i.fields.length > 0 && DATA_SOURCE_CATEGORIES.has(i.category) && availableServers.has(serverForIntegration(i.id)),
-    )
+    return catalog
+      .filter((i) => i.fields.length > 0 && DATA_SOURCE_CATEGORIES.has(i.category) && availableServers.has(serverForIntegration(i.id)))
+      // alert sources (Vigil collects their findings) take the first tiles; served ones merge in last
+      .sort((a, b) => Number(!sourceOf(a)) - Number(!sourceOf(b)))
   }, [availableServers, catalog])
 
   const found = useMemo(() => {
