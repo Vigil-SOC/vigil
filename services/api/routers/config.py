@@ -1137,16 +1137,6 @@ def _read_not_needed() -> List[str]:
     return [s for s in steps if isinstance(s, str) and s in SETUP_STEP_IDS]
 
 
-@router.get(
-    "/setup-steps/not-needed",
-    response_model=SetupNotNeeded,
-    dependencies=_PLATFORM_READ,
-)
-def get_setup_not_needed():
-    """The setup steps an admin marked Not needed for this install."""
-    return SetupNotNeeded(steps=_read_not_needed())
-
-
 @router.put(
     "/setup-steps/not-needed",
     response_model=SetupNotNeeded,

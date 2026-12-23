@@ -4437,11 +4437,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Setup Not Needed
-         * @description The setup steps an admin marked Not needed for this install.
-         */
-        get: operations["get_api_config_setup-steps_not-needed"];
+        get?: never;
         /**
          * Put Setup Not Needed
          * @description Replace the install's Not needed list. Audited like any system config.
@@ -32045,37 +32041,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SetupStepsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    "get_api_config_setup-steps_not-needed": {
-        parameters: {
-            query?: never;
-            header?: {
-                authorization?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SetupNotNeeded"];
                 };
             };
             /** @description Validation Error */
