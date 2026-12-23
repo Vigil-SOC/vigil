@@ -352,7 +352,11 @@ export function modelCallsByTurn(
 // provider reported none; cost_usd is null when nothing priced the call or its usage is unknown.
 export interface ModelRow {
   role: string;
+  // The model that answered. When the gateway fell back: the provider it answered on, and the
+  // route asked for ("<provider>/<model>").
   model_id: string;
+  served_via?: string;
+  fallback_from?: string;
   outcome: "ok" | "failed" | "unrecorded" | "no_outcome";
   duration_ms?: number;
   tokens: { input: number; output: number } | null;
@@ -375,6 +379,9 @@ export function modelRowOf(one: ModelCall): ModelRow {
   return {
     role: one.role,
     model_id: one.model_id,
+    ...(spend?.fallback_from === undefined
+      ? {}
+      : { served_via: spend.provider_type, fallback_from: `${spend.fallback_from.provider_type}/${spend.fallback_from.model_id}` }),
     outcome,
     ...(one.ms === null ? {} : { duration_ms: one.ms }),
     tokens: reported ? { input: spend.tokens?.input ?? 0, output: spend.tokens?.output ?? 0 } : null,

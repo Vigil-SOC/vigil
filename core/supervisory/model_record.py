@@ -183,8 +183,7 @@ class _Owner:
 def _configured() -> tuple[list, set]:
     """Active provider rows (plain copies), and each configured (provider id,
     model): a provider's default model, and every assignment's model and fallback."""
-    from core.llm.providers.registry import FALLBACK_KEY, get_registry
-    from core.llm.target import blank_model
+    from core.llm.providers.registry import fallback_of, get_registry
     from core.storage.models import LLMProviderConfig
 
     with unit_of_work() as session:
@@ -208,9 +207,12 @@ def _configured() -> tuple[list, set]:
         (p.provider_id, p.default_model) for p in providers if p.default_model
     }
     for a in get_registry().get_all_assignments().values():
-        for model in (a.model_id, blank_model((a.settings or {}).get(FALLBACK_KEY))):
-            if model and a.provider_id in active:
-                configured.add((a.provider_id, model))
+        for pair in (
+            (a.provider_id, a.model_id),
+            fallback_of(a.provider_id, a.settings),
+        ):
+            if pair and pair[1] and pair[0] in active:
+                configured.add(pair)
     return providers, configured
 
 

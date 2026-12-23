@@ -42,6 +42,7 @@ from core.llm.system_prompt import operator_instructions
 from core.llm.target import (
     NO_PROVIDER_DETAIL,
     component_fallback,
+    fallback_route,
     model_for,
     provider_for,
     resolve_effort,
@@ -413,6 +414,7 @@ async def chat_stream(
             raise HTTPException(status_code=503, detail=NO_PROVIDER_DETAIL)
         model = model_for(active_provider, resolved_model, fallback, component)
         provider_type = active_provider.provider_type
+        route = fallback_route(component, provider_type, model)
 
         # Whatever MCP integrations are connected right now (VirusTotal, OTX,
         # MISP, Shodan, …), refreshed per turn, no restart. Not declared one by
@@ -428,6 +430,7 @@ async def chat_stream(
             integrations_line(mcp_tools, registry.tool_servers()),
             _context_window(provider_id, provider_type, model),
             run_content,
+            route,
         )
 
     (
@@ -439,6 +442,7 @@ async def chat_stream(
         connected,
         context_window,
         run_content,
+        fallback,
     ) = await asyncio.to_thread(setup)
 
     turns = _turns_of(request.messages)
@@ -491,6 +495,7 @@ async def chat_stream(
             provider=provider_type,
             effort=resolve_effort("chat_default"),
             context_window=context_window,
+            fallback=fallback,
             # Per turn, so a saved change reaches the next message.
             instructions=await asyncio.to_thread(operator_instructions),
         ),

@@ -19,7 +19,7 @@ import {
   type Status,
   type TurnConfig,
 } from "./loop.js";
-import { ProviderError, stopCauseOf, type Message, type ToolCall, type ToolSchema, type Turn, type TurnRequest } from "./provider.js";
+import { ProviderError, stopCauseOf, type Message, type Served, type ToolCall, type ToolSchema, type Turn, type TurnRequest } from "./provider.js";
 import { assemble, canonical, DEFAULT_FOLD, maskedMessage, prefixOf, renderFacts, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
 import { failuresOf, renderBrief, type Failed, type Phase, type Recorded } from "./brief.js";
 import { createHash } from "node:crypto";
@@ -753,8 +753,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // non-negative, so the symptom is not a crash but a ceiling that quietly shrinks
     // -- the overrun this release exists to prevent, arriving by the other door.
     // The call's outcome and its requests ride on its one spend, so the cost folds stay as they are.
-    const settle = async (tokens: TokenCounts, how: Pick<SpendPayload, "outcome" | "error" | "attempts" | "usage_reported">): Promise<SpendPayload> => {
-      const payload = { ...(await this.priced(tokens)), ...how };
+    const settle = async (tokens: TokenCounts, how: Pick<SpendPayload, "outcome" | "error" | "attempts" | "usage_reported">, served?: Served): Promise<SpendPayload> => {
+      const payload = { ...(await this.priced(tokens, served)), ...how };
       settled = true;
       await this.journal(payload);
       return payload;
@@ -772,7 +772,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
         }
         else {
           billed = true;
-          yield { type: "usage", payload: await settle(event.tokens, { outcome: "ok", ...(event.attempts === undefined ? {} : { attempts: event.attempts }) }) };
+          yield { type: "usage", payload: await settle(event.tokens, { outcome: "ok", ...(event.attempts === undefined ? {} : { attempts: event.attempts }) }, event.served) };
         }
       }
     } catch (error) {
@@ -827,13 +827,15 @@ class Run<T, Kinds extends Record<string, unknown>> {
 
   // Priced before recorded, so the spend fold is in dollars and the pool has something
   // to hold. Null when nothing priced it: an unpriced call is not a free one.
-  private async priced(tokens: TokenCounts): Promise<SpendPayload> {
-    const model_id = this.harness.provider.model;
-    const provider_type = this.harness.provider.provider_type;
+  // A call the gateway's fallback answered is priced and named as that model.
+  private async priced(tokens: TokenCounts, served?: Served): Promise<SpendPayload> {
+    const asked = { model_id: this.harness.provider.model, provider_type: this.harness.provider.provider_type };
+    const { model_id, provider_type } = served ?? asked;
     const priced = await this.harness.budget.priceOf(model_id, provider_type, tokens);
     const payload: SpendPayload = {
       model_id,
       provider_type,
+      ...(served === undefined ? {} : { fallback_from: asked }),
       role: this.cfg.role,
       tokens,
       cost_usd: priced.cost_usd,

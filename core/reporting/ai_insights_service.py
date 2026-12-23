@@ -12,7 +12,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.time import utcnow
 
@@ -209,7 +209,7 @@ Provide ONLY the JSON array, no other text."""
             from core.llm.gateway.gateway import get_llm_gateway
 
             # The lookups read the database: keep them off the loop.
-            provider_id, model = await asyncio.to_thread(_resolve_target)
+            provider_id, model, fallback = await asyncio.to_thread(_resolve_target)
             gateway = await get_llm_gateway()
             result = await gateway.submit(
                 prompt=context,
@@ -218,6 +218,7 @@ Provide ONLY the JSON array, no other text."""
                 temperature=0.3,
                 provider_id=provider_id,
                 caller="ai_insights",
+                fallback=fallback,
             )
             if result is None:
                 raise ValueError("Empty response from LLM queue")
@@ -353,14 +354,25 @@ Provide ONLY the JSON array, no other text."""
         )
 
 
-def _resolve_target() -> Tuple[str, str]:
-    """(provider_id, model) for ``reporting``, else the default provider's own."""
-    from core.llm.target import model_for, provider_for, resolve_dispatch
+def _resolve_target() -> Tuple[str, str, Optional[str]]:
+    """(provider_id, model, fallback route) for ``reporting``, else the default
+    provider's own model and no fallback."""
+    from core.llm.target import (
+        fallback_route,
+        model_for,
+        provider_for,
+        resolve_dispatch,
+    )
 
     resolved = resolve_dispatch(COMPONENT)
     if resolved is not None:
-        return resolved[0].provider_id, resolved[1]
+        provider, model = resolved
+        return (
+            provider.provider_id,
+            model,
+            fallback_route(COMPONENT, provider.provider_type, model),
+        )
     provider = provider_for(None)
     if provider is None:
         raise RuntimeError("no LLM provider is configured")
-    return provider.provider_id, model_for(provider, None, None, COMPONENT)
+    return provider.provider_id, model_for(provider, None, None, COMPONENT), None

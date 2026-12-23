@@ -52,6 +52,12 @@ export interface Turn {
   reasoning?: string;
 }
 
+// The model that answered when the gateway fell back to the run's fallback route.
+export interface Served {
+  model_id: string;
+  provider_type: string;
+}
+
 // Usage arrives before the stream ends, so a call that dies afterwards has still
 // reported what it spent. Tool calls come last, once the model has asked for them.
 export type ProviderEvent =
@@ -59,7 +65,8 @@ export type ProviderEvent =
   // What a reasoning model thinks before it answers. Shown to the reader, never sent back.
   | { type: "reasoning_delta"; text: string }
   // attempts: every request the call took, where the surface records them.
-  | { type: "usage"; tokens: TokenCounts; attempts?: ModelAttempt[] }
+  // served: who answered, set only when the gateway fell back from the asked-for model.
+  | { type: "usage"; tokens: TokenCounts; attempts?: ModelAttempt[]; served?: Served }
   | { type: "tool_call"; call: ToolCall };
 
 // Exactly one model call, streamed. The loop belongs to the harness, which keeps
