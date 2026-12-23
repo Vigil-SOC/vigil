@@ -228,6 +228,18 @@
   color: var(--tx0);
 }
 
+.home-screen .home-step-skip:disabled {
+  cursor: default;
+  color: var(--tx3);
+}
+
+/* Not now and, for an admin, Not needed */
+.home-screen .home-step-skips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
 .home-screen .home-step-act {
   display: inline-flex;
   align-items: center;

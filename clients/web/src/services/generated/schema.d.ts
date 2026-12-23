@@ -4430,6 +4430,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/setup-steps/not-needed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Setup Not Needed
+         * @description Mark setup steps Not needed for the install, or bring them back.
+         */
+        put: operations["put_api_config_setup-steps_not-needed"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/site": {
         parameters: {
             query?: never;
@@ -19390,6 +19410,21 @@ export interface components {
             /** Noise Reason */
             noise_reason?: string | null;
         };
+        /** NotNeededList */
+        NotNeededList: {
+            /** Not Needed */
+            not_needed: string[];
+        };
+        /** NotNeededUpdate */
+        NotNeededUpdate: {
+            /** Ids */
+            ids: string[];
+            /**
+             * Not Needed
+             * @default true
+             */
+            not_needed: boolean;
+        };
         /** NoteCreate */
         NoteCreate: {
             /**
@@ -21596,6 +21631,8 @@ export interface components {
             /** Demo Enabled */
             demo_enabled: boolean;
             deployment_survey?: components["schemas"]["SurveyHelp"] | null;
+            /** Not Needed */
+            not_needed?: string[];
             /** Steps */
             steps: components["schemas"]["SetupStep"][];
         };
@@ -32016,6 +32053,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SetupStepsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_config_setup-steps_not-needed": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotNeededUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotNeededList"];
                 };
             };
             /** @description Validation Error */

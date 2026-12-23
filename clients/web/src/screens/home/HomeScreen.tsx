@@ -21,9 +21,11 @@ import {
   clearSetupHidden,
   hideSetupStep,
   hideSetupSteps,
+  neededSetupSteps,
   OPTIONAL_STEPS,
   openSetupSteps,
   readSetupHidden,
+  SETUP_HIDDEN_CHANGED,
 } from './setupHidden'
 import { errorText, responseStatus } from '../../shared/errorText'
 import { spanText } from '../../shared/duration'
@@ -305,7 +307,7 @@ const READINESS_TIP = {
 
 const SETUP_TIP = {
   source: 'Setup steps',
-  calculation: 'Fixed order; steps hidden with Not now are left out, done steps show a tick',
+  calculation: 'Fixed order; steps hidden with Not now, or marked Not needed for the install, are left out; done steps show a tick',
   limit: 'None',
 }
 
@@ -520,6 +522,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const [hidden, setHidden] = useState<string[]>(() => readSetupHidden())
   const [demoMessage, setDemoMessage] = useState<string | null>(null)
   const [demoBusy, setDemoBusy] = useState(false)
+  const [notNeededBusy, setNotNeededBusy] = useState(false)
   const busyRef = useRef<string | null>(null)
   const loadTicket = useRef(0)
   const { notify, pending, settled } = useToast()
@@ -666,10 +669,27 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
     void load()
   }, [settled, load])
 
+  // Steps an admin marked Not needed are left out everywhere, for everyone
+  const steps = neededSetupSteps(setup)
+  const notNeeded = (setup?.not_needed ?? []).filter((id) => setup?.steps.some((step) => step.id === id))
   const dismiss = (id: string) => setHidden(hideSetupStep(hidden, id))
   // Hide setup hides every served step; a step the server starts serving later shows up again
-  const hideAll = () => setHidden(hideSetupSteps(hidden, (setup?.steps ?? []).map((step) => step.id)))
+  const hideAll = () => setHidden(hideSetupSteps(hidden, steps.map((step) => step.id)))
   const showHidden = () => setHidden(clearSetupHidden())
+  // Not needed is the install's choice (platform.write); Not now stays this browser's
+  const setNotNeeded = async (ids: string[], value: boolean) => {
+    setNotNeededBusy(true)
+    try {
+      const res = await configApi.putSetupNotNeeded(ids, value)
+      setSetup((current) => (current ? { ...current, not_needed: res.data.not_needed } : current))
+      setSetupError(null)
+      window.dispatchEvent(new Event(SETUP_HIDDEN_CHANGED))
+    } catch (err) {
+      if (!stepUpDetailOf(err)) setSetupError(errorText(err, 'Could not save Not needed'))
+    } finally {
+      setNotNeededBusy(false)
+    }
+  }
 
   // ?section=setup (the shell's Finish setup chip) scrolls to whichever setup list is showing,
   // once the steps have loaded and picked it
@@ -768,25 +788,25 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const visible = showAll ? shown : shown.slice(0, VISIBLE)
   const rest = shown.slice(visible.length)
   const moreWaiting = rest.length
-  const openSteps = openSetupSteps(setup?.steps ?? [], hidden)
+  const openSteps = openSetupSteps(steps, hidden)
   // Get more is a status board: every step not hidden with Not now, done ones included
-  const boardSteps = (setup?.steps ?? []).filter((step) => !hidden.includes(step.id))
+  const boardSteps = steps.filter((step) => !hidden.includes(step.id))
   const firstOpenId = boardSteps.find((step) => !step.done && !OPTIONAL_STEPS.includes(step.id))?.id
   // optional steps carry no number, so the board's numbers are the steps the chip counts
   const boardNo = new Map(boardSteps.filter((step) => !OPTIONAL_STEPS.includes(step.id)).map((step, i) => [step.id, i + 1]))
   const noAlerts = setup !== null && setup.alerts_exist === 0
   // "N of M done" leaves out what the chip leaves out: optional steps and open steps hidden with Not now
-  const doneCount = (setup?.steps ?? []).filter((step) => step.done && !OPTIONAL_STEPS.includes(step.id)).length
+  const doneCount = steps.filter((step) => step.done && !OPTIONAL_STEPS.includes(step.id)).length
   const stepCount = doneCount + openSteps.length
   const stepTag = (step: { id: string; done: boolean }) =>
     OPTIONAL_STEPS.includes(step.id) ? 'Optional' : !step.done && hidden.includes(step.id) ? 'Not now' : null
   // open steps first, then done ones, each in served order; the first open step is "next"
   const checklist = [
-    ...(setup?.steps ?? []).filter((step) => !step.done),
-    ...(setup?.steps ?? []).filter((step) => step.done),
+    ...steps.filter((step) => !step.done),
+    ...steps.filter((step) => step.done),
   ]
   const nextStepId = checklist.find((step) => !step.done && !OPTIONAL_STEPS.includes(step.id))?.id
-  const anyHidden = (setup?.steps ?? []).some((step) => hidden.includes(step.id))
+  const anyHidden = steps.some((step) => hidden.includes(step.id))
   const hideSetupButton = (
     <button type="button" className="home-step-skip" onClick={hideAll}>
       Hide setup
@@ -795,6 +815,16 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const showHiddenButton = (
     <button type="button" className="home-step-skip" onClick={showHidden}>
       Show hidden steps
+    </button>
+  )
+  const bringBackButton = canRunReport && notNeeded.length > 0 && (
+    <button
+      type="button"
+      className="home-step-skip"
+      disabled={notNeededBusy}
+      onClick={() => void setNotNeeded(setup?.not_needed ?? [], false)}
+    >
+      Bring back {notNeeded.length} not needed step{notNeeded.length === 1 ? '' : 's'}
     </button>
   )
   // Later commands stay in the palette. A trailing space is the bar's signal to open that command's preview.
@@ -962,6 +992,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                 </div>
                 <div className="home-head-actions">
                   {/* the checklist keeps rendering (ON-P2); hiding only drops the chip and menu count */}
+                  {bringBackButton}
                   {anyHidden ? showHiddenButton : openSteps.length > 0 && hideSetupButton}
                   <span className="home-ready-count" aria-live="polite">
                     {doneCount} of {stepCount} done
@@ -1290,6 +1321,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
               'Fixed order · most impact first',
               <InfoTip label="How Get more from Vigil is calculated" align="start" {...SETUP_TIP} />,
               <div className="home-head-actions">
+                {bringBackButton}
                 {anyHidden && showHiddenButton}
                 {boardSteps.length > 0 && hideSetupButton}
                 <Link to="/settings?section=integrations">Browse integrations →</Link>
@@ -1319,9 +1351,22 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                       {step.done ? (
                         <span />
                       ) : (
-                        <button type="button" className="home-step-skip" onClick={() => dismiss(step.id)}>
-                          Not now
-                        </button>
+                        <span className="home-step-skips">
+                          <button type="button" className="home-step-skip" onClick={() => dismiss(step.id)}>
+                            Not now
+                          </button>
+                          {canRunReport && (
+                            <button
+                              type="button"
+                              className="home-step-skip"
+                              disabled={notNeededBusy}
+                              title="Leave this step out for everyone on this install"
+                              onClick={() => void setNotNeeded([step.id], true)}
+                            >
+                              Not needed
+                            </button>
+                          )}
+                        </span>
                       )}
                       <Link className="home-step-act" to={step.href}>
                         {step.done ? 'Edit' : (STEP_ACTION[step.id] ?? 'Open')}

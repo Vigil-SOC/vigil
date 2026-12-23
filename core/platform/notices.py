@@ -16,6 +16,7 @@ import logging
 import threading
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import quote
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -371,6 +372,25 @@ def _mail_line(row: CaseNotification) -> str:
     return ""
 
 
+# Run notices the orchestrator writes with ids and no link; Open is derived on read.
+RUN_KINDS = frozenset(
+    {"investigation_complete", "approval_required", "run_paused", "agent_stuck"}
+)
+
+
+def run_link(meta: Dict[str, Any]) -> Optional[str]:
+    """Where a run notice opens: the case's Checked tab narrowed to the run, or
+    the run on Workflows when there is no case."""
+    from core.agents.projections import run_id_for
+
+    inv, case = meta.get("investigation_id"), meta.get("case_id")
+    run = meta.get("run_id") or (run_id_for(inv) if inv else None)
+    if case:
+        link = f"/cases?case={quote(case, safe='')}&tab=Checked"
+        return f"{link}&run={quote(run, safe='')}" if run else link
+    return f"/workflows?run={quote(run, safe='')}" if run else None
+
+
 def _shape(session, row: CaseNotification) -> Dict[str, Any]:
     message = (
         _sign_in_limit_message(session, row)
@@ -380,12 +400,14 @@ def _shape(session, row: CaseNotification) -> Dict[str, Any]:
     line = _mail_line(row)
     if line:
         message = f"{message}\n{line}"
+    meta = row.notification_metadata or {}
     return {
         "id": row.notification_id,
         "kind": row.notification_type,
         "title": row.title,
         "message": message,
-        "link": (row.notification_metadata or {}).get("link"),
+        "link": meta.get("link")
+        or (run_link(meta) if row.notification_type in RUN_KINDS else None),
         "priority": row.priority,
         "read": row.is_read,
         "created_at": row.created_at.isoformat() + "Z",

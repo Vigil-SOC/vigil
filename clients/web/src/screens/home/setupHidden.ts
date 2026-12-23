@@ -2,7 +2,7 @@
 // the same list, so a step hidden on Home stops counting there too.
 export const SETUP_HIDDEN_KEY = 'vigil.home.setup.hidden'
 
-/** Fired on window after Home hides or shows steps, so the chip recounts without a screen change. */
+/** Fired on window after Home hides or shows steps, or marks them Not needed, so the chip recounts without a screen change. */
 export const SETUP_HIDDEN_CHANGED = 'vigil:setup-hidden-changed'
 
 /** Where Home's setup steps live: the chip and the account menu link here. */
@@ -50,4 +50,9 @@ export const OPTIONAL_STEPS = ['deployment_survey']
 /** Steps still to do: not done and not hidden with Not now. An optional step is never one. */
 export function openSetupSteps<T extends { id: string; done: boolean }>(steps: T[], hidden: string[]): T[] {
   return steps.filter((step) => !step.done && !hidden.includes(step.id) && !OPTIONAL_STEPS.includes(step.id))
+}
+
+/** The served steps less those an admin marked Not needed for the install: they are never shown or counted. */
+export function neededSetupSteps<T extends { id: string }>(setup: { steps: T[]; not_needed?: string[] } | null): T[] {
+  return (setup?.steps ?? []).filter((step) => !setup?.not_needed?.includes(step.id))
 }
