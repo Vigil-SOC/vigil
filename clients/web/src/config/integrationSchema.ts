@@ -16,8 +16,6 @@ export interface IntegrationField {
   multiline?: boolean
   // The value must parse as JSON before it is saved.
   json?: boolean
-  // Why a non-blank value would be refused at save, shown before saving; null when it would not.
-  refusal?: (value: string) => string | null
   // A served field the save checks: the form asks the draft check (POST .../check) before saving.
   serverChecked?: boolean
   // Shown only while `field` holds one of `values`. Hidden, it is neither required nor sent.
@@ -63,7 +61,6 @@ export const configToSave = (
 /** Why a field's value cannot be saved, or null. Blank is fine: it keeps the saved one. */
 export const fieldValueError = (f: IntegrationField, value: unknown): string | null => {
   if (typeof value !== 'string' || !value.trim()) return null
-  if (f.refusal) return f.refusal(value)
   if (!f.json) return null
   try {
     const parsed = JSON.parse(value)

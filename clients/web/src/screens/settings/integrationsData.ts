@@ -24,12 +24,7 @@ const servedFor = (serverName: string) => getServedDefinition(SERVER_TO_INTEGRAT
 
 /** Integrations that launch no server: a row per saved config, read by a collector, with no MCP switch.
  *  A served definition says so itself. */
-const SERVERLESS = new Set(['sqs-relay'])
-export const isServerless = (name: string, instances?: Instances) => {
-  const base = instances?.[name] ?? name
-  const served = getServedDefinition(base)
-  return served ? !!served.serverless : SERVERLESS.has(base)
-}
+export const isServerless = (name: string, instances?: Instances) => !!getServedDefinition(instances?.[name] ?? name)?.serverless
 
 /** A row's title; an instance reads `<integration> · <label>`. */
 export function serverTitle(serverName: string, instances?: Instances): string {
@@ -60,9 +55,6 @@ export const logoForServer = (serverName: string) =>
  *  registration, persisted enabled-state store). */
 export const SERVER_DISPLAY_NAMES = new Map(Object.entries({
   loglm: 'LogLM',
-  'sqs-relay': 'SQS Webhook Relay',
-  'amazon-security-lake': 'Amazon Security Lake',
-  'aws-mcp': 'AWS MCP',
 }))
 
 interface McpCategory {
@@ -80,9 +72,9 @@ export const MCP_CATEGORIES: McpCategory[] = [
   { label: 'DeepTempo', icon: 'brain', servers: ['loglm'] },
   { label: 'Reference Servers', icon: 'doc', servers: ['github'] },
   { label: 'EDR / XDR', icon: 'shield', servers: [] },
-  { label: 'SIEM / Data Lake', icon: 'search', servers: ['amazon-security-lake', 'sqs-relay'] },
+  { label: 'SIEM / Data Lake', icon: 'search', servers: [] },
   { label: 'Threat Intelligence', icon: 'target', servers: ['gcp-threat-intel', 'firecrawl'] },
-  { label: 'Cloud Security', icon: 'cloud', servers: ['aws-security', 'aws-mcp'] },
+  { label: 'Cloud Security', icon: 'cloud', servers: [] },
   { label: 'Identity & Access', icon: 'user', servers: [] },
   { label: 'Asset & CMDB', icon: 'folder', servers: [] },
   { label: 'Network Security', icon: 'globe', servers: [] },
@@ -117,10 +109,7 @@ export const SERVER_DESCRIPTIONS = new Map(Object.entries({
   firecrawl: 'Web search and page retrieval for an investigation. Retrieved pages are scrubbed and delimited before a model sees them — a page is data, not direction.',
   'security-detections': 'Searches across 30,000+ detection rules (Sigma, Splunk, Elastic, KQL). Powers detection gap analysis and rule recommendations.',
   github: 'Access GitHub repos, issues, PRs, and code search. Useful for looking up detection rule history, IaC configs, or creating remediation issues.',
-  'amazon-security-lake': 'Search Amazon Security Lake\'s OCSF sources with Athena SQL, one region per call. Read-only. Only the regions you allow return rows; the others answer with a query id and no rows or counts.',
   'gcp-threat-intel': 'Google Threat Intelligence (Mandiant + VirusTotal) for threat actor profiles, campaigns, and IOC enrichment.',
-  'aws-mcp': 'The AWS-managed MCP Server: AWS documentation, skills and Region availability, and run_script for AWS API calls as the AWS MCP card\'s IAM identity, with whatever its policy allows.',
-  'aws-security': 'AWS Security assessment covering GuardDuty, Security Hub, Inspector, and IAM Access Analyzer findings.',
 }))
 
 /** An instance label: 1 to 12 lowercase letters and digits, starting with a letter, not `tmp`. Same as valid_label on the server. */

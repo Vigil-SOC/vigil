@@ -8,13 +8,15 @@ files (``file_env``), never as env values. What the tools may do in AWS is
 whatever that identity's IAM policy allows.
 """
 
-from core.integrations._base.aws import roles_anywhere_fields
+from core.integrations._base import aws
 from core.integrations._base.aws_profile import PEM_FILES
 from core.integrations._base.descriptor import (
     IntegrationDescriptor,
     IntegrationField,
     register_descriptor,
 )
+
+_KEYS_ONLY = ("auth_mode", (aws.ACCESS_KEYS,))
 
 AWS_MCP = register_descriptor(
     IntegrationDescriptor(
@@ -50,14 +52,70 @@ AWS_MCP = register_descriptor(
                 ],
             },
         },
+        # Field order is the form's.
         fields=(
-            IntegrationField("auth_mode"),
-            IntegrationField("role_arn"),
-            IntegrationField("external_id"),
-            *roles_anywhere_fields(PEM_FILES),
-            IntegrationField("access_key_id"),
-            IntegrationField("secret_access_key", secret=True),
-            IntegrationField("region"),
+            *aws.auth_fields(
+                options=(
+                    (aws.IAM_ROLE, "IAM Role"),
+                    (aws.ACCESS_KEYS, "IAM Access Keys"),
+                ),
+                help=(
+                    "IAM Role: the AWS credentials of the hosts Vigil runs on (instance "
+                    "or pod role, a mounted shared config), optionally assuming a role; "
+                    "saved access keys are never used. IAM Access Keys: a key pair saved "
+                    "here; prefer a role where you can. IAM Roles Anywhere: a "
+                    "certificate and key saved here, exchanged for the role's "
+                    "credentials. The tools can do whatever this identity's IAM policy "
+                    "allows; a passing Test does not check its permissions. See "
+                    "docs/aws-mcp.md."
+                ),
+                role_placeholder="arn:aws:iam::123456789012:role/vigil-aws-mcp",
+                role_help=(
+                    "IAM Role: optional, a role to assume from the host's AWS "
+                    "credentials; unset, those credentials are used as they are. The "
+                    "backend and the MCP runner each need that credential source."
+                ),
+                file_env=PEM_FILES,
+            ),
+            IntegrationField(
+                "access_key_id",
+                label="AWS Access Key ID",
+                required=True,
+                show_when=_KEYS_ONLY,
+            ),
+            IntegrationField(
+                "secret_access_key",
+                secret=True,
+                label="AWS Secret Access Key",
+                required=True,
+                show_when=_KEYS_ONLY,
+            ),
+            IntegrationField(
+                "region",
+                label="AWS Region",
+                placeholder="e.g., us-east-1",
+                help=(
+                    "Optional. The Region the tools operate in; blank uses the host's, "
+                    "else us-east-1. The server itself is always reached at "
+                    "aws-mcp.us-east-1.api.aws."
+                ),
+            ),
         ),
+        name="AWS MCP",
+        description=(
+            "Give agents the AWS-managed MCP Server (Agent Toolkit for AWS): AWS "
+            "documentation, skills and Region availability, and run_script for AWS API "
+            "calls made as the IAM identity below, with whatever its policy allows. "
+            "Test checks that this identity signs in and that Vigil connects and "
+            "discovers the tools, not what the identity may do in AWS."
+        ),
+        summary=(
+            "The AWS-managed MCP Server: AWS documentation, skills and Region "
+            "availability, and run_script for AWS API calls as the AWS MCP card's IAM "
+            "identity, with whatever its policy allows."
+        ),
+        functionality_type="Agent tools",
+        docs_url="https://docs.aws.amazon.com/agent-toolkit/latest/userguide/understanding-mcp-server-tools.html",
+        logo="aws.svg",
     )
 )

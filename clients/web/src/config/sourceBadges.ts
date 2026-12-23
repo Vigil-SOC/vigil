@@ -14,7 +14,6 @@ export interface SourceBadge {
 // whose descriptor names its data_source and badge is served with them (useSourceBadge).
 const SOURCE_BADGES: Record<string, SourceBadge> = {
   loglm: { label: 'LogLM', color: '#8a90a6', icon: 'brain' },
-  aws_security_hub: { label: 'Security Hub', color: '#e88b1a', icon: 'shield' },
   darktrace: { label: 'Darktrace', color: '#8a90a6', icon: 'eye' },
   zscaler: { label: 'Zscaler', color: '#8a90a6', icon: 'shield' },
   proofpoint: { label: 'Proofpoint', color: '#8a90a6', icon: 'shield' },
@@ -30,13 +29,8 @@ const SOURCE_BADGES: Record<string, SourceBadge> = {
   probe: { label: 'Probe', color: '#a78bfa', icon: 'bot' },
 }
 
-// integration catalog id -> stored data_source / federation source_id, for the catalog entries that have a collector
-export const CATALOG_TO_SOURCE: Record<string, string> = {
-  'aws-security-hub': 'aws_security_hub',
-}
-
-/** An integration's data_source: its served definition's, else CATALOG_TO_SOURCE. */
-export const sourceOf = (i: IntegrationMetadata): string | undefined => i.data_source ?? CATALOG_TO_SOURCE[i.id]
+/** An integration's data_source, which its served definition names. */
+export const sourceOf = (i: IntegrationMetadata): string | undefined => i.data_source
 
 const DEFAULT_BADGE: Omit<SourceBadge, 'label'> = { color: '#8a90a6', icon: 'link' }
 

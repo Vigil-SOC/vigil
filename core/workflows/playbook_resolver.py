@@ -872,11 +872,8 @@ def capability_report(
 # the Integrations row it links to is titled.
 _SERVER_TITLES = {
     "loglm": "LogLM",
-    "sqs-relay": "SQS Webhook Relay",
     "gcp-scc": "Google Security Command Center",
     "opencti": "OpenCTI",
-    "amazon-security-lake": "Amazon Security Lake",
-    "aws-mcp": "AWS MCP",
     "netbox": "NetBox",
     "metrics-endpoint": "Metrics endpoint",
     "rss": "RSS",
