@@ -125,7 +125,7 @@ SECURITY_DETECTION_TOOLS = [
             "import), each a result and reason. Filter by tool, source_type or "
             "a check: tool='elastic' with runs='fail' for rules that do not "
             "run, flagged=true for broken ones, held=true for those held from "
-            "coverage. rule_id returns one rule and its judged-false page. "
+            "coverage. rule_id returns one rule with its text (query, content) and its judged-false page. "
             "Full reference: "
             'read_skill("detection-evaluation", '
             'file="references/search_detections.md").'
@@ -187,7 +187,7 @@ SECURITY_DETECTION_TOOLS = [
                 },
                 "rule_id": {
                     "type": "integer",
-                    "description": "Optional: return this one rule and a page of its judged-false determinations, instead of a list. A hit's rule_id.",
+                    "description": "Optional: return this one rule with its latest version's query and parsed content, and a page of its judged-false determinations, instead of a list. A hit's rule_id.",
                 },
                 "offset": {
                     "type": "integer",
