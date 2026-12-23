@@ -5,6 +5,7 @@ import { useDetectionRules, type AddSourcePayload, type DetectionSource } from '
 import type { SectionProps } from './types'
 import { RuleLibraryDialog } from '../detections/RuleLibraryDialogs'
 import { FORMAT_OPTIONS } from '../detections/ruleFormats'
+import { stepUpDetailOf } from '../../services/stepUp'
 import { errorText } from '../../shared/errorText'
 
 // Show a repo as host/path, the way the board does; local sources keep their path.
@@ -165,7 +166,9 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
       notify('ok', 'Source removed.')
       setConfirmDel(null)
     } catch (e) {
-      notify('err', (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to remove source.')
+      if (stepUpDetailOf(e)) return
+      const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      notify('err', typeof detail === 'string' && detail ? detail : 'Failed to remove source.')
     }
   }
 
@@ -177,7 +180,7 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
       notify('ok', `Removed library ${confirmLib.name}.`)
       setConfirmLib(null)
     } catch (e) {
-      notify('err', errorText(e, 'Failed to remove the library.'))
+      if (!stepUpDetailOf(e)) notify('err', errorText(e, 'Failed to remove the library.'))
     } finally {
       setRemovingLib(false)
     }

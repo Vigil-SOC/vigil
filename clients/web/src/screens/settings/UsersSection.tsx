@@ -12,6 +12,7 @@ import {
 } from '../../shared/ui'
 import { useAuth } from '../../contexts/AuthContext'
 import { directoryPushesApi, signInsApi } from '../../services/api'
+import { stepUpDetailOf } from '../../services/stepUp'
 import AccountActDialog, { type AccountAct } from './AccountActDialog'
 import RowMenu, { type RowItem } from './RowMenu'
 import DirectoryPushesCard from './DirectoryPushesCard'
@@ -239,7 +240,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
         notify('ok', `Signed out ${data.ended} sign-in${data.ended === 1 ? '' : 's'}.`)
       }
     } catch (e) {
-      notify('err', errText(e, 'Failed to sign everyone out'))
+      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to sign everyone out'))
     } finally {
       setSigningOut(false)
     }
@@ -257,7 +258,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
       setUnlockCompromise(false)
       onChanged()
     } catch (e) {
-      notify('err', errText(e, 'Failed to unlock'))
+      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to unlock'))
     } finally {
       setUnlocking(false)
     }
@@ -303,7 +304,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
       notify('ok', `Updated ${form.username || editing.username}.`)
       setDialogOpen(false)
     } catch (e) {
-      setDialogError(errText(e, 'Failed to save user'))
+      if (!stepUpDetailOf(e)) setDialogError(errText(e, 'Failed to save user'))
     } finally {
       setSaving(false)
     }
@@ -318,7 +319,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
       setRemoveOf(null)
       onChanged()
     } catch (e) {
-      notify('err', errText(e, 'Failed to remove'))
+      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to remove'))
     } finally {
       setDeleting(false)
     }
@@ -870,7 +871,7 @@ function RolesCard({
       }
       setDialog(null)
     } catch (e) {
-      setDialogError(errText(e, 'Failed to save role'))
+      if (!stepUpDetailOf(e)) setDialogError(errText(e, 'Failed to save role'))
     } finally {
       setSaving(false)
     }
@@ -884,6 +885,7 @@ function RolesCard({
       notify('ok', `Deleted ${confirmDelete.name}.`)
       setConfirmDelete(null)
     } catch (e) {
+      if (stepUpDetailOf(e)) return
       notify('err', errText(e, 'Failed to delete role'))
       setConfirmDelete(null)
     } finally {

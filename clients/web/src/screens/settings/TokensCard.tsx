@@ -9,6 +9,7 @@ import {
   type ApiTokenHolder,
   type ApiTokenStatus,
 } from '../../services/api'
+import { stepUpDetailOf } from '../../services/stepUp'
 import type { SectionProps } from './types'
 
 // What a person may pick: these, up to the maximum the session policy sets, and the maximum itself.
@@ -164,7 +165,7 @@ export default function TokensCard({
       await run()
       reload()
     } catch (e) {
-      notify('err', errText(e, fallback))
+      if (!stepUpDetailOf(e)) notify('err', errText(e, fallback))
     } finally {
       setBusy(false)
     }
