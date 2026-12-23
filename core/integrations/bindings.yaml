@@ -404,6 +404,8 @@ opensearch:
 # Settings -> Limits & autonomy -> Emulators.
 atomic-red-team:
   atomic_red_team_execute: emulation
+  # Lists the operator's atomic tests for a technique; runs nothing (#6787).
+  atomic_red_team_list_tests: emulation_tests
 
 # Act carriers (#5313, docs/acts.md): what an approved act of each kind calls
 # on the server, keyed by the act tool. Every tool named is the server's own.
