@@ -192,8 +192,6 @@ export function createGraph(runId: string): Graph {
 const nextId = (g: Graph, prefix: string) => `${prefix}${(g.seq[prefix] = (g.seq[prefix] ?? 0) + 1)}`;
 const PREFIX: Record<NodeKind, string> = { action: "N", actor: "A", "boundary-marker": "B" };
 
-export const isEdgeId = (g: Graph, id: string) => id in g.edges;
-
 export function getParents(g: Graph, nodeId: NodeId, kind: EdgeKind = "explains"): GraphEdge[] {
   return Object.values(g.edges).filter((e) => e.target === nodeId && e.kind === kind);
 }
@@ -232,10 +230,6 @@ function sameThing(n: Pick<NodeIn, "kind" | "label" | "domain" | "artifacts" | "
   const sharedIps = n.artifacts.filter((x) => x.kind === "ip" && m.artifacts.some((y) => sameArtifact(x, y))).length;
   if (sharedIps >= 2 && !!n.observedAt && !!m.observedAt) return true;
   return shares(n.artifacts, m.artifacts, (x) => x.kind === "process" && x.value.trim().length >= 15) && shares(n.artifacts, m.artifacts, (x) => x.kind === "host");
-}
-
-export function findByArtifacts(g: Graph, artifacts: Artifact[]): GraphNode[] {
-  return Object.values(g.nodes).filter((n) => shares(artifacts, n.artifacts, () => true));
 }
 
 // Adding source -> target (explains) closes a cycle when source is already downstream of target.

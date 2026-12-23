@@ -56,6 +56,17 @@ null count as the same value. A field left out is written as it always was, so
 a caller that sends no `expected` sees no change, and two people editing
 different fields both land.
 
+`POST /api/v1/cases/{case_id}/close` takes the same `expected`. Either route
+also takes `expected.closed_at`: the `closure.closed_at` of the close the caller
+saw. It is compared as a time with the standing close, so a second close of a
+closed case and a reopen are both caught; a case reopened since is reported with
+`current: "reopened"`. A closure conflict, and a status conflict on a case that
+is closed now, carry `standing_close` (`closed_by`, `closed_by_kind`,
+`closure_category`, `closed_at`): who decided what and when. The console sends
+these on Close, Agree, Disagree and Reopen and offers to go ahead anyway, which
+resends without `expected`. Demo cases keep no closure record, so there only a
+reopen is caught.
+
 `updated_at` cannot do this job. Runs and agents touch a case throughout an
 investigation, so a whole-row version would refuse every edit made during a run.
 The compare and the write share one transaction with the row locked.

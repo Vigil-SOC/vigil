@@ -210,7 +210,7 @@
   margin-top: auto;
   padding-top: 6px;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 8px;
 }
@@ -222,6 +222,19 @@
   color: var(--tx2);
   font-size: 12px;
   cursor: pointer;
+}
+
+/* Not now and Not needed stack, so every card's foot reads the same at any width */
+.home-screen .home-step-skips {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.home-screen .home-step-skip:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .home-screen .home-step-skip:hover {

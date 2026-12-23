@@ -48,7 +48,13 @@ import HealthScreen from '../screens/health/HealthScreen'
 import HomeScreen from '../screens/home/HomeScreen'
 import ReportScreen from '../screens/report/ReportScreen'
 import ReviewScreen from '../screens/review/ReviewScreen'
-import { HOME_SETUP_HREF, SETUP_HIDDEN_CHANGED, openSetupSteps, readSetupHidden } from '../screens/home/setupHidden'
+import {
+  HOME_SETUP_HREF,
+  SETUP_HIDDEN_CHANGED,
+  SETUP_NOT_NEEDED_CHANGED,
+  openSetupSteps,
+  readSetupHidden,
+} from '../screens/home/setupHidden'
 import SettingsScreen from '../screens/settings/SettingsScreen'
 import { AUTONOMY_CHANGED, DEMO_MODE_CHANGED } from '../screens/settings/useSettings'
 import { ROUTABILITY_CHANGED } from '../screens/settings/routabilityChanged'
@@ -389,20 +395,25 @@ function SocConsoleInner() {
     }
   }, [current])
 
-  // re-read on each screen change so finishing a step shows without a reload
+  // re-read on each screen change so finishing a step shows without a reload, and when an
+  // admin marks a step Not needed on Home
   useEffect(() => {
     let live = true
+    const read = () =>
+      configApi
+        .getSetupSteps()
+        .then((res) => {
+          if (live) setSetupSteps(res.data.steps)
+        })
+        .catch(() => {
+          if (live) setSetupSteps(null)
+        })
     setSetupHidden(readSetupHidden())
-    configApi
-      .getSetupSteps()
-      .then((res) => {
-        if (live) setSetupSteps(res.data.steps)
-      })
-      .catch(() => {
-        if (live) setSetupSteps(null)
-      })
+    void read()
+    window.addEventListener(SETUP_NOT_NEEDED_CHANGED, read)
     return () => {
       live = false
+      window.removeEventListener(SETUP_NOT_NEEDED_CHANGED, read)
     }
   }, [current])
 

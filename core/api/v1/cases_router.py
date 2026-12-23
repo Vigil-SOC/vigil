@@ -16,7 +16,7 @@ contract); the console router does not use them.
 
 import logging
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -60,7 +60,7 @@ from core.cases.case_handoff import (
 )
 from core.cases.case_ioc_service import CaseIOCService
 from core.cases.case_sla_service import open_case
-from core.cases.case_state import detail_fields, run_ids
+from core.cases.case_state import closure_view, detail_fields, run_ids
 from core.cases.case_status import (
     CLOSED,
     CaseStatus,
@@ -109,6 +109,7 @@ from core.storage.schemas.case_api import (
     CaseSummaryResponse,
     ClosureDispositionsResponse,
 )
+from core.storage.service import case_for_write
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 from core.workflows.workflows_service import WorkflowsService
@@ -328,6 +329,10 @@ class CaseExpected(BaseModel):
     A field left out is not compared. Per field, not ``updated_at``: agents and
     runs touch a case throughout an investigation, so a whole-row version would
     refuse every edit made during a run.
+
+    ``closed_at`` names the close the caller saw (``closure.closed_at`` on the
+    case read). It is compared as a time with the standing close, so a second
+    close of a closed case, or a reopen, is caught where the status alone is not.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -337,6 +342,7 @@ class CaseExpected(BaseModel):
     status: Optional[str] = None
     priority: Optional[str] = None
     assignee: Optional[str] = None
+    closed_at: Optional[datetime] = None
 
 
 class CaseMove(BaseModel):
@@ -874,33 +880,16 @@ def create_case(
     return case
 
 
-def _case_to_edit(session: Session, case_id: str) -> Optional[dict]:
-    """The case as it stands, with its row locked until the request's commit.
-
-    Every read the edit makes comes from here, on the session that writes: a
-    read on a second connection would need a free one while this lock has other
-    edits of the case queued up holding theirs.
-    """
-    if data_service.is_demo_mode():
-        return data_service.get_case(case_id)
-    case = session.get(Case, case_id, with_for_update=True)
-    # A restricted case the caller may not read is not there (#4354).
-    return CaseSchema.dump(case) if case and may_read_case(case) else None
-
-
 def _refuse_demo_restrict() -> None:
     """Demo mode holds no restricted cases."""
     if data_service.is_demo_mode():
         raise HTTPException(status_code=409, detail="Demo cases can't be restricted")
 
 
-def _case_for_readers(session: Session, case_id: str) -> Case:
-    """The case row, locked, if the caller may read it; else 404."""
-    _refuse_demo_restrict()
-    case = session.get(Case, case_id, with_for_update=True)
-    if case is None or not may_read_case(case):
-        raise HTTPException(status_code=404, detail="Case not found")
-    return case
+def _readers_response(session: Session, case: Case) -> dict:
+    """The gate takes a case without its findings; the answer names them."""
+    session.expire(case, ["findings"])
+    return CaseSchema.dump(case)
 
 
 @router.post(
@@ -921,7 +910,9 @@ def restrict_case(
     The list is taken whole; an empty one is refused. A service account is
     named only by itself, when it is the one restricting.
     """
-    case = _case_for_readers(session, case_id)
+    _refuse_demo_restrict()
+    if (case := case_for_write(session, case_id)) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
     case_readers.restrict(
         session,
         case,
@@ -929,7 +920,7 @@ def restrict_case(
         case_readers.http_restricter(session, current_user),
         body.reader_teams,
     )
-    return CaseSchema.dump(case)
+    return _readers_response(session, case)
 
 
 @router.patch(
@@ -949,7 +940,9 @@ def change_case_readers(
     Removing is open to any principal holding cases.write. Adding needs a person
     acting directly (a person must do this). The list may not end empty.
     """
-    case = _case_for_readers(session, case_id)
+    _refuse_demo_restrict()
+    if (case := case_for_write(session, case_id)) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
     case_readers.change_readers(
         session,
         case,
@@ -959,7 +952,7 @@ def change_case_readers(
         add_teams=body.add_teams,
         remove_teams=body.remove_teams,
     )
-    return CaseSchema.dump(case)
+    return _readers_response(session, case)
 
 
 @router.delete(
@@ -974,22 +967,61 @@ def lift_case_restriction(
     current_user: User = Depends(get_current_user),
 ):
     """Open a restricted case to everyone again: a person's own act. Beta."""
-    case = _case_for_readers(session, case_id)
+    _refuse_demo_restrict()
+    if (case := case_for_write(session, case_id)) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
     case_readers.lift(
         session, case, case_readers.http_restricter(session, current_user)
     )
-    return CaseSchema.dump(case)
+    return _readers_response(session, case)
 
 
-def _stale_fields(case: dict, expected: CaseExpected) -> List[CaseFieldConflict]:
-    """Blank and null are the same value: a form cannot tell them apart."""
-    return [
+def _naive_utc(at: datetime) -> datetime:
+    return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
+
+
+def _stale_fields(
+    session: Session, case: dict, expected: CaseExpected
+) -> List[CaseFieldConflict]:
+    """Blank and null are the same value: a form cannot tell them apart.
+
+    The standing close is read on the session holding the case's lock. Demo
+    cases keep no closure record, so there only a reopen is caught.
+    """
+    seen = expected.model_dump(exclude_unset=True)
+    seen_close = seen.pop("closed_at", None)
+    closed = case.get("status") == "closed"
+    closure = (
+        session.get(CaseClosureInfo, case["case_id"])
+        if closed and not data_service.is_demo_mode()
+        else None
+    )
+    standing = closure_view(closure) if closure is not None else None
+    conflicts = [
         CaseFieldConflict.model_validate(
-            {"field": field, "expected": seen, "current": case.get(field)}
+            {
+                "field": field,
+                "expected": value,
+                "current": case.get(field),
+                "standing_close": standing if field == "status" else None,
+            }
         )
-        for field, seen in expected.model_dump(exclude_unset=True).items()
-        if (case.get(field) or "") != (seen or "")
+        for field, value in seen.items()
+        if (case.get(field) or "") != (value or "")
     ]
+    if seen_close is not None and (
+        not closed
+        or (closure and _naive_utc(seen_close) != _naive_utc(closure.closed_at))
+    ):
+        conflicts.append(
+            CaseFieldConflict(
+                field="closed_at",
+                expected=seen_close.isoformat(),
+                current=standing["closed_at"] if standing else "reopened",
+                standing_close=standing,
+            )
+        )
+    return conflicts
 
 
 def _conflict_response(conflicts: List[CaseFieldConflict]) -> JSONResponse:
@@ -1037,10 +1069,15 @@ def update_case(
     Returns:
         Success status
     """
-    case = _case_to_edit(session, case_id)
-    if not case:
+    # Every read the edit makes comes from this locked row, on the session that
+    # writes: a read on a second connection would need a free one while this
+    # lock has other edits of the case queued up holding theirs.
+    if (case := case_for_write(session, case_id)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
-    if case_data.expected and (conflicts := _stale_fields(case, case_data.expected)):
+    case = case if isinstance(case, dict) else CaseSchema.dump(case)
+    if case_data.expected and (
+        conflicts := _stale_fields(session, case, case_data.expected)
+    ):
         return _conflict_response(conflicts)
 
     # Build updates dict
@@ -1489,10 +1526,10 @@ def close_case(
 
     # Always through the read check: without it, omitting expected would close
     # a restricted case the caller may not read (#6602).
-    case = _case_to_edit(session, case_id)
-    if not case:
+    if (case := case_for_write(session, case_id)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
-    if data.expected and (conflicts := _stale_fields(case, data.expected)):
+    case = case if isinstance(case, dict) else CaseSchema.dump(case)
+    if data.expected and (conflicts := _stale_fields(session, case, data.expected)):
         return _conflict_response(conflicts)
 
     closure = CaseWorkflowService().close_case(

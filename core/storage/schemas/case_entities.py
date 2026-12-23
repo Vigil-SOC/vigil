@@ -245,6 +245,9 @@ class CaseClosureInfoSchema(ORMSchema):
     closed_at: OptDateTime = None
     sampled_at: OptDateTime = None
     evidence_opened: Optional[bool] = None
+    standing_reason: Optional[str] = None
+    standing_reason_by: Optional[str] = None
+    standing_reason_state: Optional[str] = None
 
 
 class CaseEscalationSchema(ORMSchema):

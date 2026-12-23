@@ -46,9 +46,12 @@ function readWords(value: string): string {
   return kinds.length ? `fact read on ${kinds.join(', ')}` : 'no fact read'
 }
 
+/** One value as words: the value itself, or for a binding its fact read. */
+export const valueWords = (key: string, v: string): string => (isFacts(key) ? readWords(v) : v)
+
 /** A change as one line: "0.90 → 0.93", or for a binding "no fact read → fact read on host". */
 export function changeWords(key: string, from: string, to: string): string {
-  return isFacts(key) ? `${readWords(from)} → ${readWords(to)}` : `${from} → ${to}`
+  return `${valueWords(key, from)} → ${valueWords(key, to)}`
 }
 
 /** What a key names on a card: the tool for a binding, else the setting. */
@@ -69,6 +72,12 @@ export const PART_WORD: Record<string, string> = {
 }
 
 export const partWord = (name: string): string => PART_WORD[name] ?? name
+
+/** "Review threshold check" */
+export const partTitle = (name: string): string => partWord(name).replace(/^./, (c) => c.toUpperCase())
+
+/** A model id, or that none resolves. */
+export const modelWords = (model: string | null | undefined): string => model ?? 'no model'
 
 export const MEASURE_WORD: Record<MeasureName, string> = {
   missed_attacks: 'Missed attacks',
