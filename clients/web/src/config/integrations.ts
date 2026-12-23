@@ -1,67 +1,5 @@
 import { IntegrationMetadata } from './integrationSchema'
 import { basePath } from './basePath'
-import githubLogo from '../assets/vendors/github.svg'
-import googleLogo from '../assets/vendors/google.svg'
-
-const INTEGRATIONS: IntegrationMetadata[] = [
-  {
-    id: 'github',
-    name: 'GitHub',
-    logo: githubLogo,
-    category: 'Reference / Platform',
-    description: 'Access GitHub repositories, issues, pull requests, and code search via the official MCP server.',
-    functionality_type: 'Source Control & Collaboration',
-    fields: [
-      {
-        name: 'token',
-        label: 'Personal Access Token',
-        type: 'password',
-        required: true,
-        placeholder: 'ghp_...',
-        helpText: 'Generate at GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic). Recommended scopes: repo, workflow, read:org, read:user, user:email.',
-      },
-    ],
-    docs_url: 'https://docs.github.com/en/rest',
-  },
-
-  {
-    id: 'firecrawl',
-    name: 'Firecrawl',
-    category: 'Threat Intelligence',
-    description: 'Search and read web pages during an investigation — vendor advisories, CVE writeups, and reporting on an observable.',
-    functionality_type: 'Data Enrichment',
-    fields: [
-      {
-        name: 'api_key',
-        label: 'API Key',
-        type: 'password',
-        required: true,
-        placeholder: 'fc-...',
-        helpText: 'Get your API key from https://www.firecrawl.dev/app/api-keys',
-      },
-    ],
-    docs_url: 'https://docs.firecrawl.dev/',
-  },
-  {
-    id: 'gcp-threat-intel',
-    name: 'Google Threat Intelligence',
-    logo: googleLogo,
-    category: 'Threat Intelligence',
-    description: 'Google Threat Intelligence (powered by VirusTotal/Mandiant) for file, URL, domain, and IP reputation lookups, threat actor profiles, and campaign tracking.',
-    functionality_type: 'Data Enrichment',
-    fields: [
-      {
-        name: 'api_key',
-        label: 'VirusTotal API Key',
-        type: 'password',
-        required: true,
-        placeholder: 'Your VirusTotal API key',
-        helpText: 'Uses your VirusTotal API key for Google Threat Intelligence queries. Get one at virustotal.com.',
-      },
-    ],
-    docs_url: 'https://cloud.google.com/threat-intelligence/docs',
-  },
-]
 
 export const INTEGRATION_CATEGORIES = [
   'Reference / Platform',
@@ -81,13 +19,12 @@ export const INTEGRATION_CATEGORIES = [
 
 let served: IntegrationMetadata[] = []
 let custom: IntegrationMetadata[] = []
-let allIntegrations: IntegrationMetadata[] = [...INTEGRATIONS]
+let allIntegrations: IntegrationMetadata[] = []
 const listeners = new Set<() => void>()
 
-// A served definition replaces a static entry of the same id; custom integrations merge in after both.
+// Every card is served from a descriptor; saved custom integrations follow.
 function merge() {
-  const ids = new Set(served.map((d) => d.id))
-  allIntegrations = [...INTEGRATIONS.filter((i) => !ids.has(i.id)), ...served, ...custom]
+  allIntegrations = [...served, ...custom]
   listeners.forEach((l) => l())
 }
 

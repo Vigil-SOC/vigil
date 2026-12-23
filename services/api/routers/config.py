@@ -1977,6 +1977,8 @@ async def delete_integration_instance(
         integration_id not in loaded["integrations"]
         or base_of(integration_id)
         or not get_descriptor(integration_id)
+        # LogLM's row is its intake switch: removing it would switch intake on unseen
+        or integration_id == loglm_status.LOGLM
     ):
         raise HTTPException(
             status_code=404,
