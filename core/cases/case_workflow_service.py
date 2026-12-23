@@ -33,6 +33,7 @@ from core.cases.closure import (
 from core.cases.closure_block import append_closure_block
 from core.exceptions import NotFoundError
 from core.storage.models import Case, CaseTask, User
+from core.storage.service import case_for_write
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -147,7 +148,9 @@ class CaseWorkflowService:
     ):
         """Mark a case closed and record its closure metadata.
 
-        Returns the ``CaseClosureInfo`` row, or None if the case is unknown.
+        Returns the ``CaseClosureInfo`` row, or None if the case is unknown or
+        the caller may not read it. Raises ``CaseBusy`` when another write holds
+        the case past the gate's wait.
 
         The one place a Case's closure is written. Every path that closes a Case
         comes through here -- the two API endpoints, both MCP tools and a merge
@@ -210,8 +213,9 @@ class CaseWorkflowService:
         from core.cases.case_sla_service import CaseSLAService
         from core.storage.models import CaseClosureInfo
 
-        case = session.query(Case).filter(Case.case_id == case_id).first()
-        if not case:
+        # Through the gate, so every closer, Jira's included, holds the row.
+        case = case_for_write(session, case_id)
+        if not isinstance(case, Case):
             return None
 
         category = ClosureCategory(closure_category)

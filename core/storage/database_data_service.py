@@ -590,7 +590,7 @@ class DatabaseDataService:
                 return []
         return []
 
-    def add_finding_to_case(self, case_id: str, finding_id: str):
+    def add_finding_to_case(self, case_id: str, finding_id: str, *, wait=False):
         """Link one finding. See ``DatabaseService.add_finding_to_case``.
 
         False when the write failed or no database is available.
@@ -600,7 +600,9 @@ class DatabaseDataService:
 
         if self._db_available:
             try:
-                return self._db_service.add_finding_to_case(case_id, finding_id)
+                return self._db_service.add_finding_to_case(
+                    case_id, finding_id, wait=wait
+                )
             except case_trail_hook.RAISED:
                 raise
             except Exception as e:
