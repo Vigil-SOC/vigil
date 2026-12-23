@@ -79,9 +79,7 @@ class Residency:
 
 
 def url_is_private_host(url: str) -> bool:
-    """Python twin of ``urlIsPrivateHost`` in clients/web/src/shared/loopback.ts.
-
-    True for loopback, RFC 1918, link-local, ``host.docker.internal``, a
+    """True for loopback, RFC 1918, link-local, ``host.docker.internal``, a
     dotless name, or a ``.local`` / ``.internal`` name. A stock token, a parse
     failure or an empty string is false.
     """

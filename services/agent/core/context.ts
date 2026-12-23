@@ -136,14 +136,6 @@ export function prefixOf(system: string, tools: readonly ToolSchema[], notes: re
   return { system, tools: stableTools(tools), recall: renderRecall(notes), ...(facts === "" ? {} : { facts }) };
 }
 
-// What the cache is keyed on. Exposed so a test can assert byte-identity rather
-// than assert the shape and hope.
-export function prefixBytes(prefix: Prefix): string {
-  // facts only when there are some, so a prefix without them keeps its old bytes.
-  const facts = prefix.facts ? { facts: prefix.facts } : {};
-  return JSON.stringify(canonical({ system: prefix.system, tools: prefix.tools, recall: prefix.recall, ...facts }));
-}
-
 export function prefixMessages(prefix: Prefix, task: string): Message[] {
   const opening = [task, prefix.recall, prefix.facts ?? ""].filter((part, at) => at === 0 || part !== "").join("\n\n");
   return [
