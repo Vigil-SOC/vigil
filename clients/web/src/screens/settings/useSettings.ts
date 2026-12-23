@@ -452,6 +452,8 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
   const [total, setTotal] = useState(0)
   // restricted cases with no active reader, install-wide: a count only
   const [restrictedNoReader, setRestrictedNoReader] = useState(0)
+  // the server's answer on "Sign everyone out", install-wide, not from the listed page
+  const [canEndAllSignIns, setCanEndAllSignIns] = useState(false)
   const [roles, setRoles] = useState<Role[]>([])
   const [rolesMeta, setRolesMeta] = useState<RolesMeta>(EMPTY_ROLES_META)
   const [phase, setPhase] = useState<Phase>('loading')
@@ -474,6 +476,7 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
         setUsers(u)
         setTotal(usersRes.data?.total ?? u.length)
         setRestrictedNoReader(usersRes.data?.restricted_no_reader ?? 0)
+        setCanEndAllSignIns(!!usersRes.data?.can_end_all_sign_ins)
         setRoles(r)
         const d = rolesRes.data
         setRolesMeta({
@@ -518,6 +521,7 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
     users,
     total,
     restrictedNoReader,
+    canEndAllSignIns,
     roles,
     rolesMeta,
     phase,
