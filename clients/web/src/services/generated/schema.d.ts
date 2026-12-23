@@ -14223,6 +14223,8 @@ export interface components {
             content: unknown;
             /** Format */
             format: string;
+            /** Skipped */
+            skipped?: number | null;
         };
         /** CaseIOCListResponse */
         CaseIOCListResponse: {

@@ -1437,8 +1437,8 @@ def export_iocs(case_id: str, format: str = "json"):
         content = ioc_service.export_iocs_csv(case_id)
         return {"format": "csv", "content": content}
     elif format == "stix":
-        content = ioc_service.export_iocs_stix(case_id)
-        return {"format": "stix", "content": content}
+        content, skipped = ioc_service.export_iocs_stix(case_id)
+        return {"format": "stix", "content": content, "skipped": skipped}
     else:
         content = ioc_service.export_iocs_json(case_id)
         return {"format": "json", "content": content}
