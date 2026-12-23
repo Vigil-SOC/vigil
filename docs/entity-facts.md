@@ -329,7 +329,7 @@ unverified: "unverified: …"       # optional, under controls: carried by every
 ```
 
 - **One row per tool and resource.** Each bound tool's controls show under its own label. Two tools on one resource are never merged or matched against each other. A row lists up to 10 controls, worst severity first (CRITICAL, HIGH, MEDIUM, LOW, INFORMATIONAL, then any other word), with the tool's remediation link where it gives one, and says how many more were left out.
-- **Not set up is no source.** A tool whose integration is not set up or switched on gives no row: its server is not in `mcp-config.json` or not enabled, or its answer says `set_up: false`. A tool that is set up but whose read fails reads "not checked: <Vigil's reason>". The reason never quotes the tool's error text.
+- **Not set up is no source.** A tool whose integration is not set up or switched on gives no row: its server is not in the catalogue or not enabled, or its answer says `set_up: false`. A tool that is set up but whose read fails reads "not checked: <Vigil's reason>". The reason never quotes the tool's error text.
 - **Limits.** Each tool is read inside the read's budget, its call rate and the failed-source skip, as any other source. A failed call puts it on the skip and the keys after it read the same reason. One that outruns the budget reads "<label> did not answer in time".
 - **Patterns.** Entity facts reads only literal keys. The weak points list asks a tool with `prefix: true` for a selector whose only `*` is last. With any other tool, that selector reads not checked and names the tool.
 - **Classes.** A tool's class is checked as for `kinds` calls. `PUT` refuses a `controls` call naming a tool its server does not list while the server is connected.

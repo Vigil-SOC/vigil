@@ -51,7 +51,7 @@ def resolve_fields(
     """Resolve named fields for an integration, secrets included.
 
     A non-secret falls back to ``get_secret`` when the stored config has no
-    value: that is the channel an ``mcp-config.json`` ``env`` block feeds, and
+    value: that is the channel a catalogue entry's ``env`` block feeds, and
     it keeps env-configured servers working without a raw environment read.
 
     Values come back as stored, uncoerced: there is no descriptor here to say

@@ -5,7 +5,7 @@
 # and writes the env the connector and the probes need to $LIVE_ENV_FILE. `down`
 # removes the platform, volumes included, and the env file.
 #
-# The mcp-config.json entry declares no env gate: the in-repo server reads
+# The descriptor's mcp_servers entry declares no env gate: the in-repo server reads
 # OPENCTI_URL / OPENCTI_API_TOKEN through resolve(), like Settings would store them.
 set -euo pipefail
 

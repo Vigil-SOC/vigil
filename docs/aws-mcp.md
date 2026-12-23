@@ -7,7 +7,7 @@ It is an agent tool server only: it collects no alerts and starts no
 investigations. AWS Security Hub and Amazon Security Lake stay separate cards.
 
 The catalog entry `aws-mcp` runs AWS's SigV4 proxy,
-`mcp-proxy-for-aws-cli==2.0.1` (pinned in `mcp-config.json` and
+`mcp-proxy-for-aws-cli==2.0.1` (pinned in `core/integrations/aws_mcp/descriptor.py` and
 `infra/docker/mcp-packages/uv-tools.txt`), against
 `https://aws-mcp.us-east-1.api.aws/mcp`. The proxy signs each request for
 `us-east-1`, the endpoint's Region. The card's **AWS Region** is the Region the

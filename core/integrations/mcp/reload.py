@@ -34,7 +34,7 @@ def _lock() -> asyncio.Lock:
 def spawn_changed(svc, old, new, session=None) -> bool:
     """Whether ``new`` would start differently from ``old``.
 
-    Env counts only as mcp-config.json declares it (substituted), plus the
+    Env counts only as the catalogue entry declares it (substituted), plus the
     credentials it names: the rest is resolved from saved integration settings
     at each connect (``runner_env``), stdio child or runner alike. A runner
     launches from its own catalog with only that env, so there command, args

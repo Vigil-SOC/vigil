@@ -1,9 +1,9 @@
 """The one way a live check reaches a connector.
 
 Every probe goes through the production ``MCPService`` and ``MCPClient``: the
-server is spawned from its ``mcp-config.json`` entry with the env Vigil would
-give it, so a pass means the shipped launcher, pin, and config path work, not
-just the vendor API. With ``MCP_RUNNER_URL`` set, as in connectors-live.yml,
+server is spawned from its descriptor's ``mcp_servers`` entry with the env
+Vigil would give it, so a pass means the shipped launcher, pin, and config path
+work, not just the vendor API. With ``MCP_RUNNER_URL`` set, as in connectors-live.yml,
 every server runs in the MCP runner, the way the product runs it.
 """
 
@@ -26,7 +26,7 @@ class Probe:
     ``expect`` receives the tool's answer (JSON-decoded when it is JSON) and
     asserts on it; a string it returns goes into the matrix as the evidence.
     ``requires`` names env vars the probe cannot run without, for in-repo
-    servers whose ``mcp-config.json`` entry declares no ``${VAR}`` gate.
+    servers whose catalogue entry declares no ``${VAR}`` gate.
     """
 
     server: str

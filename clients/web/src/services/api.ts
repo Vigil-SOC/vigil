@@ -618,9 +618,9 @@ export const mcpApi = {
   setServerEnabled: (name: string, enabled: boolean) =>
     api.put(`/mcp/servers/${name}/enabled`, { enabled }, { timeout: MCP_START_TIMEOUT }),
 
-  // Re-reads mcp-config.json and integration URLs into the server catalog, then
-  // reconnects changed servers and stops removed or disabled ones. A file that
-  // does not parse answers 422 and changes nothing. Needs integrations.write.
+  // Rebuilds the server catalog (the descriptors' mcp_servers) and integration
+  // URLs, then reconnects changed servers and stops removed or disabled ones. A
+  // server name defined twice answers 422 and changes nothing. Needs integrations.write.
   reloadServers: () => api.post<ReloadServersResponse>('/mcp/servers/reload'),
 
   // Vigil's own MCP surface: whether it listens, and whether any token can open it.

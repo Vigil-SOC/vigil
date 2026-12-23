@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetch a small slice of the detection rule repos for the security-detections
 # live check: Sigma (rules/ only) and the KQL hunting queries. These are the
-# paths mcp-config.json already points at under $HOME/security-detections, so
+# paths the descriptor's mcp_servers entry already points at under $HOME/security-detections, so
 # no env needs handing to the tests. Splunk ESCU and Elastic are skipped: they
 # are the large clones and add no connector coverage (same indexer).
 set -euo pipefail

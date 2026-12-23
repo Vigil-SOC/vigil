@@ -17,9 +17,7 @@ def check_catalog(root: Path) -> dict:
     from core.integrations.mcp.service import MCPService
 
     # A url entry is reached over HTTP by the backend: nothing to install.
-    expected = {
-        name for name, value in catalog_entries(root).items() if "url" not in value
-    }
+    expected = {name for name, value in catalog_entries().items() if "url" not in value}
     if not expected:
         raise RuntimeError("Packaged connector catalog is empty")
     service = MCPService(

@@ -1904,7 +1904,6 @@ collect_configuration() {
     [ "$MODE" = desktop ] && _ck=
     collect_state configuration/state/backups.json backups.json "$_ck"
     collect_state configuration/state/detection_sources.json detection_sources.json
-    collect_where configuration/state/mcp-config.json mcp-config.json "$_ck" "$STATE_DIR"
     collect_where configuration/state/INTENT.md INTENT.md "$_ck" "$STATE_DIR"
     collect_where configuration/state/vigil-autostart .vigil-autostart "$_ck" "$STATE_DIR"
 

@@ -76,7 +76,6 @@ RUN grep -v '^#' /tmp/uv-tools.txt > /tmp/uv-tools.list \
 # Root-owned and world-readable, so every server uid can read but not write it.
 COPY core/            ./core/
 COPY services/        ./services/
-COPY mcp-config.json  ./mcp-config.json
 
 ENV PYTHONPATH=/app \
     PYTHONUNBUFFERED=1 \

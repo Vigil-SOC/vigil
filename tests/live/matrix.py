@@ -14,8 +14,6 @@ import re
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
 # Worst first: a connector with one failing probe is failing.
 _RANK = {"fail": 0, "pass": 1, "not-configured": 2}
 _LABEL = {
@@ -29,7 +27,7 @@ _LABEL = {
 def _servers() -> dict[str, dict]:
     from core.integrations._base.descriptor import catalog_entries
 
-    return catalog_entries(REPO_ROOT)
+    return catalog_entries()
 
 
 def connector_version(server: str) -> str:

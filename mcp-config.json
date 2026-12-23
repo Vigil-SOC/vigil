@@ -1,7 +1,0 @@
-{
-  "$schema": "https://github.com/anthropics/anthropic-quickstarts/blob/main/mcp/config-schema.json",
-
-  "_comment_overview": "Servers an integration owns are defined on its descriptor (mcp_servers in core/integrations/<x>/descriptor.py); every shipped server now has one, so this file holds none; a server added here that a descriptor also defines is refused. MCP Server Modernization: Official/community servers replace legacy tools/* where available. Tier 4 tools (no replacement) remain as custom implementations. Set env vars in .env or shell before starting. Runtime-fetched servers (npx/uvx) pin an exact version or git tag so launch does not resolve registry HEAD.",
-
-  "mcpServers": {}
-}

@@ -208,7 +208,6 @@ logs/
 *.key
 config.json
 *_config.json
-!mcp-config.json
 !infra/docker/bifrost/config.json
 !infra/helm/vigil/files/bifrost/config.json
 

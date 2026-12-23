@@ -316,12 +316,12 @@ async def reload_servers(
     mcp_client=Depends(provide_mcp_client),
     registry: MCPRegistry = Depends(provide_mcp_registry),
 ):
-    """Reload the catalog (the descriptors' ``mcp_servers`` plus ``mcp-config.json``)
-    and apply it to running servers.
+    """Reload the catalog (the descriptors' ``mcp_servers``) and apply it to
+    running servers.
 
-    The new catalog is built first; if the file does not parse, or a server
-    name is defined in two places, the old catalog and every session stay as
-    they were and the route answers 422 naming the error. Otherwise, for each server with a live session:
+    The new catalog is built first; if a server name is defined in two places,
+    the old catalog and every session stay as they were and the route answers
+    422 naming the error. Otherwise, for each server with a live session:
 
     * removed from the catalog, or now disabled: disconnected (stopped in the
       runner too) and its tools withdrawn from agents;

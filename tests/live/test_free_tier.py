@@ -7,7 +7,7 @@ answer fails. ``ACCOUNTS.md`` says which free plan, token, and secret each probe
 needs; a probe whose credentials are absent is skipped as not configured.
 
 Tool names and argument shapes come from each server's real ``tools/list`` at
-the version ``mcp-config.json`` pins.
+the version the descriptors' ``mcp_servers`` pin.
 """
 
 from __future__ import annotations

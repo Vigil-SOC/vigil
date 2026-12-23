@@ -38,7 +38,7 @@ Roughly in order of exposure:
   indirect prompt injection is a primary attack path. What matters is whether
   it escalates into capability.
 - **MCP integrations** — `core/integrations/<vendor>/`, `core/integrations/mcp/`,
-  `tools/mcp/`, `mcp-config.json`, custom integrations
+  `tools/mcp/`, the descriptors' `mcp_servers`, custom integrations
   (`services/api/routers/custom_integrations.py`): spawned server processes,
   outbound HTTP to vendor APIs, and responses from those APIs.
 - **Response actions and approvals** — `core/response/`, especially
