@@ -355,6 +355,8 @@ class CaseIOCBulkResponse(BaseModel):
 class CaseIOCExportResponse(BaseModel):
     format: str
     content: Any
+    # STIX only: values left out for having no valid pattern (false positives not counted).
+    skipped: Optional[int] = None
 
 
 class CaseTaskRead(CaseTaskSchema):

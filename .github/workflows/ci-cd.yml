@@ -98,6 +98,12 @@ jobs:
       - name: Run tool-description gate
         run: python scripts/check_tool_descriptions.py
 
+      # A route checks its permission where the console's route table reads it
+      # (#6856), not inline: a deny_unless in the body is invisible to the table.
+      # Imports the app, so after the install above.
+      - name: Run inline-permission gate
+        run: python scripts/check_inline_permissions.py
+
       # No comment block over two lines in the agent layer. Advisory for now: #661
       # landed 33 that predate the gate, and they are its author's to rule on.
       - name: Run comment-style gate

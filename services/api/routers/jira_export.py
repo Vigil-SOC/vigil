@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from core.audit import outside, trail
-from core.auth.permissions import deny_unless, may_read_case
+from core.auth.permissions import may_read_case, permission_gate
 from core.cases import case_trail
 from core.cases.jira_readback import add_link
 from core.integrations._base.config import resolve
@@ -81,7 +81,12 @@ def _export_failure(exc: Exception) -> JiraExportResponse:
     return JiraExportResponse(success=False, error=error)
 
 
-@router.post("/cases/{case_id}/export/jira", response_model=JiraExportResponse)
+# Publishing a case outside Vigil is an export, not a read.
+@router.post(
+    "/cases/{case_id}/export/jira",
+    response_model=JiraExportResponse,
+    dependencies=[permission_gate("cases.read"), permission_gate("cases.export")],
+)
 def export_case_to_jira(
     case_id: str,
     request: JiraExportRequest,
@@ -100,10 +105,6 @@ def export_case_to_jira(
     Returns:
         Export result with JIRA issue key
     """
-    # Publishing a case outside Vigil is an export, not a read.
-    deny_unless(current_user.user_id, "cases.read")
-    deny_unless(current_user.user_id, "cases.export")
-
     # Before the Jira config, so a case the caller may not read answers 404
     # whatever is configured, as one that isn't there.
     case = session.get(Case, case_id)

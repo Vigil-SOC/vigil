@@ -142,17 +142,6 @@ def insert(db: Session, row: LLMProviderConfig, *, make_default: bool) -> None:
     settle(db, row)
 
 
-def set_default(db: Session, provider_id: str) -> Optional[LLMProviderConfig]:
-    """Promote a provider to default, demoting its same-type siblings."""
-    row = db.get(LLMProviderConfig, provider_id)
-    if row is None:
-        return None
-    row.is_default = True
-    clear_other_defaults(db, row.provider_type, provider_id)
-    settle(db, row)
-    return row
-
-
 def demote_and_promote(
     db: Session, row: LLMProviderConfig, successor: LLMProviderConfig
 ) -> None:

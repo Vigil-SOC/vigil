@@ -1,6 +1,6 @@
 """Prompt-injection defenses for the Vigil LLM call path (issue #87).
 
-Four responsibilities, all small:
+Three responsibilities, all small:
 
 * ``scan_for_injection`` — pattern-based detection, used at the API boundary
   (validating user-supplied ``system_prompt`` values), inside the LLM router
@@ -13,10 +13,6 @@ Four responsibilities, all small:
 
 * ``redact_credentials`` — masks sign-in values in model input from the one
   list the agent layer uses too (``core/llm/credentials.json``).
-
-* ``sanitize_system_prompt`` — convenience wrapper that returns the original
-  value plus detections (we don't mutate the prompt — silently editing user
-  input is worse than logging it).
 
 Constants like ``MAX_SYSTEM_PROMPT_BYTES`` are exported for use in Pydantic
 validators so the API boundary and the library agree on shape.
@@ -344,21 +340,6 @@ def wrap_tool_result(
     return WrappedToolResult(
         f"{open_tag}\n{_escape_for_wrapper(content)}\n{_TOOL_RESULT_CLOSE}"
     )
-
-
-# ---------------------------------------------------------------------------
-# Convenience for API validator audit logging
-# ---------------------------------------------------------------------------
-
-
-def sanitize_system_prompt(value: Optional[str]) -> Tuple[Optional[str], ScanResult]:
-    """Return the prompt unchanged plus the scan result.
-
-    Mutating user-supplied prompts silently is worse than logging them —
-    callers (the API validator, the route handler) decide what to do with
-    the detections. v1 logs and allows; future versions may block via env.
-    """
-    return value, scan_for_injection(value)
 
 
 # ---------------------------------------------------------------------------

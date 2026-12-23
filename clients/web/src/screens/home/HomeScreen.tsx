@@ -102,8 +102,8 @@ type ParallelRunBlockProps = {
 /** The Parallel Run in Home's Production start section: its record and its controls. */
 function ParallelRunBlock({ parallel, canWrite, canUpload, form, days, busy, refusal, setDays, openForm, run }: ParallelRunBlockProps) {
   const current = parallel.run
-  // A run waiting for its tickets is shown to those who can freeze it, and to no one else.
-  const shown = current && (current.state !== 'waiting_for_tickets' || canWrite) ? current : null
+  // A run waiting for its tickets is shown to those who can freeze it or upload them, and to no one else.
+  const shown = current && (current.state !== 'waiting_for_tickets' || canWrite || canUpload) ? current : null
   const problem = form ? lengthProblem(days, parallel.length) : null
   const [source, setSource] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -527,12 +527,12 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const busyRef = useRef<string | null>(null)
   const loadTicket = useRef(0)
   const { notify, pending, settled } = useToast()
-  const { hasPermission } = useAuth()
+  const { hasPermission, can } = useAuth()
   const canRunReport = hasPermission('platform.write')
   // Not needed is a platform setting: it silences a step for every admin and every sign-in
   const canMarkNotNeeded = hasPermission('platform.write')
   const [notNeededBusy, setNotNeededBusy] = useState(false)
-  const canUploadTickets = hasPermission('findings.write')
+  const canUploadTickets = can('post /api/parallel-run/{run_id}/tickets')
   const [reportLine, setReportLine] = useState<Schema<'Day1Status'> | null>(null)
   const [reportError, setReportError] = useState<string | null>(null)
   const [rerunning, setRerunning] = useState(false)
