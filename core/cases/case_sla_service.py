@@ -33,9 +33,7 @@ class SlaOutcome(str, Enum):
     case, no such policy, a policy that was retired, no default for the
     priority, and anything that raised -- and its callers each guessed
     differently. One answered 500 to an operator naming a retired policy;
-    another discarded the answer, so a case created from a template naming one
-    was created with no SLA at all: no deadlines, no breach tracking, and a log
-    line as the only trace.
+    another discarded the answer.
     """
 
     ASSIGNED = "assigned"
@@ -168,7 +166,6 @@ class CaseSLAService:
         sla_policy_id: Optional[str] = None,
         session: Optional[Session] = None,
         *,
-        fall_back_to_default: bool = False,
         record: bool = False,
         signed_in: Optional[str] = None,
     ) -> SlaAssignment:
@@ -179,12 +176,6 @@ class CaseSLAService:
             case_id: Case ID
             sla_policy_id: SLA policy ID (if None, uses default for priority)
             session: Database session (optional)
-            fall_back_to_default: when the named policy cannot be used, assign
-                the default for the case's priority instead of refusing. For a
-                caller with nobody to tell -- a case being created from a
-                template that names a retired policy, where refusing means a
-                case with no deadlines and no breach tracking. A person naming
-                a policy by hand is told instead.
             record: append ``case.sla.assign`` as ``signed_in``. Only a direct
                 assignment does; one made while opening a case belongs to
                 that action.
@@ -219,22 +210,18 @@ class CaseSLAService:
                 )
 
             policy = None
-            named_but_unusable: Optional[SlaOutcome] = None
 
             # Deactivating is what an operator is told to do with a policy they
-            # cannot delete, and that promise only holds if a named policy is
-            # checked the same way the default one is: a template carrying
-            # `default_sla_policy_id` names it explicitly, so without the
-            # is_active filter an inactive policy keeps being assigned to new
-            # cases. Retired and missing are looked up separately so the answer
-            # can say which it was -- they are the same to a WHERE clause and
-            # very different to whoever asked.
+            # cannot delete, so a named policy is checked the same way the
+            # default one is. Retired and missing are looked up separately so
+            # the answer can say which it was.
             if sla_policy_id:
                 named = (
                     session.query(SLAPolicy)
                     .filter(SLAPolicy.policy_id == sla_policy_id)
                     .first()
                 )
+                named_but_unusable = None
                 if named is None:
                     named_but_unusable = SlaOutcome.POLICY_NOT_FOUND
                 elif not named.is_active:
@@ -242,7 +229,7 @@ class CaseSLAService:
                 else:
                     policy = named
 
-                if named_but_unusable and not fall_back_to_default:
+                if named_but_unusable:
                     logger.error(
                         "SLA policy %s cannot be assigned to case %s: %s",
                         sla_policy_id,
@@ -252,8 +239,7 @@ class CaseSLAService:
                     return SlaAssignment(named_but_unusable, policy_id=sla_policy_id)
 
             if policy is None:
-                # The default for the case's priority: the path a caller naming
-                # nothing already takes, and the one a fallback lands on.
+                # The default for the case's priority.
                 policy = (
                     session.query(SLAPolicy)
                     .filter(
@@ -265,22 +251,10 @@ class CaseSLAService:
                     )
                     .first()
                 )
-                if policy is not None and named_but_unusable:
-                    logger.warning(
-                        "Case %s named SLA policy %s (%s); assigning the "
-                        "default for priority %s instead.",
-                        case_id,
-                        sla_policy_id,
-                        named_but_unusable.value,
-                        case.priority,
-                    )
 
             if not policy:
                 logger.warning("No SLA policy found for case %s", case_id)
-                return SlaAssignment(
-                    named_but_unusable or SlaOutcome.NO_DEFAULT_POLICY,
-                    policy_id=sla_policy_id,
-                )
+                return SlaAssignment(SlaOutcome.NO_DEFAULT_POLICY)
 
             # Calculate deadlines
             case_created = case.created_at
