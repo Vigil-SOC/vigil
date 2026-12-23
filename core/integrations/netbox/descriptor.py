@@ -31,8 +31,32 @@ NETBOX = register_descriptor(
             },
         },
         fields=(
-            IntegrationField("url"),
-            IntegrationField("token", secret=True),
+            IntegrationField(
+                "url",
+                kind="url",
+                label="NetBox URL",
+                required=True,
+                placeholder="https://netbox.example.com",
+            ),
+            IntegrationField(
+                "token",
+                secret=True,
+                label="API Token",
+                required=True,
+                help=(
+                    "A read-only token: in NetBox, uncheck Write enabled when you "
+                    "create it. Vigil never writes."
+                ),
+            ),
         ),
+        name="NetBox",
+        description=(
+            "Read-only NetBox lookups. Entity facts read a host's role, tenant, "
+            "site, status and primary addresses, and an address's device, tenant "
+            "and innermost prefix with its VLAN, role and site. Give it a "
+            "read-only API token."
+        ),
+        functionality_type="Data Enrichment",
+        docs_url="https://github.com/netboxlabs/netbox-mcp-server",
     )
 )
