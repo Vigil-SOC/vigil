@@ -70,7 +70,9 @@ export default function CommandBar({
   /** Home draws the bar full width under the headline. Everywhere else it stays in the header. */
   placement?: 'header' | 'hero'
 }) {
-  const { user, hasPermission } = useAuth()
+  const { user, can } = useAuth()
+  // asking Vigil is chat; without it the bar still searches and runs what the person may run
+  const canChat = can('post /api/claude/chat/stream')
   const { notify } = useToast()
   const userId = user?.user_id
   const hintId = useId()
@@ -152,7 +154,7 @@ export default function CommandBar({
     }
   }, [open, query])
 
-  const line = parseLine(query)
+  const line = parseLine(query, can)
   const commandLine = line?.kind === 'command' ? line : null
   const want = lookupWanted(line)
   const wantKind = want?.kind
@@ -182,11 +184,11 @@ export default function CommandBar({
   // Rows from another kind are never offered: a case id must not land after /investigate.
   const shownAnswer = answer?.kind === wantKind ? answer : null
   const lookup = shownAnswer?.word === wantWord ? shownAnswer : null
-  const env = { openCaseId, jira, attachment, canBuild: hasPermission('automation.write') }
+  const env = { openCaseId, jira, attachment, can }
   const binding = commandLine ? bindLine(commandLine, lookup, env) : null
   const argRows = commandLine && binding ? argumentRows(commandLine, binding, shownAnswer) : []
-  const rows = [...buildRows(query, hits, recents, boards), ...argRows]
-  const view: BarView = { query, line, binding, rows, active, running }
+  const rows = [...buildRows(query, hits, recents, boards, can), ...argRows]
+  const view: BarView = { query, line, binding, rows, active, running, canChat }
   const highlighted = targetRow(view)
   const enterAction = keyAction('Enter', view)
   const tabAction = keyAction('Tab', view)
@@ -480,13 +482,13 @@ export default function CommandBar({
           data-lpignore="true"
           data-bwignore
           data-form-type="other"
-          aria-label="Find a case, ask Vigil, or run a command"
+          aria-label={canChat ? 'Find a case, ask Vigil, or run a command' : 'Find a case or run a command'}
           aria-keyshortcuts={IS_APPLE ? 'Meta+K' : 'Control+K'}
           aria-describedby={hintId}
           aria-expanded={open}
           aria-controls="vg-command-results"
           aria-activedescendant={open && rows[highlighted] ? rows[highlighted].key : undefined}
-          placeholder="Ask Vigil, search, or type / for a command"
+          placeholder={canChat ? 'Ask Vigil, search, or type / for a command' : 'Search, or type / for a command'}
           value={query}
           onChange={(event) => {
             setQuery(event.target.value)
@@ -517,16 +519,18 @@ export default function CommandBar({
         {/* The visual hint hides on a narrow screen; this stays for screen readers. */}
         <span id={hintId} className="rh-sr">Shortcut: {IS_APPLE ? 'Command K' : 'Control K'}</span>
         <span className="vg-command-kbd" aria-hidden="true">{IS_APPLE ? '⌘K' : 'Ctrl K'}</span>
-        <button
-          type="button"
-          className="vg-command-ask"
-          onClick={() => {
-            if (ask()) setOpen(false)
-          }}
-        >
-          <Icon name="sparkle" size={placement === 'hero' ? 15 : 13} />
-          Ask Vigil
-        </button>
+        {canChat && (
+          <button
+            type="button"
+            className="vg-command-ask"
+            onClick={() => {
+              if (ask()) setOpen(false)
+            }}
+          >
+            <Icon name="sparkle" size={placement === 'hero' ? 15 : 13} />
+            Ask Vigil
+          </button>
+        )}
       </div>
       {open && (
         <div className="vg-command-menu">
@@ -550,8 +554,9 @@ export default function CommandBar({
               </span>
             </div>
           )}
+          {!canChat && <div className="vg-command-empty">Asking Vigil needs chat access, which your account does not have. Search and commands still work.</div>}
           <div className="vg-command-scroll" id="vg-command-results" role="listbox">
-            {rows.length === 0 && <div className="vg-command-empty">{line?.kind === 'unknown' ? `No command ${line.token}. Tab asks Vigil.` : 'No matches'}</div>}
+            {rows.length === 0 && <div className="vg-command-empty">{line?.kind === 'unknown' ? `No command ${line.token}.${canChat ? ' Tab asks Vigil.' : ''}` : 'No matches'}</div>}
             {hiddenNote && !groups.some((group) => group.section === 'Cases') && (
               <div className="vg-command-section">Cases{hiddenNote}</div>
             )}

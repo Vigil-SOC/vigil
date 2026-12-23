@@ -843,7 +843,8 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
     </button>
   )
   // Later commands stay in the palette. A trailing space is the bar's signal to open that command's preview.
-  const shownChips = fillCommand ? LIVE_COMMANDS : []
+  // Only the commands this person can run are offered.
+  const shownChips = fillCommand ? LIVE_COMMANDS.filter((c) => can(c.needs.route)) : []
   const boardClear = shownCount === 0 && shown.length === 0 && !error && !noAlerts
 
   const openDeclare = () => {

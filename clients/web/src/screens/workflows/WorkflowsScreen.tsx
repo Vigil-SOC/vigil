@@ -4534,7 +4534,7 @@ const SUCCESS_TIP = {
 const ASSIGNMENT_NOTE = 'Workflow runs use the investigation assignment in Settings › AI models.'
 
 /** `onToggled` runs after an agent is switched, so the workflow cards (which say when an agent they need is off) read the new state. */
-function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; onToggled: () => void; openChat: ConsoleScreenProps['openChat'] }) {
+function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; onToggled: () => void; openChat?: ConsoleScreenProps['openChat'] }) {
   const { rows, phase, error, reload } = feed
   const [editId, setEditId] = useOpenItem('agent', 'agents')
   // the builder opens from the address: ?agent=<id> a saved one, ?new=investigate, ?new=blank or ?new=<custom id> to start
@@ -4593,7 +4593,7 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
       intent={build}
       toolChanges={rows.find((a) => a.handle === editId)?.toolChanges}
       // offered while the agent is on: chat refuses one that is off
-      onAsk={editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
+      onAsk={openChat && editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
         closeBuilder()
         openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
       } : undefined}
@@ -4650,7 +4650,7 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
         <AgentDrawer
           key={editId}
           agentId={editId}
-          onAsk={editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
+          onAsk={openChat && editOpen && (enabledNow[editOpen.handle] ?? editOpen.enabled) ? () => {
             setEditId(null)
             openChat(undefined, { agent: { id: editOpen.handle, name: editOpen.name } })
           } : undefined}

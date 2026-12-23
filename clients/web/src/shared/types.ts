@@ -52,8 +52,8 @@ export interface ConsoleScreenGoOptions {
 }
 
 export interface ConsoleScreenProps {
-  /** a prompt is auto-sent on open; an agent opens a new conversation under it */
-  openChat: (prompt?: string, options?: { agent?: ChatAgent; conversationId?: string }) => void
+  /** a prompt is auto-sent on open; an agent opens a new conversation under it. Absent without chat access: draw no ask button. */
+  openChat?: (prompt?: string, options?: { agent?: ChatAgent; conversationId?: string }) => void
   go: (screen: ConsoleScreenKey, options?: ConsoleScreenGoOptions) => void
   goSettings: (section: SettingsSectionKey) => void
   /** Opens a case in the drawer, over whatever screen is showing. */
