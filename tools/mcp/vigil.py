@@ -2807,10 +2807,10 @@ def switch_off_detection_rule(
     rule_id: int, reason: Annotated[str, Field(min_length=1, max_length=2000)]
 ) -> str:
     """Switches a shadow or live rule off and holds it there; a promotion still
-    waiting is declined, and a live rule's open deploy PR is closed by the next
+    waiting is declined, and a live copy's deploy PR is closed by the next
     rollout sweep. A later version waits in shadow until a person releases the
-    hold; a person's release switches it back on into shadow. A rule already off
-    is refused."""
+    hold; switch_on_detection_rule turns it back on. A rule neither shadow nor
+    live is refused."""
     from core.detections.inventory import stages
 
     if not reason.strip():
@@ -2819,6 +2819,30 @@ def switch_off_detection_rule(
     try:
         return jdump(
             stages.switch_off(
+                rule_id, (username, acting_principal() or username), reason.strip()
+            )
+        )
+    except (LookupError, ValueError) as exc:
+        return jdump({"error": str(exc)})
+
+
+@tool("Switch an off rule back on")
+@requires("detections.write")
+def switch_on_detection_rule(
+    rule_id: int, reason: Annotated[str, Field(min_length=1, max_length=2000)]
+) -> str:
+    """Switches an off rule back on, whoever turned it off: it returns to shadow
+    with no hold, its failed-run count reset, and the normal rollout applies.
+    Refused when it is not off, its source was removed, or its latest version
+    fails lint."""
+    from core.detections.inventory import stages
+
+    if not reason.strip():
+        return jdump({"error": "reason must not be blank"})
+    username = actor()
+    try:
+        return jdump(
+            stages.switch_on(
                 rule_id, (username, acting_principal() or username), reason.strip()
             )
         )

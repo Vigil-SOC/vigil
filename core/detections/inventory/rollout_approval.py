@@ -242,20 +242,29 @@ def _release(action_id: str, holder: str) -> None:
 
 
 def withdraw_promotions(
-    session: Any, rule_id: int, who: Tuple[str, str], reason: str
+    session: Any,
+    rule_id: int,
+    who: Tuple[str, str],
+    reason: str,
+    event: str = "switch_off",
 ) -> int:
     """Decline, in ``session``, every promotion of ``rule_id`` still waiting for a
     person: a person switched the rule off, so the request has nothing left to
     promote. Each is closed as declined by that person and audited; returns how
-    many were closed."""
+    many were closed. On a switch on (``event``) an approved promotion not yet
+    carried out is closed as failed too: it was proof of an earlier stay in
+    shadow, and the copy starts a new one at the same version."""
     from core.detections.inventory.sync import trail_actor
 
     username, principal = who
+    statuses = [ActionStatus.PENDING.value]
+    if event == "switch_on":
+        statuses.append(ActionStatus.APPROVED.value)
     rows = (
         session.execute(
             select(ApprovalActionRow)
             .where(ApprovalActionRow.action_type == ActionType.PROMOTE_RULE.value)
-            .where(ApprovalActionRow.status == ActionStatus.PENDING.value)
+            .where(ApprovalActionRow.status.in_(statuses))
             .where(ApprovalActionRow.target == str(rule_id))
             .with_for_update()
         )
@@ -263,11 +272,20 @@ def withdraw_promotions(
         .all()
     )
     for row in rows:
-        row.status = ActionStatus.REJECTED.value
-        row.approved_at = utcnow()
-        row.approved_by = username
-        row.approved_by_principal_id = principal
-        row.rejection_reason = f"Switched off: {reason}"
+        if row.status == ActionStatus.APPROVED.value:
+            _close(
+                row,
+                ActionStatus.FAILED,
+                {"error": f"rule {rule_id} was switched back on: {reason}"},
+            )
+        else:
+            row.status = ActionStatus.REJECTED.value
+            row.approved_at = utcnow()
+            row.approved_by = username
+            row.approved_by_principal_id = principal
+            row.rejection_reason = (
+                f"Switched {'back on' if event == 'switch_on' else 'off'}: {reason}"
+            )
         write_config_audit(
             session,
             config_type=AUDIT_TYPE,
@@ -278,7 +296,7 @@ def withdraw_promotions(
                 "rule_id": rule_id,
                 "action_id": row.action_id,
                 "kind": ActionType.PROMOTE_RULE.value,
-                "event": "switch_off",
+                "event": event,
             },
             changed_by=trail_actor(principal),
             change_reason=reason,

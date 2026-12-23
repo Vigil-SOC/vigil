@@ -2521,6 +2521,10 @@ export const detectionRulesApi = {
   switchOffRule: (ruleId: number, reason: string) =>
     api.post<RuleStageChange>(`/detection-rules/rules/${ruleId}/switch-off`, { reason }),
 
+  /** Returns an off rule to shadow with no hold; 409 when its source was removed or it fails lint. */
+  switchOnRule: (ruleId: number, reason: string) =>
+    api.post<RuleStageChange>(`/detection-rules/rules/${ruleId}/switch-on`, { reason }),
+
   /** Makes a held repo rule's latest version count as coverage; 409 when lint fails or it is not held. */
   approveRule: (ruleId: number, reason: string) =>
     api.post<{ success: boolean; rule_id: number; version: number; import: ImportCheck }>(`/detection-rules/rules/${ruleId}/approve`, { reason }),

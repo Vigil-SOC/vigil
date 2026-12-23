@@ -750,7 +750,7 @@ def get_rule_stages(rule_id: int):
 
 
 class StageChangeRequest(BaseModel):
-    """Why a person reverts a rule, switches it off, releases its hold, or
+    """Why a person reverts a rule, switches it off or on, releases its hold, or
     approves it as coverage."""
 
     reason: str = Field(min_length=1, max_length=2000)
@@ -813,16 +813,26 @@ def switch_off_rule(
     return _stage_change(change, rule_id, body, current_user)
 
 
+@router.post("/rules/{rule_id}/switch-on", dependencies=_SETTINGS_WRITE)
+def switch_on_rule(
+    rule_id: int,
+    body: StageChangeRequest,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Switches an off rule back on: it returns to shadow with no hold, and the
+    normal rollout applies. A rule that is not off, whose source was removed, or
+    whose latest version fails lint is refused with 409."""
+    return _stage_change(stages.switch_on, rule_id, body, current_user)
+
+
 @router.post("/rules/{rule_id}/release", dependencies=_SETTINGS_WRITE)
 def release_rule(
     rule_id: int,
     body: StageChangeRequest,
     current_user: User = Depends(get_current_active_user),
 ):
-    """Lifts a person's hold; the normal rollout applies again. A rule a person
-    switched off is switched back on into shadow, its shadow days counted from
-    now (409 when its latest version fails lint or the rule was removed); any
-    other held rule stays in its current stage."""
+    """Lifts a person's hold, leaving the rule in its current stage; the normal
+    rollout applies again. An off rule is refused with 409: switch it on."""
     return _stage_change(stages.release, rule_id, body, current_user)
 
 
