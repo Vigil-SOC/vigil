@@ -191,11 +191,6 @@ def can_serve(provider, model: str) -> bool:
     return not model.startswith("claude-") or provider.provider_type in _SERVES_CLAUDE
 
 
-def first_servable(provider, candidates) -> Optional[str]:
-    """The first non-blank candidate ``provider`` can serve, else None."""
-    return next((c for c in candidates if c and can_serve(provider, c)), None)
-
-
 def _catalogue(provider) -> Optional[set]:
     """Model ids this provider is known to serve, or None when that isn't known."""
     try:
@@ -431,10 +426,6 @@ def _parse_profiles(
 def _shipped_profiles() -> Tuple[Dict[str, Any], ...]:
     path = _PROFILE_FILE
     return tuple(_load_profiles(path.read_text(encoding="utf-8"), path.name))
-
-
-def shipped_profiles() -> Tuple[Dict[str, Any], ...]:
-    return _shipped_profiles()
 
 
 def parse_site_text(text: str) -> List[Dict[str, Any]]:
