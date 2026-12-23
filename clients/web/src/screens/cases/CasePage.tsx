@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { parseUtc, utcDay, utcDayClock, utcWhen } from '../../shared/utc'
+import { parseUtc, utcDay, utcWhen } from '../../shared/utc'
 import { UtcTime } from '../../shared/UtcTime'
 import { spanText } from '../../shared/duration'
 import { Link } from 'react-router-dom'
@@ -50,7 +50,9 @@ import { CaseSide } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
 import type { Citation } from '../../shell/citations'
-import { errorDetail, OWNER_CANNOT_READ_NOTE, runLabel, timeLeft, when } from './caseFormat'
+import type { Schema } from '../../services/apiTypes'
+import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
+import { caseConflicts, errorDetail, OWNER_CANNOT_READ_NOTE, runLabel, timeLeft, when } from './caseFormat'
 import {
   addedBy,
   agentRows,
@@ -95,7 +97,7 @@ import {
   integrationsHref,
 } from './caseFold'
 import './cases.css'
-import { CLOSURE_CATEGORIES, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
+import { type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
@@ -117,23 +119,6 @@ function Mark({ text }: { text: string }) {
       <Icon name="info" size={14} />
     </span>
   )
-}
-
-/** "Closed <time> by <who>"; a missing or unparseable time is dropped. */
-function closedBy(closure: CaseClosureView | null): string {
-  if (!closure) return ''
-  const at = utcDayClock(closure.closed_at)
-  const time = at ? ` ${at}` : ''
-  const who = closure.closed_by ? ` by ${closure.closed_by}` : ''
-  return time || who ? `Closed${time}${who}` : ''
-}
-
-/** The whole Closed line, shared by the header reason and the Summary: time, closer, category, closer kind. */
-function closedLine(closure: CaseClosureView | null): string {
-  const kind = closure?.closed_by_kind === 'agent' ? 'agent · awaiting your review' : closure?.closed_by_kind
-  return [closedBy(closure), CLOSURE_CATEGORIES.find((item) => item.value === closure?.closure_category)?.label ?? closure?.closure_category, kind]
-    .filter(Boolean)
-    .join(' · ')
 }
 
 /** The header's trust strip: this workflow's 30-day agreement, its false-close rate, and the share of
@@ -1428,6 +1413,8 @@ export function CasePage({
   const handedAgo = handedAt ? spanText(Math.round((Date.now() - handedAt.getTime()) / 1000)) : ''
   const [reopenOwner, setReopenOwner] = useState<string | null>(null)
   const [reopenStale, setReopenStale] = useState('') // the owner a Reopen was refused over
+  // Agree or Reopen refused because the case moved since it was shown; `again` resends without the comparison.
+  const [moved, setMoved] = useState<{ lead: string; conflicts: CaseConflict[]; again: () => void } | null>(null)
   const [needsItems, setNeedsItems] = useState<NeedsYouItem[]>([])
   const [needsCount, setNeedsCount] = useState(0)
   const [decisionBusy, setDecisionBusy] = useState<string | null>(null)
@@ -1508,6 +1495,7 @@ export function CasePage({
     setNote('')
     setReopenOwner(null)
     setReopenStale('')
+    setMoved(null)
     setChip('all')
     setRunFilter(openRun ?? null)
     setEvidenceLimits({})
@@ -1892,20 +1880,37 @@ export function CasePage({
     }
   }
 
-  const reopen = async () => {
+  // The close on screen, for Agree, Disagree and Reopen to name: refused if it is no longer standing.
+  const seenClose: Schema<'CaseExpected'> = { status: 'closed', ...(closure?.closed_at ? { closed_at: closure.closed_at } : {}) }
+
+  // A 409 keeps the body: "Go ahead anyway" sends it again without `expected`.
+  const refused = (e: unknown, lead: string, again: () => void) => {
+    const conflicts = caseConflicts(e)
+    if (!conflicts) return false
+    setMoved({ lead, conflicts, again })
+    onChanged()
+    return true
+  }
+
+  const reopen = async (body?: Schema<'CaseUpdate'>) => {
     setBusy(true)
     setNote('')
     setReopenStale('')
+    setMoved(null)
     const owner = reopenOwner ?? storedOwner
+    const sent: Schema<'CaseUpdate'> = body ?? {
+      status: 'open',
+      ...(owner !== storedOwner ? { assignee: owner } : {}),
+      expected: seenClose,
+    }
     try {
-      await casesApi.update(id, {
-        status: 'open',
-        ...(owner !== storedOwner ? { assignee: owner } : {}),
-      })
+      await casesApi.update(id, sent)
       setAssessed(null)
       setReopenOwner(null)
       onChanged()
     } catch (e) {
+      const again = { ...sent, expected: undefined }
+      if (refused(e, 'The case was not reopened: it changed after you looked.', () => void reopen(again))) return
       if (isOwnerNotCurrent(e)) setReopenStale(storedOwner)
       else setNote(errorDetail(e, 'Couldn’t reopen the case'))
     } finally {
@@ -1915,19 +1920,24 @@ export function CasePage({
 
   // Agree: re-close with the standing category and nothing else, so the person becomes the closer
   // and no write-up is touched.
-  const agree = async () => {
-    if (!closure) return
+  const agree = async (body?: Parameters<typeof casesApi.closeCase>[1]) => {
+    if (!closure && !body) return
     setBusy(true)
     setNote('')
+    setMoved(null)
+    const sent = body ?? {
+      closure_category: closure!.closure_category as ClosureCategory,
+      evidence_opened: evidenceOpened,
+      expected: seenClose,
+    }
     try {
-      await casesApi.closeCase(id, {
-        closure_category: closure.closure_category as ClosureCategory,
-        evidence_opened: evidenceOpened,
-      })
+      await casesApi.closeCase(id, sent)
       setAssessed('Agreed')
       afterClose()
       onChanged()
     } catch (e) {
+      const again = { ...sent, expected: undefined }
+      if (refused(e, 'Your agreement was not recorded: the case changed after you looked.', () => void agree(again))) return
       setNote(errorDetail(e, 'Couldn’t record your agreement'))
     } finally {
       setBusy(false)
@@ -2220,7 +2230,7 @@ export function CasePage({
                       {(reviewable || assessed) && <span>Your assessment</span>}
                       {reviewable && (
                         <>
-                          <button type="button" className="btn primary" onClick={agree} disabled={busy}>Agree</button>
+                          <button type="button" className="btn primary" onClick={() => void agree()} disabled={busy}>Agree</button>
                           <button type="button" className="btn" onClick={() => setDisagreeing(true)} disabled={busy}>Disagree</button>
                         </>
                       )}
@@ -2238,7 +2248,7 @@ export function CasePage({
                               ownersOnly
                             />
                           </span>
-                          <button className="btn" onClick={reopen} disabled={busy}>Reopen</button>
+                          <button className="btn" onClick={() => void reopen()} disabled={busy}>Reopen</button>
                         </div>
                       )}
                       {reopenStale && <OwnerFix owner={reopenStale} canChange={canAssign} onAssignToMe={member ? onClaim : undefined} />}
@@ -2425,11 +2435,27 @@ export function CasePage({
             </section>
           )}
           {tab === 'Summary' && note && <p className="muted">{note}</p>}
-          <CloseCaseDialog open={closing} id={id} evidenceOpened={evidenceOpened} onClose={() => setClosing(false)} onClosed={() => { void loadNeeds(); afterClose(); onChanged() }} />
+          {tab === 'Summary' && moved && (
+            <CaseConflicts conflicts={moved.conflicts} lead={moved.lead}>
+              <button className="btn" onClick={moved.again} disabled={busy}>Go ahead anyway</button>
+              <button className="btn ghost" onClick={() => setMoved(null)} disabled={busy}>Dismiss</button>
+            </CaseConflicts>
+          )}
+          <CloseCaseDialog
+            open={closing}
+            id={id}
+            evidenceOpened={evidenceOpened}
+            expected={c ? { status: c.stored.status } : undefined}
+            onClose={() => setClosing(false)}
+            onClosed={() => { void loadNeeds(); afterClose(); onChanged() }}
+            onStale={onChanged}
+          />
           <CloseCaseDialog
             open={disagreeing}
             id={id}
             evidenceOpened={evidenceOpened}
+            expected={seenClose}
+            onStale={onChanged}
             title="Disagree · close it as"
             onClose={() => setDisagreeing(false)}
             onClosed={() => { setAssessed('Disagreed'); afterClose(); onChanged() }}

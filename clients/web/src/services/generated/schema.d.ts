@@ -13508,7 +13508,10 @@ export interface components {
         };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Name */
             name?: string | null;
@@ -13520,7 +13523,10 @@ export interface components {
         };
         /** Body_import_detection_skill_api_detection_rules_detection_skill_import_post */
         Body_import_detection_skill_api_detection_rules_detection_skill_import_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Proven Event Ids */
             proven_event_ids?: string | null;
@@ -13534,7 +13540,10 @@ export interface components {
         };
         /** Body_import_list_api_session_policy_breached_list_post */
         Body_import_list_api_session_policy_breached_list_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_ingest_from_string_api_ingest_ingest_string_post */
@@ -13554,7 +13563,10 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_and_ingest_file_api_ingest_upload_post */
@@ -13564,7 +13576,10 @@ export interface components {
              * @default finding
              */
             data_type: string;
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Format */
             format?: string | null;
@@ -13576,22 +13591,34 @@ export interface components {
         };
         /** Body_upload_api_kev_post */
         Body_upload_api_kev_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_survey_api_deployment_survey_post */
         Body_upload_survey_api_deployment_survey_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Source
@@ -14151,10 +14178,16 @@ export interface components {
          *     A field left out is not compared. Per field, not ``updated_at``: agents and
          *     runs touch a case throughout an investigation, so a whole-row version would
          *     refuse every edit made during a run.
+         *
+         *     ``closed_at`` names the close the caller saw (``closure.closed_at`` on the
+         *     case read). It is compared as a time with the standing close, so a second
+         *     close of a closed case, or a reopen, is caught where the status alone is not.
          */
         CaseExpected: {
             /** Assignee */
             assignee?: string | null;
+            /** Closed At */
+            closed_at?: string | null;
             /** Description */
             description?: string | null;
             /** Priority */
@@ -14167,6 +14200,11 @@ export interface components {
         /**
          * CaseFieldConflict
          * @description One field whose stored value is not what the caller last saw.
+         *
+         *     ``closed_at`` is the close the caller saw: ``current`` is the standing
+         *     close's time, or ``reopened`` when the case is no longer closed.
+         *     ``standing_close`` is who decided what and when, on a closure conflict and
+         *     on a status conflict over a case that is closed now.
          */
         CaseFieldConflict: {
             /** Current */
@@ -14177,7 +14215,8 @@ export interface components {
              * Field
              * @enum {string}
              */
-            field: "title" | "description" | "status" | "priority" | "assignee";
+            field: "title" | "description" | "status" | "priority" | "assignee" | "closed_at";
+            standing_close?: components["schemas"]["CaseClosureView"] | null;
         };
         /**
          * CaseHandoffView

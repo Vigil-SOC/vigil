@@ -40,12 +40,32 @@ class CaseHeldImportsResponse(BaseModel):
     held: int
 
 
-class CaseFieldConflict(BaseModel):
-    """One field whose stored value is not what the caller last saw."""
+class CaseClosureView(BaseModel):
+    """What the closed summary shows. ``verdict`` is the stated reason."""
 
-    field: Literal["title", "description", "status", "priority", "assignee"]
+    closure_category: str
+    false_positive_cause: Optional[str] = None
+    closed_by: str
+    closed_by_kind: str
+    closed_at: Optional[str] = None
+    verdict: str = ""
+
+
+class CaseFieldConflict(BaseModel):
+    """One field whose stored value is not what the caller last saw.
+
+    ``closed_at`` is the close the caller saw: ``current`` is the standing
+    close's time, or ``reopened`` when the case is no longer closed.
+    ``standing_close`` is who decided what and when, on a closure conflict and
+    on a status conflict over a case that is closed now.
+    """
+
+    field: Literal[
+        "title", "description", "status", "priority", "assignee", "closed_at"
+    ]
     expected: Optional[str] = None
     current: Optional[str] = None
+    standing_close: Optional[CaseClosureView] = None
 
 
 class CaseConflictResponse(BaseModel):
@@ -186,17 +206,6 @@ class CaseInvestigationRef(BaseModel):
     capped: Optional[bool] = None
     citation_count: Optional[int] = None
     grounded: Optional[bool] = None
-
-
-class CaseClosureView(BaseModel):
-    """What the closed summary shows. ``verdict`` is the stated reason."""
-
-    closure_category: str
-    false_positive_cause: Optional[str] = None
-    closed_by: str
-    closed_by_kind: str
-    closed_at: Optional[str] = None
-    verdict: str = ""
 
 
 class CaseRuleGuide(BaseModel):
