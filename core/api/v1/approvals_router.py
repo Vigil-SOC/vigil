@@ -222,6 +222,43 @@ class NeedsYouHypothesis(BaseModel):
     provenance: str = ""
 
 
+class NeedsYouJiraIssue(BaseModel):
+    key: str
+    status: Optional[str] = None
+    last_read: Optional[str] = None
+    resolution: Optional[str] = None
+    resolver: Optional[str] = None
+    resolved_at: Optional[str] = None
+    unreadable_since: Optional[str] = Field(
+        default=None, description="Set once the issue has been unreadable for a day."
+    )
+    kept_open: Optional[Dict[str, Any]] = None
+
+
+class NeedsYouJiraClose(BaseModel):
+    category: Optional[str] = Field(
+        default=None,
+        description=(
+            "The closure category, only when every issue is resolved and mapped "
+            "and they agree; else null."
+        ),
+    )
+    reason: Optional[str] = None
+    note: Optional[str] = Field(
+        default=None,
+        description="Why nothing is prepared: an issue unresolved, unmapped, or disagreeing.",
+    )
+
+
+class NeedsYouJira(BaseModel):
+    issues: List[NeedsYouJiraIssue]
+    prepared: NeedsYouJiraClose
+    unsettled: List[str] = Field(
+        default_factory=list,
+        description="What a close would leave: runs, response work, containment in force, unread alerts.",
+    )
+
+
 class NeedsYouItem(BaseModel):
     kind: Literal[
         "approval", "checkpoint", "recommendation", "parked", "blocked", "open_case"
@@ -297,15 +334,25 @@ class NeedsYouItem(BaseModel):
             "lowest factor, the line on what would raise it, and the factors."
         ),
     )
-    group: Optional[Literal["alarm", "not_settled", "held_dismissal", "challenge"]] = (
-        Field(
-            default=None,
-            description=(
-                "Which wait an open_case is: an alarm, a run that did not settle, a "
-                "held dismissal, or an agent's open challenge to a person's "
-                "conclusion. Absent on an ask, a demo case and a restricted placeholder."
-            ),
-        )
+    group: Optional[
+        Literal[
+            "alarm", "not_settled", "held_dismissal", "challenge", "jira_resolution"
+        ]
+    ] = Field(
+        default=None,
+        description=(
+            "Which wait an open_case is: an alarm, a run that did not settle, a "
+            "held dismissal, an agent's open challenge to a person's conclusion, or "
+            "a Jira issue of the case resolved. Absent on an ask, a demo case and a "
+            "restricted placeholder."
+        ),
+    )
+    jira: Optional[NeedsYouJira] = Field(
+        default=None,
+        description=(
+            "A jira_resolution open_case: each Jira issue of the case, the close "
+            "its resolutions prepare, and what is unsettled on the case."
+        ),
     )
     restricted: bool = Field(
         default=False,

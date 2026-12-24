@@ -49,6 +49,8 @@ NEED = "case.need"
 REOPEN = "case.reopen"
 # An agent's challenge to a person's conclusion: raised, or evidence added (#7005).
 CHALLENGE = "case.challenge"
+# A person kept the case open against a Jira resolution (#6942).
+JIRA_KEEP_OPEN = "case.jira.keep_open"
 TASK = "case.task"
 TASK_UPDATE = "case.task.update"
 LINK = "case.link"

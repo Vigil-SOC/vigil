@@ -606,6 +606,41 @@ def case_queue(
     }
 
 
+# The one sample case with a resolved Jira issue and a prepared close (#6942).
+_DEMO_RESOLVED_AT = "2026-01-15T09:30:00+00:00"
+
+
+def demo_jira(cases: list[dict]) -> Optional[tuple[str, dict]]:
+    """``(case id, its Jira block)`` for the first open demo case, oldest first."""
+    open_cases = [
+        (parse_utc(c.get("created_at")) or datetime.max, c["case_id"])
+        for c in cases
+        if c.get("status") != _CLOSED and isinstance(c.get("case_id"), str)
+    ]
+    if not open_cases:
+        return None
+    case_id = min(open_cases)[1]
+    issue = {
+        "key": "SEC-101",
+        "status": "Done",
+        "last_read": _DEMO_RESOLVED_AT,
+        "resolution": "False Positive",
+        "resolver": "Dana Ortiz",
+        "resolved_at": _DEMO_RESOLVED_AT,
+        "unreadable_since": None,
+        "kept_open": None,
+    }
+    return case_id, {
+        "issues": [issue],
+        "prepared": {
+            "category": "false_positive",
+            "reason": "Resolved in Jira: SEC-101 as False Positive by Dana Ortiz.",
+            "note": None,
+        },
+        "unsettled": ["1 alert since the last run"],
+    }
+
+
 def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
     """Non-closed demo cases, oldest first. Home opens the case; nothing is approved."""
     wanted = _text(case_id)
@@ -648,4 +683,11 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
         )
     rows.sort(key=lambda row: (row[0], row[1]))
     items = [row[2] for row in rows]
+    sample = demo_jira(cases)
+    for item in items:
+        if sample and item["case_id"] == sample[0]:
+            item.update(group="jira_resolution", jira=sample[1])
+            item["reason"] = (
+                f"Jira {sample[1]['issues'][0]['key']} resolved as False Positive by Dana Ortiz"
+            )
     return {"count": len(items), "items": items}
