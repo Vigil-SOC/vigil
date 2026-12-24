@@ -5,13 +5,13 @@ uses anything else ``wazuh_shadow`` can't turn into an archive query exactly
 (``if_sid`` parents, ``<hostname>``, negation, osregex...), is counted by
 replaying archived events through ``wazuh-logtest`` on a Wazuh manager Vigil
 runs for itself: the ``wazuh-sandbox`` compose profile, pinned to the Wazuh
-release Vigil reads (4.9.2). Nothing is written to the customer's manager, and
-it is never asked to replay anything. Against a Wazuh 5 manager nothing is
+release line Vigil reads (4.14). Nothing is written to the customer's manager,
+and it is never asked to replay anything. Against a Wazuh 5 manager nothing is
 replayed: 5.x doesn't run XML rules (``wazuh.V5_XML``, written by rollout).
 
 Why a sandbox and not the customer's manager: logtest matches only the rules on
-the manager's disk, and a shadow copy is not there (checked on 4.9.2; the
-request has no field for a rule). A logtest session reads the ruleset when it
+the manager's disk, and a shadow copy is not there (checked on 4.9.2 and
+4.14.12; the request has no field for a rule). A logtest session reads the ruleset when it
 opens, so files uploaded over the server API (``PUT /rules/files``,
 ``PUT /decoders/files``) count from the next session, with no restart.
 
@@ -54,7 +54,7 @@ event ends on a copy, changes nothing.
 
 After each run Vigil restarts the sandbox, without waiting for it
 (``Sandbox.restart``): wazuh-analysisd keeps the memory every file upload takes
-and never gives it back, so without a restart it reaches the container's 1 GB
+and never gives it back, so without a restart it reaches the container's 2 GB
 within a few runs. The next run's first calls wait out a restart still under way.
 
 Rules that need what a sample breaks are not counted: ``frequency`` /
@@ -83,9 +83,8 @@ from core.integrations.wazuh.client import WazuhError, WazuhService
 
 logger = logging.getLogger(__name__)
 
-ENGINE = "Vigil's Wazuh sandbox (wazuh-logtest 4.9.2)"
 FILE_PREFIX = "vigil_sandbox_"
-# Events replayed per run, at most; one logtest call each (~60 ms on 4.9.2).
+# Events replayed per run, at most; one logtest call each (~30 ms on 4.14.x).
 SAMPLE_EVENTS = 500
 # The sandbox's API answers 429 past 300 calls a minute (its default, kept so
 # the image runs unmodified): every call is paced under it, uploads and checks
@@ -332,7 +331,7 @@ def repo_roots() -> List[Path]:
     return roots
 
 
-# What the sandbox answers while it restarts, in order on 4.9.2: a login fails
+# What the sandbox answers while it restarts, in order on 4.14.x: a login fails
 # with HTTP 500, then its API can't be reached, then a call reads that its
 # daemons are not ready yet.
 RESTARTING = (
@@ -350,13 +349,15 @@ class Sandbox(WazuhService):
     # A busy manager (a fresh one's first minutes, a big listing) answers 500
     # "Timeout executing API request": wait and ask again, this long each time.
     retry_waits: Tuple[float, ...] = (10.0, 30.0)
-    # While the manager restarts (``restart``: 24-36 s on 4.9.2) a call reads
+    # While the manager restarts (``restart``: ~17 s on 4.14.x) a call reads
     # one of ``RESTARTING``: wait and ask again, this long each time (2 min in all).
     restart_waits: Tuple[float, ...] = (5.0, 10.0, 15.0, 30.0, 60.0)
     _next = 0.0  # monotonic time the next call may go
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        kwargs.setdefault("timeout", 120.0)  # GET /rules takes seconds on 4.9.2
+        kwargs.setdefault(
+            "timeout", 120.0
+        )  # GET /rules: ~1 s on 4.14.x, more on a big one
         super().__init__(*args, **kwargs)
         self.copy_files: Dict[str, str] = {}  # copy key -> its file, as loaded
 
@@ -383,10 +384,10 @@ class Sandbox(WazuhService):
 
     async def restart(self) -> None:
         """Restart the manager, and return without waiting for it. wazuh-analysisd
-        keeps the memory every file upload takes (11-18 MB a file on 4.9.2) and
-        never gives it back, near the container's 1 GB after one 50-file load;
-        a restart is what frees it (52 MB after). The uploaded files stay. The
-        next run's first calls wait out the restart (``restart_waits``)."""
+        keeps the memory every file upload takes (~21 MB a file on 4.14.x) and
+        never gives it back, ~1.5 GB after one 50-file load; a restart is what
+        frees it. The uploaded files stay. The next run's first calls wait out
+        the restart (``restart_waits``)."""
         await self._request("PUT", "/manager/restart")
 
     async def guard(self, theirs: Optional[Mapping[str, Any]]) -> Optional[str]:
@@ -518,8 +519,8 @@ class Sandbox(WazuhService):
         return rules, decoders
 
     async def _put(self, kind: str, name: str, text: str) -> Optional[str]:
-        """Upload one file; on a refusal delete it again (the manager keeps a
-        refused file, and every later upload then fails) and say why."""
+        """Upload one file; on a refusal delete it again (4.9 keeps a refused
+        file, and every later upload then fails; 4.14 doesn't) and say why."""
         try:
             await self._request(
                 "PUT",
@@ -533,7 +534,9 @@ class Sandbox(WazuhService):
             try:
                 await self._request("DELETE", f"/{kind}/files/{name}")
             except WazuhError as gone:
-                logger.warning("Wazuh sandbox kept refused %s: %s", name, gone)
+                # "File does not exist": it kept nothing (the normal 4.14 case).
+                if "does not exist" not in str(gone).lower():
+                    logger.warning("Wazuh sandbox kept refused %s: %s", name, gone)
             return str(exc)
 
     async def load(self, copies: Sequence[Any], repo: Repo) -> Loaded:
@@ -704,6 +707,7 @@ def sample_query(seed: int) -> Dict[str, Any]:
 class Tally:
     """One sandbox run: hits and their events per copy key, and the sample."""
 
+    engine: str = ""  # what counted them, with the version the manager reported
     hits: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
     replayed: int = 0
     window_events: int = 0
@@ -721,7 +725,7 @@ class Tally:
 
     def sampled(self, key: str) -> Dict[str, Any]:
         return {
-            "engine": ENGINE,
+            "engine": self.engine,
             "events": self.replayed,
             "of": self.window_events,
             "decoded_differently": self.decoded_differently,
@@ -736,10 +740,15 @@ def count(
     outputs: Sequence[Optional[Mapping[str, Any]]],
     starts: Mapping[str, datetime],
     window_events: int,
+    version: str,
 ) -> Tally:
     """Hits per copy key: events at or after the copy's window start whose
-    final rule is the copy, among those the sandbox decoded as the manager did."""
-    tally = Tally(window_events=window_events)
+    final rule is the copy, among those the sandbox decoded as the manager did.
+    ``version`` is the sandbox's, as ``GET /`` states it (``v4.14.12``)."""
+    tally = Tally(
+        engine=f"Vigil's Wazuh sandbox (wazuh-logtest {version.lstrip('v')})",
+        window_events=window_events,
+    )
     for doc, output in zip(docs, outputs):
         if output is None:
             tally.refused += 1

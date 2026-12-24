@@ -1123,6 +1123,10 @@ def _agreement_tally() -> Dict[str, Any]:
     }
 
 
+def _case_ids(tally: Dict[str, Any]) -> Dict[str, list]:
+    return tally.setdefault("case_ids", {"disagreed": [], "false_closed": []})
+
+
 def _wilson(successes: int, n: int) -> Optional[Tuple[float, float]]:
     """95% Wilson low and high for ``successes`` out of ``n``, or None when ``n`` is 0."""
     if n <= 0:
@@ -1280,7 +1284,11 @@ def step_score_tally(
 
 
 def agent_agreement(
-    db: Session, start_time: datetime, end_time: datetime, readable=None
+    db: Session,
+    start_time: datetime,
+    end_time: datetime,
+    readable=None,
+    with_cases: bool = False,
 ) -> Dict[str, Any]:
     """How often the investigation's verdict matched the closure, overall and per workflow.
 
@@ -1304,6 +1312,8 @@ def agent_agreement(
     investigation whose verdict is scored (:mod:`core.supervisory.run_model`);
     ``unattributed`` counts its rows whose run used more than one model or none.
     ``readable``, a read clause on cases, leaves out the closures it does not admit.
+    ``with_cases`` adds ``case_ids`` to each tally: the cases behind ``disagreed``
+    and behind ``false_closes``. For the autonomy ceiling, not for the API.
     """
     rows = list(db.execute(_CLOSURE_VERDICTS, {"start": start_time, "end": end_time}))
     if readable is not None and rows:
@@ -1355,6 +1365,8 @@ def agent_agreement(
             )
             for tally in tallies:
                 tally[key] += 1
+                if with_cases and key == "disagreed":
+                    _case_ids(tally)["disagreed"].append(row.case_id)
                 if key in ("agreed", "disagreed"):
                     tally["by_confidence"][level][key] += 1
                     if step is None:
@@ -1376,6 +1388,8 @@ def agent_agreement(
                 tally["answered"] += 1
                 if false_close:
                     tally["false_closes"] += 1
+                    if with_cases:
+                        _case_ids(tally)["false_closed"].append(row.case_id)
     for tally in (overall, *by_workflow.values()):
         _finish(tally)
     for models in by_model.values():
