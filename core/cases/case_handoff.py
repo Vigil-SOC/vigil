@@ -27,6 +27,7 @@ from core.auth.permissions import (
 from core.cases import case_trail
 from core.cases.agent_closure import (
     actor_identity,
+    close_channel,
     current_credential_id,
     run_agent,
 )
@@ -729,37 +730,44 @@ def record_handoff_chat(case_id: str, outcome: str) -> None:
             case.handoff = {**live, "chat": outcome}
 
 
-def move_reopened_archived_team(session: Session, case_id: str) -> None:
-    """A reopen whose team is archived lands on the default team, owner kept.
+def record_reopen(session: Session, case_id: str, reason: Optional[str]) -> None:
+    """The reopen's one ``case.reopen`` entry, naming the reopener (#7003).
 
-    One entry names the reopener. The reason is ``team archived`` and the
-    entry is marked automatic. This is the only team change nobody chose.
+    The reason sits beside the hash; the payload says whether one was given,
+    and the channel it came through. A case whose team is archived lands on the
+    default team, owner kept, in this same entry (``team_archived``): the only
+    team change nobody chose.
     """
+    reason = (reason or "").strip() or None
+    moved: dict = {}
     case = session.get(Case, case_id, with_for_update=True)
     if case is None:
         return
-    source = _lock_team(session, case.team_id)
-    if source.archived_at is None:
-        return
-    destination = _lock_team(session, default_team(session).team_id)
-    if source.team_id == destination.team_id:
-        return
-    case.team_id = destination.team_id
-    case.team = destination
-    case.updated_at = utcnow()
-    session.flush()
+    source = _lock_team(session, case.team_id) if case.team_id else None
+    if source is not None and source.archived_at is not None:
+        destination = _lock_team(session, default_team(session).team_id)
+        if source.team_id != destination.team_id:
+            case.team_id = destination.team_id
+            case.team = destination
+            case.updated_at = utcnow()
+            session.flush()
+            moved = {
+                "from_team": source.team_id,
+                "to_team": destination.team_id,
+                "from_team_name": source.name,
+                "to_team_name": destination.name,
+                "team_archived": True,
+            }
+            logger.info("Reopened case %s onto %s", case_id, destination.team_id)
     _append(
         session,
         case_trail.REOPEN,
         case_id,
-        from_team=source.team_id,
-        to_team=destination.team_id,
-        from_team_name=source.name,
-        to_team_name=destination.name,
-        reason="team archived",
-        automatic=True,
+        operator_text=reason,
+        reason_given=reason is not None,
+        channel=close_channel(),
+        **moved,
     )
-    logger.info("Reopened case %s onto %s", case_id, destination.team_id)
 
 
 def require_merge_source(session: Session, username: str, team_id: str) -> None:

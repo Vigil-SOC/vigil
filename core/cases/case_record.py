@@ -19,6 +19,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from core.auth import principals
 from core.call_view_frozen import rows_in
+from core.cases.closure import closed_by_person, trust_word
 from core.shared_facts import GAP_PROVENANCES, HYPOTHESIS_STATUSES
 from core.storage.models import CaseAuditLog
 from core.workflows.handoff_cases import filed_case
@@ -596,15 +597,64 @@ def _journaled(entry: Mapping[str, Any], activities: Sequence[Any]) -> Optional[
     return None
 
 
+_CLOSING = ("case.close", "case.reopen")
+
+
+def _authority(payload: Mapping[str, Any]) -> Optional[str]:
+    """What let a model close (#7003); a person's or an API close has no line."""
+    if payload.get("action") != "case.close" or payload.get("closed_as") != "model":
+        return None
+    said = payload.get("authority")
+    if not isinstance(said, Mapping):
+        return "Authority not recorded"
+    run = f", run {said['run_id']}" if said.get("run_id") else ""
+    if said.get("setting") == "workflow":
+        tier = str(said.get("tier") or "").capitalize()
+        return f"Allowed by workflow {said.get('workflow_id')} on {tier}{run}"
+    return f"Allowed by the fleet's setting to act on reversible steps{run}"
+
+
+def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
+    """A close or reopen with its reason, the authority, and what it replaced.
+
+    An entry from before #7003 has no ``reason_given`` and claims nothing.
+    """
+    payload = entry.get("payload") or {}
+    reason = None
+    if "reason_given" in payload:
+        beside = _short(entry.get("operator_text"))
+        if beside:
+            reason = f"Reason: {beside}"
+        else:
+            reason = "Reason erased" if payload["reason_given"] else "No reason given"
+    elif payload.get("action") == "case.reopen":
+        reason = _short(entry.get("operator_text")) or None
+    replaced = None
+    was = payload.get("replaces")
+    if payload.get("action") == "case.close" and isinstance(was, Mapping):
+        category = str(was.get("category") or "close").replace("_", " ")
+        name = entry.get("replaced_label")
+        if name:
+            # The case page's trust word, from the stored channel.
+            replaced = (
+                f"Replaced {name}'s {category} ({trust_word(was.get('channel'))})"
+            )
+        else:
+            who = "a person" if closed_by_person(was.get("channel")) else "an agent"
+            replaced = f"Replaced {who}'s {category}"
+    return _join(text, reason, _authority(payload), replaced)
+
+
 def _detail(entry: Mapping[str, Any], text: str) -> str:
     """An assignee, a step or a journal line beside the hash, added to the row."""
     action = (entry.get("payload") or {}).get("action")
+    if action in _CLOSING:
+        return _closing_detail(entry, text)
     beside = _short(entry.get("operator_text"))
     if not beside or action not in (
         "case.assign",
         "case.claim",
         "case.move",
-        "case.reopen",
         "case.acknowledge",
         "case.handoff.overdue",
         "case.resolution_step",
@@ -741,6 +791,11 @@ def merge_record(
         kind = (principal or {}).get("kind") or (
             principals.PERSON if legacy is not None or outside else "agent"
         )
+        # A close or reopen reads who by its stored channel, as the case page does.
+        if payload.get("action") in _CLOSING and payload.get("channel"):
+            kind = (
+                principals.PERSON if closed_by_person(payload["channel"]) else "agent"
+            )
         index = _journaled(entry, activities)
         mark = payload.get("after_close")
         if index is None:

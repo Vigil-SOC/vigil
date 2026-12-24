@@ -14757,8 +14757,6 @@ export interface components {
             needs_you: number;
             /** Sla At Risk */
             sla_at_risk: number;
-            /** Waiting */
-            waiting: number;
             /**
              * Working
              * @default 0
@@ -15360,10 +15358,22 @@ export interface components {
             notes?: string | null;
             /** Priority */
             priority?: string | null;
+            /** Reason */
+            reason?: string | null;
             /** Status */
             status?: ("new" | "open" | "investigating" | "closed") | null;
             /** Title */
             title?: string | null;
+        };
+        /**
+         * CaseUpdateResponse
+         * @description A case edit. ``reason_note`` says a sent reason was not recorded, and why.
+         */
+        CaseUpdateResponse: {
+            /** Reason Note */
+            reason_note?: string | null;
+            /** Success */
+            success: boolean;
         };
         /**
          * CaseWatcherSchema
@@ -15671,6 +15681,8 @@ export interface components {
             false_positive_reason?: string | null;
             /** Lessons Learned */
             lessons_learned?: string | null;
+            /** Reason */
+            reason?: string | null;
             /** Recommendations */
             recommendations?: string | null;
             /** Root Cause */
@@ -29435,7 +29447,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseSuccessResponse"];
+                    "application/json": components["schemas"]["CaseUpdateResponse"];
                 };
             };
             /** @description A field in `expected` no longer holds that value. */
@@ -45172,7 +45184,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseSuccessResponse"];
+                    "application/json": components["schemas"]["CaseUpdateResponse"];
                 };
             };
             /** @description A field in `expected` no longer holds that value. */

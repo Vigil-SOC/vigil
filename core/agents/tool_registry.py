@@ -990,12 +990,19 @@ def update_case(
     priority: Optional[str] = None,
     assignee: Optional[str] = None,
     add_note: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> Args:
     if refusal := permission_refusal("cases.write"):
         return refusal
     status = status or None  # blank is no change
     if status is not None:
         _check_status(status)
+    reason = (reason or "").strip() or None
+    if reason and status is None:
+        return {
+            "error": "A reason goes with a close or a reopen: send the status "
+            "it explains, or leave the reason out"
+        }
     from core.time import utcnow
 
     data = _reached()
@@ -1006,6 +1013,13 @@ def update_case(
     # A close needs cases.close; a reopen stays on cases.write (#6996).
     if change is StatusChange.CLOSE and (refusal := permission_refusal("cases.close")):
         return refusal
+    # Vigil's own agent (a run's or console chat's signed claims) says why it
+    # reopens; an outside /mcp client may leave it out (#7003).
+    if change is StatusChange.REOPEN and not reason and current_claims() is not None:
+        return {
+            "error": "Say why you are reopening the case: send a reason with the "
+            "status. Nothing was changed."
+        }
     # Before anything is written, so a held close leaves the case as it was.
     if change is StatusChange.CLOSE and (
         refusal := held_close(
@@ -1101,6 +1115,13 @@ def update_case(
     handing = data.is_using_database() and bool(
         newly_set_owner(case.get("assignee"), updates.get("assignee"))
     )
+    # What lets this model close, read before the write takes the case's lock.
+    # Read for any close asked: the locked row below may turn it into one.
+    authority = None
+    if status == "closed":
+        from core.cases.case_workflow_service import close_authority_now
+
+        authority = close_authority_now()
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
     with (
@@ -1144,8 +1165,19 @@ def update_case(
                 closed_by=actor(),
                 by_model=change is StatusChange.CLOSE,
                 take_ownership=assignee is None,
+                reason=reason,
+                authority=authority,
             )
     result: Args = {"success": True, "case_id": case_id}
+    # A status a person's edit held back is explained by refused_note.
+    if reason and not change and "status" not in held:
+        result["reason_note"] = (
+            f"the case was already {status}; the rest was saved and the reason "
+            "was not recorded"
+            if status == case.get("status")
+            else "only a close or a reopen keeps a reason; the rest was saved "
+            "and the reason was not recorded"
+        )
     if held:
         result["refused"] = held
         result["refused_note"] = person_edits.refusal_text(held)
