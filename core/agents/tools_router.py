@@ -45,7 +45,12 @@ from core.integrations.mcp.surface import acting_as
 from core.llm.tool_schemas import CALL_INTEGRATION_TOOL
 from core.response import emulation
 from core.response import containment
-from core.response.approval_service import ActionStatus, ApprovalService, accepted_by
+from core.response.approval_service import (
+    ActionStatus,
+    ApprovalService,
+    NotUndoable,
+    accepted_by,
+)
 from core.response.ceiling import (
     STOPPED,
     direct_act_refusal,
@@ -652,11 +657,12 @@ async def _run(
             except Exception as exc:  # noqa: BLE001
                 logger.exception("action for %s not recorded", tool)
                 outcome = "refused"
+                why = f" ({exc})" if isinstance(exc, NotUndoable) else ""
                 raise MCPFailure(
                     "refused",
                     f"{tool} was not called: its action could not be recorded on the "
-                    "case, and a call that cannot be recorded is not made, as when "
-                    "the audit trail cannot be written",
+                    f"case{why}, and a call that cannot be recorded is not made, as "
+                    "when the audit trail cannot be written",
                     owner="vigil",
                 ) from exc
         # A person's approved checkpoint call is recorded on that row once made.

@@ -1684,15 +1684,10 @@ async def begin_direct(
     act or undo tool itself, approved by the run and marked running before the
     call (#7016). None when it leaves none: no case, or no act of this kind to
     record. Raises when the row cannot be written, and the call is not made."""
-    from core.response.approval_service import NotUndoable
-
     run = unattended(claims)
     if run is None:
         return None
-    try:
-        return await asyncio.to_thread(_direct_row, tool, args, run)
-    except NotUndoable:
-        return None
+    return await asyncio.to_thread(_direct_row, tool, args, run)
 
 
 async def finish_direct(

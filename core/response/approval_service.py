@@ -1565,7 +1565,21 @@ class ApprovalService:
         pending: Optional[PendingAction] = None
         # A refusal is raised after the transaction, as ``create_undo`` does.
         with get_db_manager().session_scope() as session:
-            refusal = _open_lift(session, undoes) if undoes else None
+            refusal = None
+            if undoes:
+                # Locked as ``create_undo`` locks it: two lifts insert one row.
+                original = session.get(ApprovalActionRow, undoes, with_for_update=True)
+                if (
+                    original is None
+                    or original.status != ActionStatus.EXECUTED.value
+                    or (original.execution_result or {}).get("state")
+                    != DONE_STATE.get(original.action_type)
+                ):
+                    refusal = (
+                        f"{undoes} is no longer in force: there is nothing to undo"
+                    )
+                else:
+                    refusal = _open_lift(session, undoes)
             if refusal is None:
                 row = ApprovalActionRow(
                     action_id=f"action-{now.strftime('%Y%m%d-%H%M%S-%f')}",
