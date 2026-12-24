@@ -40,6 +40,8 @@ import { useAuth } from '../../contexts/AuthContext'
 import type { CaseRecord } from '../../data/data'
 import { RestrictedMark, useReaderNames } from './RestrictCase'
 import { OwnerFix, PersonPicker, isOwnerNotCurrent } from '../../shared/people'
+import { ReopenReasonField } from '../../shared/reopenReason'
+import { REOPEN_REASON_REQUIRED } from '../../shared/demoMode'
 import type { ChatSeed } from '../../shared/types'
 import Chat from '../../shell/Chat'
 import { EvidenceTrail, MergedEvidenceTrail } from './EvidenceTrail'
@@ -1459,6 +1461,9 @@ export function CasePage({
   const handedAgo = handedAt ? spanText(Math.round((Date.now() - handedAt.getTime()) / 1000)) : ''
   const [reopenOwner, setReopenOwner] = useState<string | null>(null)
   const [reopenStale, setReopenStale] = useState('') // the owner a Reopen was refused over
+  // Reopen asks why first (#7003): null until Reopen is pressed; the refusal shows at the field.
+  const [reopenWhy, setReopenWhy] = useState<string | null>(null)
+  const [reopenWhyErr, setReopenWhyErr] = useState('')
   // Agree or Reopen refused because the case moved since it was shown; `again` resends without the comparison.
   const [moved, setMoved] = useState<{ lead: string; conflicts: CaseConflict[]; again: () => void } | null>(null)
   const [needsItems, setNeedsItems] = useState<NeedsYouItem[]>([])
@@ -1541,6 +1546,8 @@ export function CasePage({
     setNote('')
     setReopenOwner(null)
     setReopenStale('')
+    setReopenWhy(null)
+    setReopenWhyErr('')
     setMoved(null)
     setChip('all')
     setRunFilter(openRun ?? null)
@@ -1568,6 +1575,10 @@ export function CasePage({
   // The list maps every status other than open/investigating to closed, so a
   // `new` case must not use that fallback while the detail read is in flight.
   const closed = combinedState === 'closed' || (phase === 'ready' && !combinedState && c?.status === 'closed')
+  // A reason typed for a close that has since ended (reopened elsewhere) is not carried to the next close.
+  useEffect(() => {
+    if (!closed) { setReopenWhy(null); setReopenWhyErr('') }
+  }, [closed])
   const workflowAgreement = latest ? agreement.find((row) => row.workflow_id === latest.workflow_id) : undefined
   // Agree and Disagree re-close through the close route: cases.close.
   const reviewable = canClose && closure?.closed_by_kind === 'agent' && !assessed
@@ -1962,13 +1973,21 @@ export function CasePage({
   }
 
   const reopen = async (body?: Schema<'CaseUpdate'>) => {
+    const why = (reopenWhy ?? '').trim()
+    if (!body && !why) {
+      setReopenWhy(reopenWhy ?? '')
+      setReopenWhyErr(REOPEN_REASON_REQUIRED)
+      return
+    }
     setBusy(true)
     setNote('')
     setReopenStale('')
+    setReopenWhyErr('')
     setMoved(null)
     const owner = reopenOwner ?? storedOwner
     const sent: Schema<'CaseUpdate'> = body ?? {
       status: 'open',
+      reason: why,
       ...(owner !== storedOwner ? { assignee: owner } : {}),
       expected: seenClose,
     }
@@ -1976,6 +1995,7 @@ export function CasePage({
       await casesApi.update(id, sent)
       setAssessed(null)
       setReopenOwner(null)
+      setReopenWhy(null)
       onChanged()
     } catch (e) {
       const again = { ...sent, expected: undefined }
@@ -2327,7 +2347,21 @@ export function CasePage({
                               />
                             </span>
                           )}
-                          <button className="btn" onClick={() => void reopen()} disabled={busy}>Reopen</button>
+                          {reopenWhy === null && <button className="btn" onClick={() => setReopenWhy('')} disabled={busy}>Reopen</button>}
+                        </div>
+                      )}
+                      {canWrite && reopenWhy !== null && (
+                        <div className="case-reopen-why">
+                          <ReopenReasonField
+                            value={reopenWhy}
+                            onChange={(v) => { setReopenWhy(v); setReopenWhyErr('') }}
+                            error={reopenWhyErr}
+                            autoFocus
+                          />
+                          <div className="case-actions">
+                            <button type="button" className="btn ghost" onClick={() => { setReopenWhy(null); setReopenWhyErr('') }} disabled={busy}>Cancel</button>
+                            <button type="button" className="btn" onClick={() => void reopen()} disabled={busy}>Reopen</button>
+                          </div>
                         </div>
                       )}
                       {reopenStale && <OwnerFix owner={reopenStale} canChange={canAssign} onAssignToMe={onClaim} />}

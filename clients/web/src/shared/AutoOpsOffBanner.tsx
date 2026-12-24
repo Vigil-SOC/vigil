@@ -1,11 +1,12 @@
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Icon } from './icons'
 import { InfoTip } from './InfoTip'
 import { fmtCost } from './cost'
 import { useOrchestratorStatus } from './useOrchestratorStatus'
 import type { ConsoleScreenProps } from './types'
-import type { OrchestratorStatus } from '../services/api'
-import { spanText } from './duration'
+import { approvalsApi, type OrchestratorStatus } from '../services/api'
+import { pollWhileVisible } from './pollWhileVisible'
 
 type GoSettings = ConsoleScreenProps['goSettings']
 
@@ -52,23 +53,39 @@ function HourlyPauseBanner({ cost, goSettings }: { cost: OrchestratorStatus['cos
   )
 }
 
-function ParkedBanner({ status }: { status: OrchestratorStatus }) {
-  const { waiting_approval: approvals, paused, oldest_parked_age_seconds: age } = status
-  const total = approvals + paused
-  const parts = [approvals > 0 && `${approvals} on an approval`, paused > 0 && `${paused} paused`].filter(Boolean).join(', ')
+/** The Needs you count, from the read the shell's nav count shares; null until known or when the read fails. */
+function useNeedsYouCount(): number | null {
+  const [count, setCount] = useState<number | null>(null)
+  useEffect(() => {
+    let live = true
+    const read = () =>
+      approvalsApi
+        .needsYou()
+        .then((res) => live && setCount(res.data.count))
+        .catch(() => live && setCount(null))
+    read()
+    const stop = pollWhileVisible(read, 20_000)
+    return () => {
+      live = false
+      stop()
+    }
+  }, [])
+  return count
+}
+
+function NeedsYouBanner({ count }: { count: number }) {
   return (
     <div className="autoops-off poor" role="status">
       <Icon name="clock" size={17} />
       <span>
-        <b>{total} run{total === 1 ? '' : 's'} waiting on a person.</b> {parts}
-        {age !== null && `, the oldest for ${spanText(age)}`}.{' '}
+        <b>{count} case{count === 1 ? '' : 's'} waiting on a person.</b> Each one is in Needs you.{' '}
         <InfoTip
-          label="How runs waiting on a person are counted"
-          source="Runs whose status is waiting approval or paused."
-          calculation="A count of each, and the time since the oldest one's last activity."
+          label="How cases waiting on a person are counted"
+          source="Open cases waiting on a person — an alarm, a run that did not settle, or a held dismissal — plus pending approvals and hunts stopped at a limit, matched to their cases."
+          calculation="Open cases in that set. A case counts once. The same number as Needs you on Cases and beside Cases in the menu."
         />
       </span>
-      <Link className="btn primary no-underline" to="/cases?needs_you=1">Open cases →</Link>
+      <Link className="btn primary no-underline" to="/cases?needs_you=1">Open Needs you →</Link>
     </div>
   )
 }
@@ -113,13 +130,14 @@ export function RecordOutageBanner() {
 /** Every reason alerts are not moving, on one surface. A failed read claims nothing. */
 export function IntakeBanners({ autoOpsOff, goSettings }: { autoOpsOff: boolean | null; goSettings: GoSettings }) {
   const status = useOrchestratorStatus()
+  const needsYou = useNeedsYouCount()
   return (
     <>
       {autoOpsOff && <AutoOpsOffBanner goSettings={goSettings} />}
       {!autoOpsOff && status?.cost?.hourly_paused && <HourlyPauseBanner cost={status.cost} goSettings={goSettings} />}
       {status?.workers_running === 0 && <NoWorkersBanner />}
       {status?.record_unreadable && <RecordOutageNotice />}
-      {status && status.waiting_approval + status.paused > 0 && <ParkedBanner status={status} />}
+      {needsYou !== null && needsYou > 0 && <NeedsYouBanner count={needsYou} />}
     </>
   )
 }

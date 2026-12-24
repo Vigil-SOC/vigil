@@ -283,6 +283,12 @@ def record_close(
     sampled: bool = False,
     evidence_opened: Optional[bool] = None,
     step_score: Optional[dict] = None,
+    channel: Optional[str] = None,
+    reason: Optional[str] = None,
+    replaces: Optional[dict] = None,
+    run_id: Optional[str] = None,
+    no_conclusion: bool = False,
+    authority: Optional[dict] = None,
 ) -> None:
     """Append the close to the trail in the caller's transaction.
 
@@ -292,9 +298,18 @@ def record_close(
     ``closed_as`` is ``model`` when the close passed the autonomy check
     (``by_model``), ``person`` for a console or mapped Jira close, else ``api``.
     ``step_score`` is an investigation dismissal's quoted score (#5275).
+
+    #7003: ``channel`` is the stored ``close_channel``. ``reason`` sits beside
+    the hash; the payload says only whether one was given. ``replaces`` is the
+    standing close this one overwrote (category, stored closer id, channel,
+    time), never a name. A model close records its ``authority``: the workflow
+    and its tier or the fleet setting, with the run (``close_authority``).
+    ``run_id`` is a run's own close; otherwise the bound run's.
+    ``no_conclusion`` marks a case created closed.
     """
     if not _trail_ready(session):
         return
+    reason = (reason or "").strip() or None
     payload: dict[str, Any] = {
         "action": CLOSE_ACTION,
         "case_id": case_id,
@@ -315,13 +330,23 @@ def record_close(
         payload["credential_id"] = credential_id
     if step_score:
         payload["step_score"] = step_score
-    run_id = run_agent()[1]
+    run_id = run_id or run_agent()[1]
     if run_id:
         payload["run_id"] = run_id
+    if channel:
+        payload["channel"] = channel
+    payload["reason_given"] = reason is not None
+    if replaces:
+        payload["replaces"] = replaces
+    if no_conclusion:
+        payload["no_conclusion"] = True
+    if by_model and authority:
+        payload["authority"] = authority
     trail.append(
         session,
         payload,
         actor_text=actor_text or CALLER_UNAUTHENTICATED,
+        **({"operator_text": reason} if reason else {}),
     )
 
 

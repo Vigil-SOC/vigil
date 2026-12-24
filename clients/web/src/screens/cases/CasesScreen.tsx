@@ -45,6 +45,8 @@ import { falseCloseText } from '../../shared/autonomy'
 import { withDrawer } from '../../shell/drawerCase'
 import { NeedsYouGroup, needsYouGroupWord } from '../../shared/NeedsYouGroup'
 import { SavedViews } from '../../shared/SavedViews'
+import { ReopenReasonField } from '../../shared/reopenReason'
+import { REOPEN_REASON_REQUIRED } from '../../shared/demoMode'
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
@@ -79,13 +81,8 @@ const TIME_LEFT_TIP = {
 // what the status cards count (strip in core/storage/case_repository.py, read by get_cases in cases_router.py)
 const NEEDS_YOU_TIP = {
   source: 'Open cases waiting on a person — an alarm, a run that did not settle, or a held dismissal — plus pending approvals and hunts stopped at a limit, matched to their cases.',
-  calculation: 'Open cases in that set. A case counts once. A case whose run awaits approval or is paused is also counted under Waiting.',
+  calculation: 'Open cases in that set. A case counts once.',
   limit: 'Counts cases on the teams in the team filter. Only the alerts-from filter narrows it further.',
-}
-const WAITING_TIP = {
-  source: 'Open cases and the newest live run on each.',
-  calculation: 'Unowned cases with no assigned or executing run, plus cases whose live run is waiting for approval or paused. Those last can also count under Needs you, so the cards need not add up to the open count.',
-  limit: 'Closed cases are not counted. The team filter and the alerts-from filter narrow it.',
 }
 const WORKING_TIP = {
   source: 'Open cases and the newest live run on each.',
@@ -614,11 +611,6 @@ function CasesTable({
             value={strip.needs_you.toLocaleString()}
             onClick={() => pickState(filters.needsYou ? '' : NEEDS_YOU)}
             pressed={filters.needsYou}
-          />
-          <StatCard
-            label="Waiting"
-            info={<InfoTip label="How waiting is counted" {...WAITING_TIP} />}
-            value={(strip.waiting ?? 0).toLocaleString()}
           />
           <StatCard
             label="Still working"
@@ -1218,6 +1210,9 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
   const [category, setCategory] = useState<ClosureChoice>('')
   const [reason, setReason] = useState('')
   const [cause, setCause] = useState('')
+  // Why a closed case is reopened: required, and kept on its Record (#7003).
+  const [why, setWhy] = useState('')
+  const [whyErr, setWhyErr] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   // The stored owner a save was refused over (OWNER_NOT_CURRENT); fixed with the picker above.
@@ -1239,6 +1234,8 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
   // and re-derive its verdict for a typo fix.
   const closingFrom = (mine: CaseEditValues, stored: CaseEditValues) => mine.status === 'closed' && stored.status !== 'closed'
   const closing = closingFrom(values, seen)
+  const reopeningFrom = (mine: CaseEditValues, stored: CaseEditValues) => stored.status === 'closed' && mine.status !== 'closed'
+  const reopening = reopeningFrom(values, seen)
 
   const save = async (mine: CaseEditValues, stored: CaseEditValues) => {
     if (!mine.title.trim()) { setErr('Title is required.'); return }
@@ -1246,6 +1243,9 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
     if (isClosing && !category) return
     const problem = isClosing ? closureProblem(category, reason) : null
     if (problem) { setErr(problem); return }
+    const isReopening = reopeningFrom(mine, stored)
+    if (isReopening && !why.trim()) { setWhyErr(REOPEN_REASON_REQUIRED); return }
+    setWhyErr('')
     // Only what this person changed: sending the rest would write back old values
     // over someone else's edit to a field this person never touched.
     const changed = CASE_EDIT_FIELDS.filter((field) => mine[field] !== stored[field])
@@ -1265,6 +1265,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
         // category chosen here.
         update.status = mine.status
         landed.status = mine.status
+        if (isReopening) update.reason = why.trim()
       }
     }
     setBusy(true)
@@ -1338,6 +1339,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
         </label>
       </div>
       {closing && <ClosureFields category={category} reason={reason} cause={cause} onCategory={setCategory} onReason={setReason} onCause={setCause} />}
+      {reopening && <ReopenReasonField value={why} onChange={(v) => { setWhy(v); setWhyErr('') }} error={whyErr} />}
       <label className="flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
         <span>Assignee</span>
         {canAssign ? (
