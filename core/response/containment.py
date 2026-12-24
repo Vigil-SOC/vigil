@@ -862,6 +862,57 @@ async def refresh_open(registry) -> None:
     await asyncio.gather(*(_refresh(action, registry) for action in rows))
 
 
+# How long a case read waits on the vendor check. Under the console's 15 s limit
+# with room for the two reads of Vigil's own records around it.
+_CASE_CHECK_WAIT_S = 8.0
+_case_checks: Dict[str, "asyncio.Task[None]"] = {}
+
+
+async def _check_open(actions: List[PendingAction], registry) -> None:
+    registry = await live_registry(registry)
+    await asyncio.gather(*(_refresh(action, registry) for action in actions))
+
+
+def _check_done(case_id: str, task: "asyncio.Task[None]") -> None:
+    if _case_checks.get(case_id) is task:
+        del _case_checks[case_id]
+    if not task.cancelled() and task.exception():
+        logger.error(
+            "containments of %s not refreshed", case_id, exc_info=task.exception()
+        )
+
+
+async def refresh_case(case_id: str, actions: List[PendingAction], registry) -> None:
+    """Resolve the case's pending containments and re-read its requested ones.
+
+    Waits at most ``_CASE_CHECK_WAIT_S``. The check is not cancelled when the wait
+    ends: a late vendor answer is still recorded, for the next read to show. One
+    check per case runs at a time; a read that finds it running waits on it."""
+    try:
+        open_ = await asyncio.to_thread(
+            _readable,
+            [
+                a
+                for a in actions
+                if a.status == ActionStatus.PENDING.value
+                or (
+                    a.status == ActionStatus.EXECUTED.value
+                    and (a.execution_result or {}).get("state") == REQUESTED
+                )
+            ],
+        )
+    except Exception:  # noqa: BLE001 — the list stands without the refresh
+        logger.exception("containments of %s not screened", case_id)
+        return
+    if not open_:
+        return
+    task = _case_checks.get(case_id)
+    if task is None or task.done():
+        task = _case_checks[case_id] = asyncio.create_task(_check_open(open_, registry))
+        task.add_done_callback(lambda t: _check_done(case_id, t))
+    await asyncio.wait({task}, timeout=_CASE_CHECK_WAIT_S)
+
+
 # ---- The way back (#5060) --------------------------------------------------
 
 

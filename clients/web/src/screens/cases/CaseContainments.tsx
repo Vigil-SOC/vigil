@@ -87,7 +87,7 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
   const load = useCallback(async () => {
     const mine = ++ticket.current
     try {
-      const res = await approvalsApi.list({ case_id: caseId, limit: 500 })
+      const res = await approvalsApi.list({ case_id: caseId })
       if (mine !== ticket.current) return
       const actions = res.data.actions
       setRows(actions)
@@ -202,6 +202,7 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
     <section className="case-needs case-recs" aria-label="Recommendations">
       <div className="needs-more">
         <h3>Recommendations · {asks.length}</h3>
+        {failed && <p role="alert" className="needs-error">Could not refresh recommendations; this list may be out of date</p>}
         {error && <p role="alert" className="needs-error">{error}</p>}
         <ul aria-label="Recommendations">
           {asks.map((a) => {

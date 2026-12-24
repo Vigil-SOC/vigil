@@ -25986,9 +25986,10 @@ export interface operations {
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;
-                /** @description Only actions on this case, among the newest ``limit``. Requested containments are read from the vendor again first. */
+                /** @description Only actions on this case that the caller may see, newest first, however old; ``limit`` counts only those. Its pending containments are resolved and its requested ones read again first, for a bounded wait: a slow vendor's answer is recorded for a later read. */
                 case_id?: string | null;
-                limit?: number;
+                /** @description At most this many, newest first. Default 100, or with ``case_id`` all of the case's. */
+                limit?: number | null;
             };
             header?: {
                 authorization?: string | null;
@@ -43760,9 +43761,10 @@ export interface operations {
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;
-                /** @description Only actions on this case, among the newest ``limit``. Requested containments are read from the vendor again first. */
+                /** @description Only actions on this case that the caller may see, newest first, however old; ``limit`` counts only those. Its pending containments are resolved and its requested ones read again first, for a bounded wait: a slow vendor's answer is recorded for a later read. */
                 case_id?: string | null;
-                limit?: number;
+                /** @description At most this many, newest first. Default 100, or with ``case_id`` all of the case's. */
+                limit?: number | null;
             };
             header?: {
                 authorization?: string | null;
