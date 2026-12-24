@@ -2275,20 +2275,12 @@
 .task-meta .field-select, .task-meta .person-pick-input { padding: 3px 8px; font-size: 12px; }
 
 /* Reopen: the owner the case reopens with, beside the button. */
-/* Five cards: five across, then three, then two. A fifth card must not leave the others on the four-column grid. */
-.stat-cards.cases-strip { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* Four cards on the kit's own grid. */
 .stat-cards.cases-strip .stat-card-sub {
   display: flex;
   flex-direction: column;
   gap: 2px;
   overflow-wrap: anywhere;
-}
-@container main (max-width: 1099px) {
-  .stat-cards.cases-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@container main (max-width: 699px) {
-  .stat-cards.cases-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .stat-cards.cases-strip > :last-child { grid-column: 1 / -1; }
 }
 
 .case-page .case-reopen { align-items: center; }
