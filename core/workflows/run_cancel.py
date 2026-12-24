@@ -38,6 +38,12 @@ RUNTIME_BACKSTOP = "runtime_backstop"
 
 EVENT_SCHEMA_VERSION = 1
 
+# The reason the emergency Stop (/api/orchestrator/kill) gives the runs it ends, and
+# the key a run's ending carries when that Stop ended it (#7021). Runs ended before
+# the key existed lack it.
+EMERGENCY_STOP_REASON = "Emergency stop"
+EMERGENCY_STOP_MARK = "emergency_stop"
+
 # The SQLSTATE agent_events_one_terminal raises for a terminal, or an opening, on a run
 # that has ended.
 RUN_ENDED = "VR001"
@@ -152,6 +158,31 @@ def force_terminal(
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not write a terminal for %s: %s", run_id, exc)
         return False
+
+
+# Who ended the run with the emergency Stop, or None: every abort on its record gave
+# the Stop's reason, so a person who stopped it first keeps their stop. A run the Stop
+# ended before any worker opened it has no directive, only the terminal ``stop_run``
+# forced with that reason.
+def emergency_stopper(
+    run_id: str, reason: str = "", stopped_by: Optional[str] = None
+) -> Optional[str]:
+    if not _is_run_id(run_id):
+        return None
+    with get_db_session() as session:
+        aborts = session.execute(
+            text(
+                "SELECT actor, payload->>'text' FROM agent_directives "
+                "WHERE run_id = CAST(:r AS uuid) AND kind = 'abort' "
+                "ORDER BY created_at DESC"
+            ),
+            {"r": run_id},
+        ).all()
+    if aborts:
+        if any(said != EMERGENCY_STOP_REASON for _, said in aborts):
+            return None
+        return aborts[0][0] or stopped_by
+    return stopped_by if stopped_by and reason == EMERGENCY_STOP_REASON else None
 
 
 # An accepted stop closes the run's waiting questions at once: written by ``system``

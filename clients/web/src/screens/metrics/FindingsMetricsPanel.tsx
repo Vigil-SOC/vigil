@@ -79,7 +79,7 @@ function changeNote(change: number, range: AnalyticsRange): string | null {
 /** Metrics › Findings: GET /analytics for the chosen range. */
 export default function FindingsMetricsPanel() {
   const [range, setRange] = useState<AnalyticsRange>('7d')
-  const { data, phase, error, reload } = useAnalytics(range)
+  const { data, phase, error, refused, reload } = useAnalytics(range)
 
   return (
     <>
@@ -96,7 +96,9 @@ export default function FindingsMetricsPanel() {
         <button className="btn ghost icon" title="Refresh" onClick={reload}><Icon name="refresh" /></button>
       </div>
 
-      {phase === 'error' ? (
+      {phase === 'error' && refused ? (
+        <EmptyState icon="lock" title="Findings metrics not shown" body="Your role can’t read findings." />
+      ) : phase === 'error' ? (
         <EmptyState error icon="alert" title="Couldn’t load findings metrics" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
       ) : !data ? (
         <EmptyState loading icon="bars" title="Loading findings metrics…" />

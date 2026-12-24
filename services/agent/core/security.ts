@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import type { Pool } from "pg";
 import { FAILURE_KIND_PROPS, isFailureKind } from "../contracts/sharedFacts.generated.js";
 import type { ToolFailure, ToolResult } from "../contracts/tool.js";
+import { logger } from "./log.js";
 
 // Tool output reaches a model inside a delimited block so it cannot read as
 // direction. A result carrying the delimiter would close that block early, and a
@@ -31,13 +33,16 @@ export function scrub(text: string, cap: number): string {
   return clamp(stripped.replace(DELIMITER, "<vigil-"), cap);
 }
 
-// The one list, shared with the Python paths (core/llm/credentials.json): dist/llm in the
-// image, the repo's core/llm under tsx.
-const LIST_FILE = [new URL("../llm/credentials.json", import.meta.url), new URL("../../../core/llm/credentials.json", import.meta.url)]
-  .map((url) => fileURLToPath(url))
-  .find((file) => existsSync(file));
-if (LIST_FILE === undefined) throw new Error("the credential list (core/llm/credentials.json) is not beside the build or in the repo");
-const LIST = JSON.parse(readFileSync(LIST_FILE, "utf8")) as {
+// The lists, shared with the Python paths (core/llm/*.json): dist/llm in the image, the
+// repo's core/llm under tsx.
+function listFile(name: string): string {
+  const found = [new URL(`../llm/${name}`, import.meta.url), new URL(`../../../core/llm/${name}`, import.meta.url)]
+    .map((url) => fileURLToPath(url))
+    .find((file) => existsSync(file));
+  if (found === undefined) throw new Error(`core/llm/${name} is not beside the build or in the repo`);
+  return found;
+}
+const LIST = JSON.parse(readFileSync(listFile("credentials.json"), "utf8")) as {
   marker: string;
   names: string[];
   endings: string[];
@@ -80,15 +85,107 @@ const CREDENTIAL_SHAPES: readonly RegExp[] = LIST.shapes.map((shape) => new RegE
 const isPlain = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
-// Credentials out, and nothing else: an analyst still needs the addresses, accounts, hosts,
-// hashes, ARNs and event text, so this masks a value in place and is no anonymiser.
-export function redactCredentials<T>(value: T): { value: T; redacted: number } {
+// Personal data, masked only while the install-wide setting is on (core/llm/personal_data.json).
+const PERSONAL = JSON.parse(readFileSync(listFile("personal_data.json"), "utf8")) as {
+  key: string;
+  card: { marker: string; pattern: string; brands: { from: string; to: string; lengths: number[] }[] };
+  iban: { marker: string; pattern: string; lengths: Record<string, number> };
+  ssn: { marker: string; pattern: string };
+};
+const CARD = new RegExp(PERSONAL.card.pattern, "g");
+const IBAN = new RegExp(PERSONAL.iban.pattern, "g");
+const SSN = new RegExp(PERSONAL.ssn.pattern, "g");
+
+function luhn(digits: string): boolean {
+  let total = 0;
+  [...digits].reverse().forEach((ch, i) => {
+    const d = Number(ch) * (i % 2 === 1 ? 2 : 1);
+    total += d > 9 ? d - 9 : d;
+  });
+  return total % 10 === 0;
+}
+
+// A brand's prefix at one of that brand's lengths, and Luhn.
+function isCard(digits: string): boolean {
+  const prefix = (from: string) => digits.slice(0, from.length);
+  return PERSONAL.card.brands.some((b) => b.lengths.includes(digits.length) && b.from <= prefix(b.from) && prefix(b.from) <= b.to) && luhn(digits);
+}
+
+function mod97(iban: string): boolean {
+  let rest = 0;
+  for (const ch of iban.slice(4) + iban.slice(0, 4)) rest = (rest * (/[A-Z]/.test(ch) ? 100 : 10) + parseInt(ch, 36)) % 97;
+  return rest === 1;
+}
+
+// The country's length of characters, ending where a group does, passing mod-97. A spaced
+// match can run into the next word; what follows the IBAN is kept. The marker, or null.
+function maskIban(text: string): string | null {
+  const need = PERSONAL.iban.lengths[text.slice(0, 2)];
+  if (need === undefined) return null;
+  let seen = 0;
+  let cut = 0;
+  while (cut < text.length && seen < need) if (text[cut++] !== " ") seen += 1;
+  if (seen < need || (cut < text.length && text[cut] !== " ")) return null;
+  return mod97(text.slice(0, cut).replace(/ /g, "")) ? PERSONAL.iban.marker + text.slice(cut) : null;
+}
+
+// The setting, re-read every few seconds through its one-row view, so a change needs no restart.
+// No pool is off; a failed read keeps the last value read.
+const SETTING_TTL_MS = 10_000;
+let settingStore: Pool | undefined;
+let setting = { on: false, at: -Infinity };
+export function setMaskingStore(pool: Pool): void {
+  settingStore = pool;
+  setting = { on: false, at: -Infinity };
+}
+export async function personalDataMasking(): Promise<boolean> {
+  const store = settingStore;
+  if (store === undefined || Date.now() - setting.at < SETTING_TTL_MS) return setting.on;
+  setting.at = Date.now();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("system_config did not answer in 3s")), 3_000);
+    });
+    const { rows } = await Promise.race([store.query<{ value: unknown }>("SELECT value FROM agent_personal_data_masking"), late]);
+    const value = rows[0]?.value as { enabled?: unknown } | undefined;
+    setting.on = value?.enabled === true;
+  } catch (error) {
+    logger("agent.security").warn("personal-data masking setting could not be read", { error: error instanceof Error ? error.message : String(error) });
+  } finally {
+    clearTimeout(timer);
+  }
+  return setting.on;
+}
+
+// Credentials out, and with personal on, cards, IBANs and US SSNs as typed markers; nothing else:
+// addresses, accounts, hosts, hashes, ARNs and event text stay, so this is no anonymiser.
+export function redactCredentials<T>(value: T, personal = false): { value: T; redacted: number } {
   let redacted = 0;
   const masked = (head = "", tail = ""): string => {
     redacted += 1;
     return `${head}${REDACTED}${tail}`;
   };
-  const inText = (text: string): string => {
+  const counted = (marker: string): string => {
+    redacted += 1;
+    return marker;
+  };
+  // Until nothing changes: a marker can free a neighbour its digits had hidden (an SSN or
+  // IBAN beside a card), and a second pass must change nothing.
+  const onePass = (text: string): string =>
+    text
+      .replace(IBAN, (whole) => {
+        const marked = maskIban(whole);
+        return marked === null ? whole : counted(marked);
+      })
+      .replace(CARD, (whole: string) => (isCard(whole.replace(/[ -]/g, "")) ? counted(PERSONAL.card.marker) : whole))
+      .replace(SSN, () => counted(PERSONAL.ssn.marker));
+  const inPersonal = (text: string): string => {
+    for (let masked = onePass(text); masked !== text; masked = onePass(masked)) text = masked;
+    return text;
+  };
+  const inText = (text: string): string => (personal ? inPersonal(inCredentials(text)) : inCredentials(text));
+  const inCredentials = (text: string): string => {
     const named = FIELDS_IN_TEXT.reduce(
       (out, pattern) =>
         out.replace(pattern, (whole, ...rest) => {

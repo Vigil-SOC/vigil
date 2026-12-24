@@ -512,7 +512,7 @@ def _apply(link_id: int, replies: list[dict], seen: list[dict]) -> int:
         case = session.get(Case, link.case_id)
         if case is None or case.status == "closed" or case_restricted(case):
             return 0
-        from core.storage.service import in_database
+        from core.storage.service import OPEN, in_database
 
         # The comment's gate takes the Postgres case whatever the demo toggle.
         in_database(session)
@@ -527,6 +527,7 @@ def _apply(link_id: int, replies: list[dict], seen: list[dict]) -> int:
                 session=session,
                 notice_ids=notices,
                 source=SYSTEM,
+                write=OPEN,  # a readback: lands marked on a closed case (#6967)
             )
             if comment is None:
                 raise RuntimeError(

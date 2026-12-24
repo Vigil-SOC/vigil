@@ -19,6 +19,7 @@ import AiBudgetsPanel, { SPENDING_CARD_ID } from './AiBudgetsPanel'
 import AiSpendPanel, { SPEND_CARD_ID } from './AiSpendPanel'
 import AiModelsOverview, { AGENT_MODEL_TABLE_ID } from './AiModelsOverview'
 import RouteProfilesCard from './RouteProfilesCard'
+import PersonalDataCard from './PersonalDataCard'
 import { AI_CONFIG_DESC } from '../../config/aiComponents'
 import { useAuth } from '../../contexts/AuthContext'
 import type { SectionProps } from './types'
@@ -66,6 +67,7 @@ export default function AiConfigSection({ notify }: SectionProps) {
       <div ref={page} className="settings-content-inner flex flex-col gap-4">
         <AiModelsOverview notify={notify} onManageKeys={setManageKeys} />
         <RouteProfilesCard notify={notify} />
+        <PersonalDataCard notify={notify} />
         {manage && (
           <>
             <AiProvidersPanel

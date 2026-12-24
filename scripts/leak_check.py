@@ -13,7 +13,8 @@ throwaway stack only: it writes users, findings, cases, a site and demo mode off
 
 1. Seed real values in every v1 shape (fields, prose, raw event, ``ip_<addr>`` keys,
    IPv6, defanged, upper case, ``DOMAIN\\user``, URL-encoded, an Entra fact, a site
-   ``cidr:`` zone) across an open case, a restricted case and no case. Never the hidden
+   ``cidr:`` zone) across an open case, a restricted case and no case; the open
+   case's comment, task, evidence and indicator name them in prose. Never the hidden
    person's own name or address: their account routes show those by design.
 2. A role holding Analyst's permissions minus ``entities.clear``; one person in it,
    signed in with a session and with their API token. Each walks:
@@ -124,7 +125,11 @@ def seed(tag: str) -> dict:
 
     from core.auth import mcp_credential_service, tool_principal
     from core.auth.auth_service import AuthService
-    from core.auth.permissions import CATALOG, ENTITIES_CLEAR
+    from core.auth.permissions import CATALOG, ENTITIES_CLEAR, builtin_reader
+    from core.cases import case_records_service
+    from core.cases.case_collaboration_service import CaseCollaborationService
+    from core.cases.case_evidence_service import CaseEvidenceService
+    from core.cases.case_ioc_service import CaseIOCService
     from core.config import DEMO_MODE_KEY
     from core.memory.entity_keys import entity_key
     from core.secrets import get_secret
@@ -212,8 +217,14 @@ def seed(tag: str) -> dict:
         )
         if person is None or owner is None:
             sys.exit("::error::could not create the seed's accounts")
-        ids = (person.user_id, person.username, person.principal_id, owner.principal_id)
-    user_id, username, principal, owner_principal = ids
+        ids = (
+            person.user_id,
+            person.username,
+            person.principal_id,
+            owner.principal_id,
+            owner.username,
+        )
+    user_id, username, principal, owner_principal, owner_name = ids
 
     raw_event = {
         "version": 1,
@@ -308,6 +319,30 @@ def seed(tag: str) -> dict:
         [ids["restricted"]],
         readers=[owner_principal],
     )
+    # What people write on a case names values in prose, with no field beside
+    # them (#6997): a comment, a task, evidence, an indicator's context.
+    prose = (
+        "jsmith on WKS-0042 (10.20.3.4) mailed j.doe@corp.example from "
+        "fileserver01.corp.example"
+    )
+    with builtin_reader():
+        CaseCollaborationService().add_comment(cases["open"], owner_name, prose)
+        CaseEvidenceService().add_evidence(
+            cases["open"], "log", "Logon by jsmith", owner_name, description=prose
+        )
+        CaseIOCService().add_ioc(cases["open"], "ip", "10.20.3.4", context=prose)
+        with unit_of_work() as session:
+            case_records_service.add_task(
+                session,
+                cases["open"],
+                title="Interview svc_backup's owner",
+                description=prose,
+                assignee=None,
+                priority="medium",
+                due_date=None,
+                checklist_items=None,
+                signed_in=owner_name,
+            )
     with unit_of_work() as session:  # the Entra fact as a run on the case stores it
         session.add(
             EntityFact(
@@ -502,15 +537,17 @@ def inside(routes: list) -> int:
                 # A reply holding pseudonyms is a hiding route: search is refused there.
                 if code == 200 and "{" not in route and PSEUDONYM.search(text):
                     hiding += 1
-                    q = f"{path}?search={quote(SEARCH_FOR)}"
-                    sc, st = call("GET", q, token)
-                    detail = detail_of(st)
-                    if sc == 403 and detail == SEARCH_HIDDEN:
-                        refused += 1
-                    else:
-                        errors.append(
-                            f"{who}: GET {q} was not refused (HTTP {sc}): {st[:200]}"
-                        )
+                    # `search` (findings) and `query` (the case list, #6997).
+                    for param in ("search", "query"):
+                        q = f"{path}?{param}={quote(SEARCH_FOR)}"
+                        sc, st = call("GET", q, token)
+                        if sc == 403 and detail_of(st) == SEARCH_HIDDEN:
+                            refused += 1
+                        else:
+                            errors.append(
+                                f"{who}: GET {q} was not refused (HTTP {sc}): "
+                                f"{st[:200]}"
+                            )
         missing = set(seeded["findings"].values()) - saw_findings
         # The restricted case's finding may be kept from them; not seeing it is fine.
         missing.discard(seeded["findings"]["restricted"])

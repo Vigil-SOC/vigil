@@ -69,13 +69,13 @@ export function callsByRef(events: readonly Envelope[]): Map<string, CallPayload
 // The transcript a frame lists, as the stream held it: each turn's thought and
 // the calls it asked for, then their results in order. The journal holds them as written; a
 // frame marked masked was sent with them masked, so they are masked here the same way.
-export function transcriptOf(calls: readonly CallPayload[], masked = false): Message[] {
+export function transcriptOf(calls: readonly CallPayload[], masked = false, personal = false): Message[] {
   const messages: Message[] = [];
   let turn: number | null = null;
   let asking: CallPayload[] = [];
   const flush = (): void => {
     if (asking.length === 0) return;
-    const kept = (message: Message): Message => (masked ? maskedMessage(message) : message);
+    const kept = (message: Message): Message => (masked ? maskedMessage(message, personal) : message);
     messages.push(
       kept({
         role: "assistant",
@@ -116,7 +116,7 @@ export function inputOf(frame: FramePayload, content: ReadonlyMap<string, string
     recall: text(frame.recall),
     ...(frame.facts === undefined ? {} : { facts: text(frame.facts) }),
     task: text(frame.task),
-    transcript: [...history, ...transcriptOf(listed, frame.masked === true)],
+    transcript: [...history, ...transcriptOf(listed, frame.masked === true, frame.personal === true)],
     tail: frame.tail === null ? null : text(frame.tail),
     emit: frame.emit === null ? null : (JSON.parse(text(frame.emit)) as Record<string, unknown>),
     policy: frame.fold.policy as FoldPolicy | null,
@@ -170,7 +170,7 @@ function factsMatch(events: readonly Envelope[], content: ReadonlyMap<string, st
   if (agent.length === 0) return null;
   return agent.every((event) => {
     const frame = event.payload as FramePayload;
-    const shown = frame.masked === true ? redactCredentials(rendered).value : rendered;
+    const shown = frame.masked === true ? redactCredentials(rendered, frame.personal === true).value : rendered;
     const hash = shown === "" ? undefined : contentHash(shown);
     return frame.facts === hash && (hash === undefined || content.has(hash));
   });
@@ -186,7 +186,7 @@ function recallMatches(events: readonly Envelope[], content: ReadonlyMap<string,
   if (agent.length === 0) return null;
   return agent.every((event) => {
     const frame = event.payload as FramePayload;
-    const hash = contentHash(frame.masked === true ? redactCredentials(rendered).value : rendered);
+    const hash = contentHash(frame.masked === true ? redactCredentials(rendered, frame.personal === true).value : rendered);
     return frame.recall === hash && content.has(hash);
   });
 }

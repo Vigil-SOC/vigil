@@ -39,8 +39,8 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import lazyload, noload, selectinload
 
 from core.config import is_demo_mode
-from core.exceptions import CaseBusy, TeamRefused, default_on_error
-from core.storage import case_read_hook, case_trail_hook
+from core.exceptions import CaseBusy, CaseClosed, TeamRefused, default_on_error
+from core.storage import case_read_hook, case_seal_hook, case_trail_hook
 from core.storage.call_bodies import clear_finding_bodies
 from core.storage.case_insert import insert_case
 from core.storage.case_repository import CASE_FINDING_IDS_ONLY, CaseRepository
@@ -559,7 +559,19 @@ CASE_LOCK_WAIT = "5s"
 _LOCK_NOT_AVAILABLE = "55P03"
 
 
-def case_for_write(session, case_id: str, *, wait: bool = False):
+# What a write to a case is, for the seal on a closed one (#6967). Told by the
+# caller; the gate decides. ``EDIT`` (anything that changes what the case says)
+# is refused to the console and to Vigil's agents. ``COMMENT`` and ``DECISION``
+# (Agree, or closing again) are a person's in the console, refused to agents.
+# ``OPEN`` is never refused: readers, watchers, a reopen, Vigil's notes about
+# ending the work, the close's own writes, an action's result, a readback.
+EDIT = "edit"
+COMMENT = "comment"
+DECISION = "decision"
+OPEN = "open"
+
+
+def case_for_write(session, case_id: str, *, wait: bool = False, write: str = EDIT):
     """The one place a case is taken for writing (#6963).
 
     The row, locked to the end of ``session``'s transaction, when this caller
@@ -577,6 +589,11 @@ def case_for_write(session, case_id: str, *, wait: bool = False):
     insert: that insert share-locks this row for the foreign key, and the
     later ``updated_at`` write needs it exclusively, so two links of one case
     deadlock if each holds the share and then asks for the exclusive.
+
+    A case closed when this transaction first took it is sealed (#6967):
+    ``write`` the seal refuses raises ``CaseClosed`` (a 409, never retried).
+    An outside caller's write lands instead, its mark noted for the trail
+    entry and the answer (``landed_after_close``).
     """
     # Once per session, before any lock: a nested take must not open a
     # second connection while it holds the row.
@@ -585,7 +602,10 @@ def case_for_write(session, case_id: str, *, wait: bool = False):
     if session.info["case_demo"]:
         from core.platform.demo_data_service import get_demo_data_service
 
-        return get_demo_data_service().get_case(case_id)
+        case = get_demo_data_service().get_case(case_id)
+        if case is not None:
+            _seal(session, case_id, case.get("status"), write, lambda: case)
+        return case
     if not wait:
         # Left to right: the setting as it stood, then this lock's bound.
         prior = session.execute(
@@ -615,7 +635,74 @@ def case_for_write(session, case_id: str, *, wait: bool = False):
         )
     if not case or not case_read_hook.may_read(case):
         return None
+    _seal(
+        session,
+        case_id,
+        case.status,
+        write,
+        lambda: case_seal_hook.standing_close(session, case_id),
+    )
     return case
+
+
+def _seal(session, case_id: str, status, write: str, standing) -> None:
+    """Refuse ``write`` on a sealed case, or note an outside caller's mark.
+
+    Judged on the status this transaction first saw, so a close made in it
+    (a status edit, then the close's own record) is not sealed against itself.
+    ``standing`` gives the close that stands: ``closed_by``, ``closed_by_kind``
+    and ``closed_at`` (a case dict in demo mode, which keeps no closure row).
+    """
+    first = status
+    if session is not None:
+        seen = session.info.setdefault("case_status_seen", {})
+        txn = session.get_transaction()
+        if case_id not in seen or seen[case_id][0] is not txn:
+            seen[case_id] = (txn, status)
+        first = seen[case_id][1]
+    # Closed when first taken and still: a reopen earlier in it unseals it.
+    if first != "closed" or status != "closed" or write == OPEN:
+        return
+    caller = case_seal_hook.seal_caller()
+    # API tokens and outside /mcp clients until the next major version (D14).
+    if caller == "outside":
+        if write != DECISION and session is not None:
+            mark = after_close_mark(_parsed(standing().get("closed_at")))
+            session.info.setdefault(LANDED_AFTER_CLOSE, {})[case_id] = mark
+        return
+    if caller == "person" and write in (COMMENT, DECISION):
+        return
+    close = standing()
+    raise CaseClosed(
+        case_id,
+        closed_by=close.get("closed_by") or None,
+        closed_by_kind=close.get("closed_by_kind"),
+        closed_at=after_close_mark(_parsed(close.get("closed_at"))),
+    )
+
+
+def seal_demo_case(case: Dict[str, Any], write: str = EDIT) -> None:
+    """The seal on an in-memory demo case a write reaches without the gate."""
+    _seal(None, case.get("case_id") or "", case.get("status"), write, lambda: case)
+
+
+def _parsed(at: Any) -> Optional[datetime]:
+    if isinstance(at, datetime) or not at:
+        return at or None
+    try:
+        return datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+# session.info: case id -> the After-close mark of an outside caller's write
+# that landed on a closed case, for its trail entry and its answer.
+LANDED_AFTER_CLOSE = "landed_after_close"
+
+
+def landed_after_close(session, case_id: str) -> Optional[str]:
+    """The mark an outside caller's write to ``case_id`` landed with, if any."""
+    return (session.info.get(LANDED_AFTER_CLOSE) or {}).get(case_id)
 
 
 def case_held(session, case: Case) -> Case:
@@ -683,6 +770,7 @@ def append_to_case(
     *,
     wait: bool = False,
     once: bool = False,
+    write: str = EDIT,
     **updates,
 ) -> Optional[Case]:
     """Add one entry to each named list column, read and written under the
@@ -695,9 +783,10 @@ def append_to_case(
     ``once`` skips an entry whose ``activity_type`` and ``details.run_id`` an
     entry already there shares, so a repeated delivery writes nothing twice.
     An activity added to a case closed before this transaction carries
-    ``after_close``: the standing close's ``closed_at`` (#6966).
+    ``after_close``: the standing close's ``closed_at`` (#6966). ``write`` is
+    what the write is, for the seal on a closed case (``case_for_write``).
     """
-    case = case_for_write(session, case_id, wait=wait)
+    case = case_for_write(session, case_id, wait=wait, write=write)
     if not isinstance(case, Case):
         return None
     if once:
@@ -1697,7 +1786,9 @@ class DatabaseService:
         )
 
     @default_on_error(False, passthrough=case_trail_hook.RAISED)
-    def update_case(self, case_id: str, *, session=None, **updates) -> bool:
+    def update_case(
+        self, case_id: str, *, session=None, write: str = EDIT, **updates
+    ) -> bool:
         """
         Update a case.
 
@@ -1711,7 +1802,7 @@ class DatabaseService:
             True if successful, False otherwise
         """
         with self._scope(session) as session:
-            case = case_for_write(session, case_id)
+            case = case_for_write(session, case_id, write=write)
             if not isinstance(case, Case):
                 logger.warning(f"Case not found: {case_id}")
                 return False
@@ -1732,6 +1823,7 @@ class DatabaseService:
         session=None,
         wait: bool = False,
         once: bool = False,
+        write: str = EDIT,
         **updates,
     ) -> Optional[bool]:
         """Add one entry to each list in ``entries`` (column -> entry), under
@@ -1743,7 +1835,13 @@ class DatabaseService:
         with self._scope(session) as session:
             if (
                 append_to_case(
-                    session, case_id, entries, wait=wait, once=once, **updates
+                    session,
+                    case_id,
+                    entries,
+                    wait=wait,
+                    once=once,
+                    write=write,
+                    **updates,
                 )
                 is None
             ):
@@ -1878,7 +1976,11 @@ class DatabaseService:
             A ``FindingLinkResult``. False only when the write itself failed.
         """
         with self._scope(session) as session:
-            case = case_for_write(session, case_id, wait=wait)
+            # Intake's link refuses a closed case itself, below; anyone else's
+            # is an alert linked by hand, which the seal refuses.
+            case = case_for_write(
+                session, case_id, wait=wait, write=OPEN if open_only else EDIT
+            )
             if not isinstance(case, Case):
                 logger.warning(f"Case not found: {case_id}")
                 return FindingLinkResult(ok=False, case_missing=True)

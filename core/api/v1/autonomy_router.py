@@ -11,6 +11,7 @@ Inactive accounts are refused by the auth dependency the mount adds to every
 route, so the handlers read the caller with ``get_current_user``.
 """
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Literal, Optional
 
@@ -20,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from core.auth.current_user import get_current_user, is_machine_request
 from core.auth.permissions import deny_unless, permission_gate
-from core.deps import provide_approvals, provide_mcp_registry
+from core.deps import provide_approvals, provide_mcp_registry, provide_restarter
 from core.integrations import bindings
 from core.integrations.mcp.registry import (
     MCPRegistry,
@@ -31,6 +32,8 @@ from core.response.approval_service import (
     ActionNotFound,
     ApprovalService,
     NotHeld,
+    left_offer,
+    stop_interrupted,
 )
 from core.response.ceiling import (
     CONFIDENCE_SWITCHES,
@@ -247,20 +250,123 @@ def write_ceiling(
         ) from exc
 
 
-@router.post("/resume", dependencies=_WRITE, response_model=CeilingResponse)
-def post_resume(
+class InterruptedCase(BaseModel):
+    """An open case Needs you lists as interrupted by the emergency Stop."""
+
+    case_id: str
+    title: str = ""
+    run_id: Optional[str] = None
+    investigation_id: Optional[str] = None
+
+
+class InterruptedCaseless(BaseModel):
+    """A run with no case the Stop interrupted. Named, never started again."""
+
+    run_id: str
+    name: str = ""
+    finished_at: Optional[str] = None
+
+
+class InterruptedResponse(BaseModel):
+    cases: List[InterruptedCase] = []
+    caseless: List[InterruptedCaseless] = []
+
+
+class ResumeBody(BaseModel):
+    # Start again each case's run the emergency Stop interrupted (#7021).
+    restart_interrupted: bool = False
+    # The cases the person was offered (GET /interrupted). Only these start; one
+    # that no longer waits is answered in not_started with why. Absent: every one.
+    case_ids: Optional[List[str]] = Field(default=None, max_length=500)
+
+
+class RestartedRun(BaseModel):
+    case_id: Optional[str] = None
+    title: str = ""
+    investigation_id: Optional[str] = None
+    # Why it did not start; empty for one that did.
+    reason: str = ""
+
+
+class ResumeResponse(CeilingResponse):
+    # With restart_interrupted: the runs started again, and those that were not, with why.
+    started: List[RestartedRun] = []
+    not_started: List[RestartedRun] = []
+
+
+@router.get("/interrupted", dependencies=_READ, response_model=InterruptedResponse)
+def get_interrupted() -> InterruptedResponse:
+    """What resume's "start the interrupted runs again" covers: the open cases
+    Needs you lists from the emergency Stop, and its interrupted runs with no case,
+    which are named and not started again."""
+    try:
+        return InterruptedResponse(**stop_interrupted())
+    except Exception as exc:
+        logger.exception("could not read the Stop's interrupted runs")
+        raise HTTPException(
+            status_code=503, detail="Could not read the interrupted runs"
+        ) from exc
+
+
+async def _restart(
+    restarter, offered: Optional[List[str]]
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Started and not started. Runs after the resume landed, so a failure here
+    is said in the answer rather than refusing a resume that happened."""
+    try:
+        cases = (await asyncio.to_thread(stop_interrupted))["cases"]
+        left: List[Dict[str, Any]] = []
+        if offered is not None:
+            listed = {c["case_id"] for c in cases}
+            cases = [c for c in cases if c["case_id"] in set(offered)]
+            left = await asyncio.to_thread(
+                left_offer, [one for one in offered if one not in listed]
+            )
+        if not cases:
+            return [], left
+        if restarter is None:
+            why = "The orchestrator is not available"
+            return [], [{**c, "reason": why} for c in cases] + left
+        done = await restarter(cases)
+        return done["started"], done["not_started"] + left
+    except Exception:  # noqa: BLE001
+        logger.exception("could not start the interrupted runs again")
+        why = "The interrupted runs could not be started; start each from its case"
+        return [], [{"reason": why}]
+
+
+@router.post("/resume", dependencies=_WRITE, response_model=ResumeResponse)
+async def post_resume(
+    body: Optional[ResumeBody] = None,
     current_user: User = Depends(get_current_user),
-) -> CeilingResponse:
+    restarter=Depends(provide_restarter),
+) -> ResumeResponse:
     """Restore the act flags minus anything lowered during the stop.
 
-    Executes nothing.
+    Executes nothing. With ``restart_interrupted``, after the resume, each open
+    case's run the emergency Stop interrupted starts again as whoever started it,
+    whether or not automatic investigation is on; it stays as it is. A closed or
+    parked case, or one held back by capacity or the hourly budget, is answered
+    in ``not_started`` with why.
     """
+    restart = bool(body and body.restart_interrupted)
+    offered = body.case_ids if body else None
     try:
-        resume_ceiling(
-            user_id=str(current_user.user_id),
-            caller_is_service=is_machine_request(current_user),
+        if restart:
+            # Starting a run is the same act as POST /api/v1/agent-runs.
+            await asyncio.to_thread(deny_unless, current_user.user_id, "ai_chat.use")
+        await asyncio.to_thread(
+            lambda: resume_ceiling(
+                user_id=str(current_user.user_id),
+                caller_is_service=is_machine_request(current_user),
+            )
         )
-        return _view()
+        started: List[Dict[str, Any]] = []
+        not_started: List[Dict[str, Any]] = []
+        if restart:
+            started, not_started = await _restart(restarter, offered)
+        view = await asyncio.to_thread(ceiling_read)
+        return ResumeResponse(**view, started=started, not_started=not_started)
     except CeilingRefusal as exc:
         raise _http(exc) from exc
     except CeilingWriteError as exc:

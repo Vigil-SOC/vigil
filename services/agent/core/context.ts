@@ -43,8 +43,8 @@ export function windowCeiling(contextWindow?: number): number {
 // A message as a model call carries it: sign-in values out of its text and, for an assistant
 // turn, out of each call's arguments. Only this copy is masked; the tool still runs on the
 // arguments as written. Twice over is the same bytes, so a replay can mask what is already masked.
-export function maskedMessage(message: Message): Message {
-  const mask = (text: string): string => redactCredentials(text).value;
+export function maskedMessage(message: Message, personal = false): Message {
+  const mask = (text: string): string => redactCredentials(text, personal).value;
   if (message.role === "assistant") {
     return { ...message, content: mask(message.content), tool_calls: message.tool_calls.map((call) => ({ ...call, args: mask(call.args) })) };
   }

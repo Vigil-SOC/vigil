@@ -26,6 +26,7 @@ import { ModelLine, modelRow } from '../workflows/runSteps'
 import type { RecordedCall } from '../workflows/runRead'
 import { errorText } from '../../shared/errorText'
 import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import { rangeWhen, useCountRange } from '../../shared/countRange'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
@@ -291,7 +292,7 @@ function useTriageCalls(findingId: string | null, verdict: TriageVerdict) {
     let live = true
     triageApi.calls(findingId).then(
       (r) => { if (live) { setCalls(r.data.calls); setDays(r.data.retention_days); setError(null) } },
-      (e) => { if (live) setError(errorText(e, 'Couldn’t read its model calls')) },
+      (e) => { if (live) setError(refusalOf(e) === 'permission' ? 'Its model calls are not shown: your role can’t read them.' : errorText(e, 'Couldn’t read its model calls')) },
     )
     return () => { live = false }
   }, [findingId, seen])
@@ -463,11 +464,15 @@ function RescueMark({ rescue }: { rescue: NonNullable<TriageRow['rescue']> }) {
 
 /** Says triage's verdict was wrong: the alert is recorded as real and queued for investigation. */
 function RescueForm({ findingId, autoOpsOff, onDone }: { findingId: string; autoOpsOff: boolean; onDone: () => void }) {
+  const { can, refreshUser } = useAuth()
+  const allowed = can('post /api/findings/{finding_id}/rescue')
   const [open, setOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Only the opener is gated: an open form keeps its typed reason through a refusal.
   if (!open) {
+    if (!allowed) return null
     return (
       <button type="button" className="btn ghost tq-rescue-open" onClick={() => setOpen(true)}>
         Triage was wrong
@@ -480,7 +485,12 @@ function RescueForm({ findingId, autoOpsOff, onDone }: { findingId: string; auto
     findingsApi
       .rescue(findingId, reason.trim())
       .then(onDone)
-      .catch((e) => setError(errorText(e, 'The alert was not marked real.')))
+      .catch((e) => {
+        if (refusalOf(e) === 'permission') {
+          void refreshUser()
+          setError('Your role can no longer mark alerts real.')
+        } else setError(errorText(e, 'The alert was not marked real.'))
+      })
       .finally(() => setBusy(false))
   }
   return (
@@ -499,7 +509,7 @@ function RescueForm({ findingId, autoOpsOff, onDone }: { findingId: string; auto
       {autoOpsOff && <p className="tq-rescue-note">Automatic investigations (AutoOps) are off: the alert is marked real and will be investigated once AutoOps is on.</p>}
       {error && <p className="tq-rescue-error" role="alert">{error}</p>}
       <div className="tq-actions">
-        <button type="submit" className="btn primary" disabled={busy || !reason.trim()}>
+        <button type="submit" className="btn primary" disabled={busy || !reason.trim() || !allowed}>
           {busy ? 'Sending…' : 'Mark real and investigate'}
         </button>
         <button type="button" className="btn ghost" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
@@ -510,9 +520,8 @@ function RescueForm({ findingId, autoOpsOff, onDone }: { findingId: string; auto
 
 function Expanded({ row, data, autoOpsOff, openCase, onRescued }: { row: TriageRow; data: TriagePayload; autoOpsOff: boolean; openCase: (id: string) => void; onRescued: (findingId: string) => void }) {
   const tips = data.breakdown_info
-  const { hasPermission } = useAuth()
   const findingId = row.finding_id
-  const canRescue = row.kind === 'detection' && findingId !== null && RESCUABLE.has(row.state) && hasPermission('findings.write')
+  const canRescue = row.kind === 'detection' && findingId !== null && RESCUABLE.has(row.state)
   return (
     <div className="tq-panel" aria-label="Expanded row">
       {row.reason && <BreakdownRow label="Why it was not picked up">{row.reason}</BreakdownRow>}
@@ -550,6 +559,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
   const state = searchParams.get('state') ?? ''
   const [range, setRange] = useCountRange()
   const [phase, setPhase] = useState<Phase>('loading')
+  const [refused, setRefused] = useState(false)
   const [data, setData] = useState<TriagePayload | null>(null)
   usePageSnapshot('triage', phase === 'ready' && data ? [
     `Triage queue, ${rangeWhen(data.range)}: ${data.matched} items. Picked up automatically ${data.strip.picked_up.launched_or_merged} of ${data.strip.picked_up.created_today}; cases created ${data.strip.cases_created_today}; waiting in line ${data.strip.waiting}.`,
@@ -601,8 +611,9 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
         setData(res.data)
         setPhase('ready')
       })
-      .catch(() => {
+      .catch((e) => {
         if (ticket !== loadTicket.current) return
+        setRefused(refusalOf(e) === 'permission')
         setPhase('error')
       })
   }, [kind, source, state, range])
@@ -719,7 +730,8 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
 
       <IntakeBanners autoOpsOff={autoOpsOff} goSettings={goSettings} />
       {phase === 'loading' && <EmptyState loading icon="clock" title="Loading triage…" />}
-      {phase === 'error' && (
+      {phase === 'error' && refused && <EmptyState icon="lock" title="Triage not shown" body="Your role can’t read the triage queue." />}
+      {phase === 'error' && !refused && (
         <EmptyState error icon="alert" title="Couldn’t load triage" primary={{ label: 'Retry', onClick: load, icon: 'refresh' }} />
       )}
       {phase === 'ready' && data && (
