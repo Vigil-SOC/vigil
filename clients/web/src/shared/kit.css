@@ -384,6 +384,13 @@
 /* An agent's challenge to a person's conclusion: the plain square. */
 .ny-group.challenge .ny-mark { border-radius: 1px; }
 
+/* A Jira issue of the case resolved: the ring. */
+.ny-group.jira_resolution .ny-mark {
+  background: transparent;
+  border: 2px solid currentColor;
+  border-radius: 999px;
+}
+
 .tab-strip {
   display: flex;
   flex-wrap: wrap;

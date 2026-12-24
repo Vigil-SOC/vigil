@@ -136,7 +136,7 @@ interface QueueCase {
   health_status?: string | null
   needs_you?: boolean | null
   needs_you_reason?: string | null
-  needs_you_group?: 'alarm' | 'not_settled' | 'held_dismissal' | 'challenge' | 'jira_resolution' | null
+  needs_you_group?: string | null
   sla_paused?: boolean | null
   mitre_techniques?: string[] | null
 }
