@@ -12,10 +12,11 @@ from typing import Dict, List, Optional, Set
 
 from sqlalchemy.orm import Session
 
-from core.cases import case_trail, merges
+from core.cases import case_trail
 from core.cases.case_records_service import case_to_read, case_to_write
 from core.config import vigil_path
 from core.exceptions import NotFoundError
+from core.storage import case_merges as merges
 from core.storage.models import CaseAuditLog, CaseEvidence
 from core.storage.service import OPEN
 from core.storage.unit_of_work import unit_of_work

@@ -12,7 +12,7 @@ from typing import Iterable, Optional
 
 from sqlalchemy.orm import Session
 
-from core.cases import merges
+from core.storage import case_merges as merges
 from core.storage.activity_actor_hook import fields as actor_fields
 from core.storage.intake_queue import insert_intake_trigger, intake_severity_band
 from core.storage.models import Case, Finding, IntakeTrigger

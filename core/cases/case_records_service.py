@@ -24,9 +24,10 @@ from sqlalchemy.orm import Session
 
 from core.agents.projections import run_id_for
 from core.auth.permissions import case_read_clause, may_read_case
-from core.cases import case_trail, merges
+from core.cases import case_trail
 from core.cases.case_state import withheld_ref
 from core.exceptions import NotFoundError, RelationshipReserved
+from core.storage import case_merges as merges
 from core.storage.models import (
     LIVE_INVESTIGATION_STATUSES,
     AIDecisionLog,

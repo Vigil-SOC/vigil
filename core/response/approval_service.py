@@ -36,10 +36,9 @@ from sqlalchemy import String, and_, bindparam, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from core.cases import agent_closure, case_trail, merges
+from core.cases import agent_closure, case_trail
 from core.cases.case_status import CLOSED
 from core.cases.closure import CLOSE_CHOICES
-from core.cases.merges import naive as _naive
 from core.response.ceiling import (
     CEILING_KEY,
     IRREVERSIBLE,
@@ -57,6 +56,8 @@ from core.response.config import (
 )
 from core.response.proposal_targets import DONE_STATE, UNDONE_STATE
 from core.shared_facts import RUN_OUTCOMES
+from core.storage import case_merges as merges
+from core.storage.case_merges import naive as _naive
 from core.storage.connection import get_db_manager
 from core.storage.models import ApprovalAction as ApprovalActionRow
 from core.storage.models import (

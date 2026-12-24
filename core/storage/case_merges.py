@@ -19,10 +19,12 @@ from typing import Dict, List, Optional, Set, Tuple
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from core.cases import case_trail
 from core.storage.models import Case, CaseRelationship
 
 MERGED_INTO = "merged_into"
+# The trail action ``merge_cases`` writes (``case_trail.MERGE``), defined here so
+# storage need not import core.cases.
+MERGE_ACTION = "case.merge"
 
 Edges = Dict[str, List[Tuple[datetime, str]]]
 # One merge a run followed: (case it was on, when it got there, when the merge left it).
@@ -55,7 +57,7 @@ def edges(session: Session) -> Edges:
                 "SELECT payload->>'source_case_id', payload->>'case_id', occurred_at"
                 " FROM public.audit_trail WHERE payload->>'action' = :merge"
             ),
-            {"merge": case_trail.MERGE},
+            {"merge": MERGE_ACTION},
         )
         if source and target and occurred is not None
     ]
