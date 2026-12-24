@@ -6,7 +6,7 @@ from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
-from core.cases import case_readers, case_trail
+from core.cases import case_readers, case_trail, elastic_alert_sync
 from core.cases.agent_closure import (
     activity_actor,
     actor_identity,
@@ -197,6 +197,7 @@ class CaseWorkflowService:
         by_model: bool = False,
         take_ownership: bool = True,
         step_score: Optional[dict] = None,
+        moved: Optional[bool] = None,
         write: Optional[str] = None,
         reason: Optional[str] = None,
         run_id: Optional[str] = None,
@@ -230,6 +231,10 @@ class CaseWorkflowService:
         accepted -- the cookie wins when a bearer is also present. A bearer
         token, an MCP credential, a verified tool principal, an unset caller,
         and the dev-mode bypass are ``agent``.
+
+        Once this commits, the case's Elastic alerts are closed too (#6895), when
+        the case moved from open to closed. ``moved`` is for a caller that wrote
+        the status before this call (a status edit): True says it did move.
 
         **An unstated close never overwrites a standing determination.** A
         status edit closes with ``unspecified``, which is not a determination,
@@ -343,6 +348,7 @@ class CaseWorkflowService:
             # A person's closure can take a workflow under its floor (#3624).
             drop_after_commit(session)
 
+        moved = case.status != "closed" if moved is None else moved
         case.status = "closed"
 
         # The branch that writes the category and the channel. An unspecified
@@ -507,6 +513,9 @@ class CaseWorkflowService:
         # including a close that leaves a standing determination (#6483).
         settle_for_close(session, case_id, closing_person() or actor_text, principal)
         append_closure_block(session, case_id)
+        # A merge's close holds no alerts: its findings moved before it.
+        if moved:
+            elastic_alert_sync.queue(session, case_id, closed_by)
         return closure
 
     @staticmethod
@@ -555,6 +564,7 @@ class CaseWorkflowService:
         *,
         no_longer_holds: bool = False,
         challenge: bool = False,
+        reopened_by: Optional[str] = None,
     ) -> None:
         """Retract what closing the Case determined, keeping what it wrote.
 
@@ -577,6 +587,8 @@ class CaseWorkflowService:
         (``ConclusionStands``, before anything is written), except to raise a
         ``challenge`` (#7005, ``challenge`` below), which keeps it. The entry
         says whether it was kept.
+
+        Once this commits, the case's Elastic alerts take its status (#6895).
         """
         from core.storage.models import CaseClosureInfo
 
@@ -605,6 +617,7 @@ class CaseWorkflowService:
 
         # What the close settled is asked again (#5107).
         reopen_settled(session, case_id)
+        elastic_alert_sync.queue(session, case_id, reopened_by)
 
     def challenge(
         self,
@@ -771,6 +784,10 @@ class CaseWorkflowService:
             )
             remove_watchers_who_cannot_read(session, target)
 
+            # What the merge changes for the alerts: they follow the target, so
+            # they are sent only when open and closed differ between the two.
+            alerts_move = (source.status == "closed") != (target.status == "closed")
+            source_finding_ids = [f.finding_id for f in source.findings]
             target_finding_ids = {f.finding_id for f in target.findings}
             moved_findings = 0
             moved_finding_ids: List[str] = []
@@ -885,6 +902,14 @@ class CaseWorkflowService:
                     closure_notes=f"Merged into {target_case_id}",
                     on_trail=False,
                     write=OPEN,
+                )
+
+            if alerts_move and source_finding_ids:
+                elastic_alert_sync.queue(
+                    session,
+                    target_case_id,
+                    merged_by,
+                    finding_ids=source_finding_ids,
                 )
 
             # Moved asks no longer name the source. On an already-closed target
