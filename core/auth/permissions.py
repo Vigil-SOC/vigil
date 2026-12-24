@@ -304,6 +304,29 @@ PRESETS = {
             "automation.write": True,
         },
     },
+    # Hidden-identity seats (#6997): no entities.clear, so every covered route
+    # hides identities and every other one refuses. Neither closes or restricts.
+    "junior-analyst": {
+        "name": "Junior Analyst",
+        "description": "Works cases and alerts with identities hidden. Can't close or restrict a case.",
+        "permissions": {
+            k: True
+            for k in (
+                "findings.read",
+                "cases.read",
+                "ai_decisions.read",
+                "ai_chat.use",
+                "cases.write",
+                "cases.assign",
+                "cases.move",
+            )
+        },
+    },
+    "case-contributor": {
+        "name": "Case Contributor",
+        "description": "Reads, comments on and hands over cases, with identities hidden. No alerts or chat.",
+        "permissions": {k: True for k in ("cases.read", "cases.write", "cases.assign")},
+    },
     "auditor": {
         "name": "Auditor",
         "description": "Reads everything, including the audit trail, and exports cases. No writes.",
@@ -526,6 +549,9 @@ SEARCH_HIDDEN = (
     "Search is off for hidden-identity roles: a search by a real name or "
     "address would confirm it. Filter by severity, source or state instead"
 )
+# The free-text query parameters refused there: findings' `search`, the case
+# list's `query` (#6997). POST /cases/search refuses its body's `query_text`.
+SEARCH_PARAMS = ("search", "query")
 # Set on the request scope when this reply is to be hidden; read by the reply
 # edge (services/api/middleware/hidden_identities.py). A handler may read it
 # only to put the reply's extra known values (hide(known=)) under KNOWN_SCOPE_KEY.
@@ -571,7 +597,7 @@ def hidden_identity_gate(user_dependency: Callable) -> Callable[..., None]:
             return
         if not getattr(endpoint, "hides_identities", False):
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=HIDDEN_ROUTE)
-        if (request.query_params.get("search") or "").strip():
+        if any((request.query_params.get(k) or "").strip() for k in SEARCH_PARAMS):
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=SEARCH_HIDDEN)
         request.scope[HIDE_SCOPE_KEY] = True
 

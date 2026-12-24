@@ -4,7 +4,7 @@ import { UtcTime } from '../../shared/UtcTime'
 import { spanText } from '../../shared/duration'
 import { Link } from 'react-router-dom'
 import { CopyButton } from '../../shared/CopyButton'
-import { analyticsApi, approvalsApi, auditApi, autonomyApi, casesApi, workflowApi, type CaseRecordRow, type Ceiling, type NeedsYouItem, type WorkflowAgreement } from '../../services/api'
+import { analyticsApi, approvalsApi, auditApi, autonomyApi, casesApi, orchestratorApi, workflowApi, type CaseRecordRow, type Ceiling, type NeedsYouItem, type WorkflowAgreement } from '../../services/api'
 import { actsByDefault, agreementText, falseCloseText, uncheckedText, workflowTier } from '../../shared/autonomy'
 import { AUTONOMY_CHANGED, notifyAutonomyChanged } from '../settings/useSettings'
 import { FilterChip } from '../../shared/FilterChip'
@@ -35,6 +35,7 @@ import { useToast } from '../../shell/toast'
 import { useFusedDecision } from '../../shell/useFusedDecision'
 import { keepReason, reasonFor, refusalOf, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
 import { EmptyState } from '../../shared/ui'
+import { errorText } from '../../shared/errorText'
 import { Markdown } from '../../shared/Markdown'
 import { useAuth } from '../../contexts/AuthContext'
 import type { CaseRecord } from '../../data/data'
@@ -288,6 +289,7 @@ function fromRun(cp: OpenCheckpointRow, caseId: string, runId: string | null): N
     checkpoint_class: cp.checkpoint_class,
     hypotheses: cp.hypotheses,
     restricted: false,
+    interrupted: false,
   }
 }
 
@@ -453,8 +455,23 @@ function RejectForm({ item, busy, onReject }: NeedProps) {
 
 /** Why this case waits. Nothing to approve: opening it is the answer. A demo case has no group. */
 function OpenCaseNeed({ item }: { item: NeedsYouItem }) {
+  const { can } = useAuth()
+  const [again, setAgain] = useState<{ busy: boolean; said: string }>({ busy: false, said: '' })
   const group = isNeedsYouGroup(item.group) ? item.group : null
   const reason = item.reason || item.title
+  // A run the emergency Stop interrupted is started again here, as you (#7021).
+  const investigation = item.interrupted ? item.investigation_id : null
+  const canAgain = !!investigation && can('post /api/orchestrator/investigations/{investigation_id}/wake')
+  const runAgain = async () => {
+    setAgain({ busy: true, said: '' })
+    try {
+      await orchestratorApi.wake(investigation!)
+      // A Human Ask: it launches when automatic investigation is on and there is room.
+      setAgain({ busy: true, said: 'Queued as yours. It starts when automatic investigation is on and there is room.' })
+    } catch (err) {
+      setAgain({ busy: false, said: errorText(err, 'Could not start it again.') })
+    }
+  }
   return (
     <article>
       <span className="needs-head">
@@ -468,6 +485,12 @@ function OpenCaseNeed({ item }: { item: NeedsYouItem }) {
         )}
       </span>
       {reason && <p className="needs-why">{reason}</p>}
+      {canAgain && (
+        <div className="needs-actions">
+          <button type="button" className="btn neutral" disabled={again.busy} onClick={runAgain}>Run investigation again</button>
+          {again.said && <span className="needs-blocked" role="status">{again.said}</span>}
+        </div>
+      )}
     </article>
   )
 }
@@ -1445,7 +1468,7 @@ export function CasePage({
   const [agreement, setAgreement] = useState<WorkflowAgreement[]>([])
   const [agreementKey, setAgreementKey] = useState(0)
   const [ceiling, setCeiling] = useState<Ceiling | null>(null)
-  const { user, hasPermission } = useAuth()
+  const { user, hasPermission, can } = useAuth()
   const canReadAudit = hasPermission('audit.read')
   const canAssign = hasPermission('cases.assign')
   const me = user?.username ?? ''
@@ -2170,7 +2193,10 @@ export function CasePage({
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
-  const containBlock = <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} />
+  // Not offered when its read is refused (a role that hides identities, #6997).
+  const containBlock = can('get /api/approvals') ? (
+    <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} />
+  ) : null
 
   return (
     <div className="detail-pane case-page">

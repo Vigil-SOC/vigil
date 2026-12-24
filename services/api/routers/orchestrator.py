@@ -186,6 +186,25 @@ def _get_orchestrator():
         return None
 
 
+async def restart_interrupted(cases: List[Dict[str, Any]]) -> Dict[str, List[Dict]]:
+    """Start the emergency Stop's interrupted runs again, for resume (#7021)."""
+    orch = _get_orchestrator()
+    if not orch:
+        why = "The orchestrator is not available"
+        return {
+            "started": [],
+            "not_started": [
+                {
+                    "case_id": c.get("case_id"),
+                    "title": c.get("title") or "",
+                    "reason": why,
+                }
+                for c in cases
+            ],
+        }
+    return await orch.restart_interrupted(cases)
+
+
 class InvestigationCreateRequest(BaseModel):
     workflow_id: str = "incident-response"
     finding_ids: list = []

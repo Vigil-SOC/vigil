@@ -40,7 +40,7 @@ from core.cases.closure import (
 from core.cases.closure_block import append_closure_block
 from core.exceptions import NotFoundError
 from core.storage.models import Case, CaseTask, User
-from core.storage.service import case_for_write
+from core.storage.service import DECISION, EDIT, OPEN, case_for_write
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -194,6 +194,7 @@ class CaseWorkflowService:
         by_model: bool = False,
         take_ownership: bool = True,
         step_score: Optional[dict] = None,
+        write: Optional[str] = None,
         reason: Optional[str] = None,
         run_id: Optional[str] = None,
         no_conclusion: bool = False,
@@ -203,7 +204,10 @@ class CaseWorkflowService:
 
         Returns the ``CaseClosureInfo`` row, or None if the case is unknown or
         the caller may not read it. Raises ``CaseBusy`` when another write holds
-        the case past the gate's wait.
+        the case past the gate's wait, and ``CaseClosed`` when the seal refuses
+        ``write`` (``DECISION`` unless said) on a closed case (#6967): closing one again is a person's in
+        the console, and Vigil's agents reopen first. A merge and Jira pass
+        ``OPEN``: each closes a closed case as it always has.
 
         The one place a Case's closure is written. Every path that closes a Case
         comes through here -- the two API endpoints, both MCP tools and a merge
@@ -297,7 +301,7 @@ class CaseWorkflowService:
         # Read before the lock: the ceiling reads take connections of their own.
         if by_model and authority is None:
             authority = close_authority_now(run_id)
-        case = case_for_write(session, case_id)
+        case = case_for_write(session, case_id, write=write or DECISION)
         if not isinstance(case, Case):
             return None
 
@@ -568,7 +572,7 @@ class CaseWorkflowService:
         from core.storage.models import CaseClosureInfo
 
         # The status write calling this holds the case already.
-        case_for_write(session, case_id, wait=True)
+        case_for_write(session, case_id, wait=True, write=OPEN)
         closure = session.get(CaseClosureInfo, case_id)
         stands = person_concluded(session, closure)
         if stands and own_agent():
@@ -625,8 +629,11 @@ class CaseWorkflowService:
             # Both through the gate, in case-id order, so a merge the other
             # way round waits rather than deadlocks, and a list addition to
             # either case lands before the merge reads it or after it commits.
+            # A closed target is sealed; a closed source merges as ever (#6967).
             taken = {
-                case_id: case_for_write(session, case_id)
+                case_id: case_for_write(
+                    session, case_id, write=EDIT if case_id == target_case_id else OPEN
+                )
                 for case_id in sorted({target_case_id, source_case_id})
             }
             target, source = taken[target_case_id], taken[source_case_id]
@@ -755,6 +762,7 @@ class CaseWorkflowService:
                     closed_by=merged_by,
                     closure_notes=f"Merged into {target_case_id}",
                     on_trail=False,
+                    write=OPEN,
                 )
 
             # Moved asks no longer name the source. On an already-closed target

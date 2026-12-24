@@ -29,6 +29,8 @@ import {
   type OverviewPayload,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
+import { useAuth } from '../../contexts/AuthContext'
 import { overviewCache } from './overviewCache'
 import FindingDetails from '../../shared/FindingDetails'
 import { caseLabel } from '../../shared/caseLabel'
@@ -39,9 +41,9 @@ const NOISE_INFO =
 
 const POLL_MS = 10_000
 
-type Phase = 'loading' | 'error' | 'ready'
+type Phase = 'loading' | 'error' | 'refused' | 'ready'
 // The single read of an alert that is not in the feed.
-type AlertRead = { id: string; status: 'loading' | 'ready' | 'error' | 'missing'; item?: OverviewFeedItem }
+type AlertRead = { id: string; status: 'loading' | 'ready' | 'error' | 'refused' | 'missing'; item?: OverviewFeedItem }
 
 /** "In the last 24 hours.", "Today, UTC 2026-10-29." or "All time." for the range the payload counted. */
 function rangeText(data: OverviewPayload): string {
@@ -152,6 +154,19 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
   const [ticketNote, setTicketNote] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const jira = useJiraReadiness()
+  const { can, refreshUser } = useAuth()
+  // Each control shows only when every route it calls is allowed.
+  const canNoise = can('post /api/findings/{finding_id}/noise') && can('delete /api/findings/{finding_id}/noise')
+  const canTriage = can('post /api/findings/{finding_id}/intake')
+  const canExport = can('post /api/cases/{case_id}/export/jira')
+  // Export sends the configured project key, so without reading the Jira settings it can't succeed.
+  const canReadJira = can('get /api/config/integrations')
+  // A refused action says so in words, re-reads the person's permissions (so the control goes) and offers no Retry.
+  const failText = (error: unknown, refused: string, fallback: string) => {
+    if (refusalOf(error) !== 'permission') return errorText(error, fallback)
+    void refreshUser()
+    return refused
+  }
   // The feed row when there is one; else the single read; else the last item shown, so a poll that
   // drops the alert (marked as noise) does not blank the popup.
   const shown = useRef<OverviewFeedItem | null>(null)
@@ -217,8 +232,8 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
         setError(null)
         takeNeeds(res.data, true)
       })
-      .catch(() => {
-        setPhase('error')
+      .catch((e) => {
+        setPhase(refusalOf(e) === 'permission' ? 'refused' : 'error')
         setError('Couldn’t load overview')
         setAdded(null)
         setPulse(false)
@@ -282,7 +297,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
         if (live) setRead({ id: alertId, status: 'ready', item: res.data })
       })
       .catch((error) => {
-        if (live) setRead({ id: alertId, status: error?.response?.status === 404 ? 'missing' : 'error' })
+        if (live) setRead({ id: alertId, status: error?.response?.status === 404 ? 'missing' : refusalOf(error) === 'permission' ? 'refused' : 'error' })
       })
     return () => {
       live = false
@@ -344,7 +359,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
       load()
     } catch (error) {
       if (stillOpen(findingId)) {
-        setActionError(errorText(error, wasMarked ? 'Couldn’t clear the noise mark' : 'Couldn’t mark this finding'))
+        setActionError(failText(error, 'Your role can no longer mark alerts as noise.', wasMarked ? 'Couldn’t clear the noise mark' : 'Couldn’t mark this finding'))
       }
     } finally {
       setMarking(false)
@@ -360,7 +375,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
       if (!stillOpen(findingId)) return
       setLaunchNote(note)
     } catch (error) {
-      if (stillOpen(findingId)) setActionError(errorText(error, SEND_TO_TRIAGE_FAILED))
+      if (stillOpen(findingId)) setActionError(failText(error, 'Your role can no longer send alerts to triage.', SEND_TO_TRIAGE_FAILED))
     }
   }
 
@@ -374,7 +389,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
       const note = await casesApi.exportJira(caseId, jira.projectKey)
       if (stillOpen(findingId)) setTicketNote(note)
     } catch (error) {
-      if (stillOpen(findingId)) setActionError(errorText(error, 'Jira export failed'))
+      if (stillOpen(findingId)) setActionError(failText(error, 'Your role can no longer create tickets.', 'Jira export failed'))
     }
   }
 
@@ -419,6 +434,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
       )}
 
       {phase === 'loading' && <EmptyState loading icon="graph" title="Loading overview…" />}
+      {phase === 'refused' && <EmptyState icon="lock" title="Overview not shown" body="Your role can’t read the overview." />}
       {phase === 'error' && (
         <EmptyState error icon="alert" title="Couldn’t load overview" body={error} primary={{ label: 'Retry', onClick: load, icon: 'refresh' }} />
       )}
@@ -438,6 +454,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
 
       <Popup open={alertId !== null} onClose={() => setAlert(null)} title={open ? <PopupTitle item={open} /> : (alertId ?? 'Alert')} width={860}>
         {!open && readStatus === 'missing' && <p>Alert {alertId} not found.</p>}
+        {!open && readStatus === 'refused' && <p>Alert {alertId} not shown: your role can’t read alerts.</p>}
         {!open && readStatus === 'error' && (
           <>
             <p role="alert">Couldn’t load alert {alertId}.</p>
@@ -467,20 +484,24 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
             <EvidenceBody item={open} />
             <FindingDetails findingId={open.finding_id} />
             <div className="flex items-center gap-2 flex-wrap">
-              {!marked && <CauseSelect value={cause} onSelect={setCause} />}
-              <button type="button" className="btn ghost" onClick={markNoise} disabled={marking}>
-                {marked ? 'Undo' : 'Mark as noise'}
-              </button>
-              <button type="button" className="btn ghost icon" aria-label={NOISE_INFO} title={NOISE_INFO}>
-                <Icon name="info" size={14} />
-              </button>
-              <button type="button" className="btn ghost" onClick={launch}>Send to triage</button>
+              {canNoise && (
+                <>
+                  {!marked && <CauseSelect value={cause} onSelect={setCause} />}
+                  <button type="button" className="btn ghost" onClick={markNoise} disabled={marking}>
+                    {marked ? 'Undo' : 'Mark as noise'}
+                  </button>
+                  <button type="button" className="btn ghost icon" aria-label={NOISE_INFO} title={NOISE_INFO}>
+                    <Icon name="info" size={14} />
+                  </button>
+                </>
+              )}
+              {canTriage && <button type="button" className="btn ghost" onClick={launch}>Send to triage</button>}
               {open.case_id && (
                 <button type="button" className="btn ghost" onClick={() => openCaseFromPopup(open.case_id!)}>
                   Open case
                 </button>
               )}
-              {open.case_id && (
+              {open.case_id && canExport && canReadJira && (
                 <span title={jira.gap ?? undefined}>
                   <button type="button" className="btn ghost" onClick={createTicket} disabled={jira.gap !== null}>Create ticket</button>
                 </span>
@@ -494,6 +515,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
                 <Link to={withRange('/triage', range)}>{launchNote}</Link>
               </p>
             )}
+            {open.case_id && canExport && !canReadJira && <p>Creating a Jira ticket also needs access to read integration settings.</p>}
             {ticketNote && <p>{ticketNote}</p>}
             {actionError && <p role="alert">{actionError}</p>}
             {open.source_link && (

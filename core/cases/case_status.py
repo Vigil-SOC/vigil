@@ -68,6 +68,7 @@ def record_created_closed(session: Session, case_id: str, *, closed_by: str) -> 
     Closed with no category, so its Record line says it closed with no
     conclusion; the owner the case was created with stays."""
     from core.cases.case_workflow_service import CaseWorkflowService
+    from core.storage.service import OPEN
 
     CaseWorkflowService().close_case(
         session,
@@ -76,4 +77,6 @@ def record_created_closed(session: Session, case_id: str, *, closed_by: str) -> 
         closed_by=closed_by,
         take_ownership=False,
         no_conclusion=True,
+        # Part of opening it, so not sealed against itself (#6967).
+        write=OPEN,
     )

@@ -173,7 +173,7 @@ def _note(
     actor: dict,
 ) -> None:
     # Imported here: the gate's module imports this one.
-    from core.storage.service import append_to_case
+    from core.storage.service import OPEN, append_to_case
 
     entry = {
         "timestamp": utcnow().isoformat() + "Z",
@@ -182,5 +182,6 @@ def _note(
         "details": {"finding_id": finding_id},
         **actor,
     }
-    # The removal already holds the case; this adds the note and its trail entry.
-    append_to_case(session, case.case_id, {"activities": entry}, wait=True)
+    # The removal already holds the case, and the seal judged it there (#6967);
+    # this adds the note and its trail entry.
+    append_to_case(session, case.case_id, {"activities": entry}, wait=True, write=OPEN)

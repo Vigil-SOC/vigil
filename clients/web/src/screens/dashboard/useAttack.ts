@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { refusalOf } from '../../shared/decisionOffer'
 import { attackApi } from '../../services/api'
 import type { Phase } from '../cases/useCases'
 
@@ -71,6 +72,7 @@ export function useAttack(minConfidence: number, timeRange: string, runId: strin
   const [data, setData] = useState<AttackData | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -126,6 +128,7 @@ export function useAttack(minConfidence: number, timeRange: string, runId: strin
       .catch((e) => {
         if (cancelled) return
         setError((e as { message?: string })?.message || 'Failed to load ATT&CK data')
+        setRefused(refusalOf(e) === 'permission')
         setPhase('error')
       })
     return () => {
@@ -133,5 +136,5 @@ export function useAttack(minConfidence: number, timeRange: string, runId: strin
     }
   }, [minConfidence, range, selectedRun, reloadKey])
 
-  return { data, phase, error, reload }
+  return { data, phase, error, refused, reload }
 }

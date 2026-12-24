@@ -727,7 +727,16 @@ export function useCeiling() {
       await refresh()
     }
   }, [refresh])
-  const resume = useCallback(async () => apply((await autonomyApi.resume()).data), [apply])
+  // The answer carries which interrupted runs started again and which did not
+  const resume = useCallback(
+    async (restartInterrupted = false, caseIds?: string[]) => {
+      // case_ids: the cases the person was offered; one that no longer waits comes back with why
+      const { data } = await autonomyApi.resume({ restart_interrupted: restartInterrupted, case_ids: caseIds })
+      apply(data)
+      return data
+    },
+    [apply],
+  )
   const releaseHeld = useCallback(
     async (actionId: string) => {
       try {
