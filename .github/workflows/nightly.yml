@@ -98,6 +98,7 @@ jobs:
         run: scripts/egress-check.sh fetch
 
       - name: Cut the route and bring the stack up
+        id: up
         run: scripts/egress-check.sh up
 
       - name: First run, Install Readiness, a chat and a hunt
@@ -107,6 +108,17 @@ jobs:
       - name: Anything that tried to leave
         if: always()
         run: scripts/egress-check.sh report
+
+      # Hidden identities (#6995): a hidden-identity person walks every route of the
+      # beta and sees no seeded real value; every uncovered route refuses them. The
+      # route table is the beta's own; the check runs in its backend container, on
+      # the cut network. After the report: its seed is not the egress check's traffic.
+      - name: Hidden-identity leak check
+        if: always() && steps.up.outcome == 'success'
+        run: |
+          python3 scripts/leak_check.py \
+            --table "$WORK/src/clients/web/src/services/generated/permissions.generated.ts" \
+            -- docker exec -i deeptempo-backend
 
       - name: Stack logs
         if: failure()
@@ -148,7 +160,7 @@ jobs:
                   "type": "section",
                   "text": {
                     "type": "mrkdwn",
-                    "text": "*⚠️ Nightly Failed*\n*Repository:* ${{ github.repository }}\n*Branch:* ${{ github.ref_name }}\n*Security audit:* ${{ needs.security-audit.result }}\n*No route out:* ${{ needs.egress.result }}\n*Run:* ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+                    "text": "*⚠️ Nightly Failed*\n*Repository:* ${{ github.repository }}\n*Branch:* ${{ github.ref_name }}\n*Security audit:* ${{ needs.security-audit.result }}\n*No route out and hidden-identity leak check:* ${{ needs.egress.result }}\n*Run:* ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
                   }
                 }
               ]
