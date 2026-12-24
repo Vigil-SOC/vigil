@@ -115,6 +115,28 @@ def _missing_cribl() -> List[str]:
     return [env_var_for(CRIBL_STREAM.id, f) for f in cribl_missing(fields)]
 
 
+def _missing_github(integration_id: str = "github") -> List[str]:
+    """The github card's (or an instance's) credential for its mode, by the name
+    it is saved under."""
+    from core.detections import github_auth
+    from core.integrations.integration_bridge_service import instance_keys
+    from core.integrations.integration_secrets import env_var_for
+
+    names = instance_keys(integration_id) if integration_id != "github" else {}
+
+    def var(field: str) -> str:
+        return names.get(field) or env_var_for("github", field)
+
+    try:
+        saved = github_auth.fields(integration_id)
+        if github_auth.mode(saved) == github_auth.APP:
+            return [var(f) for f in github_auth.missing_app_fields(saved)]
+        return [] if saved.get("token") else [var("token")]
+    except Exception as exc:  # noqa: BLE001 - a lookup failure is not configured
+        logger.warning("Config lookup for github failed: %s", type(exc).__name__)
+        return [var("token")]
+
+
 def _missing_gcp_threat_intel() -> List[str]:
     """GTI takes its card's key, else the VirusTotal key the launch falls back to.
 
@@ -877,6 +899,8 @@ class MCPClient:
             return _missing_cribl()
         if getattr(server, "name", None) == "gcp-threat-intel":
             return _missing_gcp_threat_intel()
+        if getattr(server, "name", None) == "github":
+            return _missing_github()
         gated = _DESCRIPTOR_GATED.get(getattr(server, "name", None))
         if gated:
             descriptor, required = gated
@@ -900,6 +924,8 @@ class MCPClient:
         from core.integrations.integration_bridge_service import instance_keys
 
         base, name = server.instance_of, server.name
+        if launched_server(base) == "github":
+            return _missing_github(name)
         descriptor = get_descriptor(base)
         own = instance_keys(name)
         try:

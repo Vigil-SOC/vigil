@@ -5,27 +5,33 @@ import json
 import logging
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import httpx
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+import core.agents as agents_package
 from core.agents.enablement import disabled_agent_ids, disabled_message
 from core.agents.manager import AGENT_COMPONENT
-from core.agents.projections import agent_route
+from core.agents.projections import agent_route, read_events
 from core.agents.prompts import _skills_section
 from core.auth import tool_principal
+from core.auth.hidden_identities import UNCHECKED, call_results, hide
 from core.auth.permissions import (
+    ENTITIES_CLEAR,
     RUN_CONTENT_READ,
+    covered,
     deny_unless,
     missing_permission,
     permission_gate,
 )
 from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
 from core.cases.case_access import READ, WITHHELD, case_access
-from core.cases.case_brief import RULES, case_brief
+from core.cases.case_brief import RULES, case_brief, case_values
 from core.chat import conversation_service
 from core.deps import provide_agent_http, provide_mcp_registry, provide_workflows
 from core.documents.extract import MAX_DOCUMENT_CHARS
@@ -343,7 +349,19 @@ def _context_window(provider_id: Optional[str], provider_type: str, model: str) 
         return 0
 
 
+# The agent layer's one paragraph for a turn whose reader lacks entities.clear.
+_HIDDEN_GUIDANCE = Path(agents_package.__file__).with_name("hidden_identities.yaml")
+
+
+def _hidden_guidance() -> str:
+    """Read per turn, so an operator's edit reaches the next message."""
+    return str(yaml.safe_load(_HIDDEN_GUIDANCE.read_text())["guidance"])
+
+
 @router.post("/chat/stream", dependencies=[permission_gate("ai_chat.use")])
+# Plain @covered: the reply edge holds a whole body, so this stream hides its own
+# blocks in _relay for a caller without entities.clear.
+@covered
 async def chat_stream(
     request: ChatRequest,
     http_request: Request,
@@ -378,6 +396,8 @@ async def chat_stream(
         run_content = all(
             missing_permission(user_id, p) is None for p in RUN_CONTENT_READ
         )
+        # The gate's own check: this person reads every block hidden (#6999).
+        hidden = missing_permission(user_id, ENTITIES_CLEAR) is not None
         # Before the agent lookup, which swallows errors.
         if request.agent_id and request.agent_id in disabled_agent_ids():
             raise HTTPException(
@@ -411,6 +431,8 @@ async def chat_stream(
             system.append(RULES)
         if agent is None:
             system.append(_skills_section(granted_ids(tools), None))
+        if hidden:
+            system.append(_hidden_guidance())
 
         active_provider = provider_for(provider_id)
         if active_provider is None:
@@ -434,6 +456,7 @@ async def chat_stream(
             _context_window(provider_id, provider_type, model),
             run_content,
             route,
+            hidden,
         )
 
     (
@@ -446,6 +469,7 @@ async def chat_stream(
         context_window,
         run_content,
         fallback,
+        hidden,
     ) = await asyncio.to_thread(setup)
 
     turns = _turns_of(request.messages)
@@ -528,6 +552,15 @@ async def chat_stream(
     if request.agent_id:
         payload["agent_id"] = request.agent_id
 
+    # None streams as is. A hidden reader's known values start with the attached
+    # case: its brief is in the prompt, not in a tool result.
+    hidden_known: Optional[List[Any]] = None
+    if hidden:
+        hidden_known = (
+            await case_values(case_id, run_content)
+            if case_id and access == READ
+            else []
+        )
     return StreamingResponse(
         _relay(
             payload,
@@ -539,6 +572,7 @@ async def chat_stream(
             agent_http,
             # Left as stored when the case can't be read.
             request.case_id if access == READ else None,
+            hidden_known,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
@@ -563,8 +597,100 @@ def _turns_of(messages: List[ChatMessage]) -> List[Dict[str, str]]:
     return turns
 
 
+# A hidden reader's block is flushed at a newline, or at this size where no
+# newline comes (cut at the last space, so a value is not split).
+_BLOCK_CAP = 1200
+
+
+class _Hiding:
+    """A hidden reader's side of one turn's stream (#6999). Text and reasoning
+    deltas are held into blocks, and each block, approval and error is hidden
+    with the run's known values before it is sent. The ledger is the source of
+    those values, read here per turn: a tool call may land on any worker."""
+
+    def __init__(self, run_ids: List[str], known: List[Any]) -> None:
+        self.run_ids = run_ids
+        self.extra = known
+        self.calls: List[Any] = []
+        self.stale = True  # read at the start, and again after each tool call
+        self.held: Dict[str, str] = {}
+
+    async def _hide(self, body: Any) -> Any:
+        if self.stale:
+            ledgers = await asyncio.gather(*(read_events(r) for r in self.run_ids))
+            self.calls = [c for events in ledgers for c in call_results(events)]
+            self.stale = False
+        return await asyncio.to_thread(hide, body, [*self.extra, *self.calls])
+
+    async def _block(self, kind: str, block: str) -> str:
+        try:
+            return _frame({"type": kind, "content": await self._hide(block)})
+        except Exception as exc:  # noqa: BLE001 - never the raw block
+            logger.error("chat block left unchecked: %s", type(exc).__name__)
+            tail = "\n" if block.endswith("\n") else ""
+            return _frame({"type": "text", "content": UNCHECKED + tail})
+
+    async def flush(self, only: Optional[str] = None) -> List[str]:
+        out = []
+        for kind in [only] if only else list(self.held):
+            block = self.held.pop(kind, "")
+            if block:
+                out.append(await self._block(kind, block))
+        return out
+
+    async def frames(self, event: Dict[str, Any]) -> List[str]:
+        kind = event.get("type")
+        if kind in ("text", "reasoning") and isinstance(event.get("content"), str):
+            other = "reasoning" if kind == "text" else "text"
+            out = await self.flush(other) if other in self.held else []
+            held = self.held.get(kind, "") + event["content"]
+            cut = held.rfind("\n") + 1
+            if not cut and len(held) >= _BLOCK_CAP:
+                # A sentence's end, else a space, so a name with spaces is not
+                # split; with neither, held until twice the cap.
+                end = held.rfind(". ", 0, _BLOCK_CAP)
+                cut = end + 2 if end >= 0 else held.rfind(" ", 0, _BLOCK_CAP) + 1
+                if not cut and len(held) >= 2 * _BLOCK_CAP:
+                    cut = len(held)
+            if cut:
+                out.append(await self._block(kind, held[:cut]))
+                held = held[cut:]
+            if held:
+                self.held[kind] = held
+            else:
+                self.held.pop(kind, None)
+            return out
+        out = await self.flush()
+        if kind in ("tool_processing", "stop"):
+            self.stale = self.stale or kind == "tool_processing"
+            return [*out, _frame(event)]
+        if kind == "approval_required":
+            try:
+                said = await self._hide(
+                    {"tool": event.get("tool"), "args": event.get("args")}
+                )
+            except Exception:  # noqa: BLE001
+                said = {"tool": UNCHECKED, "args": UNCHECKED}
+            return [*out, _frame({**event, **said})]
+        if "error" in event:
+            return [*out, await self.error(str(event["error"]))]
+        try:  # a shape this relay does not know: hidden whole, or dropped
+            return [*out, _frame(await self._hide(event))]
+        except Exception:  # noqa: BLE001
+            return out
+
+    async def error(self, text: str) -> str:
+        try:
+            return _frame({"error": await self._hide(text)})
+        except Exception:  # noqa: BLE001
+            return _frame({"error": UNCHECKED})
+
+
 # Relayed rather than re-encoded: the agent layer already speaks the console's
 # vocabulary, so this reads the frames only to accumulate the turn for history.
+# ``hidden_known`` is None for a reader holding entities.clear, who gets the
+# stream byte for byte; otherwise each block is hidden (_Hiding). History
+# stores the raw text either way: its reads hide it.
 async def _relay(
     payload: Dict[str, Any],
     request: ChatRequest,
@@ -574,6 +700,7 @@ async def _relay(
     question: Optional[str],
     client: httpx.AsyncClient,
     case_id: Optional[str] = None,
+    hidden_known: Optional[List[Any]] = None,
 ):
     said: List[str] = []
     finished = False
@@ -581,6 +708,19 @@ async def _relay(
     failure: Optional[str] = None
     # Why the provider cut the answer off, stored beside it so a reload says so.
     cut: Optional[str] = None
+    # A parent run's notes are recalled into the turn: its ledger is read too.
+    hiding = (
+        _Hiding(
+            [payload["run_id"], *filter(None, [payload.get("parent_run_id")])],
+            hidden_known,
+        )
+        if hidden_known is not None
+        else None
+    )
+
+    async def error_frame(text: str) -> str:
+        return await hiding.error(text) if hiding else _frame({"error": text})
+
     try:
         async with client.stream(
             "POST",
@@ -591,7 +731,7 @@ async def _relay(
             if upstream.status_code != 200:
                 detail = (await upstream.aread()).decode("utf-8", "replace")
                 failure = f"agent layer refused the turn: {detail}"
-                yield _frame({"error": failure})
+                yield await error_frame(failure)
                 return
             async for line in upstream.aiter_lines():
                 if not line.startswith("data: "):
@@ -602,12 +742,21 @@ async def _relay(
                     failure = str(event["error"])
                 if event.get("type") == "stop" and event.get("stop_cause"):
                     cut = str(event["stop_cause"])
-                yield f"{line}\n\n"
+                if hiding is None:
+                    yield f"{line}\n\n"
+                    continue
+                for frame in await hiding.frames(event):
+                    yield frame
+            for frame in await hiding.flush() if hiding else []:
+                yield frame
         finished = True
     except Exception as exc:  # noqa: BLE001 — the reader gets a frame, not a 500
         logger.error("chat stream relay failed: %s", exc, exc_info=True)
         failure = INTERNAL_ERROR_DETAIL
-        yield _frame({"error": failure})
+        # What a clear reader already saw of the answer, hidden, then the error.
+        for frame in await hiding.flush() if hiding else []:
+            yield frame
+        yield await error_frame(failure)
     finally:
         # Fail-open, and on abort too: GeneratorExit flows through finally.
         try:

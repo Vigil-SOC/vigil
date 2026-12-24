@@ -10,15 +10,25 @@ results, and cost live in the agent ledger. Deleting a conversation hides
 the row and removes its messages; it does not change ledger rows.
 """
 
+import asyncio
 import logging
-from typing import Optional
+from typing import Any, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from core.auth.permissions import permission_gate
+from core.agents.projections import read_events
+from core.auth.hidden_identities import UNCHECKED, call_results
+from core.auth.permissions import (
+    HIDE_SCOPE_KEY,
+    KNOWN_SCOPE_KEY,
+    covered,
+    permission_gate,
+)
 from core.cases.case_access import readable
+from core.cases.case_brief import case_values
 from core.chat import conversation_service
+from core.llm.chat_layers import run_id_for
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
 from services.api.middleware.auth import get_current_user
@@ -45,6 +55,7 @@ class UpdateConversationRequest(BaseModel):
 
 
 @router.get("/")
+@covered(hides=True)
 async def list_conversations(
     archived: bool = Query(False, description="Include archived conversations"),
     limit: int = Query(50, ge=1, le=200),
@@ -65,19 +76,41 @@ async def list_conversations(
     return {"conversations": items}
 
 
+async def _known_values(conversation_id: str, case_id: Optional[str]) -> List[Any]:
+    """What the conversation's answers may name: its run's tool results, and
+    the attached case the brief put before the model."""
+    key = await asyncio.to_thread(conversation_service.ledger_key, conversation_id)
+    calls = call_results(await read_events(run_id_for(key)))
+    if case_id and await asyncio.to_thread(readable, case_id):
+        calls += await case_values(case_id)
+    return calls
+
+
 @router.get("/{conversation_id}")
+@covered(hides=True)
 async def get_conversation(
     conversation_id: str,
+    request: Request,
     current_user: User = Depends(get_current_user),
 ):
     """Fetch a single conversation with its ordered messages."""
     conv = conversation_service.get_conversation(conversation_id, current_user.user_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    # Stored raw; a hidden reader's reply edge hides it with this run's values.
+    if request.scope.get(HIDE_SCOPE_KEY):
+        try:
+            request.scope[KNOWN_SCOPE_KEY] = await _known_values(
+                conversation_id, conv.get("case_id")
+            )
+        except Exception as exc:  # noqa: BLE001 - unchecked is never sent raw
+            logger.error("conversation known values unread: %s", exc)
+            raise HTTPException(status_code=500, detail=UNCHECKED) from None
     return conv
 
 
 @router.patch("/{conversation_id}")
+@covered(hides=True)
 async def update_conversation(
     conversation_id: str,
     body: UpdateConversationRequest,
@@ -115,6 +148,7 @@ async def update_conversation(
 
 
 @router.delete("/{conversation_id}")
+@covered
 async def delete_conversation(
     conversation_id: str,
     current_user: User = Depends(get_current_user),

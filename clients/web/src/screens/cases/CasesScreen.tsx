@@ -1073,6 +1073,8 @@ function NewCaseDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
   const [priority, setPriority] = useState('medium')
   const [status, setStatus] = useState<CaseStatus>('open')
   const [description, setDescription] = useState('')
+  // Opening a case already closed is a close: cases.close.
+  const canClose = useAuth().hasPermission('cases.close')
   // Restricted from the first insert; you are pre-ticked.
   const [restricted, setRestricted] = useState(false)
   const [readers, setReaders] = useState<string[]>([])
@@ -1139,7 +1141,7 @@ function NewCaseDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
               options={[
                 { value: 'open', label: 'Open' },
                 { value: 'investigating', label: 'Investigating' },
-                { value: 'closed', label: 'Closed' },
+                ...(canClose ? [{ value: 'closed', label: 'Closed' }] : []),
               ]}
             />
           </label>
@@ -1230,7 +1232,12 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
   const [staleOwner, setStaleOwner] = useState('')
   // An owner this dialog already saved stands over a close retried after it (#4983).
   const namedOwner = useRef(false)
-  const canAssign = useAuth().hasPermission('cases.assign')
+  const { hasPermission } = useAuth()
+  const canAssign = hasPermission('cases.assign')
+  // Setting Closed is a close (cases.close); a closed case keeps it to show.
+  const statusOptions = hasPermission('cases.close') || seen.status === 'closed'
+    ? CASE_STATUS_OPTIONS
+    : CASE_STATUS_OPTIONS.filter((o) => o.value !== 'closed')
   const { people } = usePeople()
   const set = (field: CaseEditField) => (value: string) => setValues((v) => ({ ...v, [field]: value }))
 
@@ -1333,7 +1340,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
         </label>
         <label className="flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
           <span>Status</span>
-          <Select value={values.status} onSelect={set('status')} options={withStored(CASE_STATUS_OPTIONS, values.status)} />
+          <Select value={values.status} onSelect={set('status')} options={withStored(statusOptions, values.status)} />
         </label>
       </div>
       {closing && <ClosureFields category={category} reason={reason} cause={cause} onCategory={setCategory} onReason={setReason} onCause={setCause} />}
@@ -1494,6 +1501,9 @@ export function CasesDetail({
   const { user, hasPermission } = useAuth()
   const canDelete = hasPermission('cases.delete')
   const canWrite = hasPermission('cases.write')
+  // The close, merge and reader routes take cases.write as well.
+  const canClose = canWrite && hasPermission('cases.close')
+  const canRestrict = canWrite && hasPermission('cases.restrict')
   const [action, setAction] = useState<'edit' | 'merge' | 'delete' | 'restrict' | null>(null)
   const [move, setMove] = useState<{ owner: string; teams: MoveTeam[] } | null>(null)
   const { people } = usePeople()
@@ -1553,15 +1563,16 @@ export function CasesDetail({
         onClose={onClose}
         onCollapse={onCollapse}
         onEdit={() => setAction('edit')}
-        onMerge={() => setAction('merge')}
+        onMerge={canClose ? () => setAction('merge') : undefined}
         onDelete={() => setAction('delete')}
         canDelete={canDelete}
         canWrite={canWrite}
+        canClose={canClose}
         onChanged={onChanged}
         onRefresh={refresh}
         onClaim={canWrite && member ? claim : undefined}
         onMove={c?.teamId && c.status !== 'closed' ? () => openMove('', otherTeams()) : undefined}
-        onRestrict={() => setAction('restrict')}
+        onRestrict={canRestrict ? () => setAction('restrict') : undefined}
       />
       {action === 'restrict' && c && (
         <RestrictCaseDialog key={c.id} c={c} onClose={() => setAction(null)} onChanged={onChanged} />

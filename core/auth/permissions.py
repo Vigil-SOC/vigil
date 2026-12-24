@@ -75,6 +75,10 @@ CATALOG = {
         "integrations.read": _SIGNED_IN_READ,
         "integrations.install": _split_from("integrations.write"),
         "cases.assign": _split_from("cases.write"),
+        # Closing (and merging, which closes the source) and changing who may
+        # read a case reach further than editing it (#6996).
+        "cases.close": _split_from("cases.write"),
+        "cases.restrict": _split_from("cases.write"),
         # Sends a whole case outside Vigil in one signed file. Apart from
         # cases.read so not every reader of a case can carry all of it out.
         "cases.export": _NEW_CAPABILITY,
@@ -108,10 +112,12 @@ CATALOG = {
             "automation.read": True,
             "automation.write": True,
             "cases.assign": True,
+            "cases.close": True,
             "cases.delete": True,
             "cases.export": True,
             "cases.move": True,
             "cases.read": True,
+            "cases.restrict": True,
             "cases.write": True,
             "detections.read": True,
             "detections.write": True,
@@ -142,8 +148,10 @@ CATALOG = {
             "ai_decisions.read": True,
             "automation.read": True,
             "cases.assign": True,
+            "cases.close": True,
             "cases.delete": False,
             "cases.read": True,
+            "cases.restrict": True,
             "cases.write": True,
             "detections.read": True,
             ENTITIES_CLEAR: True,
@@ -166,10 +174,12 @@ CATALOG = {
             "automation.read": True,
             "automation.write": True,
             "cases.assign": True,
+            "cases.close": True,
             "cases.delete": True,
             "cases.export": True,
             "cases.move": True,
             "cases.read": True,
+            "cases.restrict": True,
             "cases.write": True,
             "detections.read": True,
             "detections.write": True,
@@ -196,9 +206,11 @@ CATALOG = {
             "ai_decisions.read": True,
             "automation.read": True,
             "cases.assign": True,
+            "cases.close": True,
             "cases.delete": False,
             "cases.move": True,
             "cases.read": True,
+            "cases.restrict": True,
             "cases.write": True,
             "detections.read": True,
             ENTITIES_CLEAR: True,
@@ -515,8 +527,10 @@ SEARCH_HIDDEN = (
     "address would confirm it. Filter by severity, source or state instead"
 )
 # Set on the request scope when this reply is to be hidden; read by the reply
-# edge (services/api/middleware/hidden_identities.py), never by a handler.
+# edge (services/api/middleware/hidden_identities.py). A handler may read it
+# only to put the reply's extra known values (hide(known=)) under KNOWN_SCOPE_KEY.
 HIDE_SCOPE_KEY = "vigil.hide_identities"
+KNOWN_SCOPE_KEY = "vigil.hide_known"
 
 
 def covered(endpoint: Optional[Callable] = None, *, hides: bool = False) -> Callable:

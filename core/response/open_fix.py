@@ -427,9 +427,8 @@ def _ticket(action: PendingAction, fix: Dict[str, Any], why: str) -> Dict[str, A
 
 def _deliver(action: PendingAction) -> Dict[str, Any]:
     from core import site
-    from core.detections import github_rest
+    from core.detections import github_auth, github_rest
     from core.response.ceiling import read_ceiling
-    from core.secrets import get_secret
 
     if read_ceiling().stopped:
         raise RuntimeError("Vigil is stopped: approve it again once it resumes")
@@ -451,12 +450,9 @@ def _deliver(action: PendingAction) -> Dict[str, Any]:
     refused = github_rest.refused(repo)
     if refused:
         return _ticket(action, fix, f"{repo['name']} ({repo['git_url']}): {refused}")
-    token = get_secret("GITHUB_TOKEN")
-    if not token:
-        raise RuntimeError("no GitHub token: set the github integration's token")
     return {
         "repository": repo["name"],
-        **_open_pr(action, fix, token),
+        **_open_pr(action, fix, github_auth.require()),
     }
 
 
@@ -575,8 +571,7 @@ def _to_confirm() -> List[str]:
 def _pr_state(action: PendingAction) -> Dict[str, Any]:
     """{merged_at} or {outcome: rejected, reason} or {pending: why} of the PR."""
     from core import site
-    from core.detections import github_rest
-    from core.secrets import get_secret
+    from core.detections import github_auth, github_rest
 
     fix = (action.parameters or {}).get("fix") or {}
     result = action.execution_result or {}
@@ -592,9 +587,10 @@ def _pr_state(action: PendingAction) -> Dict[str, Any]:
     refused = github_rest.refused(repo)
     if refused:
         return {"pending": f"{repo.get('name')}: {refused}"}
-    token = get_secret("GITHUB_TOKEN")
-    if not token:
-        return {"pending": "no GitHub token: set the github integration's token"}
+    try:
+        token = github_auth.require()
+    except github_auth.GitHubAuthError as exc:
+        return {"pending": str(exc)}
     http, r, owner = github_rest.connect(repo, token)
     with http:
         prs = github_rest.pulls(http, r, owner, result.get("branch") or "")

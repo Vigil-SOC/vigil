@@ -122,7 +122,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import aliased
 
-from core.detections import exceptions, github_rest, reconstruction
+from core.detections import exceptions, github_auth, github_rest, reconstruction
 from core.detections.inventory import (
     accurate,
     kibana,
@@ -1531,7 +1531,6 @@ def _deploy(
         deploy_host_refused,
         deploy_subdirectory_refused,
     )
-    from core.secrets import get_secret
 
     # Asked outside the session: it may call the manager.
     v5 = any(c.language == WAZUH for c in pending) and wazuh.is_v5()
@@ -1542,7 +1541,6 @@ def _deploy(
             for c in pending
             if c.language == WAZUH
         }
-    token = get_secret("GITHUB_TOKEN")
     for copy in pending:
         if _stopped():  # Stop set mid-pass: the rest wait for the sweep after it lifts
             return outcomes
@@ -1561,15 +1559,11 @@ def _deploy(
                 raise RuntimeError(f"{target.get('git_url')}: {refused}")
             if refusals.get(copy.rule_id):
                 raise RuntimeError(f"not deployed: {refusals[copy.rule_id]}")
-            if not token:
-                raise RuntimeError(
-                    "no GitHub token: set the github integration's token"
-                )
             done = _open_pr(
                 copy,
                 target,
                 _pr_body(copy, excepted[copy.rule_id], again.get(copy.rule_id)),
-                token,
+                github_auth.require(),
                 reopen=_withdrawn_by_vigil(_deployed(copy)),
                 again=copy.rule_id in again,
             )
@@ -2078,9 +2072,7 @@ def _withdraw(
     if not pending:
         return
     from core.detections.detection_rules_service import deploy_host_refused
-    from core.secrets import get_secret
 
-    token = get_secret("GITHUB_TOKEN")
     for w in pending:
         if _stopped():  # Stop set mid-pass: the rest wait for the sweep after it lifts
             return
@@ -2090,11 +2082,7 @@ def _withdraw(
             refused = deploy_host_refused(target)
             if refused:
                 raise RuntimeError(f"{target.get('git_url')}: {refused}")
-            if not token:
-                raise RuntimeError(
-                    "no GitHub token: set the github integration's token"
-                )
-            closed, note = _close_pr(w, target, token)
+            closed, note = _close_pr(w, target, github_auth.require())
         except Exception as exc:  # noqa: BLE001 -- retried next sweep
             error = (str(exc) or type(exc).__name__)[:500]
             report.deploys.append(
@@ -2154,11 +2142,16 @@ def _watch_waiting_prs(
     if not due:
         return
     from core.detections.detection_rules_service import deploy_host_refused
-    from core.secrets import get_secret
 
-    token = get_secret("GITHUB_TOKEN")
-    if not token or deploy_host_refused(target):
+    if deploy_host_refused(target):
         return  # the deploy step already says why it can't reach the target
+    try:
+        token = github_auth.token()
+    except github_auth.GitHubAuthError as exc:
+        logger.warning("detection rules: deploy PRs not read: %s", exc)
+        return
+    if not token:
+        return
     for copy, url in due:
         if _stopped():
             return
@@ -2343,13 +2336,8 @@ def _recorded_pr_stands(
     opened: it is open or merged, or its state couldn't be read. None when it
     was closed unmerged: a person may deploy again. Read from GitHub now, not
     the sweep's last reading, and recorded as that reading."""
-    from core.secrets import get_secret
-
-    token = get_secret("GITHUB_TOKEN")
-    if not token:
-        return f"its pull request {url} could not be checked: no GitHub token"
     try:
-        state = _pr_state(url, target, token)
+        state = _pr_state(url, target, github_auth.require())
     except Exception as exc:  # noqa: BLE001 -- nothing opened on a guess
         return f"its pull request {url} could not be checked: {exc}"[:500]
     if state is None:

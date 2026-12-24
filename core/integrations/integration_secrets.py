@@ -87,6 +87,9 @@ _ENV_VAR_OVERRIDES: Mapping[str, Mapping[str, str]] = {
     # env.example, the Helm chart and the VStrike descriptor spell the VStrike
     # endpoint VSTRIKE_BASE_URL, not the canonical VSTRIKE_URL.
     "vstrike": {"url": "VSTRIKE_BASE_URL"},
+    # env.example and the Helm chart spell the GitHub App's installation
+    # GITHUB_APP_INSTALLATION_ID, beside GITHUB_APP_ID.
+    "github": {"installation_id": "GITHUB_APP_INSTALLATION_ID"},
     # @pebbletek/cribl-mcp reads CRIBL_*, not CRIBL_STREAM_*.
     "cribl-stream": {
         "server_url": "CRIBL_BASE_URL",
