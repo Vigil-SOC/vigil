@@ -258,10 +258,12 @@ const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'pa
 function needsAsk(items: NeedsYouItem[]): string | undefined {
   const paused = items.find(blocks)
   if (paused) return paused.title
-  const rest = items.filter((it) => it.kind !== 'open_case')
+  const rest = items.filter((it) => it.kind !== 'open_case' && it.kind !== 'containment_review')
   if (rest.length === 0) {
     const open = items.find((it) => it.kind === 'open_case')
-    return open?.reason || open?.title
+    if (open) return open.reason || open.title
+    const reviews = items.filter((it) => it.kind === 'containment_review')
+    return reviews.length === 1 ? reviews[0].title : `${reviews.length} containments to review`
   }
   if (rest.length === 1) return rest[0].title
   return `${rest.length} proposed actions`
@@ -354,7 +356,9 @@ function CaseNeeds({
   if (items.length === 0) return null
   // An open case is why the case waits. It is not a proposal, so it is not in the action rows.
   const openCases = items.filter((it) => it.kind === 'open_case')
-  const decisions = items.filter((it) => it.kind !== 'open_case')
+  // A containment due for review is answered beside its step, not here.
+  const decisions = items.filter((it) => it.kind !== 'open_case' && it.kind !== 'containment_review')
+  if (openCases.length === 0 && decisions.length === 0) return null
   // Checkpoints, parked hunts and blocked runs keep the full card. With none, the first of the rest does; the others collapse.
   const fullCards = decisions.filter(blocks)
   const rest = decisions.filter((it) => !blocks(it))
@@ -2262,9 +2266,10 @@ export function CasePage({
   const proposedAsks = served.filter(isCaseAskItem)
   const decisions = served.filter((it) => !isCaseAskItem(it))
   const shownNeeds = awaitingQueue && runCheckpoint ? [fromRun(runCheckpoint, id, runId), ...decisions] : decisions
-  const needsShown = shownNeeds.length + proposedAsks.length
+  // A closed case's containment review is listed, but does not make the case wait on a person.
+  const needsShown = shownNeeds.filter((it) => !(closed && it.kind === 'containment_review')).length + proposedAsks.length
   // An open case keeps the Needs you pill on. It is not a decision, so it does not offer Decide on Summary.
-  const toDecide = shownNeeds.filter((it) => it.kind !== 'open_case')
+  const toDecide = shownNeeds.filter((it) => it.kind !== 'open_case' && it.kind !== 'containment_review')
   const decideCount = toDecide.length + proposedAsks.length
   const waiting = [...shownNeeds, ...proposedAsks]
   const hypotheses = foldRecord(fold)?.hypotheses ?? []
@@ -2376,7 +2381,7 @@ export function CasePage({
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
   // Not offered when its read is refused (a role that hides identities, #6997).
   const containBlock = can('get /api/approvals') ? (
-    <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} />
+    <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} onAnswered={() => void loadNeeds()} />
   ) : null
 
   return (

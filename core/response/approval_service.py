@@ -53,7 +53,7 @@ from core.response.config import (
     decision_rule,
     split_decision_rule,
 )
-from core.response.proposal_targets import DONE_STATE
+from core.response.proposal_targets import DONE_STATE, UNDONE_STATE
 from core.shared_facts import RUN_OUTCOMES
 from core.storage.connection import get_db_manager
 from core.storage.models import ApprovalAction as ApprovalActionRow
@@ -1373,6 +1373,21 @@ class ApprovalService:
                 row.execution_result = _carried(
                     row.execution_result, result, row.action_type
                 )
+                params = row.parameters or {}
+                # A containment with no end time comes back for review (#7015). A
+                # new dict: an in-place change to a JSON column is not flushed.
+                if (
+                    row.action_type in UNDONE_STATE
+                    and not params.get("undoes")
+                    and not params.get("until")
+                    and not params.get("review_at")
+                ):
+                    row.parameters = {
+                        **params,
+                        "review_at": _review_stamp(
+                            utcnow() + timedelta(days=REVIEW_DAYS)
+                        ),
+                    }
                 session.flush()
                 return _row_to_pending(row)
         except SQLAlchemyError as e:
@@ -1548,7 +1563,6 @@ class ApprovalService:
         approved or executed), the original's change to its undone state and the
         person's note, in one transaction, once. None when the row is no longer
         ``was`` or another reader already confirmed it."""
-        from core.response.proposal_targets import UNDONE_STATE
         from core.response.reversals import write_undo_note
 
         db = get_db_manager()
@@ -2438,6 +2452,8 @@ _KIND_RANK = {
     "held_benign": 6,
     "held_blocked": 7,
     "held_close": 8,
+    # A containment with no end time, due for a person's review (#7015): last.
+    "containment_review": 9,
 }
 # A not_settled run the emergency Stop interrupted, ahead of the rest of that group.
 _INTERRUPTED_RANK = 4
@@ -3912,6 +3928,208 @@ def _jira_entries(
     return items, unreadable
 
 
+# ---- Containment with no end time comes back for review (#7015) -------------
+# Carrying one out stamps ``review_at`` (a week on) in its parameters. From then
+# it is listed until a person keeps it with a later date, gives it an end time or
+# releases it. Vigil never ends it by itself.
+REVIEW_DAYS = 7
+REVIEW_KIND = "containment_review"
+REVIEW_ANSWERS = "review_answers"
+
+
+def _review_stamp(when: datetime) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _review_time(value: Any) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", ""))
+    except ValueError:
+        return None
+
+
+def _first_review_answer(params: Dict[str, Any], review_at: Any) -> Optional[Dict]:
+    """The answer given to the review that fell due at ``review_at``, if any."""
+    return next(
+        (
+            one
+            for one in params.get(REVIEW_ANSWERS) or []
+            if one.get("replaced") == review_at
+        ),
+        None,
+    )
+
+
+class ReviewNotDue(Exception):
+    """The act is not waiting on a review the caller can answer."""
+
+
+def answer_review(
+    action_id: str, review_at: str, answer: Dict[str, Any], params: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """Append ``answer`` to the act's answers and merge ``params`` (a new review
+    time or end time), under the row's lock. The first answer to this review when
+    one is already there, and nothing changes; None when this one was recorded.
+    Raises ``ActionNotFound``, or ``ReviewNotDue`` (not executed, not in force or
+    not due, its review moved on, or its case closed: answering there comes later)."""
+    from core.response.containment import CANT_TELL, IN_FORCE
+
+    with get_db_manager().session_scope() as session:
+        row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+        if row is None:
+            raise ActionNotFound(action_id)
+        current = row.parameters or {}
+        first = _first_review_answer(current, review_at)
+        if first is not None:
+            return first
+        due = _review_time(review_at)
+        action = _row_to_pending(row)
+        cases = _resolved_cases(session, action)
+        statuses = dict(
+            session.query(Case.case_id, Case.status).filter(Case.case_id.in_(cases))
+        )
+        if (
+            row.status != ActionStatus.EXECUTED.value
+            or current.get("review_at") != review_at
+            or current.get("until")
+            or due is None
+            or due > utcnow()
+            or action.in_force["state"] not in (IN_FORCE, CANT_TELL)
+        ):
+            raise ReviewNotDue(f"{action_id} is not waiting on a review")
+        if cases and all(statuses.get(one) == CLOSED for one in cases):
+            raise ReviewNotDue("Its case is closed: answering there comes later")
+        # A new dict: an in-place change to a JSON column is not flushed.
+        row.parameters = {
+            **current,
+            **params,
+            REVIEW_ANSWERS: [
+                *(current.get(REVIEW_ANSWERS) or []),
+                {**answer, "replaced": review_at},
+            ],
+        }
+    return None
+
+
+def withdraw_review_answer(action_id: str, review_at: str) -> None:
+    """Take back the answer to this review, when its release was refused."""
+    with get_db_manager().session_scope() as session:
+        row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+        if row is None:
+            return
+        current = row.parameters or {}
+        row.parameters = {
+            **current,
+            REVIEW_ANSWERS: [
+                one
+                for one in current.get(REVIEW_ANSWERS) or []
+                if one.get("replaced") != review_at
+            ],
+        }
+
+
+def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[str]]:
+    """One item per carried-out containment with no end time whose review is due
+    and not answered, while it is in force or Vigil can't tell (a vendor that can't
+    be read back is only ever brought back here); and the ids of the cases the
+    caller can't read, whose items are placeholders. A closed case's item is
+    listed too, with no answer."""
+    from core.response.containment import CANT_TELL, IN_FORCE
+    from core.response.proposal_targets import UNDO_VERBS
+
+    now = utcnow()
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+            .where(ApprovalActionRow.parameters["review_at"].astext.isnot(None))
+            .where(ApprovalActionRow.parameters["until"].astext.is_(None))
+            .where(ApprovalActionRow.parameters["undoes"].astext.is_(None))
+            .order_by(ApprovalActionRow.created_at.asc())
+        ).scalars()
+        due = []
+        for row in rows:
+            at = _review_time((row.parameters or {}).get("review_at"))
+            if at is None or at > now:
+                continue
+            action = _row_to_pending(row)
+            if _first_review_answer(action.parameters, action.parameters["review_at"]):
+                continue
+            if action.in_force["state"] in (IN_FORCE, CANT_TELL):
+                due.append(action)
+    if not due:
+        return [], set()
+    runs, investigations, evidence_cases, _stored, statuses = _case_lookups(due)
+    resolved = {
+        a.action_id: _case_ids_for_action(a, runs, investigations, evidence_cases)
+        for a in due
+    }
+    if wanted is not None:
+        due = [a for a in due if wanted in resolved[a.action_id]]
+    hidden, _readers = _restricted_cases(
+        {c for a in due for c in resolved[a.action_id]}
+    )
+    with get_db_manager().session_scope() as session:
+        owners = dict(
+            session.query(Case.case_id, Case.assignee).filter(
+                Case.case_id.in_({c for a in due for c in resolved[a.action_id]})
+            )
+        )
+    items: List[Dict[str, Any]] = []
+    hidden_ids: set[str] = set()
+    for action in due:
+        cases = resolved[action.action_id]
+        review_at = action.parameters["review_at"]
+        created = _iso_utc(_review_time(review_at))
+        order = (_KIND_RANK[REVIEW_KIND], created, action.action_id)
+        if any(c in hidden for c in cases):
+            # The line a hidden ask gets: no case, action or words. Asked for one
+            # readable case, an action that also names a hidden one adds none.
+            if wanted is None:
+                item = _restricted_item(action, REVIEW_KIND)
+                item["created_at"] = created
+                item["_ord"] = order
+                items.append(item)
+            hidden_ids.update(c for c in cases if c in hidden)
+            continue
+        # What permitted it: the recorded permission, else who accepted it.
+        approver = action.permitted_by
+        if not approver or approver == NOT_RECORDED:
+            approver = action.approved_by or NOT_RECORDED
+        owner = (owners.get(cases[0]) if cases else None) or None
+        items.append(
+            {
+                "kind": REVIEW_KIND,
+                "source_id": action.action_id,
+                "title": f"Containment to review: {action.title}",
+                "reason": "In force with no end time; it was due for review",
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": cases[0] if cases else None,
+                "case_ids": cases,
+                "finding_id": None,
+                "run_id": None,
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "containment_review": {
+                    "action_type": action.action_type,
+                    "target": action.target,
+                    "undo_verb": UNDO_VERBS.get(action.action_type, "Release"),
+                    "review_at": review_at,
+                    "carried_out_at": action.executed_at,
+                    "in_force": action.in_force["words"],
+                    "approver": approver,
+                    "owner": owner,
+                    "case_closed": bool(cases)
+                    and all(statuses.get(c) == CLOSED for c in cases),
+                },
+                "_ord": order,
+            }
+        )
+    return items, hidden_ids
+
+
 def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:
     """Pending asks, and every pending or approved row, from one read.
 
@@ -4107,6 +4325,10 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     resolved, hidden_jira = _jira_entries(wanted, outstanding, every, blocked)
     items.extend(resolved)
     hidden_entries |= hidden_jira
+    # A containment with no end time that is due for review, on any case (#7015).
+    reviews, hidden_reviews = _review_entries(wanted)
+    items.extend(reviews)
+    hidden_entries |= hidden_reviews
     # Open challenges, even while a run works the case (#7005).
     challenged, hidden_challenges = _challenge_entries(wanted)
     hidden_entries |= hidden_challenges
@@ -4210,7 +4432,8 @@ def left_offer(case_ids: Iterable[str]) -> List[Dict[str, Any]]:
 def add_decision_answers(
     items: List[Dict[str, Any]], user_id: str, principal_id: Optional[str]
 ) -> None:
-    """Whether this person may approve and reject each proposal, and why not.
+    """Whether this person may approve and reject each proposal, and why not;
+    for a containment review, whether they may answer it.
 
     The same checks the routes enforce: the approve permission (one for both
     decisions), then four-eyes as ``approve_action`` applies it. Four-eyes never
@@ -4218,12 +4441,14 @@ def add_decision_answers(
     reject. ``blocked`` is ``permission`` or ``four_eyes``; None when both are open.
     """
     from core.auth.permissions import APPROVE_PERMISSION, missing_permission
+    from core.config import is_demo_mode
     from core.response.ceiling import read_ceiling
 
+    demo = is_demo_mode()
     asked = [
         item
         for item in items
-        if item["kind"] in ("approval", "checkpoint", "recommendation")
+        if item["kind"] in ("approval", "checkpoint", "recommendation", REVIEW_KIND)
         and not item.get("restricted")
     ]
     if not asked:
@@ -4233,18 +4458,36 @@ def add_decision_answers(
         allowed = missing_permission(user_id, APPROVE_PERMISSION, session) is None
         for item in asked:
             blocked = None if allowed else "permission"
-            if allowed and four_eyes and item.get("can_carry_out") is not False:
+            # A review is answered by an undo or a date: no proposal, no four-eyes.
+            if (
+                allowed
+                and four_eyes
+                and item["kind"] != REVIEW_KIND
+                and item.get("can_carry_out") is not False
+            ):
                 row = session.get(ApprovalActionRow, item["source_id"])
                 if row is not None and principal_id in _proposers(session, row):
                     blocked = "four_eyes"
             item["can_approve"] = blocked is None
             item["can_reject"] = allowed
             item["blocked"] = blocked
+            if item["kind"] == REVIEW_KIND:
+                # No answer on a closed case (it comes later) or in demo mode.
+                review = item["containment_review"]
+                review["can_answer"] = (
+                    allowed and not review["case_closed"] and not demo
+                )
 
 
 def needs_you_case_ids() -> set[str]:
-    """Case ids that need a person, from one ``needs_you()`` read."""
-    return {one for item in needs_you()["items"] for one in item["case_ids"]}
+    """Case ids that need a person, from one ``needs_you()`` read. A closed case's
+    containment review is listed but does not make its alerts wait on a person."""
+    return {
+        one
+        for item in needs_you()["items"]
+        if not (item.get("containment_review") or {}).get("case_closed")
+        for one in item["case_ids"]
+    }
 
 
 # ---- A close settles its unanswered asks (#5107) ---------------------------

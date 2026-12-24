@@ -195,6 +195,11 @@ export const approvalsApi = {
 
   reject: (actionId: string, reason: string, rejected_by?: string) =>
     afterWrite('needs-you', api.post(`/approvals/${actionId}/reject`, { reason, rejected_by })),
+
+  /** Answer a containment's review (#7015): keep it with a later date, give it an end time, or release it.
+   *  A second answer to the same review changes nothing and comes back with the first. */
+  review: (actionId: string, body: Schema<'ReviewAnswerRequest'>) =>
+    afterWrite('needs-you', api.post<Schema<'ReviewAnswerResult'>>(`/approvals/${actionId}/review`, body)),
 }
 
 /** how a findings read treats findings naming an analyst-excluded IP */

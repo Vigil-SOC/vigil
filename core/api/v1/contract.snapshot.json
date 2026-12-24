@@ -366,6 +366,57 @@
         "title": "ApprovalAttempt",
         "type": "object"
       },
+      "ApprovalInForce": {
+        "description": "Whether an act holds now, derived at each read from the row's own result and\nlast reading (#7012). Nothing is stored and no vendor is asked.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "in_force: when Vigil last confirmed it. no_longer_in_force: when it was undone.",
+            "title": "At"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "no_longer_in_force: who undid it, when recorded.",
+            "title": "By"
+          },
+          "state": {
+            "description": "in_force: the tool confirmed it and nothing since says otherwise. no_longer_in_force: an undo the tool confirmed. cant_tell: Vigil has no reading that says (still running, no way to read it back, no recorded answer). not_applicable: nothing lasting, or the step was not carried out by Vigil.",
+            "enum": [
+              "in_force",
+              "no_longer_in_force",
+              "cant_tell",
+              "not_applicable"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "words": {
+            "description": "The answer in the words the console shows, with its time or reason.",
+            "title": "Words",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "words"
+        ],
+        "title": "ApprovalInForce",
+        "type": "object"
+      },
       "ApprovalListResponse": {
         "properties": {
           "actions": {
@@ -6588,6 +6639,89 @@
         "title": "MttrResponse",
         "type": "object"
       },
+      "NeedsYouContainmentReview": {
+        "properties": {
+          "action_type": {
+            "title": "Action Type",
+            "type": "string"
+          },
+          "approver": {
+            "description": "What permitted it, else who accepted it, else 'not recorded'.",
+            "title": "Approver",
+            "type": "string"
+          },
+          "can_answer": {
+            "default": false,
+            "description": "The caller may answer it now: they hold the approve permission, its case is open and demo mode is off.",
+            "title": "Can Answer",
+            "type": "boolean"
+          },
+          "carried_out_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Carried Out At"
+          },
+          "case_closed": {
+            "description": "Every case it is on is closed: answering there comes later.",
+            "title": "Case Closed",
+            "type": "boolean"
+          },
+          "in_force": {
+            "description": "Whether it holds now, as the case page words it.",
+            "title": "In Force",
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case's current owner, as plain text.",
+            "title": "Owner"
+          },
+          "review_at": {
+            "description": "When the review fell due; sent back to answer it.",
+            "title": "Review At",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "undo_verb": {
+            "description": "Release, Enable, Unblock or Restore.",
+            "title": "Undo Verb",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_type",
+          "undo_verb",
+          "review_at",
+          "in_force",
+          "approver",
+          "case_closed"
+        ],
+        "title": "NeedsYouContainmentReview",
+        "type": "object"
+      },
       "NeedsYouHypothesis": {
         "properties": {
           "hypothesis_id": {
@@ -6745,6 +6879,17 @@
             "description": "An isolation or account disable: the vendor IDs its target resolved to (candidates), or which tool is missing (missing).",
             "title": "Containment"
           },
+          "containment_review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NeedsYouContainmentReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A containment_review: what is in force, who permitted it, and who owns the case."
+          },
           "created_at": {
             "description": "'' when nothing recorded when it started waiting.",
             "title": "Created At",
@@ -6831,14 +6976,15 @@
             "description": "A jira_resolution open_case: each Jira issue of the case, the close its resolutions prepare, and what is unsettled on the case."
           },
           "kind": {
-            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.",
+            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject. containment_review: a containment carried out with no end time, due for review; its source_id is the action id. Answered with POST /approvals/{action_id}/review: can_approve says whether the caller may.",
             "enum": [
               "approval",
               "checkpoint",
               "recommendation",
               "parked",
               "blocked",
-              "open_case"
+              "open_case",
+              "containment_review"
             ],
             "title": "Kind",
             "type": "string"
@@ -6948,6 +7094,18 @@
             },
             "title": "Issues",
             "type": "array"
+          },
+          "look": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why no agent has looked at the resolution: automatic runs are off, a run was on the case, the case was looked at within the hour, a Parallel Run is on, Vigil could not check whether one is, or the queued look has not started.",
+            "title": "Look"
           },
           "prepared": {
             "$ref": "#/components/schemas/NeedsYouJiraClose"
@@ -7301,6 +7459,17 @@
             ],
             "title": "Idempotency Key"
           },
+          "in_force": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalInForce"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the act holds now. Absent on a restricted placeholder."
+          },
           "parameters": {
             "anyOf": [
               {},
@@ -7309,6 +7478,18 @@
               }
             ],
             "title": "Parameters"
+          },
+          "permitted_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What permitted the act: a person's acceptance, or the autonomy level and limits read when a run no person started released it. 'not recorded' on an older row; null before it is accepted, and on a restricted placeholder.",
+            "title": "Permitted By"
           },
           "reason": {
             "anyOf": [
@@ -7939,6 +8120,136 @@
           "auto_model_changes"
         ],
         "title": "ResumeResponse",
+        "type": "object"
+      },
+      "ReviewAnswer": {
+        "properties": {
+          "answer": {
+            "enum": [
+              "keep",
+              "end_time",
+              "release"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "replaced": {
+            "description": "The review date this answer replaced.",
+            "title": "Replaced",
+            "type": "string"
+          },
+          "set": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The new review date, or the end time given.",
+            "title": "Set"
+          },
+          "who": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Who"
+          }
+        },
+        "required": [
+          "at",
+          "answer",
+          "reason",
+          "replaced"
+        ],
+        "title": "ReviewAnswer",
+        "type": "object"
+      },
+      "ReviewAnswerRequest": {
+        "properties": {
+          "answer": {
+            "enum": [
+              "keep",
+              "end_time",
+              "release"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "keep: the new review date, not before now (7 days is offered). end_time: when the containment ends, still ahead. Not used by release.",
+            "title": "Date"
+          },
+          "reason": {
+            "description": "Why. Required.",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "review_at": {
+            "description": "The review being answered: the item's `review_at`, as shown.",
+            "title": "Review At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer",
+          "review_at",
+          "reason"
+        ],
+        "title": "ReviewAnswerRequest",
+        "type": "object"
+      },
+      "ReviewAnswerResult": {
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingActionResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A release: the undo row it ran."
+          },
+          "answer": {
+            "$ref": "#/components/schemas/ReviewAnswer"
+          },
+          "answered": {
+            "description": "False when the review was already answered: `answer` is the first one, and nothing changed.",
+            "title": "Answered",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "answered",
+          "answer"
+        ],
+        "title": "ReviewAnswerResult",
         "type": "object"
       },
       "RunListItem": {
@@ -9889,6 +10200,74 @@
           }
         },
         "summary": "Reject Action",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
+    "/api/v1/approvals/{action_id}/review": {
+      "post": {
+        "operationId": "post_api_v1_approvals_action_id_review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "title": "Action Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewAnswerResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Answer Containment Review",
         "tags": [
           "approvals"
         ]
