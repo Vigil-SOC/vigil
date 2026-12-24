@@ -36,10 +36,21 @@ def api_of(git_url: str) -> Tuple[str, str]:
 
 def ok(resp: Any) -> Any:
     if resp.is_error:
+        if resp.status_code == 401:
+            # A rejected installation token is minted again by the next caller;
+            # this request is not replayed.
+            from core.detections import github_auth
+
+            github_auth.invalidate()
         try:
             why = resp.json().get("message")
         except ValueError:
             why = resp.text[:200]
+        if why == "Resource not accessible by integration":
+            why += (
+                " (the GitHub App lacks a permission or is not installed on this "
+                "repository: see docs/github-app.md)"
+            )
         raise RuntimeError(
             f"{resp.request.method} {resp.request.url.path}: {resp.status_code} {why}"
         )
