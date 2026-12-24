@@ -22,7 +22,7 @@ Addresses, hosts, accounts, hashes, ARNs, event text and AWS access key IDs (`AK
 
 ## Personal data
 
-An install-wide setting, **Settings → AI models → Personal data in model input → Mask personal data**, also masks three kinds of personal data. It is off by default and needs `platform.write` to change. It is stored in `system_config` as `llm.personal_data_masking` (`GET`/`PUT /api/ai/personal-data-masking`), each change on the audit trail. The types are in `core/llm/personal_data.json`, beside the credential list, and both layers read it.
+An install-wide setting, **Settings → AI models → Personal data in model input → Mask personal data**, also masks three kinds of personal data. It is off by default and needs `platform.write` to change. It is stored in `system_config` as `llm.personal_data_masking` (`GET`/`PUT /api/ai/personal-data-masking`), each change on the audit trail. The agent layer reads it through the one-row view `agent_personal_data_masking`, so its database login sees no other install setting. The types are in `core/llm/personal_data.json`, beside the credential list, and both layers read it.
 
 | Type | Matches | Becomes |
 |---|---|---|

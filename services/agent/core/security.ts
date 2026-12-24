@@ -129,7 +129,7 @@ function maskIban(text: string): string | null {
   return mod97(text.slice(0, cut).replace(/ /g, "")) ? PERSONAL.iban.marker + text.slice(cut) : null;
 }
 
-// The setting, re-read from system_config every few seconds so a change needs no restart.
+// The setting, re-read every few seconds through its one-row view, so a change needs no restart.
 // No pool is off; a failed read keeps the last value read.
 const SETTING_TTL_MS = 10_000;
 let settingStore: Pool | undefined;
@@ -147,7 +147,7 @@ export async function personalDataMasking(): Promise<boolean> {
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("system_config did not answer in 3s")), 3_000);
     });
-    const { rows } = await Promise.race([store.query<{ value: unknown }>("SELECT value FROM system_config WHERE key = $1", [PERSONAL.key]), late]);
+    const { rows } = await Promise.race([store.query<{ value: unknown }>("SELECT value FROM agent_personal_data_masking"), late]);
     const value = rows[0]?.value as { enabled?: unknown } | undefined;
     setting.on = value?.enabled === true;
   } catch (error) {
