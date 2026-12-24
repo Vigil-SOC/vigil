@@ -1587,16 +1587,18 @@ class DatabaseService:
 
     @default_on_error(None)
     def summarize_cases(self) -> Optional[Dict[str, Any]]:
-        """``{total, by_status, by_priority, restricted_not_counted}`` over every
-        case the caller may read, counted in SQL.
+        """``{total, by_status, by_priority, restricted_not_counted, open_cases,
+        limited_to_teams}`` over every case the caller may read, counted in SQL.
 
         ``None`` means the query failed.
         """
         with self.db_manager.session_scope() as session:
-            total, by_status, by_priority, hidden = CaseRepository(
-                session
-            ).summary_counts()
+            repo = CaseRepository(session)
+            total, by_status, by_priority, hidden = repo.summary_counts()
+            open_cases, limited = repo.open_count()
             return {
+                "open_cases": open_cases,
+                "limited_to_teams": limited,
                 "total": total,
                 "by_status": by_status,
                 "by_priority": by_priority,

@@ -145,7 +145,7 @@ function MetricsBody({ data }: { data: CaseMetricsData }) {
         <Kpi label="Total Cases" note={`across all sources${hidden > 0 ? ` · ${hidden.toLocaleString()} restricted not counted` : ''}`}>
           <span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{totalCases}</span>
         </Kpi>
-        <Kpi label="Open Cases" note={`${criticalCases} critical`}>
+        <Kpi label="Open Cases" note={`${criticalCases} critical · opened in the selected range, every team`}>
           <span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1] text-high">{openCases}</span>
         </Kpi>
         <Kpi label="MTTD" note="mean time to detect">

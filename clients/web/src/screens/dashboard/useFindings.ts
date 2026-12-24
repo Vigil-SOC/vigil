@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { casesApi, findingsApi, type ExclusionView } from '../../services/api'
+import { findingsApi, type ExclusionView } from '../../services/api'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { mapApiFinding, type ApiFinding } from '../../data/mappers'
 import type { Finding } from '../../data/data'
@@ -74,11 +74,6 @@ interface DashKpis {
   findingsTotal: number
   findingsCritical: number
   findingsHigh: number
-  casesTotal: number
-  casesOpen: number
-  casesInvestigating: number
-  /** restricted cases this reader can't see, not counted above */
-  casesHidden: number
 }
 
 interface FindingsSummary {
@@ -86,7 +81,8 @@ interface FindingsSummary {
   by_severity?: Record<string, number>
 }
 
-/** the summary endpoints, so these are true totals and not the capped list */
+/** the findings summary, so these are true totals and not the capped list. The case count is read
+ *  apart (``useOpenCases``): the two load and fail on their own. */
 export function useDashboardKpis() {
   const [kpis, setKpis] = useState<DashKpis | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
@@ -102,25 +98,19 @@ export function useDashboardKpis() {
       pending = controller
       const { signal } = controller
       // excluded findings are not counted: the KPIs describe the queue
-      Promise.all([findingsApi.getSummary({ exclusions: 'hide' }, signal), casesApi.getSummary(signal)])
-        .then(([fRes, cRes]) => {
+      findingsApi.getSummary({ exclusions: 'hide' }, signal)
+        .then((fRes) => {
           if (signal.aborted) return
           const f = (fRes.data || {}) as FindingsSummary
-          const c = cRes.data
           setKpis({
             findingsTotal: f.total ?? 0,
             findingsCritical: f.by_severity?.critical ?? 0,
             findingsHigh: f.by_severity?.high ?? 0,
-            casesTotal: c.total ?? 0,
-            casesOpen: c.by_status?.open ?? 0,
-            casesInvestigating: c.by_status?.investigating ?? 0,
-            casesHidden: c.restricted_not_counted ?? 0,
           })
           setPhase('ready')
         })
         .catch(() => {
           if (signal.aborted) return
-          controller.abort() // stop the other summary request if it is still running
           setPhase('error')
         })
         .finally(() => { pending = null })
