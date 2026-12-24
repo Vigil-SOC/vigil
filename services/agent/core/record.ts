@@ -541,6 +541,7 @@ function leaves(value: unknown): string[] {
 // The value as a whole token: no character either side continues an id, address or name, so
 // 10.0.0.1 is not found in 10.0.0.12 nor in 10.0.0.1.5. Hex ids match in any case.
 export function holdsToken(text: string, value: string): boolean {
+  if (value === "") return false;
   const fold = /^[0-9a-f-]+$/i.test(value);
   const hay = fold ? text.toLowerCase() : text;
   const needle = fold ? value.toLowerCase() : value;
@@ -612,7 +613,7 @@ export function kernelRecord(ports: KernelRecordPorts): RecordBackend {
       const wrong = notEvidence(ref, call);
       if (wrong !== null) return [`/${field} ${wrong}`];
       if ((RECORD_TOOLS as readonly string[]).includes(call!.tool) || call!.tool === SKILL_TOOL) return [`/${field} ${ref} is the record's own, not a result from the estate`];
-      if (value === "" || recordsIn(call!.result).some((record) => recordHolds(record, value, port))) return [];
+      if (value === "" || port === "" || recordsIn(call!.result).some((record) => recordHolds(record, value, port))) return [];
       const where = port === null ? "as a whole value" : "in one record";
       return [`/${field} ${ref} does not hold ${shown} ${where}, so it joins nothing: open_question for the link, naming the field that would join it`];
     });
