@@ -154,6 +154,17 @@ class CaseAlarmView(BaseModel):
     holder: Optional[str] = None
     ended_how: Optional[Literal["claimed", "acknowledged", "closed", "cleared"]] = None
     ended_by: Optional[str] = None
+    # The follow-up (#7020): when the running timer falls due, the last
+    # follow-up while it still waits (``late`` when sent past a tick after due),
+    # its PagerDuty page, a page or resolve that keeps failing, and whether
+    # paging is on at all.
+    due_at: OptDateTime = None
+    followed_up_at: OptDateTime = None
+    followed_up_late: bool = False
+    page: Optional[Literal["owed", "sent", "failed", "off"]] = None
+    page_error: Optional[str] = None
+    resolve_error: Optional[str] = None
+    paging_on: bool = False
 
 
 class CaseQueueItem(BaseModel):

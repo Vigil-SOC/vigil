@@ -1138,6 +1138,17 @@
             ],
             "title": "Conclusion"
           },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
           "ended_by": {
             "anyOf": [
               {
@@ -1165,6 +1176,22 @@
               }
             ],
             "title": "Ended How"
+          },
+          "followed_up_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Followed Up At"
+          },
+          "followed_up_late": {
+            "default": false,
+            "title": "Followed Up Late",
+            "type": "boolean"
           },
           "holder": {
             "anyOf": [
@@ -1198,6 +1225,50 @@
               }
             ],
             "title": "Owes"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owed",
+                  "sent",
+                  "failed",
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "page_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Error"
+          },
+          "paging_on": {
+            "default": false,
+            "title": "Paging On",
+            "type": "boolean"
+          },
+          "resolve_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolve Error"
           },
           "state": {
             "enum": [

@@ -14010,16 +14010,36 @@ export interface components {
         CaseAlarmView: {
             /** Conclusion */
             conclusion?: string | null;
+            /** Due At */
+            due_at?: string | null;
             /** Ended By */
             ended_by?: string | null;
             /** Ended How */
             ended_how?: ("claimed" | "acknowledged" | "closed" | "cleared") | null;
+            /** Followed Up At */
+            followed_up_at?: string | null;
+            /**
+             * Followed Up Late
+             * @default false
+             */
+            followed_up_late: boolean;
             /** Holder */
             holder?: string | null;
             /** Opened At */
             opened_at?: string | null;
             /** Owes */
             owes?: string | null;
+            /** Page */
+            page?: ("owed" | "sent" | "failed" | "off") | null;
+            /** Page Error */
+            page_error?: string | null;
+            /**
+             * Paging On
+             * @default false
+             */
+            paging_on: boolean;
+            /** Resolve Error */
+            resolve_error?: string | null;
             /**
              * State
              * @enum {string}
@@ -19998,6 +20018,11 @@ export interface components {
              * @default 20
              */
             max_total_hourly_cost: number;
+            /**
+             * Paging On
+             * @default false
+             */
+            paging_on: boolean;
             profiles: components["schemas"]["InvestigationProfiles"];
             /**
              * Stale Threshold
