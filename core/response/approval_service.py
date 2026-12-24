@@ -1541,6 +1541,72 @@ class ApprovalService:
         )
         return pending
 
+    def create_direct(
+        self,
+        action_type: str,
+        title: str,
+        target: str,
+        reason: str,
+        run_id: str,
+        case_ids: List[str],
+        parameters: Dict[str, Any],
+        by: str,
+        principal_id: str,
+        reversibility: str,
+    ) -> PendingAction:
+        """Insert the row of a call a run no person started makes straight to a
+        tool, approved by that run and already marked running: written before the
+        call, so a call whose row cannot be written is not made (#7016). No
+        proposal is involved. ``parameters["undoes"]`` makes it the way back
+        of that executed act, raising ``NotUndoable`` when a lift of it is open."""
+        now = utcnow()
+        undoes = parameters.get("undoes")
+        refusal: Optional[str] = None
+        pending: Optional[PendingAction] = None
+        # A refusal is raised after the transaction, as ``create_undo`` does.
+        with get_db_manager().session_scope() as session:
+            refusal = _open_lift(session, undoes) if undoes else None
+            if refusal is None:
+                row = ApprovalActionRow(
+                    action_id=f"action-{now.strftime('%Y%m%d-%H%M%S-%f')}",
+                    action_type=action_type,
+                    title=title,
+                    description=f"{by} called {parameters['tool']} directly",
+                    target=target,
+                    reason=reason,
+                    evidence=[run_id],
+                    created_at=now,
+                    created_by="agent",
+                    created_by_principal_id=principal_id,
+                    requires_approval=True,
+                    status=ActionStatus.APPROVED.value,
+                    approved_at=now,
+                    approved_by=by,
+                    approved_by_principal_id=principal_id,
+                    parameters={**parameters, "case_ids": case_ids, "run_id": run_id},
+                    workflow_run_id=run_id,
+                    reversibility=reversibility,
+                    execution_result={
+                        "state": RUNNING,
+                        "by": by,
+                        "started_at": now.isoformat(),
+                    },
+                )
+                session.add(row)
+                session.flush()
+                case_trail.append_approval(
+                    session,
+                    action=case_trail.APPROVE,
+                    principal_id=principal_id,
+                    action_id=row.action_id,
+                    username=by,
+                    operator_text=f"{title} called directly by {by}",
+                )
+                pending = _row_to_pending(row)
+        if pending is None:
+            raise NotUndoable(refusal or "the action could not be recorded")
+        return pending
+
     def confirm_undo(
         self, action_id: str, result: Dict[str, Any], was: str
     ) -> Optional[PendingAction]:

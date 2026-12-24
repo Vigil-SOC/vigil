@@ -44,7 +44,8 @@ from core.integrations.mcp.registry import MCPRegistry
 from core.integrations.mcp.surface import acting_as
 from core.llm.tool_schemas import CALL_INTEGRATION_TOOL
 from core.response import emulation
-from core.response.approval_service import ActionStatus, ApprovalService
+from core.response import containment
+from core.response.approval_service import ActionStatus, ApprovalService, accepted_by
 from core.response.ceiling import (
     STOPPED,
     direct_act_refusal,
@@ -372,21 +373,72 @@ def _direct_action_refusal(
     if not body.run_id or not body.checkpoint_id:
         return f"{tool} changes the estate and no approval covers this call"
     try:
-        actions = ApprovalService().list_actions(
-            status=ActionStatus.APPROVED, workflow_run_id=body.run_id
-        )
+        found = _checkpoint_action(body, tool, args)
     except Exception:  # noqa: BLE001 — unreadable is not approved
         logger.exception("could not read approvals for %s", body.run_id)
         return f"{tool} changes the estate and its approval could not be read"
-    for action in actions:
+    if found is None:
+        return f"{tool} changes the estate and no approval covers this call"
+    return None
+
+
+def _checkpoint_action(body: InvokeRequest, tool: str, args: Dict[str, Any]):
+    """The approved checkpoint row that names this exact call, or None."""
+    for action in ApprovalService().list_actions(
+        status=ActionStatus.APPROVED, workflow_run_id=body.run_id
+    ):
         params = action.parameters or {}
-        if str(params.get("checkpoint_id") or "") != body.checkpoint_id:
-            continue
-        if params.get("tool") != tool:
-            continue
-        if _args_match(params.get("args"), args):
-            return None
-    return f"{tool} changes the estate and no approval covers this call"
+        if (
+            str(params.get("checkpoint_id") or "") == body.checkpoint_id
+            and params.get("tool") == tool
+            and _args_match(params.get("args"), args)
+        ):
+            return action
+    return None
+
+
+def _note_checkpoint_call(
+    body: InvokeRequest,
+    claims: Claims,
+    tool: str,
+    args: Dict[str, Any],
+    result: Any,
+    handled: bool,
+    error: Optional[str],
+) -> None:
+    """What a person-approved call answered, on the checkpoint row they approved:
+    its permitted-by is already their acceptance, so the call is one row (#7016).
+    Never raises: the call has been made."""
+    try:
+        action = _checkpoint_action(body, tool, args)
+        if action is None:
+            return
+        if handled and error is None:
+            error = _errored(result)
+        elif error is None:
+            error = f"no such tool: {tool}"
+        ApprovalService().update_row(
+            action.action_id,
+            ActionStatus.APPROVED.value,
+            None,
+            {
+                "tool": tool,
+                "run_by": claims.username,
+                "permitted": accepted_by(action.approved_by),
+                "state": "failed" if error else "done",
+                **(
+                    {"error": error}
+                    if error
+                    else {
+                        "answer": next(
+                            (r for r in _rows(result) if isinstance(r, dict)), {}
+                        )
+                    }
+                ),
+            },
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("result of %s not recorded on its approval", tool)
 
 
 def _approved_row_refusal(
@@ -577,6 +629,7 @@ async def _run(
         # and bar a proposal of the act waits on. An approved row's carry-out
         # (action_id, set only in-process) was gated when it was released.
         refusal = None
+        direct = False
         if claims is not None and claims.username:
             refusal = _direct_action_refusal(body, tool, raw)
         elif (
@@ -585,12 +638,60 @@ async def _run(
             and tool in await asyncio.to_thread(gated_tools, [tool])
         ):
             refusal = await asyncio.to_thread(direct_act_refusal, tool, claims.run_id)
+            direct = refusal is None
         if refusal is not None:
             outcome = "refused"
             raise MCPFailure("refused", refusal, owner="operator")
-        result, handled = await asyncio.wait_for(
-            execute_mcp_tool(tool, args, seconds, registry), timeout=seconds
+        # A containment or release the run calls itself leaves its action on the
+        # case first (#7016): one that cannot be written is a call not made, as
+        # when the audit trail cannot be.
+        action = None
+        if direct:
+            try:
+                action = await containment.begin_direct(tool, raw, claims)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("action for %s not recorded", tool)
+                outcome = "refused"
+                raise MCPFailure(
+                    "refused",
+                    f"{tool} was not called: its action could not be recorded on the "
+                    "case, and a call that cannot be recorded is not made, as when "
+                    "the audit trail cannot be written",
+                    owner="vigil",
+                ) from exc
+        # A person's approved checkpoint call is recorded on that row once made.
+        approved = (
+            claims is not None
+            and claims.username
+            and body.checkpoint_id
+            and body.run_id
+            and tool in await asyncio.to_thread(gated_tools, [tool])
         )
+        try:
+            result, handled = await asyncio.wait_for(
+                execute_mcp_tool(tool, args, seconds, registry), timeout=seconds
+            )
+        except Exception as exc:  # noqa: BLE001 — recorded, then raised as before
+            if action is not None:
+                await containment.finish_direct(action, claims, exc=exc)
+            if approved:
+                await asyncio.to_thread(
+                    _note_checkpoint_call,
+                    body,
+                    claims,
+                    tool,
+                    raw,
+                    None,
+                    True,
+                    str(exc) or type(exc).__name__,
+                )
+            raise
+        if action is not None:
+            await containment.finish_direct(action, claims, result, handled)
+        if approved:
+            await asyncio.to_thread(
+                _note_checkpoint_call, body, claims, tool, raw, result, handled, None
+            )
         if handled and limits is not None:
             # The list bounds what Vigil asks, not what the far side does: a
             # step it reports on another host is flagged, the answer unchanged.
