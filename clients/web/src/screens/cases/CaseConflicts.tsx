@@ -22,18 +22,22 @@ export const CASE_PRIO_OPTIONS: { value: CaseRow['prio']; label: string }[] = [
   { value: 'unknown', label: 'Unknown' },
 ]
 
-/** "Closed <time> by <who>"; a missing or unparseable time is dropped. */
+/** "Closed <time> by <who>"; a missing or unparseable time is dropped. A Jira close is "Closed from Jira" by the resolver stored as `jira:<name>`. */
 function closedBy(closure: ShownClose | null): string {
   if (!closure) return ''
   const at = utcDayClock(closure.closed_at)
   const time = at ? ` ${at}` : ''
+  if (closure.closed_by_kind === 'jira') {
+    const name = closure.closed_by.replace(/^jira:/, '')
+    return `Closed from Jira${time ? ` on${time}` : ''}${name ? ` by ${name}` : ''}`
+  }
   const who = closure.closed_by ? ` by ${closure.closed_by}` : ''
   return time || who ? `Closed${time}${who}` : ''
 }
 
 /** The whole Closed line, shared by the case page and a refused close: time, closer, category, closer kind. */
 export function closedLine(closure: ShownClose | null): string {
-  const kind = closure?.closed_by_kind === 'agent' ? 'agent · awaiting your review' : closure?.closed_by_kind
+  const kind = closure?.closed_by_kind === 'agent' ? 'agent · awaiting your review' : closure?.closed_by_kind === 'jira' ? '' : closure?.closed_by_kind
   return [closedBy(closure), CLOSURE_CATEGORIES.find((item) => item.value === closure?.closure_category)?.label ?? closure?.closure_category, kind]
     .filter(Boolean)
     .join(' · ')

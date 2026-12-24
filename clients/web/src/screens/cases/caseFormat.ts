@@ -47,6 +47,10 @@ export function caseClosed(error: unknown): CaseClosed | null {
 /** "Closed by <who> at <time> UTC"; only the time when the closer isn't known (demo mode). */
 export function closedByLine(refusal: CaseClosed): string {
   const at = refusal.closed_at ? `${utcDayClock(refusal.closed_at) ?? refusal.closed_at} UTC` : ''
+  if (refusal.closed_by_kind === 'jira') {
+    const name = (refusal.closed_by ?? '').replace(/^jira:/, '')
+    return `Closed from Jira${name ? ` by ${name}` : ''}${at ? ` at ${at}` : ''}`
+  }
   if (refusal.closed_by) return `Closed by ${refusal.closed_by}${at ? ` at ${at}` : ''}`
   return at ? `Closed at ${at}` : 'This case is closed'
 }

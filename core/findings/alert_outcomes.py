@@ -17,7 +17,7 @@ from sqlalchemy import and_, case, exists, func, literal, select
 from sqlalchemy.orm import aliased
 
 from core.auth.permissions import case_read_clause
-from core.cases.closure import closed_by_person
+from core.cases.closure import CHANNEL_JIRA, closed_by_person
 from core.findings.arrival_counts import Window, is_evidence_finding
 from core.response.approval_service import needs_you_case_ids
 from core.storage.case_repository import alertless_opened_exists, working_case_ids
@@ -38,6 +38,7 @@ TERMINAL_LABELS = {
     "needs_you": "Needs you",
     "resolved_auto": "Resolved automatically",
     "resolved_person": "Closed by a person",
+    "resolved_jira": "Closed from Jira",
     "working": "Still working",
     "case_idle": "On a case, no run going",
     "scoring": "Waiting for triage",
@@ -107,6 +108,8 @@ def _state(
     if linked.case_id in needs_you_ids:
         return "needs_you"
     if linked.status == "closed":
+        if linked.close_channel == CHANNEL_JIRA:
+            return "resolved_jira"
         if closed_by_person(linked.close_channel):
             return "resolved_person"
         return "resolved_auto"

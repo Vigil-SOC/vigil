@@ -35,7 +35,7 @@ from core.audit import trail
 from core.auth.permissions import case_reader_for, may_read_case, missing_permission
 from core.call_view_frozen import BODY
 from core.cases.close_time import closed_at
-from core.cases.closure import closed_by_person, closure_says_real
+from core.cases.closure import closed_by_agent, closure_says_real
 from core.detections.inventory.accurate import MIN_JUDGED
 from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
 from core.integrations.bindings import merged
@@ -798,8 +798,9 @@ def _vigil_closes(
             .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
             .where(case_findings.c.finding_id.in_(chunk), Case.status == "closed")
         ):
-            cases[fid].append((when, closed_by_person(channel)))
-    # A Case a person closed means a person touched the alert: not Vigil's alone.
+            cases[fid].append((when, not closed_by_agent(channel)))
+    # A Case a person closed, in Jira or on the console, means a person touched
+    # the alert: not Vigil's alone.
     alone = {
         fid: min(w for w, _ in held)
         for fid, held in cases.items()

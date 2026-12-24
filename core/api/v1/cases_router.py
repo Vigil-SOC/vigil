@@ -448,7 +448,7 @@ def get_cases(
     needs_you_only: bool = Query(default=False, alias="needs_you"),
     working: bool = False,
     idle: bool = False,
-    closed_by: Optional[Literal["agent", "person", "draw"]] = None,
+    closed_by: Optional[Literal["agent", "person", "jira", "draw"]] = None,
     alerts_from: Optional[Literal["today", "24h", "all"]] = None,
     alerts_or_new_from: Optional[Literal["today", "24h", "all"]] = None,
     kind: Optional[str] = None,
@@ -471,7 +471,7 @@ def get_cases(
     workflow has it); both compose with the other filters. ``working=true``
     keeps open cases with an assigned or executing run (the Status column's
     live states) that do not need you, ``idle=true`` keeps the other open cases
-    that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
+    that do not need you (the Overview's idle count), ``closed_by=agent|person|jira|draw`` keeps
     closed cases by who closed them (``draw`` is a sampled dismissal still on
     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
     alert created that UTC day, in the last 24 hours, or ever.

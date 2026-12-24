@@ -74,6 +74,9 @@ class ClosedByKind(str, Enum):
 
     ANALYST = "analyst"
     AGENT = "agent"
+    # A close made in Jira: findable and labelled, neither a person's conclusion
+    # nor an agent's (#6941).
+    JIRA = "jira"
 
 
 # What each closure category concluded: the one mapping episodic memory writes
@@ -92,22 +95,30 @@ CLOSURE_OUTCOMES: Mapping[ClosureCategory, VerdictOutcome] = {
 # ``close_channel`` values. Trust is derived; the client cannot send either.
 CHANNEL_COOKIE = "cookie"
 CHANNEL_AGENT = "agent"
-# A Jira resolution the operator mapped: a person's close made outside Vigil (#6223).
+# A Jira resolution the operator mapped, made outside Vigil (#6223): not read as
+# a person's close nor as an agent's (#6941).
 CHANNEL_JIRA = "jira"
 # The channels that read as a person; the SQL filters match this same set.
-PERSON_CHANNELS = (CHANNEL_COOKIE, CHANNEL_JIRA)
+PERSON_CHANNELS = (CHANNEL_COOKIE,)
 
 
 def trust_word(channel: str | None) -> str:
-    """``analyst`` for a person's console cookie or a mapped Jira resolution."""
+    """``analyst`` for a person's console cookie, ``jira`` for a Jira close, else ``agent``."""
     if channel in PERSON_CHANNELS:
         return ClosedByKind.ANALYST.value
+    if channel == CHANNEL_JIRA:
+        return ClosedByKind.JIRA.value
     return ClosedByKind.AGENT.value
 
 
 def closed_by_person(channel: str | None) -> bool:
-    """A person closed it; no closure row (``None``) counts as an agent close."""
+    """A person closed it on the console; a Jira close is not that."""
     return trust_word(channel) == ClosedByKind.ANALYST.value
+
+
+def closed_by_agent(channel: str | None) -> bool:
+    """An agent closed it; no closure row (``None``) counts as an agent close."""
+    return trust_word(channel) == ClosedByKind.AGENT.value
 
 
 def _dev_principal(session) -> str | None:
@@ -238,6 +249,7 @@ __all__: Sequence[str] = (
     "ConclusionStands",
     "FalsePositiveCause",
     "PERSON_CHANNELS",
+    "closed_by_agent",
     "closed_by_person",
     "closure_says_real",
     "conclusion_author",
