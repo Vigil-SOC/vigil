@@ -13,6 +13,7 @@ import { EmptyState } from '../../shared/ui'
 import { OwnerFix, PersonPicker, isOwnerNotCurrent } from '../../shared/people'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorDetail } from './caseFormat'
+import { ClosedRefusal, refusedBy, type Refused } from './ClosedRefusal'
 import type { Phase } from './useCases'
 
 function fmtDT(s?: string): string {
@@ -113,11 +114,13 @@ export function EvidenceCard({ caseId, title = 'Evidence', onWritten }: { caseId
   const [adding, setAdding] = useState(false)
   const [form, setForm] = useState({ name: '', evidence_type: 'file', description: '', file_path: '' })
   const [writeError, setWriteError] = useState<string | null>(null)
+  const [refused, setRefused] = useState<Refused | null>(null)
   const items = data || []
 
   const submit = async () => {
     if (!form.name.trim()) return
     setWriteError(null)
+    setRefused(null)
     try {
       await casesApi.addEvidence(caseId, {
         name: form.name,
@@ -126,7 +129,9 @@ export function EvidenceCard({ caseId, title = 'Evidence', onWritten }: { caseId
         file_path: form.file_path || null,
       })
     } catch (e) {
-      setWriteError(errorDetail(e, 'Couldn’t add the evidence'))
+      const shut = refusedBy(e)
+      if (shut) setRefused(shut)
+      else setWriteError(errorDetail(e, 'Couldn’t add the evidence'))
       return
     }
     setForm({ name: '', evidence_type: 'file', description: '', file_path: '' })
@@ -152,6 +157,7 @@ export function EvidenceCard({ caseId, title = 'Evidence', onWritten }: { caseId
           <button className="btn primary justify-self-start" onClick={submit}>Add evidence</button>
         </div>
       )}
+      {refused && <ClosedRefusal refused={refused} again={() => void submit()} onDismiss={() => setRefused(null)} />}
       {writeError && <p role="alert" className="text-crit">{writeError}</p>}
       {phase === 'loading' && <MiniLoading icon="doc" title="Loading evidence…" />}
       {phase === 'error' && <p className="muted">Couldn’t load evidence: {error}</p>}
@@ -192,6 +198,8 @@ export function TasksView({ caseId, resource: { data, phase, error, reload }, on
   const [adding, setAdding] = useState(false)
   const [form, setForm] = useState({ title: '', priority: 'medium', assignee: '', due_date: '' })
   const [writeError, setWriteError] = useState<string | null>(null)
+  // A task write the closed case refused; a row's write is kept on it, the add form's is the form.
+  const [refused, setRefused] = useState<(Refused & { adding?: boolean }) | null>(null)
   // A done/not-done toggle refused for a stale assignee, fixed in place on that row.
   const [fix, setFix] = useState<{ taskId: number; owner: string; assignee: string } | null>(null)
   const tasks = (data || []).slice().sort((a, b) => {
@@ -206,10 +214,14 @@ export function TasksView({ caseId, resource: { data, phase, error, reload }, on
   const write = async (t: CaseTask, update: Schema<'TaskUpdate'>, fallback: string) => {
     if (t.task_id == null) return
     setWriteError(null)
+    setRefused(null)
     try {
       await casesApi.updateTask(caseId, t.task_id, update)
     } catch (e) {
-      if (isOwnerNotCurrent(e) && update.status) {
+      const shut = refusedBy(e, () => void write(t, update, fallback))
+      if (shut) {
+        setRefused(shut)
+      } else if (isOwnerNotCurrent(e) && update.status) {
         setFix({ taskId: t.task_id, owner: t.assignee || '', assignee: '' })
       } else {
         setWriteError(errorDetail(e, fallback))
@@ -227,6 +239,7 @@ export function TasksView({ caseId, resource: { data, phase, error, reload }, on
   const submit = async () => {
     if (!form.title.trim()) return
     setWriteError(null)
+    setRefused(null)
     try {
       await casesApi.addTask(caseId, {
         title: form.title,
@@ -235,7 +248,9 @@ export function TasksView({ caseId, resource: { data, phase, error, reload }, on
         priority: form.priority,
       })
     } catch (e) {
-      setWriteError(errorDetail(e, 'Couldn’t add the task'))
+      const shut = refusedBy(e)
+      if (shut) setRefused({ ...shut, adding: true })
+      else setWriteError(errorDetail(e, 'Couldn’t add the task'))
       return
     }
     setForm({ title: '', priority: 'medium', assignee: '', due_date: '' })
@@ -267,6 +282,7 @@ export function TasksView({ caseId, resource: { data, phase, error, reload }, on
         </div>
       )}
       <div className="pt-2 flex flex-col gap-2.5">
+        {refused && <ClosedRefusal refused={refused} again={refused.adding ? () => void submit() : undefined} onDismiss={() => setRefused(null)} />}
         {writeError && <p role="alert" className="text-crit">{writeError}</p>}
         {phase === 'loading' && <MiniLoading icon="note" title="Loading tasks…" />}
         {phase === 'error' && <p className="muted">Couldn’t load tasks: {error}</p>}
@@ -506,12 +522,14 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
   const [adding, setAdding] = useState(false)
   const [form, setForm] = useState({ ioc_type: 'ip', value: '', context: '', source: '' })
   const [writeError, setWriteError] = useState<string | null>(null)
+  const [refused, setRefused] = useState<(Refused & { adding?: boolean }) | null>(null)
   const canWrite = useAuth().hasPermission('cases.write')
   const iocs = data || []
 
   // Named by type and value: an indicator a linked alert names has no id.
   const mark = async (i: CaseIOC) => {
     setWriteError(null)
+    setRefused(null)
     try {
       await casesApi.markIOCFalsePositive(caseId, {
         ioc_type: i.ioc_type || '',
@@ -519,7 +537,9 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
         is_false_positive: !i.is_false_positive,
       })
     } catch (e) {
-      setWriteError(errorDetail(e, 'Couldn’t update the IOC'))
+      const shut = refusedBy(e, () => void mark(i))
+      if (shut) setRefused(shut)
+      else setWriteError(errorDetail(e, 'Couldn’t update the IOC'))
       return
     }
     reload()
@@ -529,6 +549,7 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
   const submit = async () => {
     if (!form.value.trim()) return
     setWriteError(null)
+    setRefused(null)
     try {
       await casesApi.addIOC(caseId, {
         ioc_type: form.ioc_type,
@@ -537,7 +558,9 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
         source: form.source || null,
       })
     } catch (e) {
-      setWriteError(errorDetail(e, 'Couldn’t add the IOC'))
+      const shut = refusedBy(e)
+      if (shut) setRefused({ ...shut, adding: true })
+      else setWriteError(errorDetail(e, 'Couldn’t add the IOC'))
       return
     }
     setForm({ ioc_type: 'ip', value: '', context: '', source: '' })
@@ -563,6 +586,7 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
           <button className="btn primary justify-self-start" onClick={submit}>Add IOC</button>
         </div>
       )}
+      {refused && <ClosedRefusal refused={refused} again={refused.adding ? () => void submit() : undefined} onDismiss={() => setRefused(null)} />}
       {writeError && <p role="alert" className="text-crit">{writeError}</p>}
       {iocs.some((i) => i.linked === false) && <p className="muted">New alerts won’t join this Case on indicators marked “Not linked yet” until the index catches up.</p>}
       {phase === 'loading' && <MiniLoading icon="alert" title="Loading IOCs…" />}
