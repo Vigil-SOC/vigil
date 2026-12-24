@@ -16,9 +16,9 @@ from typing import Any, Iterable, Mapping, Optional
 
 from sqlalchemy import or_, select
 
-from core.integrations.bindings import ever_carries, merged, shipped
 from core.auth.principals import SYSTEM_PRINCIPAL_ID
 from core.auth.tool_principal import SYSTEM_UNDO
+from core.integrations.bindings import ever_carries, merged, shipped
 from core.memory.recall_contract import EPISODIC_PROSE_CAP, bounded_prose
 from core.response.containment import CEILING_APPROVER
 from core.response.proposal_targets import (
