@@ -3077,9 +3077,6 @@ export type ModelChangePreview = Schema<'ModelChangePreview'>
 
 export interface OrchestratorStatus {
   enabled?: boolean
-  waiting_approval: number
-  paused: number
-  oldest_parked_age_seconds: number | null
   /** Workers that ticked lately; 0 means none is running and runs wait. Null: could not be asked, which claims nothing. */
   workers_running?: number | null
   /** The record could not be read, so no run changes status until it can. */

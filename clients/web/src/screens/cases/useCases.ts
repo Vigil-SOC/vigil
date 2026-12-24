@@ -132,7 +132,6 @@ interface CaseStrip {
   closed_today: number
   agent_closure_share: number
   needs_you: number
-  waiting: number
   working: number
   idle: number
 }
@@ -143,7 +142,6 @@ export const EMPTY_STRIP: CaseStrip = {
   closed_today: 0,
   agent_closure_share: 0,
   needs_you: 0,
-  waiting: 0,
   working: 0,
   idle: 0,
 }
