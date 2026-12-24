@@ -974,12 +974,19 @@ def update_case(
     priority: Optional[str] = None,
     assignee: Optional[str] = None,
     add_note: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> Args:
     if refusal := permission_refusal("cases.write"):
         return refusal
     status = status or None  # blank is no change
     if status is not None:
         _check_status(status)
+    reason = (reason or "").strip() or None
+    if reason and status is None:
+        return {
+            "error": "A reason is kept only with a close or a reopen: send the "
+            "status this call sets with it."
+        }
     from core.time import utcnow
 
     data = _reached()
@@ -987,6 +994,16 @@ def update_case(
     if not case:
         raise case_gone(case_id)
     change = status_change(case.get("status"), status)
+    claims = current_claims()
+    # Vigil's own agent (a run's signed claims, or console chat) says why it
+    # reopens; an outside /mcp client may leave it out.
+    reopen_refusal = {
+        "error": "Not reopened: say why in reason. It is kept on the case's "
+        "Record with the reopen.",
+        "code": "reason_required",
+    }
+    if change is StatusChange.REOPEN and claims is not None and not reason:
+        return reopen_refusal
     # Before anything is written, so a held close leaves the case as it was.
     if change is StatusChange.CLOSE and (
         refusal := held_close(
@@ -1003,7 +1020,6 @@ def update_case(
     updates: Args = {}
     # One new entry per list, added under the case's lock with the rest.
     entries: Args = {}
-    claims = current_claims()
     # A run's own agent (no principal behind the call) renames through the run's
     # retitle rule, after the rest is written.
     run_title = (
@@ -1080,20 +1096,25 @@ def update_case(
     held: Args = {}
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
-    with service_session() if change or guarded else nullcontext() as session:
-        if guarded and updates:
+    # A status write reads the status under the lock too, so the close or reopen
+    # it records is the one the write makes.
+    locked = guarded or (status is not None and data.is_using_database())
+    with service_session() if change or locked else nullcontext() as session:
+        if locked and updates:
             from core.storage.models import Case
             from core.storage.service import case_for_write
 
             # Read under the lock the write below takes again in this session.
             row = case_for_write(session, case_id)
-            if isinstance(row, Case):
+            if guarded and isinstance(row, Case):
                 held = person_edits.refused(session, row, guarded, updates)
             for field in held:
                 updates.pop(field)
             # From the locked row: the case may have moved since the read above.
             if isinstance(row, Case):
                 change = status_change(row.status, updates.get("status"))
+            if change is StatusChange.REOPEN and claims is not None and not reason:
+                return reopen_refusal
             if held and not (updates or entries or run_title):
                 return {
                     "error": person_edits.refusal_text(held),
@@ -1112,8 +1133,15 @@ def update_case(
                 closed_by=actor(),
                 by_model=change is StatusChange.CLOSE,
                 take_ownership=assignee is None,
+                reason=reason,
+                status=status,
             )
     result: Args = {"success": True, "case_id": case_id}
+    # Already in that status (or a person's edit held it): nothing closed or reopened.
+    if reason and not change:
+        result["reason_note"] = (
+            "The reason was not recorded: nothing closed or reopened."
+        )
     if held:
         result["refused"] = held
         result["refused_note"] = person_edits.refusal_text(held)

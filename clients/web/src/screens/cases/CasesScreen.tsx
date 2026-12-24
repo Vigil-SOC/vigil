@@ -36,6 +36,7 @@ import { CasePage } from './CasePage'
 import { MoveCaseDialog, type MoveTeam } from './MoveCaseDialog'
 import { ReaderPicker, RestrictCaseDialog, RestrictHelp, RestrictedMark, useNamedTeams, useReaderNames } from './RestrictCase'
 import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue } from './CaseConflicts'
+import { REOPEN_REASON_NEEDED, ReopenReason } from './ReopenReason'
 import { caseConflicts, errorDetail, OWNER_CANNOT_READ_NOTE, STALE_OWNER_NOTE } from './caseFormat'
 import { FeedIndicators } from './FeedIndicators'
 import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, type ClosureCategory, type ClosureChoice } from './ClosureFields'
@@ -1228,6 +1229,11 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
   // and re-derive its verdict for a typo fix.
   const closingFrom = (mine: CaseEditValues, stored: CaseEditValues) => mine.status === 'closed' && stored.status !== 'closed'
   const closing = closingFrom(values, seen)
+  // A closed Case moved to any other status is reopened, and a reopen says why.
+  const reopeningFrom = (mine: CaseEditValues, stored: CaseEditValues) => stored.status === 'closed' && mine.status !== 'closed'
+  const reopening = reopeningFrom(values, seen)
+  const [reopenReason, setReopenReason] = useState('')
+  const [reopenRefused, setReopenRefused] = useState('')
 
   const save = async (mine: CaseEditValues, stored: CaseEditValues) => {
     if (!mine.title.trim()) { setErr('Title is required.'); return }
@@ -1235,6 +1241,8 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
     if (isClosing && !category) return
     const problem = isClosing ? closureProblem(category, reason) : null
     if (problem) { setErr(problem); return }
+    const isReopening = reopeningFrom(mine, stored)
+    if (isReopening && !reopenReason.trim()) { setReopenRefused(REOPEN_REASON_NEEDED); return }
     // Only what this person changed: sending the rest would write back old values
     // over someone else's edit to a field this person never touched.
     const changed = CASE_EDIT_FIELDS.filter((field) => mine[field] !== stored[field])
@@ -1254,6 +1262,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
         // category chosen here.
         update.status = mine.status
         landed.status = mine.status
+        if (isReopening) update.reason = reopenReason.trim()
       }
     }
     setBusy(true)
@@ -1326,6 +1335,14 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
         </label>
       </div>
       {closing && <ClosureFields category={category} reason={reason} cause={cause} onCategory={setCategory} onReason={setReason} onCause={setCause} />}
+      {reopening && (
+        <ReopenReason
+          value={reopenReason}
+          onChange={(value) => { setReopenReason(value); if (value.trim()) setReopenRefused('') }}
+          error={reopenRefused}
+          disabled={busy}
+        />
+      )}
       <label className="flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
         <span>Assignee</span>
         <PersonPicker

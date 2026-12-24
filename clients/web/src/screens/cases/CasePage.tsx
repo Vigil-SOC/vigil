@@ -102,6 +102,7 @@ import './cases.css'
 import { type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
+import { REOPEN_REASON_NEEDED, ReopenReason, ReopenReasonNotes } from './ReopenReason'
 
 const TABS = ['Summary', 'Explanations', 'Evidence', 'Checked', 'Memory and blind spots', 'Record'] as const
 type Tab = (typeof TABS)[number]
@@ -1454,6 +1455,8 @@ export function CasePage({
   const handedAgo = handedAt ? spanText(Math.round((Date.now() - handedAt.getTime()) / 1000)) : ''
   const [reopenOwner, setReopenOwner] = useState<string | null>(null)
   const [reopenStale, setReopenStale] = useState('') // the owner a Reopen was refused over
+  const [reopenReason, setReopenReason] = useState('')
+  const [reopenRefused, setReopenRefused] = useState('') // a Reopen sent with no reason
   // Agree or Reopen refused because the case moved since it was shown; `again` resends without the comparison.
   const [moved, setMoved] = useState<{ lead: string; conflicts: CaseConflict[]; again: () => void } | null>(null)
   const [needsItems, setNeedsItems] = useState<NeedsYouItem[]>([])
@@ -1536,6 +1539,8 @@ export function CasePage({
     setNote('')
     setReopenOwner(null)
     setReopenStale('')
+    setReopenReason('')
+    setReopenRefused('')
     setMoved(null)
     setChip('all')
     setRunFilter(openRun ?? null)
@@ -1951,13 +1956,18 @@ export function CasePage({
   }
 
   const reopen = async (body?: Schema<'CaseUpdate'>) => {
+    // The reason is asked here; a resend (`again`) carries the one it was sent with.
+    const reason = body?.reason ?? reopenReason.trim()
+    if (!reason) { setReopenRefused(REOPEN_REASON_NEEDED); return }
     setBusy(true)
     setNote('')
     setReopenStale('')
+    setReopenRefused('')
     setMoved(null)
     const owner = reopenOwner ?? storedOwner
     const sent: Schema<'CaseUpdate'> = body ?? {
       status: 'open',
+      reason,
       ...(owner !== storedOwner ? { assignee: owner } : {}),
       expected: seenClose,
     }
@@ -1965,6 +1975,7 @@ export function CasePage({
       await casesApi.update(id, sent)
       setAssessed(null)
       setReopenOwner(null)
+      setReopenReason('')
       onChanged()
     } catch (e) {
       const again = { ...sent, expected: undefined }
@@ -2296,6 +2307,14 @@ export function CasePage({
                       {assessed && <span className="case-assess-done">{[assessed, agreementText(workflowAgreement)?.text].filter(Boolean).join(' · ')}</span>}
                       {canWrite && (
                         <div className="case-actions case-reopen">
+                          <ReopenReason
+                            className="case-reopen-reason"
+                            label={false}
+                            value={reopenReason}
+                            onChange={(value) => { setReopenReason(value); if (value.trim()) setReopenRefused('') }}
+                            error={reopenRefused}
+                            disabled={busy}
+                          />
                           <span className="case-reopen-owner">
                             <PersonPicker
                               label="Owner when reopened"
@@ -2310,6 +2329,7 @@ export function CasePage({
                           <button className="btn" onClick={() => void reopen()} disabled={busy}>Reopen</button>
                         </div>
                       )}
+                      {canWrite && <ReopenReasonNotes className="case-reopen-notes" error={reopenRefused} />}
                       {reopenStale && <OwnerFix owner={reopenStale} canChange={canAssign} onAssignToMe={member ? onClaim : undefined} />}
                     </div>
                   )}

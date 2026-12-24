@@ -216,6 +216,11 @@ def _host_recovery(row: dict) -> list[str]:
     return parts
 
 
+# Close and reopen reasons go to the SIEM cut to this many characters (#7003).
+_REASON_ACTIONS = ("case.close", "case.reopen")
+_REASON_MAX = 200
+
+
 def cef(row: dict) -> bytes:
     """One RFC 5424 syslog message whose MSG is a CEF record of ``row``."""
     payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
@@ -244,7 +249,12 @@ def cef(row: dict) -> bytes:
     if row.get("source_ip"):
         parts.append(f"src={_esc(str(row['source_ip']))}")
     if row.get("operator_text"):
-        parts.append(f"cs2={_esc(str(row['operator_text']))}")
+        text_value = str(row["operator_text"])
+        # A close's or reopen's reason leaves shortened. A restricted case's
+        # never gets here: narrow.entries dropped it before the send.
+        if action in _REASON_ACTIONS and len(text_value) > _REASON_MAX:
+            text_value = text_value[: _REASON_MAX - 1] + "…"
+        parts.append(f"cs2={_esc(text_value)}")
         parts.append("cs2Label=operatorText")
     # Host recovery keeps the reason beside the hash, not in the payload.
     parts.extend(_host_recovery(row))

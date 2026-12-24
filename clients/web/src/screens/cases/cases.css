@@ -2267,6 +2267,9 @@
 
 .case-page .case-reopen { align-items: center; }
 .case-page .case-reopen-owner { display: flex; width: 220px; max-width: 100%; }
+.case-page .case-reopen-reason { display: flex; width: 260px; max-width: 100%; }
+/* The reason's refusal and demo note sit under the row, at its right edge. */
+.case-page .case-assess .case-reopen-notes { flex: 1 1 100%; align-items: flex-end; text-align: right; }
 .case-page .case-assess .owner-fix { flex: 1 1 100%; margin-top: 0; }
 
 /* Restricted cases (#4361): the marker, the reader picker and the help text. */

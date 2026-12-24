@@ -637,37 +637,58 @@ def escalate_overdue_handoffs() -> int:
     return told
 
 
-def move_reopened_archived_team(session: Session, case_id: str) -> None:
+def move_reopened_archived_team(session: Session, case_id: str) -> dict:
     """A reopen whose team is archived lands on the default team, owner kept.
 
-    One entry names the reopener. The reason is ``team archived`` and the
-    entry is marked automatic. This is the only team change nobody chose.
+    Returns the move's fields for the reopen's one entry (``record_reopen``),
+    or ``{}`` when the case stays put. This is the only team change nobody chose.
     """
     case = session.get(Case, case_id, with_for_update=True)
     if case is None:
-        return
+        return {}
     source = _lock_team(session, case.team_id)
     if source.archived_at is None:
-        return
+        return {}
     destination = _lock_team(session, default_team(session).team_id)
     if source.team_id == destination.team_id:
-        return
+        return {}
     case.team_id = destination.team_id
     case.team = destination
     case.updated_at = utcnow()
     session.flush()
+    logger.info("Reopened case %s onto %s", case_id, destination.team_id)
+    return {
+        "from_team": source.team_id,
+        "to_team": destination.team_id,
+        "from_team_name": source.name,
+        "to_team_name": destination.name,
+        "team_archived": True,
+    }
+
+
+def record_reopen(
+    session: Session, case_id: str, *, status: str, reason: Optional[str] = None
+) -> None:
+    """The reopen's one ``case.reopen`` entry, naming the reopener.
+
+    ``reason`` sits beside the hash; the payload says only whether one was
+    given. A move off an archived team is part of this entry, not a second one.
+    A case not in the database (demo mode) writes nothing.
+    """
+    # A demo case is not in the database, and leaves nothing on the real trail.
+    if session.get(Case, case_id) is None:
+        return
+    reason = (reason or "").strip() or None
+    moved = move_reopened_archived_team(session, case_id)
     _append(
         session,
         case_trail.REOPEN,
         case_id,
-        from_team=source.team_id,
-        to_team=destination.team_id,
-        from_team_name=source.name,
-        to_team_name=destination.name,
-        reason="team archived",
-        automatic=True,
+        operator_text=reason,
+        status=status,
+        reason_given=reason is not None,
+        **moved,
     )
-    logger.info("Reopened case %s onto %s", case_id, destination.team_id)
 
 
 def require_merge_source(session: Session, username: str, team_id: str) -> None:

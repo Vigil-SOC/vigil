@@ -598,6 +598,37 @@ def close_held(
         return f"the autonomy setting could not be read ({type(exc).__name__})"
 
 
+def close_authority(session: Session, run_id: Optional[str]) -> dict[str, Any]:
+    """What allowed a model's close that ``close_held`` passed, for its trail entry.
+
+    The run's workflow and its tier when the workflow has one, else the fleet's
+    ``act_reversible``. Read on ``session``, which holds the case's lock, so no
+    second connection is needed. ``{"read": False}`` when it can't be read.
+    """
+    try:
+        with session.begin_nested():
+            row = session.execute(
+                select(SystemConfig.value).where(SystemConfig.key == CEILING_KEY)
+            ).scalar()
+            workflow_id = (
+                session.execute(
+                    select(WorkflowRun.workflow_id).where(WorkflowRun.run_id == run_id)
+                ).scalar()
+                if run_id
+                else None
+            )
+    except Exception:  # noqa: BLE001 — the close already passed; say so plainly
+        logger.exception("autonomy not read for the authority of run %s", run_id)
+        return {"read": False}
+    tier = workflow_tier(_parse(row) if row is not None else Ceiling(), workflow_id)
+    if tier is not None:
+        return {"workflow_id": workflow_id, "tier": tier}
+    return {
+        "fleet": "act_reversible",
+        **({"workflow_id": workflow_id} if workflow_id else {}),
+    }
+
+
 def ceiling_view(stored: Ceiling, settings: Optional[Settings] = None) -> CeilingView:
     return CeilingView(
         act_reversible=stored.act_reversible,

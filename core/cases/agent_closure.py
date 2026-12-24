@@ -283,6 +283,8 @@ def record_close(
     sampled: bool = False,
     evidence_opened: Optional[bool] = None,
     step_score: Optional[dict] = None,
+    reason: Optional[str] = None,
+    replaces: Optional[dict] = None,
 ) -> None:
     """Append the close to the trail in the caller's transaction.
 
@@ -292,9 +294,16 @@ def record_close(
     ``closed_as`` is ``model`` when the close passed the autonomy check
     (``by_model``), ``person`` for a console or mapped Jira close, else ``api``.
     ``step_score`` is an investigation dismissal's quoted score (#5275).
+    ``reason`` sits beside the hash; the payload says only whether one was given.
+    ``close_channel`` is the channel this close came through (what a
+    determining close stores). ``authority`` is what let
+    a model's close through (``close_authority``), with ``run_id``. ``replaces``
+    is the standing determination this close overwrote, ids only, never a name.
     """
     if not _trail_ready(session):
         return
+    reason = (reason or "").strip() or None
+    channel = close_channel()
     payload: dict[str, Any] = {
         "action": CLOSE_ACTION,
         "case_id": case_id,
@@ -302,10 +311,10 @@ def record_close(
         "closed_as": (
             CLOSED_AS_MODEL
             if by_model
-            else (
-                CLOSED_AS_PERSON if closed_by_person(close_channel()) else CLOSED_AS_API
-            )
+            else (CLOSED_AS_PERSON if closed_by_person(channel) else CLOSED_AS_API)
         ),
+        "close_channel": channel,
+        "reason_given": reason is not None,
         "sampled": sampled,
         "evidence_opened": evidence_opened,
     }
@@ -315,13 +324,20 @@ def record_close(
         payload["credential_id"] = credential_id
     if step_score:
         payload["step_score"] = step_score
+    if replaces:
+        payload["replaces"] = replaces
     run_id = run_agent()[1]
     if run_id:
         payload["run_id"] = run_id
+    if by_model:
+        from core.response.ceiling import close_authority
+
+        payload["authority"] = close_authority(session, run_id)
     trail.append(
         session,
         payload,
         actor_text=actor_text or CALLER_UNAUTHENTICATED,
+        **({"operator_text": reason} if reason else {}),
     )
 
 

@@ -69,6 +69,7 @@ from core.cases.case_state import closure_view, detail_fields, run_ids
 from core.cases.case_status import (
     CLOSED,
     CaseStatus,
+    StatusChange,
     record_status_change,
     status_change,
 )
@@ -111,8 +112,8 @@ from core.storage.schemas.case_api import (
     CaseOwnersResponse,
     CaseRulesResponse,
     CaseSearchResponse,
-    CaseSuccessResponse,
     CaseSummaryResponse,
+    CaseUpdateResponse,
     ClosureDispositionsResponse,
 )
 from core.storage.service import case_for_write
@@ -366,7 +367,12 @@ class CaseMove(BaseModel):
 
 
 class CaseUpdate(BaseModel):
-    """Case update request."""
+    """Case update request.
+
+    ``reason`` is why this edit closes or reopens the case, kept on that close's
+    or reopen's trail entry. It needs a ``status``; when the case is already in
+    that status, the rest is saved and ``reason_note`` says it was not recorded.
+    """
 
     title: Optional[str] = None
     description: Optional[str] = None
@@ -375,6 +381,7 @@ class CaseUpdate(BaseModel):
     notes: Optional[str] = None
     assignee: Optional[str] = None
     expected: Optional[CaseExpected] = None
+    reason: Optional[str] = None
 
 
 class EvidenceAdd(BaseModel):
@@ -439,6 +446,8 @@ class ClosureInfo(BaseModel):
     # leaves a standing cause. Any other category drops a value in the set.
     false_positive_cause: Optional[FalsePositiveCause] = None
     closure_notes: Optional[str] = None
+    # Why, kept on the close's trail entry; the standing reason when stated.
+    reason: Optional[str] = None
     # Whether this person opened the evidence. Absent stores null. An agent
     # close stores null even when the field is sent.
     evidence_opened: Optional[bool] = None
@@ -870,19 +879,38 @@ def create_case(
                 case_readers.http_restricter(session, current_user),
                 case_data.reader_teams,
             )
+    # A case created closed is opened, then closed, so its close is on the
+    # Record ("closed with no conclusion"). Demo cases keep no trail.
+    closing = case_data.status == CLOSED and not data_service.is_demo_mode()
     case = open_case(
         data_service,
         title=case_data.title,
         finding_ids=case_data.finding_ids,
         priority=case_data.priority,
         description=case_data.description,
-        status=case_data.status,
+        status="new" if closing else case_data.status,
         readers=readers,
         reader_teams=reader_teams,
     )
 
     if not case:
         raise HTTPException(status_code=500, detail="Failed to create case")
+    if closing:
+        try:
+            with unit_of_work() as session:
+                record_status_change(
+                    session,
+                    case["case_id"],
+                    StatusChange.CLOSE,
+                    closed_by=current_user.username,
+                    # Created closed, as before: the creator isn't made its owner.
+                    take_ownership=False,
+                )
+        except Exception:
+            logger.exception("could not close new case %s", case["case_id"])
+            data_service.delete_case(case["case_id"])
+            raise
+        case = data_service.get_case(case["case_id"]) or case
     return case
 
 
@@ -1051,7 +1079,7 @@ _STALE_RESPONSE = {
 @router.patch(
     "/{case_id}",
     dependencies=_CASES_WRITE,
-    response_model=CaseSuccessResponse,
+    response_model=CaseUpdateResponse,
     responses=_STALE_RESPONSE,
 )
 def update_case(
@@ -1075,6 +1103,13 @@ def update_case(
     Returns:
         Success status
     """
+    reason = (case_data.reason or "").strip() or None
+    if reason and case_data.status is None:
+        raise HTTPException(
+            status_code=422,
+            detail="A reason is kept only with a close or a reopen: send the "
+            "status this edit sets with it.",
+        )
     # Every read the edit makes comes from this locked row, on the session that
     # writes: a read on a second connection would need a free one while this
     # lock has other edits of the case queued up holding theirs.
@@ -1160,6 +1195,8 @@ def update_case(
             change,
             closed_by=current_user.username,
             take_ownership="assignee" not in updates,
+            reason=reason,
+            status=case_data.status,
         )
 
     # Fire upstream SIEM status sync when status changes
@@ -1171,6 +1208,12 @@ def update_case(
             _sync_actor(session, current_user.username),
         )
 
+    if reason and not change:
+        return {
+            "success": True,
+            "reason_note": "The reason was not recorded: this edit neither "
+            "closed nor reopened the case.",
+        }
     return {"success": True}
 
 
@@ -1621,6 +1664,7 @@ def close_case(
         closure_notes=data.closure_notes,
         evidence_opened=data.evidence_opened,
         take_ownership=data.take_ownership,
+        reason=data.reason,
         **(
             {
                 "false_positive_cause": (

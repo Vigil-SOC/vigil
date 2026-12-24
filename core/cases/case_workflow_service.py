@@ -17,8 +17,8 @@ from core.cases.agent_closure import (
 )
 from core.cases.case_collaboration_service import remove_watchers_who_cannot_read
 from core.cases.case_handoff import (
-    move_reopened_archived_team,
     owner_on_team,
+    record_reopen,
     require_merge_source,
 )
 from core.cases.closure import (
@@ -121,6 +121,30 @@ def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
     flag_modified(target, "activities")
 
 
+def replaced_close(session: Session, closure) -> Optional[dict]:
+    """The standing determination on ``closure``, for the close replacing it.
+
+    None when there is none (no row, or ``unspecified``). The closer is kept as a
+    principal id or a run id, never a name: names are looked up when shown, so
+    erasing a person still reaches the entry.
+    """
+    from core.storage.models import Principal, WorkflowRun
+
+    if closure is None or closure.closure_category == ClosureCategory.UNSPECIFIED.value:
+        return None
+    replaced = {
+        "category": closure.closure_category,
+        "close_channel": closure.close_channel,
+        "closed_at": closure.closed_at.isoformat() if closure.closed_at else None,
+    }
+    closer = closure.closed_by
+    if closer and session.get(Principal, closer) is not None:
+        replaced["closed_by"] = closer
+    elif closer and session.get(WorkflowRun, closer) is not None:
+        replaced["closed_by_run"] = closer
+    return {k: v for k, v in replaced.items() if v is not None}
+
+
 class CaseWorkflowService:
     """Service for case lifecycle workflows."""
 
@@ -146,6 +170,7 @@ class CaseWorkflowService:
         by_model: bool = False,
         take_ownership: bool = True,
         step_score: Optional[dict] = None,
+        reason: Optional[str] = None,
     ):
         """Mark a case closed and record its closure metadata.
 
@@ -201,13 +226,17 @@ class CaseWorkflowService:
 
         **The reason that stands** is what the standing close itself stated,
         kept on the row with who gave it. One rule picks it, from this call's
-        text only: false-positive reason (a false-positive close only), root
-        cause, executive summary, note; blank is not given. The recommendations
-        block never counts. A close with the standing close's category, no
+        text only: ``reason``, false-positive reason (a false-positive close
+        only), root cause, executive summary, note; blank is not given. The
+        recommendations block never counts. A close with the standing close's category, no
         reopen between and no text agrees with it and keeps the reason and its
         giver. A close that leaves a standing determination (above) changes
         nothing. A reopen clears the reason. The row is read under the case's
         lock, so two closes never leave one's category beside the other's reason.
+
+        **The close's trail entry** keeps that reason beside the hash and, for a
+        determining close over a standing determination, what it replaced
+        (``replaced_close``).
 
         **A person's determining close takes the case** (#4983), unless the
         same save named an owner (``take_ownership=False``). A closer who does
@@ -259,6 +288,8 @@ class CaseWorkflowService:
             and closure.standing_reason_state is not None
             and closure.closure_category == category.value
         )
+        # Read before the overwrite below: the determination this close replaces.
+        replaces = replaced_close(session, closure) if determining else None
         if closure is None:
             closure = CaseClosureInfo(
                 case_id=case_id,
@@ -284,24 +315,25 @@ class CaseWorkflowService:
             closure.closed_by_text = actor_text
             closure.close_channel = channel
 
+        stated = next(
+            (
+                text.strip()
+                for text in (
+                    reason,
+                    (
+                        false_positive_reason
+                        if category is ClosureCategory.FALSE_POSITIVE
+                        else None
+                    ),
+                    root_cause,
+                    executive_summary,
+                    closure_notes,
+                )
+                if text and text.strip()
+            ),
+            None,
+        )
         if determining:
-            stated = next(
-                (
-                    text.strip()
-                    for text in (
-                        (
-                            false_positive_reason
-                            if category is ClosureCategory.FALSE_POSITIVE
-                            else None
-                        ),
-                        root_cause,
-                        executive_summary,
-                        closure_notes,
-                    )
-                    if text and text.strip()
-                ),
-                None,
-            )
             if stated is not None:
                 closure.standing_reason = stated
                 closure.standing_reason_by = stored_by
@@ -363,6 +395,8 @@ class CaseWorkflowService:
                 sampled=closure.sampled_at is not None,
                 evidence_opened=closure.evidence_opened,
                 step_score=step_score,
+                reason=stated,
+                replaces=replaces,
             )
             if determining and take_ownership:
                 self._take_on_close(session, case)
@@ -419,7 +453,14 @@ class CaseWorkflowService:
             session, case.case_id, {"assignee": previous}, {"assignee": new}
         )
 
-    def reopen_case(self, session: Session, case_id: str) -> None:
+    def reopen_case(
+        self,
+        session: Session,
+        case_id: str,
+        *,
+        status: str = "open",
+        reason: Optional[str] = None,
+    ) -> None:
         """Retract what closing the Case determined, keeping what it wrote.
 
         A Case is reopened because its determination was wrong or premature, so
@@ -434,6 +475,9 @@ class CaseWorkflowService:
         reopened the Case to overturn. ``sampled_at`` is cleared so a later
         agent dismissal can be drawn again. The cause is cleared with the
         category. ``evidence_opened`` stays.
+
+        One ``case.reopen`` entry records it, ``reason`` beside the hash and the
+        move off an archived team folded in (``record_reopen``).
         """
         from core.storage.models import CaseClosureInfo
 
@@ -447,7 +491,7 @@ class CaseWorkflowService:
             # The draw does not outlive the determination it was taken from.
             closure.sampled_at = None
             closure.false_positive_cause = None
-        move_reopened_archived_team(session, case_id)
+        record_reopen(session, case_id, status=status, reason=reason)
         from core.response.approval_service import reopen_settled
 
         # What the close settled is asked again (#5107).
