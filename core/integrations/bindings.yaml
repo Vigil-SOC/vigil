@@ -544,7 +544,7 @@ agentgateway:
       default: failed
     state_read: {tool: agw_read_block, arg: hold}
     read_state:
-      read: [{field: state, map: {blocked: blocked, failed: failed, requested: requested}}]
+      read: [{field: state, map: {blocked: blocked, failed: failed, requested: requested, gone: gone}}]
       default: failed
     undo: agw_unblock_identity
     undo_from: hold
@@ -562,7 +562,7 @@ agentgateway:
       default: failed
     state_read: {tool: agw_read_block, arg: hold}
     read_state:
-      read: [{field: state, map: {slowed: slowed, failed: failed, requested: requested}}]
+      read: [{field: state, map: {slowed: slowed, failed: failed, requested: requested, gone: gone}}]
       default: failed
     undo: agw_unblock_identity
     undo_from: hold
@@ -582,7 +582,7 @@ agentgateway:
       default: failed
     state_read: {tool: agw_read_block, arg: hold}
     read_state:
-      read: [{field: state, map: {blocked: blocked, failed: failed, requested: requested}}]
+      read: [{field: state, map: {blocked: blocked, failed: failed, requested: requested, gone: gone}}]
       default: failed
     undo: agw_unblock_identity
     undo_from: hold

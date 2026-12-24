@@ -54,7 +54,7 @@ from core.response.config import (
     decision_rule,
     split_decision_rule,
 )
-from core.response.proposal_targets import DONE_STATE
+from core.response.proposal_targets import DONE_STATE, UNDONE_STATE
 from core.shared_facts import RUN_OUTCOMES
 from core.storage.connection import get_db_manager
 from core.storage.models import ApprovalAction as ApprovalActionRow
@@ -106,6 +106,12 @@ UNCONFIRMED_AFTER = timedelta(hours=24)
 WATCHED = "watched_since"
 RELEASE_BLOCKED = "release_blocked_since"
 DEALT_WITH = "dealt_with"
+# Released outside Vigil (#7014): a person's answers (parameters, append-only), and what
+# the checks write on the act's execution_result: ``released_outside`` ({at, back_at}),
+# ``gone_since``, ``unreachable_since``/``unreachable_why`` and ``checked_at``.
+OUTSIDE_ANSWERS = "outside_answers"
+LEFT_RELEASED = "left_released"
+CONTAIN_AGAIN = "contain_again"
 
 
 def _stale_run(row: ApprovalActionRow) -> bool:
@@ -1397,6 +1403,21 @@ class ApprovalService:
                 row.execution_result = _carried(
                     row.execution_result, result, row.action_type
                 )
+                params = row.parameters or {}
+                # A containment with no end time comes back for review (#7015). A
+                # new dict: an in-place change to a JSON column is not flushed.
+                if (
+                    row.action_type in UNDONE_STATE
+                    and not params.get("undoes")
+                    and not params.get("until")
+                    and not params.get("review_at")
+                ):
+                    row.parameters = {
+                        **params,
+                        "review_at": _review_stamp(
+                            utcnow() + timedelta(days=REVIEW_DAYS)
+                        ),
+                    }
                 session.flush()
                 return _row_to_pending(row)
         except SQLAlchemyError as e:
@@ -1575,6 +1596,86 @@ class ApprovalService:
         )
         return pending
 
+    def create_direct(
+        self,
+        action_type: str,
+        title: str,
+        target: str,
+        reason: str,
+        run_id: str,
+        case_ids: List[str],
+        parameters: Dict[str, Any],
+        by: str,
+        principal_id: str,
+        reversibility: str,
+    ) -> PendingAction:
+        """Insert the row of a call a run no person started makes straight to a
+        tool, approved by that run and already marked running: written before the
+        call, so a call whose row cannot be written is not made (#7016). No
+        proposal is involved. ``parameters["undoes"]`` makes it the way back
+        of that executed act, raising ``NotUndoable`` when a lift of it is open."""
+        now = utcnow()
+        undoes = parameters.get("undoes")
+        refusal: Optional[str] = None
+        pending: Optional[PendingAction] = None
+        # A refusal is raised after the transaction, as ``create_undo`` does.
+        with get_db_manager().session_scope() as session:
+            refusal = None
+            if undoes:
+                # Locked as ``create_undo`` locks it: two lifts insert one row.
+                original = session.get(ApprovalActionRow, undoes, with_for_update=True)
+                if (
+                    original is None
+                    or original.status != ActionStatus.EXECUTED.value
+                    or (original.execution_result or {}).get("state")
+                    != DONE_STATE.get(original.action_type)
+                ):
+                    refusal = (
+                        f"{undoes} is no longer in force: there is nothing to undo"
+                    )
+                else:
+                    refusal = _open_lift(session, undoes)
+            if refusal is None:
+                row = ApprovalActionRow(
+                    action_id=f"action-{now.strftime('%Y%m%d-%H%M%S-%f')}",
+                    action_type=action_type,
+                    title=title,
+                    description=f"{by} called {parameters['tool']} directly",
+                    target=target,
+                    reason=reason,
+                    evidence=[run_id],
+                    created_at=now,
+                    created_by="agent",
+                    created_by_principal_id=principal_id,
+                    requires_approval=True,
+                    status=ActionStatus.APPROVED.value,
+                    approved_at=now,
+                    approved_by=by,
+                    approved_by_principal_id=principal_id,
+                    parameters={**parameters, "case_ids": case_ids, "run_id": run_id},
+                    workflow_run_id=run_id,
+                    reversibility=reversibility,
+                    execution_result={
+                        "state": RUNNING,
+                        "by": by,
+                        "started_at": now.isoformat(),
+                    },
+                )
+                session.add(row)
+                session.flush()
+                case_trail.append_approval(
+                    session,
+                    action=case_trail.APPROVE,
+                    principal_id=principal_id,
+                    action_id=row.action_id,
+                    username=by,
+                    operator_text=f"{title} called directly by {by}",
+                )
+                pending = _row_to_pending(row)
+        if pending is None:
+            raise NotUndoable(refusal or "the action could not be recorded")
+        return pending
+
     def confirm_undo(
         self, action_id: str, result: Dict[str, Any], was: str
     ) -> Optional[PendingAction]:
@@ -1582,7 +1683,6 @@ class ApprovalService:
         approved or executed), the original's change to its undone state and the
         person's note, in one transaction, once. None when the row is no longer
         ``was`` or another reader already confirmed it."""
-        from core.response.proposal_targets import UNDONE_STATE
         from core.response.reversals import write_undo_note
 
         db = get_db_manager()
@@ -1636,6 +1736,134 @@ class ApprovalService:
                 **(row.parameters or {}),
                 RELEASE_BLOCKED: utcnow().isoformat(),
             }
+
+    def confirmed_containments(self) -> List[PendingAction]:
+        """Every executed containment confirmed in place, or found released outside
+        and not since found held (#7014), oldest first. Not capped as ``list_actions``
+        is: an old act is read as often as a new one."""
+        result = ApprovalActionRow.execution_result
+        with get_db_manager().session_scope() as session:
+            rows = session.execute(
+                select(ApprovalActionRow)
+                .where(ApprovalActionRow.action_type.in_(list(CONTAINMENT_TYPES)))
+                .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+                .where(
+                    or_(
+                        result["state"].astext.in_(list(set(DONE_STATE.values()))),
+                        result["released_outside"].astext.isnot(None),
+                    )
+                )
+                .order_by(ApprovalActionRow.created_at.asc())
+            ).scalars()
+            return [_row_to_pending(row) for row in rows]
+
+    def record_check(
+        self,
+        action_id: str,
+        verdict: str,
+        error: Optional[str] = None,
+        seen: Any = None,
+    ) -> tuple[Optional[PendingAction], List[str]]:
+        """Record one check of a confirmed containment against the tool (#7014), under
+        the row's lock. ``verdict``: ``held`` (the tool shows it in place), ``released``
+        (shows it released), ``gone`` (asked by its ID, the tool no longer has it),
+        ``cant_tell`` (it answered nothing that decides) or ``unreachable`` (the call
+        failed, ``error`` why). Returns the row and the changes worth a timeline entry
+        (released_outside, gone, in_force_again, checks_failing, checks_working): only
+        a change names one, so a check that finds nothing new names none.
+
+        A release found is Vigil's own when a lift of it is open or any undo of the same
+        act on the same target was made since: that ends the act as the undo does.
+        Never reverts a released act: a later ``held`` only marks the item over."""
+        from core.response.proposal_targets import UNDONE_STATE
+
+        now = utcnow().isoformat()
+        with get_db_manager().session_scope() as session:
+            row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+            if row is None or row.status != ActionStatus.EXECUTED.value:
+                return None, []
+            kind, params = row.action_type, row.parameters or {}
+            result = dict(row.execution_result or {})
+            done, undone_word = DONE_STATE.get(kind), UNDONE_STATE.get(kind)
+            out = result.get("released_outside")
+            out = out if isinstance(out, dict) else None
+            open_item = out is not None and not out.get("back_at")
+            if (
+                done is None
+                or params.get("undoes")
+                or result.get("undone_by")
+                or not (result.get("state") == done or open_item)
+            ):
+                return None, []
+            events: List[str] = []
+            result["checked_at"] = now
+            if verdict == "unreachable":
+                if not result.get("unreachable_since"):
+                    result["unreachable_since"] = now
+                    events.append("checks_failing")
+                result["unreachable_why"] = " ".join((error or "no answer").split())[
+                    :300
+                ]
+            else:
+                if result.pop("unreachable_since", None):
+                    events.append("checks_working")
+                result.pop("unreachable_why", None)
+            if verdict == "held":
+                result["read_at"] = now
+                if result.pop("gone_since", None) or open_item:
+                    events.append("in_force_again")
+                if open_item:
+                    result["released_outside"] = {**out, "back_at": now}
+            elif verdict in ("gone", "released") and result.get("state") == done:
+                # An undo of this act on this target, made since, is Vigil's own release.
+                undoing = (
+                    session.execute(
+                        select(ApprovalActionRow)
+                        .where(ApprovalActionRow.action_type == kind)
+                        .where(ApprovalActionRow.target == row.target)
+                        .where(ApprovalActionRow.created_at > row.created_at)
+                        .where(
+                            ApprovalActionRow.parameters["undoes"].astext.isnot(None)
+                        )
+                        .where(
+                            ApprovalActionRow.status.in_(
+                                (
+                                    ActionStatus.APPROVED.value,
+                                    ActionStatus.EXECUTED.value,
+                                )
+                            )
+                        )
+                        .order_by(ApprovalActionRow.created_at.desc())
+                    )
+                    .scalars()
+                    .first()
+                )
+                if _open_lift(session, action_id) is not None:
+                    pass  # Vigil's own release is on its way: its confirmation ends the act
+                elif verdict == "gone":
+                    if undoing is None and not result.get("gone_since"):
+                        result["gone_since"] = now
+                        events.append("gone")
+                elif undoing is not None:
+                    result.pop("gone_since", None)
+                    result.update(
+                        state=undone_word,
+                        undone_by=undoing.action_id,
+                        undone_who=undoing.approved_by,
+                        undone_at=now,
+                    )
+                else:
+                    result.pop("gone_since", None)
+                    result.update(
+                        state=undone_word,
+                        undone_at=now,
+                        undone_who=None,
+                        released_outside={"at": now, "seen": seen},
+                    )
+                    events.append("released_outside")
+            row.execution_result = result
+            session.flush()
+            return _row_to_pending(row), events
 
     def claim_run(self, action_id: str, by: str) -> Optional[PendingAction]:
         """Mark an approved, unheld row running, once. None when it is not one,
@@ -2488,6 +2716,8 @@ _KIND_RANK = {
     "held_benign": 6,
     "held_blocked": 7,
     "held_close": 8,
+    # A containment with no end time, due for a person's review (#7015): last.
+    "containment_review": 9,
 }
 # A not_settled run the emergency Stop interrupted, ahead of the rest of that group.
 _INTERRUPTED_RANK = 4
@@ -3969,6 +4199,208 @@ def _jira_entries(
     return items, unreadable
 
 
+# ---- Containment with no end time comes back for review (#7015) -------------
+# Carrying one out stamps ``review_at`` (a week on) in its parameters. From then
+# it is listed until a person keeps it with a later date, gives it an end time or
+# releases it. Vigil never ends it by itself.
+REVIEW_DAYS = 7
+REVIEW_KIND = "containment_review"
+REVIEW_ANSWERS = "review_answers"
+
+
+def _review_stamp(when: datetime) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _review_time(value: Any) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", ""))
+    except ValueError:
+        return None
+
+
+def _first_review_answer(params: Dict[str, Any], review_at: Any) -> Optional[Dict]:
+    """The answer given to the review that fell due at ``review_at``, if any."""
+    return next(
+        (
+            one
+            for one in params.get(REVIEW_ANSWERS) or []
+            if one.get("replaced") == review_at
+        ),
+        None,
+    )
+
+
+class ReviewNotDue(Exception):
+    """The act is not waiting on a review the caller can answer."""
+
+
+def answer_review(
+    action_id: str, review_at: str, answer: Dict[str, Any], params: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """Append ``answer`` to the act's answers and merge ``params`` (a new review
+    time or end time), under the row's lock. The first answer to this review when
+    one is already there, and nothing changes; None when this one was recorded.
+    Raises ``ActionNotFound``, or ``ReviewNotDue`` (not executed, not in force or
+    not due, its review moved on, or its case closed: answering there comes later)."""
+    from core.response.containment import CANT_TELL, IN_FORCE
+
+    with get_db_manager().session_scope() as session:
+        row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+        if row is None:
+            raise ActionNotFound(action_id)
+        current = row.parameters or {}
+        first = _first_review_answer(current, review_at)
+        if first is not None:
+            return first
+        due = _review_time(review_at)
+        action = _row_to_pending(row)
+        cases = _resolved_cases(session, action)
+        statuses = dict(
+            session.query(Case.case_id, Case.status).filter(Case.case_id.in_(cases))
+        )
+        if (
+            row.status != ActionStatus.EXECUTED.value
+            or current.get("review_at") != review_at
+            or current.get("until")
+            or due is None
+            or due > utcnow()
+            or action.in_force["state"] not in (IN_FORCE, CANT_TELL)
+        ):
+            raise ReviewNotDue(f"{action_id} is not waiting on a review")
+        if cases and all(statuses.get(one) == CLOSED for one in cases):
+            raise ReviewNotDue("Its case is closed: answering there comes later")
+        # A new dict: an in-place change to a JSON column is not flushed.
+        row.parameters = {
+            **current,
+            **params,
+            REVIEW_ANSWERS: [
+                *(current.get(REVIEW_ANSWERS) or []),
+                {**answer, "replaced": review_at},
+            ],
+        }
+    return None
+
+
+def withdraw_review_answer(action_id: str, review_at: str) -> None:
+    """Take back the answer to this review, when its release was refused."""
+    with get_db_manager().session_scope() as session:
+        row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+        if row is None:
+            return
+        current = row.parameters or {}
+        row.parameters = {
+            **current,
+            REVIEW_ANSWERS: [
+                one
+                for one in current.get(REVIEW_ANSWERS) or []
+                if one.get("replaced") != review_at
+            ],
+        }
+
+
+def _review_entries(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[str]]:
+    """One item per carried-out containment with no end time whose review is due
+    and not answered, while it is in force or Vigil can't tell (a vendor that can't
+    be read back is only ever brought back here); and the ids of the cases the
+    caller can't read, whose items are placeholders. A closed case's item is
+    listed too, with no answer."""
+    from core.response.containment import CANT_TELL, IN_FORCE
+    from core.response.proposal_targets import UNDO_VERBS
+
+    now = utcnow()
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+            .where(ApprovalActionRow.parameters["review_at"].astext.isnot(None))
+            .where(ApprovalActionRow.parameters["until"].astext.is_(None))
+            .where(ApprovalActionRow.parameters["undoes"].astext.is_(None))
+            .order_by(ApprovalActionRow.created_at.asc())
+        ).scalars()
+        due = []
+        for row in rows:
+            at = _review_time((row.parameters or {}).get("review_at"))
+            if at is None or at > now:
+                continue
+            action = _row_to_pending(row)
+            if _first_review_answer(action.parameters, action.parameters["review_at"]):
+                continue
+            if action.in_force["state"] in (IN_FORCE, CANT_TELL):
+                due.append(action)
+    if not due:
+        return [], set()
+    runs, investigations, evidence_cases, _stored, statuses = _case_lookups(due)
+    resolved = {
+        a.action_id: _case_ids_for_action(a, runs, investigations, evidence_cases)
+        for a in due
+    }
+    if wanted is not None:
+        due = [a for a in due if wanted in resolved[a.action_id]]
+    hidden, _readers = _restricted_cases(
+        {c for a in due for c in resolved[a.action_id]}
+    )
+    with get_db_manager().session_scope() as session:
+        owners = dict(
+            session.query(Case.case_id, Case.assignee).filter(
+                Case.case_id.in_({c for a in due for c in resolved[a.action_id]})
+            )
+        )
+    items: List[Dict[str, Any]] = []
+    hidden_ids: set[str] = set()
+    for action in due:
+        cases = resolved[action.action_id]
+        review_at = action.parameters["review_at"]
+        created = _iso_utc(_review_time(review_at))
+        order = (_KIND_RANK[REVIEW_KIND], created, action.action_id)
+        if any(c in hidden for c in cases):
+            # The line a hidden ask gets: no case, action or words. Asked for one
+            # readable case, an action that also names a hidden one adds none.
+            if wanted is None:
+                item = _restricted_item(action, REVIEW_KIND)
+                item["created_at"] = created
+                item["_ord"] = order
+                items.append(item)
+            hidden_ids.update(c for c in cases if c in hidden)
+            continue
+        # What permitted it: the recorded permission, else who accepted it.
+        approver = action.permitted_by
+        if not approver or approver == NOT_RECORDED:
+            approver = action.approved_by or NOT_RECORDED
+        owner = (owners.get(cases[0]) if cases else None) or None
+        items.append(
+            {
+                "kind": REVIEW_KIND,
+                "source_id": action.action_id,
+                "title": f"Containment to review: {action.title}",
+                "reason": "In force with no end time; it was due for review",
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": cases[0] if cases else None,
+                "case_ids": cases,
+                "finding_id": None,
+                "run_id": None,
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "containment_review": {
+                    "action_type": action.action_type,
+                    "target": action.target,
+                    "undo_verb": UNDO_VERBS.get(action.action_type, "Release"),
+                    "review_at": review_at,
+                    "carried_out_at": action.executed_at,
+                    "in_force": action.in_force["words"],
+                    "approver": approver,
+                    "owner": owner,
+                    "case_closed": bool(cases)
+                    and all(statuses.get(c) == CLOSED for c in cases),
+                },
+                "_ord": order,
+            }
+        )
+    return items, hidden_ids
+
+
 # ---- Failed steps (#7013) ---------------------------------------------------
 # A containment or drafted fix that failed, a release owed for an hour, and an act
 # the tool never confirmed for a day come back to a person. All derived at each read
@@ -4235,6 +4667,219 @@ def deal_with_step(action_id: str, by: str, why: str) -> Dict[str, Any]:
         return answer
 
 
+# ---- Released outside Vigil (#7014) -----------------------------------------
+# A confirmed containment the tool shows released that Vigil did not release, or no
+# longer holds by its own ID. Derived at each read from the keys the checks write on
+# the act's own row (see OUTSIDE_ANSWERS): no ask object, no table. The act stays
+# no longer in force whatever happens to the item.
+
+
+def outside_trigger(
+    session, row: ApprovalActionRow, now: datetime
+) -> Optional[Dict[str, Any]]:
+    """Why ``row`` is a released-outside item now, or None: ``why`` (released, or
+    gone: the tool no longer has it by its ID), ``since``, a person's ``answer`` that
+    left it released, and ``proposed``: a contain-again proposal still open."""
+    if row.status != ActionStatus.EXECUTED.value:
+        return None
+    if row.action_type not in CONTAINMENT_TYPES:
+        return None
+    params, result = row.parameters or {}, row.execution_result or {}
+    if params.get("undoes"):
+        return None
+    out = result.get("released_outside")
+    if isinstance(out, dict) and not out.get("back_at"):
+        why, since = "released", _when(out.get("at"))
+    elif result.get("gone_since") and result.get("state") == DONE_STATE.get(
+        row.action_type
+    ):
+        why, since = "gone", _when(result.get("gone_since"))
+    else:
+        return None
+    # Contained again by any action: the item ends, the act stays no longer in force.
+    if since is None or _superseded(session, row):
+        return None
+    answers = [
+        one for one in params.get(OUTSIDE_ANSWERS) or [] if isinstance(one, dict)
+    ]
+    later = [one for one in answers if (_when(one.get("at")) or datetime.min) >= since]
+    left = next((one for one in later if one.get("kind") == LEFT_RELEASED), None)
+    proposed = None
+    for one in reversed([one for one in later if one.get("kind") == CONTAIN_AGAIN]):
+        asked = session.get(ApprovalActionRow, one.get("action_id") or "")
+        if asked is not None and asked.status in (
+            ActionStatus.PENDING.value,
+            ActionStatus.APPROVED.value,
+        ):
+            proposed = asked.action_id
+        break
+    return {"why": why, "since": since, "answer": left, "proposed": proposed}
+
+
+def _outside_reason(action: PendingAction, why: str, since: datetime) -> str:
+    vendor = (action.execution_result or {}).get("vendor") or "The tool"
+    when = _clock(since)
+    if why == "gone":
+        return (
+            f"{vendor} no longer has what Vigil placed, asked by its own ID, since "
+            f"{when}. Vigil can't tell whether it was released, and still counts it in force"
+        )
+    return (
+        f"{vendor} shows it released, and Vigil did not release it. Vigil noticed "
+        f"{when}; it no longer counts it in force"
+    )
+
+
+def _outside_items(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[str]]:
+    """One released_outside item per row that is one, and the ids of cases the caller
+    can't read that hold one (each counted by its placeholder)."""
+    now = utcnow()
+    result = ApprovalActionRow.execution_result
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.action_type.in_(list(CONTAINMENT_TYPES)))
+            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+            .where(
+                or_(
+                    result["released_outside"].astext.isnot(None),
+                    result["gone_since"].astext.isnot(None),
+                )
+            )
+        ).scalars()
+        found = []
+        for row in rows:
+            trigger = outside_trigger(session, row, now)
+            if trigger is not None and trigger["answer"] is None:
+                found.append((_row_to_pending(row), trigger))
+    if not found:
+        return [], set()
+    actions = [action for action, _ in found]
+    runs, investigations, evidence_cases, stored, statuses = _case_lookups(actions)
+    resolved = {
+        a.action_id: _case_ids_for_action(a, runs, investigations, evidence_cases)
+        for a in actions
+    }
+    hidden, _readers = _restricted_cases({c for ids in resolved.values() for c in ids})
+    items: List[Dict[str, Any]] = []
+    unreadable: set[str] = set()
+    for (original, trigger), action in zip(found, screen_actions(actions, resolved)):
+        cases = resolved[original.action_id]
+        if wanted is not None and wanted not in cases:
+            continue
+        since = trigger["since"]
+        if action.restricted:
+            unreadable.update(c for c in cases if c in hidden)
+            if wanted is None:
+                item = _restricted_item(action, "released_outside")
+                item["_ord"] = (_ASK_RANK, _iso_utc(since), action.action_id)
+                items.append(item)
+            continue
+        items.append(
+            {
+                "kind": "released_outside",
+                "step": trigger["why"],
+                "source_id": original.action_id,
+                "title": original.title,
+                "reason": _outside_reason(original, trigger["why"], since),
+                "created_at": _iso_utc(since),
+                "reversibility": original.reversibility,
+                "case_id": cases[0] if cases else None,
+                "case_ids": cases,
+                "finding_id": next(
+                    (one for one in _evidence_ids(original) if one in stored), None
+                ),
+                "run_id": original.workflow_run_id,
+                "proposed_again_id": trigger["proposed"],
+                "closed_case": _cases_closed(statuses, cases),
+                "_ord": (_ASK_RANK, _iso_utc(since), original.action_id),
+            }
+        )
+    return items, unreadable
+
+
+class NotOutside(Exception):
+    """The row is not a released-outside item a person may answer now."""
+
+
+def answer_outside(
+    action_id: str,
+    by: str,
+    principal_id: Optional[str],
+    kind: str,
+    why: str,
+) -> Dict[str, Any]:
+    """Append ``{kind, by, at, why}`` to the row's answers, under its lock: leave it
+    released, or contain it again, which proposes the act through ``_put_action`` as a
+    person's own ask, so every gate on a proposal still applies. The first
+    leave-released stands: a second raises ``StepAnswered`` with it. Raises
+    ``ActionNotFound``, ``NotOutside`` (not listed, a proposal already open, or its
+    case is closed: answering there comes later)."""
+    now = utcnow()
+    proposal: Optional[PendingAction] = None
+    if kind == CONTAIN_AGAIN:
+        # Proposed before the row is locked: a proposal touches its cases' rows.
+        with get_db_manager().session_scope() as session:
+            row = session.get(ApprovalActionRow, action_id)
+            if row is None:
+                raise ActionNotFound(action_id)
+            _refuse_unreadable(row)
+            trigger = outside_trigger(session, row, now)
+            if trigger is None:
+                raise NotOutside(f"{action_id} is not released outside Vigil")
+            if trigger["proposed"]:
+                raise NotOutside(f"{trigger['proposed']} already proposes it")
+            asked = sum(
+                1
+                for one in (row.parameters or {}).get(OUTSIDE_ANSWERS) or []
+                if isinstance(one, dict) and one.get("kind") == CONTAIN_AGAIN
+            )
+            action = _row_to_pending(row)
+            cases = _resolved_cases(session, action)
+            statuses = _case_lookups([action], session)[4]
+            if _cases_closed(statuses, cases):
+                raise NotOutside("Its case is closed: answering there comes later")
+        proposal, _ = ApprovalService()._put_action(
+            action_type=ActionType(action.action_type),
+            title=f"Contain again: {action.title}",
+            description=f"Contains {action.target} again, after {action_id} was released outside Vigil",
+            target=action.target,
+            reason=f"{by} asked to contain {action.target} again: it was released outside Vigil"
+            + (f" ({why})" if why else ""),
+            evidence=list(action.evidence or []),
+            created_by=by,
+            created_by_principal_id=principal_id,
+            parameters={"case_ids": cases, "contains_again": action_id},
+            # One key per ask: a rejected proposal is asked again, not returned.
+            idempotency_key=f"contain-again:{action_id}:{asked}",
+            human_only=True,
+        )
+    with get_db_manager().session_scope() as session:
+        row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+        if row is None:
+            raise ActionNotFound(action_id)
+        _refuse_unreadable(row)
+        trigger = outside_trigger(session, row, now)
+        if trigger is None:
+            raise NotOutside(f"{action_id} is not released outside Vigil")
+        if kind == LEFT_RELEASED:
+            if trigger["answer"] is not None:
+                raise StepAnswered(trigger["answer"])
+            action = _row_to_pending(row)
+            cases = _resolved_cases(session, action)
+            if _cases_closed(_lock_case_statuses(session, cases), cases):
+                raise NotOutside("Its case is closed: answering there comes later")
+        answer = {"kind": kind, "by": by, "at": now.isoformat(), "why": why}
+        if proposal is not None:
+            answer["action_id"] = proposal.action_id
+        row.parameters = {
+            **(row.parameters or {}),
+            OUTSIDE_ANSWERS: [*(row.parameters or {}).get(OUTSIDE_ANSWERS, []), answer],
+        }
+        session.flush()
+        return answer
+
+
 def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:
     """Pending asks, and every pending or approved row, from one read.
 
@@ -4431,6 +5076,10 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     resolved, hidden_jira = _jira_entries(wanted, outstanding, every, blocked)
     items.extend(resolved)
     hidden_entries |= hidden_jira
+    # A containment with no end time that is due for review, on any case (#7015).
+    reviews, hidden_reviews = _review_entries(wanted)
+    items.extend(reviews)
+    hidden_entries |= hidden_reviews
     # Open challenges, even while a run works the case (#7005).
     challenged, hidden_challenges = _challenge_entries(wanted)
     hidden_entries |= hidden_challenges
@@ -4438,6 +5087,10 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     steps, hidden_steps = _failed_steps(wanted)
     items.extend(steps)
     hidden_entries |= hidden_steps
+    # A confirmed containment released in the tool, not by Vigil (#7014).
+    outside, hidden_outside = _outside_items(wanted)
+    items.extend(outside)
+    hidden_entries |= hidden_outside
     if wanted is None:
         items.extend(_proven_caseless())
         items.extend(challenged)
@@ -4538,7 +5191,8 @@ def left_offer(case_ids: Iterable[str]) -> List[Dict[str, Any]]:
 def add_decision_answers(
     items: List[Dict[str, Any]], user_id: str, principal_id: Optional[str]
 ) -> None:
-    """Whether this person may approve and reject each proposal, and why not.
+    """Whether this person may approve and reject each proposal, and why not;
+    for a containment review, whether they may answer it.
 
     The same checks the routes enforce: the approve permission (one for both
     decisions), then four-eyes as ``approve_action`` applies it. Four-eyes never
@@ -4546,12 +5200,14 @@ def add_decision_answers(
     reject. ``blocked`` is ``permission`` or ``four_eyes``; None when both are open.
     """
     from core.auth.permissions import APPROVE_PERMISSION, missing_permission
+    from core.config import is_demo_mode
     from core.response.ceiling import read_ceiling
 
+    demo = is_demo_mode()
     steps = [
         item
         for item in items
-        if item["kind"] == "failed_step"
+        if item["kind"] in ("failed_step", "released_outside")
         and not item.get("restricted")
         and not item.get("closed_case")
         and not str(item["source_id"]).startswith("demo-")  # no row behind it
@@ -4559,7 +5215,7 @@ def add_decision_answers(
     asked = [
         item
         for item in items
-        if item["kind"] in ("approval", "checkpoint", "recommendation")
+        if item["kind"] in ("approval", "checkpoint", "recommendation", REVIEW_KIND)
         and not item.get("restricted")
     ]
     if not asked and not steps:
@@ -4572,18 +5228,36 @@ def add_decision_answers(
             item["can_decide"] = allowed
         for item in asked:
             blocked = None if allowed else "permission"
-            if allowed and four_eyes and item.get("can_carry_out") is not False:
+            # A review is answered by an undo or a date: no proposal, no four-eyes.
+            if (
+                allowed
+                and four_eyes
+                and item["kind"] != REVIEW_KIND
+                and item.get("can_carry_out") is not False
+            ):
                 row = session.get(ApprovalActionRow, item["source_id"])
                 if row is not None and principal_id in _proposers(session, row):
                     blocked = "four_eyes"
             item["can_approve"] = blocked is None
             item["can_reject"] = allowed
             item["blocked"] = blocked
+            if item["kind"] == REVIEW_KIND:
+                # No answer on a closed case (it comes later) or in demo mode.
+                review = item["containment_review"]
+                review["can_answer"] = (
+                    allowed and not review["case_closed"] and not demo
+                )
 
 
 def needs_you_case_ids() -> set[str]:
-    """Case ids that need a person, from one ``needs_you()`` read."""
-    return {one for item in needs_you()["items"] for one in item["case_ids"]}
+    """Case ids that need a person, from one ``needs_you()`` read. A closed case's
+    containment review is listed but does not make its alerts wait on a person."""
+    return {
+        one
+        for item in needs_you()["items"]
+        if not (item.get("containment_review") or {}).get("case_closed")
+        for one in item["case_ids"]
+    }
 
 
 # ---- A close settles its unanswered asks (#5107) ---------------------------
@@ -4723,6 +5397,8 @@ def _release_due(
         params.get("undoes")
         or result.get("state") != DONE_STATE.get(row.action_type)
         or undone(row.action_type, result)
+        # Released in the tool: nothing for Vigil to release, even if it is found held again.
+        or result.get("released_outside")
     ):
         return None
     if params.get("ended"):
