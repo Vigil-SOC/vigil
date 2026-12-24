@@ -496,6 +496,7 @@ export function TryCompare({ manifest, agentId, blocked, onTried }: { manifest: 
   const [picked, setPicked] = useState<string | null>(null)
   const [target, setTarget] = useState<Target | null>(null)
   const [runs, setRuns] = useState<{ mine: { runId: string } | { err: string } | null; theirs: { runId: string } | { err: string } | null } | null>(null)
+  const { refreshUser } = useAuth()
 
   useEffect(() => {
     if (blocked) return
@@ -514,7 +515,12 @@ export function TryCompare({ manifest, agentId, blocked, onTried }: { manifest: 
     onTried(t.id)
     setRuns({ mine: null, theirs: null })
     const on = t.kind === 'case_id' ? { case_id: t.id } : { finding_id: t.id }
-    const started = (p: Promise<{ data: { run_id: string } }>) => p.then((r) => ({ runId: r.data.run_id }), (e) => ({ err: errMsg(e) }))
+    // a refusal re-reads the person, so the try goes once this answer is said
+    const started = (p: Promise<{ data: { run_id: string } }>) => p.then((r) => ({ runId: r.data.run_id }), (e) => {
+      if (refusalOf(e) !== 'permission') return { err: errMsg(e) }
+      void refreshUser()
+      return { err: 'your role can no longer try agents.' }
+    })
     started(agentsApi.tryManifest(manifest, on)).then((mine) => setRuns((r) => r && { ...r, mine }))
     started(agentsApi.starterManifest().then((s) => agentsApi.tryManifest(s.data.manifest, on))).then((theirs) => setRuns((r) => r && { ...r, theirs }))
   }

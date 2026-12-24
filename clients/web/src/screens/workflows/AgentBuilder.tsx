@@ -270,6 +270,8 @@ export function AgentBuilder({ agentId, from, imported = null, intent, toolChang
   const [routeDraft, setRouteDraft] = useState<RouteDraft>(draftOf(null))
   // the agent saved but its route did not: the server's reason, and a retry of the route alone
   const [routeErr, setRouteErr] = useState<string | null>(null)
+  // the route save was refused for a missing permission: said, and not offered again
+  const [routeRefused, setRouteRefused] = useState(false)
   // a route read that failed for a reason other than "none": the route is left unsaved rather than guessed at
   const [routeLoadErr, setRouteLoadErr] = useState<string | null>(null)
   const routeDraftNow = useRef(routeDraft)
@@ -297,6 +299,8 @@ export function AgentBuilder({ agentId, from, imported = null, intent, toolChang
   const [askText, setAskText] = useState(start.intent ?? '')
   const [drafting, setDrafting] = useState(false)
   const [draftErr, setDraftErr] = useState<string | null>(null)
+  // the draft was refused for a missing permission: the intent stays shown with the refusal, and no Draft
+  const [draftRefused, setDraftRefused] = useState(false)
   const [changed, setChanged] = useState<string[] | null>(null)
 
   // not tied to readOnly: a save refused mid-session keeps guarding what was typed
@@ -410,9 +414,9 @@ export function AgentBuilder({ agentId, from, imported = null, intent, toolChang
         setText(r.data.manifest)
         setChanged(r.data.changed)
       })
-      .catch((e) => setDraftErr(failText(e, 'draft agents')))
+      .catch((e) => { setDraftRefused(refusalOf(e) === 'permission'); setDraftErr(failText(e, 'draft agents')) })
       .finally(() => setDrafting(false))
-  }, [])
+  }, [failText])
   // a later /build while open drafts into the text as it stands, so nothing typed is lost
   const lastIntent = useRef(start.intent)
   useEffect(() => {
@@ -453,6 +457,7 @@ export function AgentBuilder({ agentId, from, imported = null, intent, toolChang
       setRouteErr(null)
     } catch (e) {
       // the server decides a route save by what it widens or narrows; a missing permission is said in words
+      setRouteRefused(refusalOf(e) === 'permission')
       if (refusalOf(e) === 'permission') {
         void refreshUser()
         setRouteErr('your role can’t make this change to the route. Widening a route that is on needs a role that can raise autonomy; narrowing it, one that can lower it.')
@@ -585,7 +590,16 @@ export function AgentBuilder({ agentId, from, imported = null, intent, toolChang
             ) : null}
             {!base.doc && <span className="vg-side-hint">{base.reason}</span>}
           </div>
-          {!readOnly && canDraft && (
+          {draftRefused && (
+            <div className="vg-ab-frow">
+              <span className="vg-ab-flabel"><b>Intent</b></span>
+              <span className="flex flex-col gap-2 min-w-0">
+                {askText.trim() && <span className="whitespace-pre-wrap break-words">{askText}</span>}
+                <div className="vg-side-err" role="alert">Couldn’t draft, so the file is as it was: {draftErr}</div>
+              </span>
+            </div>
+          )}
+          {!readOnly && canDraft && !draftRefused && (
             <div className="vg-ab-frow">
               <label htmlFor="vg-b-intent" className="vg-ab-flabel"><b>Intent</b><span>Vigil drafts the changes into the file</span></label>
               <span className="flex flex-col gap-2 min-w-0">
@@ -743,6 +757,7 @@ export function AgentBuilder({ agentId, from, imported = null, intent, toolChang
               </table>
             </div>
             {readOnly && <span className="vg-side-hint vg-ab-pad-x vg-ab-pad-b">{RO_LINE}</span>}
+            {(readOnly || !canUpload) && upload.err && <span className="vg-side-err vg-ab-pad-x vg-ab-pad-b">{upload.text}</span>}
             {!readOnly && canUpload && (
               <div
                 className={`vg-ab-drop${dropping ? ' over' : ''}`}
@@ -946,7 +961,7 @@ export function AgentBuilder({ agentId, from, imported = null, intent, toolChang
       {routeErr && (
         <div className="vg-ab-banner bad" role="alert">
           <span className="grow">The agent is saved; its route is not: {routeErr}</span>
-          <button type="button" className="vg-side-btn small line" disabled={busy} onClick={retryRoute}>{busy ? 'Saving…' : 'Save the route again'}</button>
+          {!routeRefused && <button type="button" className="vg-side-btn small line" disabled={busy} onClick={retryRoute}>{busy ? 'Saving…' : 'Save the route again'}</button>}
         </div>
       )}
       {check === 'unavailable' && <div className="vg-side-err" role="alert">Couldn’t check: the agent service did not answer. Saving waits until the check can run; try again.</div>}

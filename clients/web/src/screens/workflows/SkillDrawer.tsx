@@ -7,6 +7,7 @@ import { skillsApi, skillsManagedText, type ApiSkillDetail, type ApiSkillScanDet
 import { skillUsageText, type Skill } from '../../data/appData'
 import { SkillLibraryDialog } from './SkillLibraryDialog'
 import { readRefused, useFailText } from './refused'
+import { refusalOf } from '../../shared/decisionOffer'
 
 const PATH_OFF = 'Skills are off (VIGIL_SKILLS_PATH is empty). Unset it, or set it to a directory, to save skills.'
 // A skill's description reaches every agent's prompt, so saving one is an edit to the agents.
@@ -84,6 +85,8 @@ export function SkillDrawer({
   const [aiText, setAiText] = useState('')
   const [aiBusy, setAiBusy] = useState(false)
   const [aiErr, setAiErr] = useState<string | null>(null)
+  // the draft was refused for a missing permission: what was described stays shown with the refusal
+  const [aiRefused, setAiRefused] = useState(false)
   // A repo-installed skill's repo commit now, checked when the panel opens; null until known.
   const [latest, setLatest] = useState<string | null>(null)
   const [updating, setUpdating] = useState(false)
@@ -195,7 +198,7 @@ export function SkillDrawer({
         setDescription(d.description)
         setBody(d.body)
       })
-      .catch((e) => setAiErr(failText(e, 'draft skills')))
+      .catch((e) => { setAiRefused(refusalOf(e) === 'permission'); setAiErr(failText(e, 'draft skills')) })
       .finally(() => setAiBusy(false))
   }
 
@@ -273,7 +276,14 @@ export function SkillDrawer({
                   Saving writes a new skill under the operator root and leaves the bundled directory unchanged.
                 </p>
               )}
-              {canDescribe && (
+              {aiRefused && (
+                <div className="vg-side-field">
+                  <span className="vg-side-label">Describe the skill</span>
+                  {aiText.trim() && <span className="text-[13px] text-tx-2 leading-[1.5] break-words whitespace-pre-wrap">{aiText}</span>}
+                  <span className="vg-side-err">{aiErr}</span>
+                </div>
+              )}
+              {canDescribe && !aiRefused && (
                 <div className="vg-side-field">
                   <label htmlFor="vg-s-describe" className="vg-side-label">Describe the skill</label>
                   <textarea
