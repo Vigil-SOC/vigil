@@ -691,6 +691,9 @@ async def _carry_out(
         # A vendor that answers the act at once (Defender's machine action).
         state = _as_state(action, state) if entry else state
         result = {**base, "state": state, "answer": answer}
+        if state == REQUESTED:
+            # When it went unconfirmed: Needs you lists it after a day (#7013).
+            result["requested_at"] = utcnow().isoformat()
         if state == FAILED:
             updated = await asyncio.to_thread(
                 service.mark_failed,
@@ -1024,7 +1027,12 @@ async def end_due(registry=None) -> int:
     from core.auth.permissions import builtin_reader
     from core.auth.principals import SYSTEM_PRINCIPAL_ID
     from core.auth.tool_principal import SYSTEM_UNDO, bound_claims
-    from core.response.approval_service import ActionNotFound, NotUndoable, ended_acts
+    from core.response.approval_service import (
+        ActionNotFound,
+        NotUndoable,
+        OpenLift,
+        ended_acts,
+    )
 
     due = await asyncio.to_thread(ended_acts)
     if not due:
@@ -1044,15 +1052,26 @@ async def end_due(registry=None) -> int:
                     SYSTEM_PRINCIPAL_ID,
                     why,
                 )
+            except OpenLift as exc:
+                logger.info("%s not ended yet: %s", action_id, exc)
+                continue
             except (NotUndoable, ActionNotFound) as exc:
                 logger.info("%s not ended yet: %s", action_id, exc)
+                # A tool that is gone or has no undo: a person hears of it (#7013).
+                await asyncio.to_thread(
+                    ApprovalService().note_release_blocked, action_id
+                )
                 continue
             except Exception:  # noqa: BLE001 — one act never stops the rest
                 logger.exception("%s not ended", action_id)
                 continue
             made += 1
             if not row.held:
-                await carry_out(row, SYSTEM_UNDO, registry)
+                done = await carry_out(row, SYSTEM_UNDO, registry)
+                if done.status == ActionStatus.FAILED.value:
+                    await asyncio.to_thread(
+                        ApprovalService().note_release_blocked, action_id
+                    )
     return made
 
 

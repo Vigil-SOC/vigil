@@ -27,6 +27,7 @@ import { StepScore } from '../../shared/StepScore'
 import { canApprove, chosenCandidate, containmentOf, undoable, type Containment } from '../../shared/containmentRead'
 import { CaseRecommendations } from './CaseContainments'
 import { isCaseAskItem } from './caseAsks'
+import { FailedStepControls } from '../../shared/FailedStepControls'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
 import { reviewWords } from '../../shared/review'
 import { RunModal, type RunSeed } from '../workflows/WorkflowsScreen'
@@ -290,6 +291,7 @@ function fromRun(cp: OpenCheckpointRow, caseId: string, runId: string | null): N
     hypotheses: cp.hypotheses,
     restricted: false,
     interrupted: false,
+    closed_case: false,
   }
 }
 
@@ -330,9 +332,12 @@ function CaseNeeds({
   onReject,
   foldOf,
   onTab,
+  onChanged,
   alarmAction,
 }: {
   items: NeedsYouItem[]
+  /** A failed step was run again or dealt with: read the case's items again. */
+  onChanged: () => void
   busy: boolean
   error: string | null
   /** Claim or Acknowledge, on a confirmed attack's entry: beside any approval that waits. */
@@ -348,7 +353,8 @@ function CaseNeeds({
   if (items.length === 0) return null
   // An open case is why the case waits. It is not a proposal, so it is not in the action rows.
   const openCases = items.filter((it) => it.kind === 'open_case')
-  const decisions = items.filter((it) => it.kind !== 'open_case')
+  const steps = items.filter((it) => it.kind === 'failed_step')
+  const decisions = items.filter((it) => it.kind !== 'open_case' && it.kind !== 'failed_step')
   // Checkpoints, parked hunts and blocked runs keep the full card. With none, the first of the rest does; the others collapse.
   const fullCards = decisions.filter(blocks)
   const rest = decisions.filter((it) => !blocks(it))
@@ -367,6 +373,9 @@ function CaseNeeds({
       {error && <p role="alert">{error}</p>}
       {openFirst ? openBlock : decisionBlock}
       {openFirst ? decisionBlock : openBlock}
+      {steps.map((item) => (
+        <FailedStepNeed key={item.source_id} item={item} onChanged={onChanged} />
+      ))}
       {rows.length > 0 && (
         <div className="needs-more">
           <h3>{lead[0]?.kind === 'approval' ? 'More proposed actions' : 'Proposed actions'} · {rows.length}</h3>
@@ -497,6 +506,24 @@ function OpenCaseNeed({ item, action }: { item: NeedsYouItem; action?: ReactNode
           {again.said && <span className="needs-blocked" role="status">{again.said}</span>}
         </div>
       )}
+    </article>
+  )
+}
+
+/** A step that failed, is owed, or was never confirmed: what happened, then Run again and Mark dealt with. */
+function FailedStepNeed({ item, onChanged }: { item: NeedsYouItem; onChanged: () => void }) {
+  const waited = waiting(item.created_at)
+  return (
+    <article>
+      <span className="needs-head">
+        <span className="needs-dot" aria-hidden="true" />
+        Failed step{waited && ` · waiting ${waited}`}
+      </span>
+      <h3>{visibleText(item.title)}</h3>
+      {item.reason && <p className="needs-why">{item.reason}</p>}
+      <div className="needs-actions">
+        <FailedStepControls item={item} variant="case" onChanged={onChanged} />
+      </div>
     </article>
   )
 }
@@ -2263,6 +2290,7 @@ export function CasePage({
       onReject={reject}
       foldOf={(run) => reads[run]?.fold ?? null}
       onTab={chooseTab}
+      onChanged={() => void loadNeeds()}
       alarmAction={alarmAction}
     />
   )

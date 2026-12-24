@@ -26,7 +26,7 @@ export function isCaseAskAction(action: ApprovalAction): boolean {
  * Checkpoints, parked hunts, blocked runs, open cases, gates (a run) and rollouts stay on their own cards.
  */
 export function isCaseAskItem(item: NeedsYouItem): boolean {
-  if (item.kind === 'checkpoint' || item.kind === 'parked' || item.kind === 'blocked' || item.kind === 'open_case') return false
+  if (item.kind === 'checkpoint' || item.kind === 'parked' || item.kind === 'blocked' || item.kind === 'open_case' || item.kind === 'failed_step') return false
   if (item.kind === 'recommendation') return true
   if (item.run_id || item.checkpoint_id?.trim()) return false
   if (item.tool) return true
