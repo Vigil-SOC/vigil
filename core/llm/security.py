@@ -230,9 +230,7 @@ def _mask_text(text: str) -> str:
 # Personal-data masking (off unless the install-wide setting is on)
 # ---------------------------------------------------------------------------
 
-_PERSONAL = json.loads(
-    (Path(__file__).parent / "personal_data.json").read_text("utf8")
-)
+_PERSONAL = json.loads((Path(__file__).parent / "personal_data.json").read_text("utf8"))
 PERSONAL_DATA_KEY: str = _PERSONAL["key"]
 _CARD = re.compile(_PERSONAL["card"]["pattern"], re.ASCII)
 _IBAN = re.compile(_PERSONAL["iban"]["pattern"], re.ASCII)
@@ -251,8 +249,7 @@ def _luhn(digits: str) -> bool:
 def _is_card(digits: str) -> bool:
     """A brand's prefix at one of that brand's lengths, and Luhn."""
     branded = any(
-        len(digits) in b["lengths"]
-        and b["from"] <= digits[: len(b["from"])] <= b["to"]
+        len(digits) in b["lengths"] and b["from"] <= digits[: len(b["from"])] <= b["to"]
         for b in _PERSONAL["card"]["brands"]
     )
     return branded and _luhn(digits)

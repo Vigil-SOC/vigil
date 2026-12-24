@@ -40,13 +40,13 @@ from core.auth.permissions import permission_gate
 from core.deps import provide_agent_http
 from core.intent import COMPARE_STORE, window_text
 from core.llm import target
-from core.llm.security import PERSONAL_DATA_KEY, forget_personal_data_setting
 from core.llm.providers.registry import (
     COMPONENTS,
     ModelInfo,
     get_registry,
     is_valid_component,
 )
+from core.llm.security import PERSONAL_DATA_KEY, forget_personal_data_setting
 from core.model_assignment import (
     AssignmentRefused,
     ComponentAssignmentUpdate,
