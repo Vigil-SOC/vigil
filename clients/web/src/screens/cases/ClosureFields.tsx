@@ -7,7 +7,8 @@ import { inputCls } from './CaseSections'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, type CaseConflict } from './CaseConflicts'
 import { FeedIndicators } from './FeedIndicators'
-import { caseConflicts, errorDetail } from './caseFormat'
+import { caseConflicts, refusedText } from './caseFormat'
+import { useAuth } from '../../contexts/AuthContext'
 import { CLOSURE_CATEGORIES } from './useCases'
 
 /** What a closer says a Case turned out to be. `duplicate` is bookkeeping rather
@@ -164,6 +165,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
   /** The case moved under this close: re-read it behind the dialog. */
   onStale?: () => void
 }) {
+  const { refreshUser } = useAuth()
   const [category, setCategory] = useState<ClosureChoice>('')
   const [reason, setReason] = useState('')
   const [cause, setCause] = useState('')
@@ -202,7 +204,8 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
         setConflicts(moved)
         onStale?.()
       } else {
-        setErr(errorDetail(e, 'Couldn’t close the case'))
+        // the typed reason stays: the dialog keeps it across a refusal
+        setErr(refusedText(e, 'Couldn’t close the case', refreshUser, onStale))
       }
     } finally {
       setBusy(false)

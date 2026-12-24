@@ -2836,7 +2836,9 @@ export interface paths {
          *     are newest first; the audit run is ``run_id_for`` of the latest, never the
          *     shadow adjudication. ``linked_findings`` is one entry per linked finding
          *     that still exists, with ``source_link`` when the resolver can fill one.
-         *     ``opened_from`` is the first finding linked to the case.
+         *     ``opened_from`` is the first finding linked to the case. ``can_move``,
+         *     ``can_merge_across`` and ``can_claim`` answer for the reader with the
+         *     checks the move, merge and claim routes run; null in demo mode.
          *
          *     Args:
          *         case_id: The case ID
@@ -11531,7 +11533,9 @@ export interface paths {
          *     are newest first; the audit run is ``run_id_for`` of the latest, never the
          *     shadow adjudication. ``linked_findings`` is one entry per linked finding
          *     that still exists, with ``source_link`` when the resolver can fill one.
-         *     ``opened_from`` is the first finding linked to the case.
+         *     ``opened_from`` is the first finding linked to the case. ``can_move``,
+         *     ``can_merge_across`` and ``can_claim`` answer for the reader with the
+         *     checks the move, merge and claim routes run; null in demo mode.
          *
          *     Args:
          *         case_id: The case ID
@@ -14121,6 +14125,12 @@ export interface components {
             alerts_since_last_run: number;
             /** Assignee */
             assignee?: string | null;
+            /** Can Claim */
+            can_claim?: boolean | null;
+            /** Can Merge Across */
+            can_merge_across?: boolean | null;
+            /** Can Move */
+            can_move?: boolean | null;
             /** Case Id */
             case_id?: string | null;
             closure?: components["schemas"]["CaseClosureView"] | null;

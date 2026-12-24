@@ -2,6 +2,8 @@ import { NOT_CURRENT } from '../../shared/people'
 import { spanText } from '../../shared/duration'
 import { parseUtc, utcDayClock, utcWhen } from '../../shared/utc'
 import type { Schema } from '../../services/apiTypes'
+import { refusalOf } from '../../shared/decisionOffer'
+import { responseStatus } from '../../shared/errorText'
 import type { CaseInvestigationRef } from './useCases'
 
 export function when(value?: string | null): string {
@@ -28,6 +30,26 @@ export function errorDetail(error: unknown, fallback: string): string {
   const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
   if (typeof detail === 'string' && detail.trim()) return detail
   return (error as { message?: string })?.message || fallback
+}
+
+/** A case action refused for a permission the person no longer holds; it names no permission. */
+export const ACCESS_CHANGED = 'Your access no longer allows this. The option has been removed.'
+
+/**
+ * The words for a failed case action. A missing permission re-reads who the person is,
+ * so the control goes and there is nothing to retry; any refusal re-reads the case,
+ * so its own answers follow. "Confirm it's you" keeps its own handling.
+ */
+export function refusedText(error: unknown, fallback: string, refreshUser: () => Promise<void>, reloadCase?: () => void): string {
+  const refusal = refusalOf(error)
+  const status = responseStatus(error)
+  // A team rule refuses as a missing permission too (moving or merging off a team you left): re-read both.
+  if (refusal || status === 400 || status === 409) reloadCase?.()
+  if (refusal === 'permission') {
+    void refreshUser()
+    return ACCESS_CHANGED
+  }
+  return errorDetail(error, fallback)
 }
 
 /** The fields a 409 from a case edit says have moved, or null for any other failure. */

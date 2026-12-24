@@ -8,6 +8,7 @@ import {
   type RecheckTicket,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
+import { refusedText } from '../cases/caseFormat'
 import { EmptyState } from '../../shared/ui'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { utcDayClock } from '../../shared/utc'
@@ -37,8 +38,9 @@ function Row({ item, current, onOpen }: { item: RecheckQueueItem; current: boole
 }
 
 export default function ReviewScreen(_props: ConsoleScreenProps) {
-  const { hasPermission } = useAuth()
-  const canWrite = hasPermission('cases.write')
+  const { can, refreshUser } = useAuth()
+  const canConfirm = can('post /api/recheck-review/{ticket_id}/confirm')
+  const canOpen = can('post /api/recheck-review/{ticket_id}/case')
   const [pending, setPending] = useState<RecheckQueueItem[]>([])
   const [reviewed, setReviewed] = useState<RecheckQueueItem[]>([])
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')
@@ -89,7 +91,7 @@ export default function ReviewScreen(_props: ConsoleScreenProps) {
       setTicket(res.data)
       load(true)
     } catch (e) {
-      setTicketError(errorText(e, 'Could not record the call.'))
+      setTicketError(refusedText(e, 'Could not record the call.', refreshUser, () => load(true)))
     } finally {
       setBusy(false)
     }
@@ -103,7 +105,7 @@ export default function ReviewScreen(_props: ConsoleScreenProps) {
       setTicket((prev) => prev && { ...prev, case_id: res.data.case_id, can_open: false })
       load(true)
     } catch (e) {
-      setTicketError(errorText(e, 'Could not open a Case.'))
+      setTicketError(refusedText(e, 'Could not open a Case.', refreshUser, () => load(true)))
     } finally {
       setBusy(false)
     }
@@ -204,19 +206,21 @@ export default function ReviewScreen(_props: ConsoleScreenProps) {
                     )}
                   </div>
                 )}
-                {canWrite && (
+                {(canConfirm || canOpen) ? (
                   <div className="rev-calls">
-                    {CALLS.map((one) => (
+                    {canConfirm && CALLS.map((one) => (
                       <button key={one.call} type="button" className="btn" disabled={busy} onClick={() => void confirm(one.call)}>
                         {one.label}
                       </button>
                     ))}
-                    {ticket.can_open && !ticket.case_id && (
+                    {canOpen && ticket.can_open && !ticket.case_id && (
                       <button type="button" className="btn primary" disabled={busy} onClick={() => void openCase()}>
                         Open a Case
                       </button>
                     )}
                   </div>
+                ) : (
+                  <p className="muted">Recording a call needs access to edit cases.</p>
                 )}
               </>
             )}

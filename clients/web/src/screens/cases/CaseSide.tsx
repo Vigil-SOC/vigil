@@ -8,7 +8,7 @@ import { StatePill } from '../../shared/StatePill'
 import { useNoSideways } from '../../shared/useNoSideways'
 import { utcDay } from '../../shared/utc'
 import { commentCount, CommentsView, inputCls, SectionCard, TasksView, useComments, useResource, useTasks, type Resource } from './CaseSections'
-import { errorDetail, STALE_OWNER_NOTE, timeLeft, when } from './caseFormat'
+import { errorDetail, refusedText, STALE_OWNER_NOTE, timeLeft, when } from './caseFormat'
 import FindingPopup from '../dashboard/FindingPopup'
 import { entityShown, type RecallProvenance, type RunFold } from './caseFold'
 import { cardsByFinding, ruleLine, type CaseRuleCard } from './caseRuleLine'
@@ -200,7 +200,7 @@ function Alerts({ caseId, items }: { caseId: string; items: CaseLinkedFinding[] 
 
 type Related = { id: number; caseId: string; title: string; status: string; notes: string }
 
-/** Other Cases linked to this one, of any link type; hidden while loading, on a failed read, or when there are none.
+/** Other Cases linked to this one, of any link type; hidden while loading or when there are none, and a failed read says so.
  *  Links to restricted cases the reader can't see are a count only: never which ones. */
 function RelatedCases({ caseId }: { caseId: string }) {
   const { data, phase } = useResource<{ rows: Related[]; hidden: number }>(caseId, () =>
@@ -215,6 +215,7 @@ function RelatedCases({ caseId }: { caseId: string }) {
       })),
     })),
   )
+  if (phase === 'error') return <Block title="Related cases"><p className="muted">Couldn’t load related cases.</p></Block>
   if (phase !== 'ready' || !data || (!data.rows.length && !data.hidden)) return null
   return (
     <Block title="Related cases">
@@ -290,6 +291,7 @@ function NoteForm({ keys, onSaved, onCancel }: { keys: string[]; onSaved: (note:
   const [text, setText] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const { refreshUser } = useAuth()
   const save = async (e: FormEvent) => {
     e.preventDefault()
     if (!text.trim()) return
@@ -298,7 +300,7 @@ function NoteForm({ keys, onSaved, onCancel }: { keys: string[]; onSaved: (note:
     try {
       onSaved((await notesApi.create({ entity_key: entity, statement: text.trim() })).data)
     } catch (err) {
-      setError(errorDetail(err, 'Couldn’t save the note'))
+      setError(refusedText(err, 'Couldn’t save the note', refreshUser))
       setSaving(false)
     }
   }
@@ -332,7 +334,9 @@ function viaMeta(meta: string, row: RecallProvenance): string {
 }
 
 function Known({ fold, hasRun, keys, onWritten }: { fold: RunFold | null; hasRun: boolean; keys: string[]; onWritten?: () => void }) {
-  const canWrite = useAuth().hasPermission('findings.write')
+  const { can, refreshUser } = useAuth()
+  const canTell = can('post /api/memory/notes')
+  const canWithdraw = can('delete /api/memory/notes/{note_id}')
   const standing = useStandingNotes(keys)
   const [mine, setMine] = useState<Set<string>>(() => new Set())
   const [writing, setWriting] = useState(false)
@@ -374,7 +378,7 @@ function Known({ fold, hasRun, keys, onWritten }: { fold: RunFold | null; hasRun
     } catch (e) {
       // 404: someone withdrew it already, which is what was asked
       if ((e as { response?: { status?: number } })?.response?.status !== 404) {
-        setWriteError(errorDetail(e, 'Couldn’t withdraw the note'))
+        setWriteError(refusedText(e, 'Couldn’t withdraw the note', refreshUser))
         setBusy(null)
         return
       }
@@ -394,7 +398,7 @@ function Known({ fold, hasRun, keys, onWritten }: { fold: RunFold | null; hasRun
             <div key={card.key} className="side-card">
               <div className="side-clamp" title={card.text}>{card.text}</div>
               <div className="side-meta">{card.meta}</div>
-              {canWrite && card.noteId && (
+              {canWithdraw && card.noteId && (
                 <button type="button" className="side-more side-withdraw" disabled={busy !== null} onClick={() => withdraw(card.noteId!)}>
                   {busy === card.noteId ? 'Withdrawing…' : 'Withdraw'}
                 </button>
@@ -407,7 +411,7 @@ function Known({ fold, hasRun, keys, onWritten }: { fold: RunFold | null; hasRun
       {read?.peerSite && <p className="muted">{read.peerSite === 'none' ? 'No peer history: no site is declared.' : 'No peer history: the declared site could not be read.'}</p>}
       {standing.error && <p className="muted">Couldn’t load notes: {standing.error}</p>}
       {writeError && <p role="alert" className="text-crit">{writeError}</p>}
-      {canWrite && keys.length > 0 && (writing
+      {canTell && keys.length > 0 && (writing
         ? <NoteForm keys={keys} onSaved={saved} onCancel={() => setWriting(false)} />
         : <button type="button" className="side-tell" onClick={() => setWriting(true)}>+ Tell the agents something</button>)}
     </Block>

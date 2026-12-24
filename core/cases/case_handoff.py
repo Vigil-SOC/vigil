@@ -208,6 +208,31 @@ def _team_has_reader(session: Session, case: Case, team_id: str) -> bool:
     return any(principal_reads_case(case, member, session) for member in members)
 
 
+def may_take_from(
+    session: Session,
+    username: Optional[str],
+    team_id: str,
+    *,
+    user_id: Optional[str],
+    http: bool = True,
+) -> bool:
+    """Moving a case off ``team_id``, or merging it across teams: a member of
+    the team, or ``cases.move``. The move and merge routes and the case read ask this.
+    """
+    if _member(session, username, team_id):
+        return True
+    if http:
+        return missing_permission(user_id or "", "cases.move", session) is None
+    return permission_refusal("cases.move") is None
+
+
+def may_move(session: Session, case: Case, username: str, user_id: str) -> bool:
+    """The case read's answer to Move: as ``move_case`` checks before its destination."""
+    return case.status != CLOSED and may_take_from(
+        session, username, case.team_id, user_id=user_id
+    )
+
+
 def _may(
     session: Session, permission: str, *, user_id: Optional[str], http: bool
 ) -> None:
@@ -410,7 +435,7 @@ def move_case(
         raise MoveRefused(f"This case moved to {current}.", 409, "CASE_MOVED")
     if case.status == CLOSED:
         raise MoveRefused("A closed case cannot be moved.", 409, "CASE_CLOSED")
-    if not _member(session, username, case.team_id):
+    if not may_take_from(session, username, case.team_id, user_id=user_id, http=http):
         _may(session, "cases.move", user_id=user_id, http=http)
 
     if destination_team_id:
@@ -481,25 +506,37 @@ def move_case(
     return case
 
 
-def claim_case(session: Session, case_id: str, user: User):
-    """Assign to me: a current member takes an unowned or stale case."""
+def claim_refusal(session: Session, case: Case, user: User) -> Optional[SOCError]:
+    """Why ``user`` may not take ``case`` with Assign to me; None when they may.
+    ``claim_case`` raises it, and the case read answers ``can_claim`` from it."""
     if (
         user.service_account
         or owner_states(session, [user.username]).get(user.username) != CURRENT
     ):
-        raise MoveRefused("Assign to me is for a current person.", 400, "NOT_A_PERSON")
+        return MoveRefused("Assign to me is for a current person.", 400, "NOT_A_PERSON")
+    if not _member(session, user.username, case.team_id):
+        team_name = case.team.name if case.team is not None else case.team_id
+        return OwnerOffTeam(case.case_id, team_name)
+    stored = _blank(case.assignee)
+    if stored and owner_states(session, [stored]).get(stored) == CURRENT:
+        return MoveRefused(f"Already claimed by {stored}.", 409, "ALREADY_CLAIMED")
+    try:
+        require_owner_can_write(session, user.username)
+        require_owner_reads(session, case, user.username)
+    except SOCError as refused:
+        return refused
+    return None
+
+
+def claim_case(session: Session, case_id: str, user: User):
+    """Assign to me: a current member takes an unowned or stale case."""
     case = session.get(Case, case_id, with_for_update=True)
     # A restricted case the caller can't read is not there (#4354).
     if case is None or not may_read_case(case):
         raise NotFoundError(f"Case {case_id} not found")
-    team_name = case.team.name if case.team is not None else case.team_id
-    if not _member(session, user.username, case.team_id):
-        raise OwnerOffTeam(case_id, team_name)
+    if (refused := claim_refusal(session, case, user)) is not None:
+        raise refused
     stored = _blank(case.assignee)
-    if stored and owner_states(session, [stored]).get(stored) == CURRENT:
-        raise MoveRefused(f"Already claimed by {stored}.", 409, "ALREADY_CLAIMED")
-    require_owner_can_write(session, user.username)
-    require_owner_reads(session, case, user.username)
     case.assignee = user.username
     case.updated_at = utcnow()
     session.flush()
@@ -672,7 +709,7 @@ def move_reopened_archived_team(session: Session, case_id: str) -> None:
 
 def require_merge_source(session: Session, username: str, team_id: str) -> None:
     """A cross-team merge needs membership of the source team or ``cases.move``."""
-    if _member(session, username, team_id):
-        return
     user = session.scalar(select(User).where(User.username == username))
-    deny_unless(user.user_id if user is not None else "", "cases.move", session)
+    user_id = user.user_id if user is not None else ""
+    if not may_take_from(session, username, team_id, user_id=user_id):
+        deny_unless(user_id, "cases.move", session)
