@@ -284,8 +284,11 @@ def append_update(
     the ids linked and unlinked. A write that changes nothing appends nothing.
     """
     changed = [k for k in after if before.get(k) != after[k]]
-    # A close is CaseWorkflowService.close_case's entry; not a second one here.
-    if after.get("status") == "closed" and "status" in changed:
+    # A close is close_case's entry, and a reopen reopen_case's (#7003): not a
+    # second one here.
+    if "status" in changed and (after["status"] == "closed") != (
+        before.get("status") == "closed"
+    ):
         changed.remove("status")
     linked, unlinked = list(findings[0]), list(findings[1])
     if linked or unlinked:

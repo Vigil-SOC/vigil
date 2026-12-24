@@ -17,8 +17,8 @@ from core.cases.agent_closure import (
 )
 from core.cases.case_collaboration_service import remove_watchers_who_cannot_read
 from core.cases.case_handoff import (
-    move_reopened_archived_team,
     owner_on_team,
+    record_reopen,
     require_merge_source,
 )
 from core.cases.closure import (
@@ -121,6 +121,14 @@ def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
     flag_modified(target, "activities")
 
 
+def _authority(run_id: Optional[str]) -> Optional[dict]:
+    """What let this model close: the run's workflow tier, or the fleet's (#7003)."""
+    from core.cases.agent_closure import run_agent
+    from core.response.ceiling import close_authority
+
+    return close_authority(run_id or run_agent()[1])
+
+
 class CaseWorkflowService:
     """Service for case lifecycle workflows."""
 
@@ -146,6 +154,9 @@ class CaseWorkflowService:
         by_model: bool = False,
         take_ownership: bool = True,
         step_score: Optional[dict] = None,
+        reason: Optional[str] = None,
+        run_id: Optional[str] = None,
+        no_conclusion: bool = False,
     ):
         """Mark a case closed and record its closure metadata.
 
@@ -213,6 +224,12 @@ class CaseWorkflowService:
         same save named an owner (``take_ownership=False``). A closer who does
         not resolve, cannot read the case, or is off its team leaves the owner
         alone and the close still lands.
+
+        **The trail entry** (#7003) keeps ``reason`` beside the hash, else the
+        text that picks the standing reason. A determining close over a standing
+        determination records what it ``replaces``, read here from the locked
+        row before it is overwritten. ``run_id`` is a run's own close, for the
+        entry's authority; ``no_conclusion`` marks a case created closed.
         """
         if false_positive_cause is _CAUSE_OMITTED:
             stated_cause: object = _CAUSE_OMITTED
@@ -252,6 +269,32 @@ class CaseWorkflowService:
             category is not ClosureCategory.UNSPECIFIED
             or closure.closure_category == ClosureCategory.UNSPECIFIED.value
         )
+        # The determination this close overwrites, as stored. The closer only as
+        # a principal id: a stored closer that is text may be a name, which the
+        # hash must never hold, so it is marked unresolved instead.
+        replaces = None
+        if (
+            determining
+            and closure is not None
+            and closure.closure_category != ClosureCategory.UNSPECIFIED.value
+        ):
+            from core.storage.models import Principal
+
+            resolved = bool(closure.closed_by) and (
+                session.get(Principal, closure.closed_by) is not None
+            )
+            replaces = {
+                "category": closure.closure_category,
+                "channel": closure.close_channel,
+                "closed_at": (
+                    closure.closed_at.isoformat() if closure.closed_at else None
+                ),
+                **(
+                    {"closed_by": closure.closed_by}
+                    if resolved
+                    else {"closed_by_unresolved": True}
+                ),
+            }
         # Whether this close agrees with the one that stands: the same category
         # and no reopen between (a reopen clears the state).
         agrees = (
@@ -284,6 +327,7 @@ class CaseWorkflowService:
             closure.closed_by_text = actor_text
             closure.close_channel = channel
 
+        stated = None
         if determining:
             stated = next(
                 (
@@ -363,6 +407,12 @@ class CaseWorkflowService:
                 sampled=closure.sampled_at is not None,
                 evidence_opened=closure.evidence_opened,
                 step_score=step_score,
+                channel=channel,
+                reason=reason or stated,
+                replaces=replaces,
+                run_id=run_id,
+                no_conclusion=no_conclusion,
+                authority=_authority(run_id) if by_model else None,
             )
             if determining and take_ownership:
                 self._take_on_close(session, case)
@@ -419,7 +469,9 @@ class CaseWorkflowService:
             session, case.case_id, {"assignee": previous}, {"assignee": new}
         )
 
-    def reopen_case(self, session: Session, case_id: str) -> None:
+    def reopen_case(
+        self, session: Session, case_id: str, reason: Optional[str] = None
+    ) -> None:
         """Retract what closing the Case determined, keeping what it wrote.
 
         A Case is reopened because its determination was wrong or premature, so
@@ -447,7 +499,8 @@ class CaseWorkflowService:
             # The draw does not outlive the determination it was taken from.
             closure.sampled_at = None
             closure.false_positive_cause = None
-        move_reopened_archived_team(session, case_id)
+        # One entry, with the reason beside the hash and any archived-team move.
+        record_reopen(session, case_id, reason)
         from core.response.approval_service import reopen_settled
 
         # What the close settled is asked again (#5107).

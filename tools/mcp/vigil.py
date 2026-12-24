@@ -397,8 +397,12 @@ def update_case(
     priority: Optional[str] = None,
     assignee: Optional[str] = None,
     add_note: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> str:
-    """Update a case. Closing or reopening records the closure row."""
+    """Update a case. Closing or reopening records the closure row.
+
+    When you close or reopen it, say why in ``reason``: it goes on the case's
+    Record. A reason with no status change is refused."""
     return _call(
         tool_registry.update_case,
         case_id=case_id,
@@ -408,6 +412,7 @@ def update_case(
         priority=priority,
         assignee=assignee,
         add_note=add_note,
+        reason=reason,
     )
 
 
@@ -1544,6 +1549,7 @@ def close_case(
     false_positive_reason: Optional[str] = None,
     closure_notes: Optional[str] = None,
     false_positive_cause: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> str:
     """
     Properly close a case with closure metadata.
@@ -1560,6 +1566,8 @@ def close_case(
         false_positive_cause: Optional cause (expected, too_broad, data, other).
             Omit it to leave a standing cause. A value outside that set closes nothing.
             A valid cause on any other category is dropped.
+        reason: Why you close it, for the case's Record. Left out, the first of
+            the false-positive reason, root cause, executive summary and notes.
 
     Example:
         close_case("case-123", "resolved",
@@ -1627,6 +1635,7 @@ def close_case(
                 false_positive_reason=false_positive_reason,
                 closure_notes=closure_notes,
                 by_model=True,
+                reason=reason,
                 **cause_arg,
             )
             if closure is None:

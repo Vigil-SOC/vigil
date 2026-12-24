@@ -204,8 +204,27 @@ def _move(p: Mapping[str, Any]) -> str:
 
 
 def _reopen_team(p: Mapping[str, Any]) -> str:
+    """A reopen, and the move onto the default team when its team was archived.
+
+    Before #7003 the move was an entry of its own beside the reopen's status
+    change (``automatic``), so it reads as the move, not a second reopen.
+    """
     dest = str(p.get("to_team_name") or "").strip() or "the default team"
-    return f"Reopened the case onto {dest}, team archived, automatic"
+    if p.get("automatic"):
+        return f"Moved the reopened case onto {dest}, team archived, automatic"
+    if p.get("team_archived"):
+        return f"Reopened the case onto {dest}, its team archived"
+    return "Reopened the case"
+
+
+def _close(p: Mapping[str, Any]) -> str:
+    """A close, with what it concluded; a case created closed concluded nothing."""
+    if p.get("no_conclusion"):
+        return "Closed the case with no conclusion"
+    category = p.get("category")
+    if category and category != "unspecified":
+        return f"Closed the case as {_word(category)}"
+    return "Closed the case"
 
 
 def _findings(verb: str, key: str) -> Callable[[Mapping[str, Any]], str]:
@@ -635,7 +654,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.watcher.add": "Added a watcher to the case",
     "case.watcher.remove": "Removed a watcher from the case",
     "case.escalate": "Escalated the case",
-    "case.close": "Closed the case",
+    "case.close": _close,
     "case.create": "Opened the case",
     "team.created": "Created a team",
     "team.renamed": "Renamed a team",

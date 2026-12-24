@@ -972,12 +972,19 @@ def update_case(
     priority: Optional[str] = None,
     assignee: Optional[str] = None,
     add_note: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> Args:
     if refusal := permission_refusal("cases.write"):
         return refusal
     status = status or None  # blank is no change
     if status is not None:
         _check_status(status)
+    reason = (reason or "").strip() or None
+    if reason and status is None:
+        return {
+            "error": "A reason goes with a close or a reopen: send the status "
+            "it explains, or leave the reason out"
+        }
     from core.time import utcnow
 
     data = _reached()
@@ -985,6 +992,13 @@ def update_case(
     if not case:
         raise case_gone(case_id)
     change = status_change(case.get("status"), status)
+    # Vigil's own agent (a run's or console chat's signed claims) says why it
+    # reopens; an outside /mcp client may leave it out (#7003).
+    if change is StatusChange.REOPEN and not reason and current_claims() is not None:
+        return {
+            "error": "Say why you are reopening the case: send a reason with the "
+            "status. Nothing was changed."
+        }
     # Before anything is written, so a held close leaves the case as it was.
     if change is StatusChange.CLOSE and (
         refusal := held_close(
@@ -1080,8 +1094,14 @@ def update_case(
                 closed_by=actor(),
                 by_model=change is StatusChange.CLOSE,
                 take_ownership=assignee is None,
+                reason=reason,
             )
     result: Args = {"success": True, "case_id": case_id}
+    if reason and not change:
+        result["reason_note"] = (
+            f"the case was already {status}; the rest was saved and the reason "
+            "was not recorded"
+        )
     if run_title:
         from core.workflows.run_bridge_router import _retitle_case
 

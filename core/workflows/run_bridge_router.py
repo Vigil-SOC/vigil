@@ -1631,6 +1631,7 @@ def _close_by_run(
             closed_by=run_id,
             closure_notes=notes,
             by_model=True,
+            run_id=run_id,
             step_score=quoted,
             **({"false_positive_cause": cause.value} if cause else {}),
         )

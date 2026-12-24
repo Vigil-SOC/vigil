@@ -3774,20 +3774,6 @@
         "title": "CaseSearchResult",
         "type": "object"
       },
-      "CaseSuccessResponse": {
-        "description": "Mutation that only reports whether it landed.",
-        "properties": {
-          "success": {
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "success"
-        ],
-        "title": "CaseSuccessResponse",
-        "type": "object"
-      },
       "CaseSummaryResponse": {
         "properties": {
           "by_priority": {
@@ -3921,6 +3907,17 @@
             ],
             "title": "Priority"
           },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
           "status": {
             "anyOf": [
               {
@@ -3951,6 +3948,31 @@
           }
         },
         "title": "CaseUpdate",
+        "type": "object"
+      },
+      "CaseUpdateResponse": {
+        "description": "A case edit. ``reason_note`` says a sent reason was not recorded, and why.",
+        "properties": {
+          "reason_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Note"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success"
+        ],
+        "title": "CaseUpdateResponse",
         "type": "object"
       },
       "CeilingBody": {
@@ -4350,6 +4372,17 @@
               }
             ],
             "title": "Lessons Learned"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "recommendations": {
             "anyOf": [
@@ -5586,6 +5619,34 @@
             "description": "That call's arguments, verbatim: approving releases exactly these.",
             "title": "Args"
           },
+          "blocked": {
+            "anyOf": [
+              {
+                "enum": [
+                  "permission",
+                  "four_eyes"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why can_approve is false: the caller lacks the permission to decide, or four-eyes refuses the proposer. None when nothing blocks.",
+            "title": "Blocked"
+          },
+          "can_approve": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A proposal: whether the caller may approve (or accept) it now. False under four-eyes for who proposed it, or without the permission.",
+            "title": "Can Approve"
+          },
           "can_carry_out": {
             "anyOf": [
               {
@@ -5597,6 +5658,18 @@
             ],
             "description": "An approval or checkpoint: whether Vigil can carry the step out. False is a recommendation: Accept records it as accepted, not carried out.",
             "title": "Can Carry Out"
+          },
+          "can_reject": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A proposal: whether the caller may reject it.",
+            "title": "Can Reject"
           },
           "case_id": {
             "anyOf": [
@@ -10586,7 +10659,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CaseSuccessResponse"
+                  "$ref": "#/components/schemas/CaseUpdateResponse"
                 }
               }
             },
