@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { stepUpDetailOf } from '../../services/stepUp'
+import { refusalOf } from '../../shared/decisionOffer'
 import { Icon } from '../../shared/icons'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { MeterBar } from '../../shared/MeterBar'
@@ -100,14 +101,18 @@ function outcomeLine(h: HistoryEntry): { text: string; tone: string } {
   return { text: `Applied${by} · ${h.note}`, tone: h.improved ? 'good' : h.improved === false ? 'poor' : 'muted' }
 }
 
-function UndoButton({ entry, onUndo }: { entry: HistoryEntry; onUndo: (h: HistoryEntry) => Promise<void> }) {
+function UndoButton({ entry, onUndo, onRefused }: { entry: HistoryEntry; onUndo: (h: HistoryEntry) => Promise<void>; onRefused: () => void }) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   const back = useModelUndo(entry)
   const run = () => {
     setBusy(true)
     setFailed(false)
-    onUndo(entry).catch((e) => { setBusy(false); if (!stepUpDetailOf(e)) setFailed(true) })
+    onUndo(entry).catch((e) => {
+      setBusy(false)
+      if (refusalOf(e) === 'permission') onRefused()
+      else if (!stepUpDetailOf(e)) setFailed(true)
+    })
   }
   return (
     <>
@@ -130,11 +135,15 @@ export function HistoryPanel({ items, canUndo, onUndo, openSuggestion }: {
   openSuggestion: (id: string) => void
 }) {
   const [all, setAll] = useState(false)
+  // an undo refused for a missing permission; the re-read takes the Undo links away
+  const [lost, setLost] = useState(false)
   const shown = all ? items : items.slice(0, HISTORY_SHOWN)
   return (
     <section className="spv-card spv-side" aria-label="History">
       <h3>History</h3>
       {items.length === 0 && <p className="spv-quiet">Nothing applied or dismissed yet.</p>}
+      {lost && <p className="spv-outcome poor" role="alert">Your role can no longer undo changes.</p>}
+      {!canUndo && !lost && items.some((h) => h.undoable) && <p className="spv-quiet">Undoing a change needs access to change AI autonomy.</p>}
       {shown.map((h) => {
         const o = outcomeLine(h)
         return (
@@ -143,7 +152,7 @@ export function HistoryPanel({ items, canUndo, onUndo, openSuggestion }: {
             <span className={`spv-outcome ${o.tone}`}>
               {o.text}
               {h.result && <> <ResultVerdict result={h.result} /></>}
-              {canUndo && h.undoable && <UndoButton entry={h} onUndo={onUndo} />}
+              {canUndo && h.undoable && <UndoButton entry={h} onUndo={onUndo} onRefused={() => setLost(true)} />}
             </span>
             {h.result && <ResultMeasured result={h.result} />}
             {!!h.result?.incidents && <span className="spv-note">{h.note}</span>}

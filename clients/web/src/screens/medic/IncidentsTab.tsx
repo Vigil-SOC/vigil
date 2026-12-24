@@ -184,8 +184,8 @@ export function IncidentsTab({ status, incidentId, open }: {
           rows={rows}
           rowKey={(r) => `${r.child ? 'c:' : ''}${r.inc.incident_id}`}
           phase={list.phase}
-          error="Couldn't load incidents."
-          onRetry={list.reload}
+          error={list.refused ? "Incidents are not shown: your role can't read Medic." : "Couldn't load incidents."}
+          onRetry={list.refused ? undefined : list.reload}
           onRowClick={(r) => open(r.inc.incident_id)}
           loadingMessage="Loading incidents…"
           emptyMessage={

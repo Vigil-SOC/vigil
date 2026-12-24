@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import { configApi, consoleApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { Icon } from '../../shared/icons'
@@ -59,6 +60,7 @@ export default function HealthScreen({ go }: ConsoleScreenProps) {
       <div className="px-[22px] pb-3">
         <Card title="Approvals waiting" note="runs parked on a person">
           {approvals.phase === 'loading' && <EmptyState loading compact icon="clock" title="Loading approvals…" />}
+          {approvals.phase === 'refused' && <EmptyState compact icon="info" title="Approvals are not shown" body="Your role can’t read approvals." />}
           {approvals.phase === 'error' && <EmptyState error compact icon="alert" title="Couldn’t load approvals" body={approvals.error} primary={{ label: 'Retry', onClick: approvals.reload, icon: 'refresh' }} />}
           {/* the hook keeps the last good count through a failed poll; say so */}
           {approvals.phase === 'ready' && approvals.error && (
@@ -85,6 +87,7 @@ export default function HealthScreen({ go }: ConsoleScreenProps) {
       <div className="px-[22px] pb-6">
         <Card title="Recent workflow runs by kind" note={`most recent ${RUNS_PER_WORKFLOW} runs per workflow, not lifetime totals`}>
           {runs.phase === 'loading' && <EmptyState loading compact icon="flow" title="Loading runs…" />}
+          {runs.phase === 'refused' && <EmptyState compact icon="info" title="Runs are not shown" body="Your role can’t read workflow runs." />}
           {runs.phase === 'error' && <EmptyState error compact icon="alert" title="Couldn’t load runs" body={runs.error} primary={{ label: 'Retry', onClick: runs.reload, icon: 'refresh' }} />}
           {runs.phase === 'ready' && runs.unread.length > 0 && (
             <p className="text-xs text-high mb-3" role="status">
@@ -104,6 +107,7 @@ export default function HealthScreen({ go }: ConsoleScreenProps) {
       <div className="px-[22px] pb-6">
         <Card title="Known-answer probes" note="synthetic findings the daemon triages daily and grades against a known answer">
           {probes.phase === 'loading' && <EmptyState loading compact icon="shield" title="Loading probes…" />}
+          {probes.phase === 'refused' && <EmptyState compact icon="info" title="Probes are not shown" body="Your role can’t read findings." />}
           {probes.phase === 'error' && <EmptyState error compact icon="alert" title="Couldn’t load probes" body={probes.error} primary={{ label: 'Retry', onClick: probes.reload, icon: 'refresh' }} />}
           {probes.phase === 'ready' && (
             probes.probes.length === 0 ? (
@@ -119,10 +123,12 @@ export default function HealthScreen({ go }: ConsoleScreenProps) {
 }
 
 function ReleaseCard() {
-  const { hasPermission } = useAuth()
-  const canCheck = hasPermission('platform.write')
+  const { can, refreshUser } = useAuth()
+  const canCheck = can('post /api/config/release-check')
+  // a check refused for a missing permission: say so; the re-read takes the button away
   const [running, setRunning] = useState('Loading…')
   const [result, setResult] = useState<Schema<'ReleaseCheck'> | string>('Not checked')
+  const [lost, setLost] = useState(false)
   const checking = result === 'Checking…'
   const target = typeof result !== 'string' && result.upgrade_available ? result.latest_version : null
 
@@ -139,8 +145,9 @@ function ReleaseCard() {
     try {
       const { data } = await configApi.checkForUpdates()
       setResult(data)
-    } catch {
-      setResult('Unavailable. Try again later.')
+    } catch (e) {
+      if (refusalOf(e) === 'permission') { void refreshUser(); setLost(true); setResult('Not checked') }
+      else setResult('Unavailable. Try again later.')
     }
   }
 
@@ -167,6 +174,8 @@ function ReleaseCard() {
             <span className="text-xs text-tx-3">The Vigil server will contact GitHub when you check.</span>
           </div>
         )}
+        {lost && <p className="text-xs text-high" role="alert">Your role can no longer check for updates.</p>}
+        {!canCheck && !lost && <p className="text-xs text-tx-3">Checking for updates needs access to change platform settings.</p>}
       </div>
     </Card>
   )
