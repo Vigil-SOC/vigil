@@ -14,14 +14,16 @@ const NOT_RUNNING_REASON =
 interface Props {
   entries: CatalogEntry[]
   busy: string | null
-  onConnect: (integration: IntegrationMetadata) => void
-  /** a server with no setup fields has nothing to configure: it is only switched on */
-  onTurnOn: (server: string) => void
+  /** absent: the person can't save an integration's settings, so no Connect or Set up */
+  onConnect?: (integration: IntegrationMetadata) => void
+  /** a server with no setup fields has nothing to configure: it is only switched on. Absent: the person can't switch it */
+  onTurnOn?: (server: string) => void
   /** a server that signs in with OAuth: open its details drawer (sign-in + switch), changing nothing */
   onSetUp: (server: string) => void
   /** an entry already connected: open it where it is managed */
   onManage: (entry: CatalogEntry) => void
-  onBuild: () => void
+  /** absent: the person can't build one */
+  onBuild?: () => void
 }
 
 /** Catalog: one filter bar over a card grid of what the console offers. No health summary: that is management's. */
@@ -37,13 +39,15 @@ export default function AddIntegrationTab({ entries, busy, onConnect, onTurnOn, 
     <>
       <IntegrationFilterBar value={applied} onChange={setFilters} categories={labels} />
 
-      <div className="int-custom-cta">
-        <span className="min-w-0">
-          <b>Can’t find your integration?</b>
-          <span className="int-sub">Build a custom connection to a tool that isn’t listed.</span>
-        </span>
-        <button className="btn ghost" onClick={onBuild}><Icon name="sparkle" /> Build custom integration</button>
-      </div>
+      {onBuild && (
+        <div className="int-custom-cta">
+          <span className="min-w-0">
+            <b>Can’t find your integration?</b>
+            <span className="int-sub">Build a custom connection to a tool that isn’t listed.</span>
+          </span>
+          <button className="btn ghost" onClick={onBuild}><Icon name="sparkle" /> Build custom integration</button>
+        </div>
+      )}
 
       {entries.length === 0 && (
         <EmptyState compact icon="link" title="Nothing to add" body="This console offers no integrations." />
@@ -68,6 +72,8 @@ export default function AddIntegrationTab({ entries, busy, onConnect, onTurnOn, 
             // an OAuth server is set up in its drawer first, not switched on blind (#6741)
             const offerSignIn = offerConnect && !e.integration && !!e.signsIn
             const action = offerSetup || offerSignIn ? 'Set up' : offerConnect ? (e.integration ? 'Connect' : 'Turn on') : 'Manage'
+            // the person may take this action: Manage and an OAuth Set up only open a drawer
+            const allowed = action === 'Manage' || offerSignIn || (e.integration ? !!onConnect : !!onTurnOn)
             return (
               <div key={e.key} className="int-card">
                 <div className="int-card-head">
@@ -81,19 +87,21 @@ export default function AddIntegrationTab({ entries, busy, onConnect, onTurnOn, 
                     <span title={e.category}>{e.category}</span>
                     {state && <span className={`int-card-state${e.notRunning || e.awaitsSignIn ? ' stopped' : ' on'}`}>{state}</span>}
                   </span>
-                  <button
-                    className="btn int-act"
-                    disabled={busy === e.server}
-                    aria-label={`${action} ${e.name}`}
-                    onClick={() =>
-                      action === 'Manage' ? onManage(e)
-                        : e.integration ? onConnect(e.integration)
-                        : offerSignIn ? onSetUp(e.server)
-                        : onTurnOn(e.server)
-                    }
-                  >
-                    {action}
-                  </button>
+                  {allowed && (
+                    <button
+                      className="btn int-act"
+                      disabled={busy === e.server}
+                      aria-label={`${action} ${e.name}`}
+                      onClick={() =>
+                        action === 'Manage' ? onManage(e)
+                          : e.integration ? onConnect?.(e.integration)
+                          : offerSignIn ? onSetUp(e.server)
+                          : onTurnOn?.(e.server)
+                      }
+                    >
+                      {action}
+                    </button>
+                  )}
                 </div>
               </div>
             )
