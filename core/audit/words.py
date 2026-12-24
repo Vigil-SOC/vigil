@@ -280,7 +280,9 @@ def _alarm(p: Mapping[str, Any]) -> str:
     # The follow-up (#7020).
     if event == "followed_up":
         late = (
-            " late, as Vigil was not running when it fell due" if p.get("late") else ""
+            " late, as Vigil was not running when it fell due"
+            if p.get("sent_late")
+            else ""
         )
         return (
             f"Followed up{late}: nobody took the attack within "

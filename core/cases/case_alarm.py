@@ -610,7 +610,8 @@ def _tick_case(
         _blank(case.assignee),
         None,
         False,
-        followup={"minutes": minutes, "late": late or None},
+        # "late" itself is a reserved trail key.
+        followup={"minutes": minutes, "sent_late": late or None},
     )
     alarm["timer_at"], alarm["waiting"] = None, True
     alarm["followups"] = int(alarm.get("followups") or 0) + 1
