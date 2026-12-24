@@ -12,6 +12,8 @@ Endpoints (registered under /api/ai):
   POST   /model-comparisons/{id}/stop      — end a running comparison
   GET    /model-comparisons/schedule       — the scheduled window and its last outcome
   PUT    /model-comparisons/schedule       — set or clear the window (#6078)
+  GET    /personal-data-masking  — whether model input is masked of personal data (#7002)
+  PUT    /personal-data-masking  — switch it on or off
   GET    /model-record           — each model's evidence per function (#6060)
   GET    /route-profiles         — each served route's request shapes and what was learned (#6334)
   POST   /route-profiles/validate — check site-layer text against the profile format
@@ -44,6 +46,7 @@ from core.llm.providers.registry import (
     get_registry,
     is_valid_component,
 )
+from core.llm.security import PERSONAL_DATA_KEY, forget_personal_data_setting
 from core.model_assignment import (
     AssignmentRefused,
     ComponentAssignmentUpdate,
@@ -302,6 +305,46 @@ def set_comparison_schedule(
     ):
         raise HTTPException(status_code=500, detail="the window was not saved")
     return scheduled_comparison.status()
+
+
+class PersonalDataMasking(BaseModel):
+    enabled: bool
+
+
+@router.get("/personal-data-masking", response_model=PersonalDataMasking)
+def get_personal_data_masking():
+    try:
+        row = get_config_service().read_system_config(PERSONAL_DATA_KEY) or {}
+    except Exception:
+        logger.exception("personal-data masking setting could not be read")
+        raise HTTPException(
+            status_code=503, detail="the setting could not be read"
+        ) from None
+    return PersonalDataMasking(enabled=row.get("enabled") is True)
+
+
+@router.put(
+    "/personal-data-masking",
+    response_model=PersonalDataMasking,
+    dependencies=_SETTINGS_WRITE,
+)
+def set_personal_data_masking(
+    payload: PersonalDataMasking,
+    request: Request,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Install-wide: payment cards, IBANs and US SSNs out of model input (#7002)."""
+    if not get_config_service(str(current_user.user_id)).set_system_config(
+        key=PERSONAL_DATA_KEY,
+        value={"enabled": payload.enabled},
+        description="Mask payment cards, IBANs and US SSNs in model input",
+        config_type="llm",
+        change_reason=f"personal_data_masking={'on' if payload.enabled else 'off'}",
+        via=request_via(request),
+    ):
+        raise HTTPException(status_code=500, detail="the setting was not saved")
+    forget_personal_data_setting()
+    return payload
 
 
 # Declared before /{comparison_id} so "side-by-side" is not read as an id.
