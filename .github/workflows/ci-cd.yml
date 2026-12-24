@@ -79,6 +79,12 @@ jobs:
       - name: Run status-write gate
         run: python scripts/check_status_writes.py
 
+      # A case is written only once taken through case_for_write, and a list on
+      # it added to under that lock (#6964): an addition made at the same moment
+      # is never written away.
+      - name: Run case-write gate
+        run: python scripts/check_case_writes.py
+
       # The Claude Code client declares its `vigil` MCP server in plugin.json.
       # Gates, because a plugin without the entry still installs and validates.
       - name: Run Claude Code client gate

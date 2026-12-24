@@ -1,7 +1,7 @@
 {
   "name": "vigil-mcp-connectors",
   "private": true,
-  "description": "npx connectors from the MCP catalog (descriptors' mcp_servers and mcp-config.json), installed into the MCP runner image and, by start.sh, on host-native installs at the exact versions it pins. Keep the two in step.",
+  "description": "npx connectors from the MCP catalog (the descriptors' mcp_servers), installed into the MCP runner image and, by start.sh, on host-native installs at the exact versions it pins. Keep the two in step.",
   "dependencies": {
     "@burtthecoder/mcp-shodan": "1.0.43",
     "@burtthecoder/mcp-virustotal": "1.0.42",

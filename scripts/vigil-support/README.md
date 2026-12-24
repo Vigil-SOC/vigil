@@ -64,7 +64,7 @@ with no install found each is an empty directory with a `not collected` entry.
 | --- | --- |
 | `configuration/env` | the checkout's `.env` (native, compose) |
 | `configuration/compose-config.yml` | `docker compose -p <project> -f <files> config` (compose, desktop). The project and files come from the `com.docker.compose.project` and `...config_files` container labels, else the checkout's `infra/docker/docker-compose.yml` or the Desktop's staged copy. If interpolation fails (the Desktop injects its tokens at launch) the uninterpolated file is used. |
-| `configuration/state/` | `backups.json` and `detection_sources.json` (State Directory, see below), `mcp-config.json`, `INTENT.md`, `.vigil-autostart` (checkout, else State Directory) |
+| `configuration/state/` | `backups.json` and `detection_sources.json` (State Directory, see below), `INTENT.md`, `.vigil-autostart` (checkout, else State Directory) |
 | `configuration/deployment/` | native, compose: `infra/docker/` compose, OpenTelemetry, Prometheus and Bifrost config plus Grafana provisioning YAML. Desktop: its staged compose file. |
 | `configuration/never-included/` | see below |
 | `health/*.json`, `health/*.txt` | `curl` of the API `/api/health` (`VIGIL_API_URL`), daemon `:9091/health` and `/status`, webhook receiver `:8081/health`, agent `:6989` and `:6990` `/healthz`, Bifrost `:8080/health`, stored as returned. An endpoint that does not answer is `not collected` with curl's message. |

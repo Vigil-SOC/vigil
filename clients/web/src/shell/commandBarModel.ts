@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useState } from 'react'
-import { useAuth } from '../contexts/AuthContext'
+import type { RouteKey } from '../contexts/AuthContext'
 import { casesApi, configApi, findingsApi, searchApi, workflowApi } from '../services/api'
 import type { Schema } from '../services/apiTypes'
 import type { IconName } from '../shared/icons'
@@ -32,9 +32,21 @@ export interface BindEnv {
   openCaseId: string | null
   jira: JiraReadiness
   attachment: HuntAttachment | null
-  /** automation.write, which /build needs */
-  canBuild: boolean
+  /** Whether the person's role may call a route; a command it cannot run is refused with what it needs. */
+  can: (route: RouteKey) => boolean
 }
+
+/** The route a command calls, and the kind of access it takes in words, never a permission key or a role. */
+interface Needs {
+  route: RouteKey
+  access: string
+}
+
+const RUN_WORKFLOW: Needs = { route: 'post /api/workflows/{workflow_id}/execute', access: 'access to run workflows' }
+const CHAT: Needs = { route: 'post /api/claude/chat/stream', access: 'chat access' }
+
+/** The answer to a command typed in full that the person cannot run. */
+export const accessNeeded = (command: LiveCommand) => `${command.name} needs ${command.needs.access}, which your account does not have.`
 
 /** What a run may reach in the console around the bar. */
 export interface RunContext extends BindEnv {
@@ -65,6 +77,7 @@ export interface LiveCommand extends CommandText {
   /** The workflow it starts, when it starts one. */
   workflowId?: string
   args: Args
+  needs: Needs
   /** Why a resolved line cannot run yet. */
   blocked?: (target: Bound, env: BindEnv) => string | null
   preview: (target: Bound, env: BindEnv) => { line: string; note?: string }
@@ -108,6 +121,7 @@ export const COMMANDS: CommandDef[] = [
     later: false,
     takesFile: true,
     workflowId: 'incident-response',
+    needs: RUN_WORKFLOW,
     args: { kind: 'free', rows: 'alert' },
     blocked: ({ text }) => (text ? null : 'Add a finding id or context'),
     preview: ({ text }, { attachment }) => ({ line: `Run incident response for ${text}${attachment?.status === 'ready' ? ` with ${attachment.name}` : ''}` }),
@@ -135,6 +149,7 @@ export const COMMANDS: CommandDef[] = [
     later: false,
     takesFile: true,
     workflowId: 'threat-hunt',
+    needs: RUN_WORKFLOW,
     args: { kind: 'free' },
     blocked: ({ text }, { attachment }) => {
       if (huntHypothesis(text, attachment)) return null
@@ -178,6 +193,7 @@ export const COMMANDS: CommandDef[] = [
     desc: "Watch a case's latest run",
     runs: 'Opens Watch a run',
     later: false,
+    needs: { route: 'get /api/cases/{case_id}', access: 'access to read cases' },
     args: { kind: 'ref', ref: 'case' },
     preview: ({ id }) => ({ line: `Watch the latest run on case ${id}` }),
     run: async ({ id }, ctx) => {
@@ -198,6 +214,7 @@ export const COMMANDS: CommandDef[] = [
     runs: 'Opens Ask Vigil',
     later: false,
     takesFile: true,
+    needs: CHAT,
     args: { kind: 'free' },
     blocked: ({ text }) => (text ? null : 'Add a question'),
     preview: ({ text }, { attachment }) => ({ line: `Ask Vigil: ${text}${attachment?.status === 'ready' ? ` (with ${attachment.name})` : ''}` }),
@@ -212,6 +229,7 @@ export const COMMANDS: CommandDef[] = [
     desc: 'Create a Jira ticket from a case',
     runs: 'Exports the case to Jira',
     later: false,
+    needs: { route: 'post /api/cases/{case_id}/export/jira', access: 'access to export cases' },
     args: { kind: 'ref', ref: 'case' },
     blocked: (_target, { jira }) => jira.gap,
     preview: ({ id }, { jira }) => ({ line: `Export case ${id} to Jira project ${jira.projectKey}` }),
@@ -226,9 +244,9 @@ export const COMMANDS: CommandDef[] = [
     desc: 'Build a custom agent from a description, drafted from the investigation agent',
     runs: 'Opens the agent builder',
     later: false,
+    needs: { route: 'post /api/agents/custom/generate', access: 'access to change automation' },
     args: { kind: 'free' },
-    blocked: ({ text }, { canBuild }) =>
-      !canBuild ? 'Building an agent needs automation.write, which you do not have' : text ? null : 'Describe the agent',
+    blocked: ({ text }) => (text ? null : 'Describe the agent'),
     preview: ({ text }) => ({ line: `Build an agent: ${text}`, note: 'Opens the builder on investigate, drafting from this.' }),
     run: async ({ text }, ctx) => {
       ctx.onGo('workflows', { search: `?tab=agents&build=${encodeURIComponent(text)}` })
@@ -269,6 +287,7 @@ function agentCommand({ name, agent_id, agent_name }: AgentCommandRead): LiveCom
     runs: agent_name,
     later: false,
     workflowId,
+    needs: RUN_WORKFLOW,
     args: { kind: 'free', rows: 'alert' },
     blocked: ({ text }, { openCaseId }) => {
       if (!text) return 'Add a finding id, a case id or context'
@@ -309,7 +328,11 @@ export function useAgentCommands(refresh?: unknown): LiveCommand[] {
   return list
 }
 
-const liveCommands = (): LiveCommand[] => [...LIVE_COMMANDS, ...agentCommands]
+/** The live commands this person can run: the only ones suggested. */
+const liveCommands = (can: Can): LiveCommand[] => [...LIVE_COMMANDS, ...agentCommands].filter((c) => can(c.needs.route))
+
+type Can = BindEnv['can']
+const canAll: Can = () => true
 
 /** The ordinary turn that follows a run started from the bar or the dock, so the conversation on its case is kept. */
 export const startedText = (command: LiveCommand) => `I started the ${command.runs.toLowerCase()} on this case with ${command.name}. Give me the case brief.`
@@ -577,9 +600,6 @@ export function useJiraReadiness(): JiraReadiness {
       live = false
     }
   }, [])
-  // The server refuses a Jira export without cases.export.
-  const { hasPermission } = useAuth()
-  if (!jira.gap && !hasPermission('cases.export')) return { ...jira, gap: 'Exporting a case takes cases.export' }
   return jira
 }
 
@@ -606,16 +626,17 @@ function editDistance(a: string, b: string): number {
 }
 
 /** What a mistyped token was probably meant to be, nearest first. A second slash is a path, not a typo. */
-function nearCommands(token: string): LiveCommand[] {
+function nearCommands(token: string, can: Can): LiveCommand[] {
   if (token.indexOf('/', 1) > 0) return []
-  return liveCommands()
+  return liveCommands(can)
     .map((command) => ({ command, distance: editDistance(token, command.name) }))
     .filter(({ distance }) => distance <= NEAR_DISTANCE)
     .sort((a, b) => a.distance - b.distance)
     .map(({ command }) => command)
 }
 
-export function parseLine(query: string): Line | null {
+/** A line typed in full finds its command whatever the role; `can` only trims what is suggested. */
+export function parseLine(query: string, can: Can = canAll): Line | null {
   const trimmed = query.trim()
   if (!trimmed.startsWith('/')) return null
   const token = trimmed.split(/\s+/)[0]
@@ -624,7 +645,7 @@ export function parseLine(query: string): Line | null {
   const command = COMMANDS.find((c) => c.name === lower) ?? agentCommands.find((c) => c.name === lower)
   if (command?.later) return { kind: 'later', command }
   if (command) return { kind: 'command', command, word: rest }
-  return { kind: 'unknown', token, tail: rest, near: commandsFor(lower).length > 0 ? [] : nearCommands(lower) }
+  return { kind: 'unknown', token, tail: rest, near: commandsFor(lower, can).length > 0 ? [] : nearCommands(lower, can) }
 }
 
 /** The ids a word could be, from GET /search, or the first few a list shows when nothing is typed. */
@@ -676,6 +697,7 @@ function resolveRef({ word }: CommandLine, ref: RefKind, lookup: RefLookup | nul
 
 export function bindLine(line: CommandLine, lookup: RefLookup | null, env: BindEnv): Binding {
   const { command, word } = line
+  if (!env.can(command.needs.route)) return { state: 'off', reason: accessNeeded(command) }
   // A command that reads the file waits for it, and a refused one stops it.
   if (command.takesFile) {
     if (env.attachment?.status === 'reading') return { state: 'off', reason: `Reading ${env.attachment.name}…` }
@@ -696,6 +718,8 @@ export interface BarView {
   rows: PaletteRow[]
   active: number | null
   running: boolean
+  /** Without chat access Tab asks nothing. */
+  canChat: boolean
 }
 
 export type KeyAction =
@@ -723,23 +747,23 @@ export function targetRow({ binding, rows, active }: BarView): number {
 }
 
 export function keyAction(key: 'Enter' | 'Tab', view: BarView): KeyAction {
-  const { query, line, binding, rows, running } = view
+  const { query, line, binding, rows, running, canChat } = view
   const fallback: KeyAction = key === 'Enter' ? { kind: 'none' } : { kind: 'default' }
   if (running) return fallback
   const index = targetRow(view)
-  if (!line && key === 'Tab') return query.trim() ? { kind: 'ask' } : { kind: 'default' }
+  if (!line && key === 'Tab') return query.trim() && canChat ? { kind: 'ask' } : { kind: 'default' }
   if (index >= 0) return rowAction(rows, index)
   // A pasted /var/log/x is a real question. Nothing listed means nothing here claims it.
-  if (line?.kind === 'unknown' && rows.length === 0 && key === 'Tab') return { kind: 'ask' }
+  if (line?.kind === 'unknown' && rows.length === 0 && key === 'Tab' && canChat) return { kind: 'ask' }
   if (binding?.state === 'bound' && key === 'Enter') return { kind: 'run' }
   return fallback
 }
 
 /** Built-ins first, then the agents' commands, so each lands in its own section. */
-function commandsFor(query: string): CommandDef[] {
+function commandsFor(query: string, can: Can): CommandDef[] {
   const q = query.trim().toLowerCase()
-  if (!q) return liveCommands()
-  const all = [...COMMANDS, ...agentCommands]
+  if (!q) return liveCommands(can)
+  const all = [...COMMANDS, ...agentCommands].filter((c) => c.later || can(c.needs.route))
   if (q.startsWith('/')) {
     const token = q.split(/\s+/)[0]
     return all.filter((command) => command.name.startsWith(token))
@@ -777,11 +801,11 @@ const CREATE_ROW: PaletteRow = {
   search: '?tab=agents',
 }
 
-function slashRows(line: Line): PaletteRow[] {
+function slashRows(line: Line, can: Can): PaletteRow[] {
   if (line.kind === 'later') return [commandRow(line.command)]
   if (line.kind === 'command') return [{ ...commandRow(line.command, line.word), echo: true }]
   if (line.near.length > 0) return line.near.map((command) => ({ ...commandRow(command, line.tail), desc: `Did you mean ${command.name}?` }))
-  const rows = commandsFor(line.token).map((command) => commandRow(command, line.tail))
+  const rows = commandsFor(line.token, can).map((command) => commandRow(command, line.tail))
   return line.token === '/' ? [...rows, CREATE_ROW] : rows
 }
 
@@ -840,13 +864,16 @@ export function buildRows(
   hits: SearchHits | null,
   recents: string[],
   boards: BoardLink[],
+  can: Can,
 ): PaletteRow[] {
+  // asking Vigil is chat: without it the bar only searches and runs what the person can run
+  const ask = can(CHAT.route) ? [askRow(query.trim())] : []
   const q = query.trim()
   const ql = q.toLowerCase()
-  if (!q) return [...recents.map(recentRow), ...liveCommands().map((command) => commandRow(command)), askRow('')]
+  if (!q) return [...recents.map(recentRow), ...liveCommands(can).map((command) => commandRow(command)), ...ask]
 
-  const line = parseLine(q)
-  if (line) return slashRows(line)
+  const line = parseLine(q, can)
+  if (line) return slashRows(line, can)
 
   const cases: PaletteRow[] = []
   const seen = new Set<string>()
@@ -897,7 +924,7 @@ export function buildRows(
       search: search(encodeURIComponent(hit.id)),
     })),
   )
-  const commands = commandsFor(q).map((command) => commandRow(command))
+  const commands = commandsFor(q, can).map((command) => commandRow(command))
   const recent = recents.filter((text) => text.toLowerCase().includes(ql)).map(recentRow)
   // An exact finding id with no exact case id puts Alerts first.
   const alertsFirst = Boolean(hits?.finding_exact?.id) && !hits?.case_exact
@@ -907,7 +934,7 @@ export function buildRows(
     ...automation,
     ...commands,
     ...recent,
-    askRow(q),
+    ...ask,
   ]
 }
 

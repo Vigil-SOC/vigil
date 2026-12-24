@@ -626,9 +626,9 @@ export const mcpApi = {
   setServerEnabled: (name: string, enabled: boolean) =>
     api.put(`/mcp/servers/${name}/enabled`, { enabled }, { timeout: MCP_START_TIMEOUT }),
 
-  // Re-reads mcp-config.json and integration URLs into the server catalog, then
-  // reconnects changed servers and stops removed or disabled ones. A file that
-  // does not parse answers 422 and changes nothing. Needs integrations.write.
+  // Rebuilds the server catalog (the descriptors' mcp_servers) and integration
+  // URLs, then reconnects changed servers and stops removed or disabled ones. A
+  // server name defined twice answers 422 and changes nothing. Needs integrations.write.
   reloadServers: () => api.post<ReloadServersResponse>('/mcp/servers/reload'),
 
   // Vigil's own MCP surface: whether it listens, and whether any token can open it.
@@ -922,13 +922,16 @@ export const configApi = {
   setDemoMode: (enabled: boolean) => api.post('/config/demo-mode', { enabled }),
   getSetupSteps: () =>
     coalesce('setup-steps', () => api.get<Schema<'SetupStepsResponse'>>('/config/setup-steps')),
+  /** Marks setup steps Not needed for the whole install, or brings them back (platform.write). */
+  putSetupNotNeeded: (ids: string[], notNeeded: boolean) =>
+    afterWrite(
+      'setup-steps',
+      api.put<Schema<'SetupNotNeeded'>>('/config/setup-steps/not-needed', { ids, not_needed: notNeeded }),
+    ),
   getInstallReadiness: () => api.get<Schema<'InstallReadiness'>>('/install-readiness'),
   getSetupState: () => api.get<Schema<'SetupState'>>('/config/setup-state'),
   putSetupState: (update: Schema<'SetupStateUpdate'>) =>
     afterWrite('setup-steps', api.put<Schema<'SetupState'>>('/config/setup-state', update)),
-  /** Replaces the install's Not needed list: every browser and sign-in then leaves those steps out. */
-  putSetupNotNeeded: (steps: string[]) =>
-    afterWrite('setup-steps', api.put<Schema<'SetupNotNeeded'>>('/config/setup-steps/not-needed', { steps })),
   resetDemoData: () => api.post('/config/demo-mode/reset'),
   
   getIntegrations: () => api.get('/config/integrations'),
@@ -3084,6 +3087,8 @@ export const orchestratorApi = {
   // What keeps alerts from moving, for the banners and the status line.
   getStatus: () => api.get<OrchestratorStatus>('/orchestrator/status'),
   kill: () => api.post('/orchestrator/kill'),
+  // The gentler turn-down: automatic investigation off, nothing else stopped. Its own gate, not the config save's.
+  disable: () => api.post('/orchestrator/disable'),
   purgeAll: () => api.post('/orchestrator/investigations/purge'),
   // Queues a run as a Human Ask. no_case is only for the MITRE analyst (Emulate).
   investigate: (body: { workflow_id: string; hypothesis: string; no_case?: boolean }) =>

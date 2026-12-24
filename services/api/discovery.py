@@ -131,6 +131,7 @@ def mount_routers(
     *,
     context_path: str = "",
     auth_dependency: Sequence | None = None,
+    gate_dependency: Sequence | None = None,
 ) -> list[str]:
     """Mount every discovered router onto ``app``.
 
@@ -138,8 +139,13 @@ def mount_routers(
     leaf (it must not import ``services.api.main``, which imports it). Returns
     the short names actually mounted, for logging and for the discovery test to
     assert against.
+
+    ``gate_dependency`` follows the auth dependency on every ``Auth.REQUIRED``
+    router: the hidden-identity gate (#6993). A ``ROUTER_MANAGED`` router that
+    serves signed-in people attaches it itself, beside its own auth.
     """
     auth_dependency = list(auth_dependency or [])
+    gate_dependency = list(gate_dependency or [])
     mounted: list[str] = []
     skipped: list[str] = []
 
@@ -153,7 +159,7 @@ def mount_routers(
 
         dependencies = list(meta.extra_dependencies)
         if meta.auth is Auth.REQUIRED:
-            dependencies = [*auth_dependency, *dependencies]
+            dependencies = [*auth_dependency, *gate_dependency, *dependencies]
 
         for mount_prefix in (meta.prefix, *meta.legacy_prefixes):
             app.include_router(

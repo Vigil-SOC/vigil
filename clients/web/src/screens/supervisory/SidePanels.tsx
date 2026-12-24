@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { Icon } from '../../shared/icons'
 import { NotMeasured } from '../../shared/NotMeasured'
-import type { CurrentSetting, FailureReason, HistoryEntry, LearnsFrom, TrackRecord } from './supervisoryTypes'
+import { MeterBar } from '../../shared/MeterBar'
+import type { Coverage, CurrentSetting, FailureReason, HistoryEntry, LearnsFrom, TrackRecord } from './supervisoryTypes'
 import { ResultMeasured, ResultVerdict } from './Record'
 import { useModelUndo } from './modelUndo'
-import { VERDICT_WORD, ago, changeWords, partWord } from './words'
+import { FN_LABEL, VERDICT_WORD, ago, changeWords, modelWords, partTitle, valueWords } from './words'
 
 const HISTORY_SHOWN = 3
 const SHORT_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' })
@@ -27,6 +28,65 @@ export function FailuresPanel({ failures }: { failures: { days: number; items: F
         </div>
       ))}
     </section>
+  )
+}
+
+/** Covered checks under their floor under the model in force; hidden when every check has enough. */
+export function CoveragePanel({ items }: { items: Coverage[] }) {
+  const short = items.filter((c) => c.state === 'not_enough')
+  if (!short.length) return null
+  return (
+    <section className="spv-card spv-side" aria-label="Not enough under the current model yet">
+      <h3>Not enough yet <span className="spv-quiet">· under the current model</span></h3>
+      {short.map((c) => {
+        // a per-subject floor: the workflow or agent closest to it
+        const subjects = c.subjects ? Object.values(c.subjects) : []
+        const counted = c.subjects ? Math.max(0, ...subjects.map((x) => x.counted)) : c.counted
+        const per = subjects.length ? (c.check === 'agent_needs' ? ' in one agent' : ' in one workflow') : ''
+        return (
+          <div key={c.check} className="spv-cover">
+            <div className="spv-row">
+              <span>{partTitle(c.check)}</span>
+              {c.model
+                ? <span className="spv-quiet"><b className="spv-mono spv-strong">{counted} of {c.floor}</b>{per}</span>
+                : <NotMeasured align="end" tip={`No model resolves for ${FN_LABEL[c.fn] ?? c.fn}, so this check counts nothing.`} />}
+            </div>
+            {c.model && <MeterBar pct={(counted / c.floor) * 100} level="fair" label={`${partTitle(c.check)}: ${counted} of ${c.floor} needed`} />}
+            <span className="spv-note spv-cover-model">
+              {FN_LABEL[c.fn] ?? c.fn} · {c.model ? <code>{c.model}</code> : 'no model resolves'}
+            </span>
+            <span className="spv-note">
+              Not enough under the current model yet{c.left_out > 0 && <> · <span className="spv-mono">{c.left_out}</span> from earlier models left out</>}
+            </span>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
+/** "Judged under A · Better", then how it stands under the model in force now. */
+function Calibration({ h, openSuggestion }: { h: HistoryEntry; openSuggestion: (id: string) => void }) {
+  const j = h.judged_under
+  const u = h.under_current
+  if (!j || !u) return null
+  const verdict = j.verdict ? VERDICT_WORD[j.verdict] ?? [j.verdict, 'muted'] : ['Not followed up yet', 'muted']
+  const model = <code>{modelWords(u.model)}</code>
+  return (
+    <span className="spv-note spv-calib">
+      {/* a followed-up row already leads with this verdict */}
+      <span>Judged under <code>{modelWords(j.model)}</code>{!h.result && <> · <span className={`spv-outcome ${verdict[1]}`}>{verdict[0]}</span></>}</span>
+      {u.state === 'not_yet' && <span className="spv-outcome fair">Not yet judged under {model}: <span className="spv-mono">{u.counted ?? 0} of {u.floor ?? '—'}</span></span>}
+      {u.state === 'holds' && <span className="spv-outcome good">Holds under {model}</span>}
+      {u.state === 'new_suggestion' && (
+        <span>
+          {u.suggestion_id
+            ? <button type="button" className="spv-link" onClick={() => openSuggestion(u.suggestion_id as string)}>{partTitle(u.check)} now suggests {valueWords(h.key, u.to ?? '')}</button>
+            : <>{partTitle(u.check)} now suggests {valueWords(h.key, u.to ?? '')}</>}
+          {' '}under {model}
+        </span>
+      )}
+    </span>
   )
 }
 
@@ -62,7 +122,13 @@ function UndoButton({ entry, onUndo }: { entry: HistoryEntry; onUndo: (h: Histor
   )
 }
 
-export function HistoryPanel({ items, canUndo, onUndo }: { items: HistoryEntry[]; canUndo: boolean; onUndo: (h: HistoryEntry) => Promise<void> }) {
+export function HistoryPanel({ items, canUndo, onUndo, openSuggestion }: {
+  items: HistoryEntry[]
+  canUndo: boolean
+  onUndo: (h: HistoryEntry) => Promise<void>
+  /** brings an open card into view */
+  openSuggestion: (id: string) => void
+}) {
   const [all, setAll] = useState(false)
   const shown = all ? items : items.slice(0, HISTORY_SHOWN)
   return (
@@ -82,6 +148,7 @@ export function HistoryPanel({ items, canUndo, onUndo }: { items: HistoryEntry[]
             {h.result && <ResultMeasured result={h.result} />}
             {!!h.result?.incidents && <span className="spv-note">{h.note}</span>}
             {h.by_vigil && h.outcome === 'applied' && h.why && <span className="spv-note">Why: {h.why}</span>}
+            <Calibration h={h} openSuggestion={openSuggestion} />
           </div>
         )
       })}
@@ -130,7 +197,7 @@ export function TrackRecordPanel({ items }: { items: TrackRecord[] }) {
       {items.length === 0 && <p className="spv-quiet">No checks are registered.</p>}
       {items.map((t) => (
         <div key={t.check} className="spv-row spv-record">
-          <span>{partWord(t.check).replace(/^./, (c) => c.toUpperCase())}</span>
+          <span>{partTitle(t.check)}</span>
           {t.makes_predictions
             ? (
               <span className="spv-record-counts">

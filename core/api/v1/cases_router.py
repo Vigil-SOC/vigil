@@ -16,7 +16,7 @@ contract); the console router does not use them.
 
 import logging
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -34,7 +34,7 @@ from core.cases import (
     case_records_service,
     case_trail,
 )
-from core.cases.agent_closure import title_edited_activities
+from core.cases.agent_closure import title_edited_activity
 from core.cases.assignee import (
     owner_states,
     require_current_owner,
@@ -60,7 +60,7 @@ from core.cases.case_handoff import (
 )
 from core.cases.case_ioc_service import CaseIOCService
 from core.cases.case_sla_service import open_case
-from core.cases.case_state import detail_fields, run_ids
+from core.cases.case_state import closure_view, detail_fields, run_ids
 from core.cases.case_status import (
     CLOSED,
     CaseStatus,
@@ -330,6 +330,10 @@ class CaseExpected(BaseModel):
     A field left out is not compared. Per field, not ``updated_at``: agents and
     runs touch a case throughout an investigation, so a whole-row version would
     refuse every edit made during a run.
+
+    ``closed_at`` names the close the caller saw (``closure.closed_at`` on the
+    case read). It is compared as a time with the standing close, so a second
+    close of a closed case, or a reopen, is caught where the status alone is not.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -339,6 +343,7 @@ class CaseExpected(BaseModel):
     status: Optional[str] = None
     priority: Optional[str] = None
     assignee: Optional[str] = None
+    closed_at: Optional[datetime] = None
 
 
 class CaseMove(BaseModel):
@@ -972,15 +977,52 @@ def lift_case_restriction(
     return _readers_response(session, case)
 
 
-def _stale_fields(case: dict, expected: CaseExpected) -> List[CaseFieldConflict]:
-    """Blank and null are the same value: a form cannot tell them apart."""
-    return [
+def _naive_utc(at: datetime) -> datetime:
+    return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
+
+
+def _stale_fields(
+    session: Session, case: dict, expected: CaseExpected
+) -> List[CaseFieldConflict]:
+    """Blank and null are the same value: a form cannot tell them apart.
+
+    The standing close is read on the session holding the case's lock. Demo
+    cases keep no closure record, so there only a reopen is caught.
+    """
+    seen = expected.model_dump(exclude_unset=True)
+    seen_close = seen.pop("closed_at", None)
+    closed = case.get("status") == "closed"
+    closure = (
+        session.get(CaseClosureInfo, case["case_id"])
+        if closed and not data_service.is_demo_mode()
+        else None
+    )
+    standing = closure_view(closure) if closure is not None else None
+    conflicts = [
         CaseFieldConflict.model_validate(
-            {"field": field, "expected": seen, "current": case.get(field)}
+            {
+                "field": field,
+                "expected": value,
+                "current": case.get(field),
+                "standing_close": standing if field == "status" else None,
+            }
         )
-        for field, seen in expected.model_dump(exclude_unset=True).items()
-        if (case.get(field) or "") != (seen or "")
+        for field, value in seen.items()
+        if (case.get(field) or "") != (value or "")
     ]
+    if seen_close is not None and (
+        not closed
+        or (closure and _naive_utc(seen_close) != _naive_utc(closure.closed_at))
+    ):
+        conflicts.append(
+            CaseFieldConflict(
+                field="closed_at",
+                expected=seen_close.isoformat(),
+                current=standing["closed_at"] if standing else "reopened",
+                standing_close=standing,
+            )
+        )
+    return conflicts
 
 
 def _conflict_response(conflicts: List[CaseFieldConflict]) -> JSONResponse:
@@ -1034,15 +1076,19 @@ def update_case(
     if (case := case_for_write(session, case_id)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case = case if isinstance(case, dict) else CaseSchema.dump(case)
-    if case_data.expected and (conflicts := _stale_fields(case, case_data.expected)):
+    if case_data.expected and (
+        conflicts := _stale_fields(session, case, case_data.expected)
+    ):
         return _conflict_response(conflicts)
 
     # Build updates dict
     updates = {}
+    # One new entry per list, added under the lock with the rest of the write.
+    entries = {}
     if case_data.title is not None:
         updates["title"] = case_data.title
-        if edited := title_edited_activities(case, case_data.title):
-            updates["activities"] = edited
+        if edited := title_edited_activity(case, case_data.title):
+            entries["activities"] = edited
     if case_data.description is not None:
         updates["description"] = case_data.description
     if case_data.status is not None:
@@ -1066,13 +1112,10 @@ def update_case(
             require_case_owner_on_team(session, case, named, case_id)
             require_owner_reads(session, case, named)
     if case_data.notes is not None:
-        updates["notes"] = [
-            *(case.get("notes") or []),
-            {
-                "timestamp": utcnow().isoformat() + "Z",
-                "content": case_data.notes,
-            },
-        ]
+        entries["notes"] = {
+            "timestamp": utcnow().isoformat() + "Z",
+            "content": case_data.notes,
+        }
 
     # Open work keeps a current owner or none, whatever this save changed.
     require_current_owner(
@@ -1093,7 +1136,7 @@ def update_case(
 
     # The write and a close share this session: a refused trail append raises
     # (500, nothing written); Paused is a 503.
-    if not data_service.update_case(case_id, session=session, **updates):
+    if not data_service.append_to_case(case_id, entries, session=session, **updates):
         raise HTTPException(status_code=500, detail="Failed to update case")
 
     if "assignee" in updates:
@@ -1553,7 +1596,7 @@ def close_case(
     if (case := case_for_write(session, case_id)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case = case if isinstance(case, dict) else CaseSchema.dump(case)
-    if data.expected and (conflicts := _stale_fields(case, data.expected)):
+    if data.expected and (conflicts := _stale_fields(session, case, data.expected)):
         return _conflict_response(conflicts)
 
     closure = CaseWorkflowService().close_case(

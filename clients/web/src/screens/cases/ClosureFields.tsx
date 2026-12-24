@@ -4,8 +4,10 @@ import { casesApi } from '../../services/api'
 import { FALSE_POSITIVE_CAUSES, type FalsePositiveCause } from '../../shared/falsePositiveCause'
 import { Popup, Select } from '../../shared/ui'
 import { inputCls } from './CaseSections'
+import type { Schema } from '../../services/apiTypes'
+import { CaseConflicts, type CaseConflict } from './CaseConflicts'
 import { FeedIndicators } from './FeedIndicators'
-import { errorDetail } from './caseFormat'
+import { caseConflicts, errorDetail } from './caseFormat'
 import { CLOSURE_CATEGORIES } from './useCases'
 
 /** What a closer says a Case turned out to be. `duplicate` is bookkeeping rather
@@ -146,8 +148,9 @@ export function ClosureFields({ category, reason, cause, onCategory, onReason, o
 
 /** Close a Case from its page, or re-close one the agent closed. The category starts empty every time.
  *  Calls only the close endpoint, which sets the status itself.
- *  `evidenceOpened` is sent only when the caller passes it. The list's close goes through `closurePayload` and leaves the field off. */
-export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, onClose, onClosed, onIndicatorsWritten }: {
+ *  `evidenceOpened` is sent only when the caller passes it. The list's close goes through `closurePayload` and leaves the field off.
+ *  `expected` is what the person was looking at; if it moved, the close is refused and "Go ahead anyway" sends it without. */
+export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, expected, onClose, onClosed, onStale, onIndicatorsWritten }: {
   open: boolean
   id: string
   title?: string
@@ -155,14 +158,18 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
   onIndicatorsWritten?: () => void
   /** This session opened the Evidence section before the close. Omitted, the body does not carry the flag. */
   evidenceOpened?: boolean
+  expected?: Schema<'CaseExpected'>
   onClose: () => void
   onClosed: () => void
+  /** The case moved under this close: re-read it behind the dialog. */
+  onStale?: () => void
 }) {
   const [category, setCategory] = useState<ClosureChoice>('')
   const [reason, setReason] = useState('')
   const [cause, setCause] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [conflicts, setConflicts] = useState<CaseConflict[]>([])
 
   useEffect(() => {
     if (open) {
@@ -170,24 +177,33 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
       setReason('')
       setCause('')
       setErr('')
+      setConflicts([])
     }
   }, [open])
 
-  const submit = async () => {
+  const submit = async (compare: boolean) => {
     if (!category) return
     const problem = closureProblem(category, reason)
     if (problem) { setErr(problem); return }
     setBusy(true)
     setErr('')
+    setConflicts([])
     try {
       await casesApi.closeCase(id, {
         ...closurePayload(category, reason, cause),
         ...(evidenceOpened === undefined ? {} : { evidence_opened: evidenceOpened }),
+        ...(compare && expected ? { expected } : {}),
       })
       onClosed()
       onClose()
     } catch (e) {
-      setErr(errorDetail(e, 'Couldn’t close the case'))
+      const moved = caseConflicts(e)
+      if (moved) {
+        setConflicts(moved)
+        onStale?.()
+      } else {
+        setErr(errorDetail(e, 'Couldn’t close the case'))
+      }
     } finally {
       setBusy(false)
     }
@@ -197,12 +213,17 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
     <Popup open={open} onClose={onClose} title={title} width={480}>
       <div className="flex flex-col gap-3.5">
         <ClosureFields category={category} reason={reason} cause={cause} onCategory={setCategory} onReason={setReason} onCause={setCause} />
+        {conflicts.length > 0 && (
+          <CaseConflicts conflicts={conflicts} lead="This case changed after you looked. Nothing was saved, and what you typed is still here.">
+            <button className="btn" onClick={() => void submit(false)} disabled={busy}>Go ahead anyway</button>
+          </CaseConflicts>
+        )}
         {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
         {open && <FeedIndicators caseId={id} variant="dialog" onWritten={onIndicatorsWritten} />}
         <ClosureDispositionNote caseId={id} active={open} />
         <div className="flex justify-end gap-2.5">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={submit} disabled={busy || !category}>{busy ? 'Closing…' : 'Close case'}</button>
+          <button className="btn primary" onClick={() => void submit(true)} disabled={busy || !category || conflicts.length > 0}>{busy ? 'Closing…' : 'Close case'}</button>
         </div>
       </div>
     </Popup>

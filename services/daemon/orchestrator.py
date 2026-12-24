@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from core.agents import live_runs
 from core.agents.builtins import ORCHESTRATOR_ACTOR
@@ -710,9 +710,13 @@ class Lead:
 
 
 def _lead_readers(kind: str = "insider") -> tuple[List[str], List[str]]:
-    """The kind's readers and teams still there. No actor is re-checked: nobody acts."""
+    """The kind's readers and teams still there. No actor is re-checked: nobody acts.
+
+    Empty when no live person (named, or on a listed team) could read the case.
+    """
     from core.auth import principals
-    from core.storage.models import Principal, Team
+    from core.cases.case_readers import live_person
+    from core.storage.models import Principal, Team, TeamMembership
     from core.workflows.insider_lead import configured_readers
 
     names, team_ids = configured_readers(kind)
@@ -735,6 +739,24 @@ def _lead_readers(kind: str = "insider") -> tuple[List[str], List[str]]:
                 )
             )
         )
+        # The no_active_reader() test: a restricted case needs one live person.
+        can_read = session.scalars(
+            select(Principal.principal_id)
+            .where(
+                live_person(),
+                or_(
+                    Principal.principal_id.in_(names),
+                    Principal.principal_id.in_(
+                        select(TeamMembership.principal_id).where(
+                            TeamMembership.team_id.in_(teams)
+                        )
+                    ),
+                ),
+            )
+            .limit(1)
+        ).first()
+    if not can_read:
+        return [], []
     return [n for n in names if n in live], [t for t in team_ids if t in teams]
 
 
@@ -1062,23 +1084,23 @@ def _record_case_activity(
     case_id: str, activity_type: str, description: str, details: Dict
 ) -> None:
     """Add an entry to the Case's activity. Raises on failure."""
+    from core.auth.permissions import builtin_reader
     from core.cases.agent_closure import activity_actor
-    from core.storage.models import Case
+    from core.storage.service import append_to_case, in_database
 
-    with get_db_manager().session_scope() as session:
-        case = session.get(Case, case_id)
-        if case is None:
+    # Intake reaches a restricted case too, as the attach does (#4354). Nothing
+    # retries this note, so it waits for the case however long it is held.
+    with builtin_reader(), get_db_manager().session_scope() as session:
+        in_database(session)
+        entry = {
+            "timestamp": utcnow().isoformat() + "Z",
+            "activity_type": activity_type,
+            "description": description,
+            "details": details,
+            **activity_actor(ORCHESTRATOR_ACTOR, session),
+        }
+        if append_to_case(session, case_id, {"activities": entry}, wait=True) is None:
             raise LookupError(f"case {case_id} is gone")
-        case.activities = [
-            *(case.activities or []),
-            {
-                "timestamp": utcnow().isoformat() + "Z",
-                "activity_type": activity_type,
-                "description": description,
-                "details": details,
-                **activity_actor(ORCHESTRATOR_ACTOR, session),
-            },
-        ]
 
 
 def _record_merge_activity(
@@ -1561,8 +1583,8 @@ class Orchestrator:
                 promote_fraction=self.config.intake_ttl_promote_fraction,
             )
         )
-        # Rows stay queued while the hour is at the cap; they launch once old
-        # spend rolls out of the window.
+        # While the hour is at the cap, rows wait here; any that reach the TTL
+        # expire above, and the rest launch once old spend rolls out of the window.
         if self._enabled and not self._hourly_budget_exhausted():
             schedule_runs = self._schedule_runs_in_flight()
             for row in launchable:
@@ -3808,6 +3830,7 @@ class Orchestrator:
         or was refused for budget and the key has room again
         (core/cases/run_retry.py), through the same path intake uses, while there
         is capacity and budget."""
+        from core.auth.permissions import builtin_reader
         from core.cases.run_retry import budget_room, note_retry, retries_due
 
         def due():
@@ -3850,7 +3873,8 @@ class Orchestrator:
             )
 
             def note():
-                with get_db_manager().session_scope() as session:
+                # As the run it notes: Vigil's own, so a restricted case too.
+                with builtin_reader(), get_db_manager().session_scope() as session:
                     note_retry(session, item)
 
             try:
@@ -4052,11 +4076,10 @@ class Orchestrator:
         run_id: Optional[str] = None,
     ):
         """Notify the holders of ``permission`` about the investigation, or, with no
-        ``inv_id``, about run ``run_id`` of ``case_id``. The notice links to the run on its
-        case (or to the run alone), so the bell offers Open as it does for a case."""
+        ``inv_id``, about a run of ``case_id``. The bell's Open link is worked out
+        from these ids when the notice is read (``notices.run_link``)."""
 
         def write() -> None:
-            from core.platform.notices import run_link
             from core.storage.models import Investigation
 
             nonlocal case_id
@@ -4082,7 +4105,6 @@ class Orchestrator:
                 priority,
                 metadata,
                 case_id,
-                link=run_link(case_id, inv_id, run_id),
             )
 
         try:

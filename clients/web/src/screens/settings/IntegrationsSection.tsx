@@ -145,8 +145,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     setDeclaredKey((k) => k + 1)
   }
 
-  // Refresh only re-reads; this asks the backend to re-read mcp-config.json and
-  // apply it: changed servers reconnect, removed or disabled ones stop
+  // Refresh only re-reads; this asks the backend to rebuild the server catalog
+  // (the descriptors' mcp_servers) and apply it: changed servers reconnect, removed or disabled ones stop
   const onReloadServers = async () => {
     setReloadingServers(true)
     try {

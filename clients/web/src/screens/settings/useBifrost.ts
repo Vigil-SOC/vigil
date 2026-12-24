@@ -35,8 +35,19 @@ const errText = (e: unknown, fallback: string): string => {
   return r?.response?.data?.error?.message || r?.response?.data?.detail || (e as Error)?.message || fallback
 }
 
-/** Providers with their keys, loaded together — a provider with no keys can't route. */
-export function useBifrostProviders() {
+/** Whether a failed read means the gateway could not be reached: no answer at all, or a 5xx. Any other
+    status is an answer (a refused read, a missing route) and says so rather than claiming an outage. */
+export const gatewayDown = (e: unknown): boolean => {
+  const status = (e as { response?: { status?: number } })?.response?.status
+  return status === undefined || status >= 500
+}
+
+/** The headline for a failed gateway read, and the words that go under it. */
+export const gatewayFailure = (down: boolean) => (down ? 'Couldn’t reach the Bifrost gateway' : 'The gateway refused the read')
+
+/** Providers with their keys, loaded together — a provider with no keys can't route.
+    `enabled` false (the person can't read the gateway) asks nothing and shows nothing. */
+export function useBifrostProviders(enabled = true) {
   const [providers, setProviders] = useState<BifrostProvider[]>([])
   // `keys` leaves out unset seed keys (isUnsetSeed); they are kept apart so a
   // first real key can replace one rather than sit beside it.
@@ -46,10 +57,13 @@ export function useBifrostProviders() {
   const [verdicts, setVerdicts] = useState<BifrostRoutability | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  // true: the failure was no answer or a 5xx; false: the gateway answered and refused
+  const [down, setDown] = useState(true)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     setPhase('loading')
     setError(null)
@@ -83,12 +97,13 @@ export function useBifrostProviders() {
       .catch((e) => {
         if (cancelled) return
         setError(errText(e, 'Failed to load Bifrost providers'))
+        setDown(gatewayDown(e))
         setPhase('error')
       })
     return () => {
       cancelled = true
     }
-  }, [reloadKey])
+  }, [reloadKey, enabled])
 
   const saveKey = useCallback(
     async (provider: string, keyId: string | null, data: BifrostKeyWrite) => {
@@ -150,6 +165,7 @@ export function useBifrostProviders() {
     verdicts,
     phase,
     error,
+    down,
     reload,
     saveKey,
     removeKey,

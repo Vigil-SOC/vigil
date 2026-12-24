@@ -13,7 +13,6 @@ darktrace's became dead scaffolding before #557 removed it.
 from __future__ import annotations
 
 import importlib
-import json
 import sys
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -21,7 +20,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple, Union
 
 _SLICES_DIR = Path(__file__).resolve().parent.parent
-_REPO_ROOT = _SLICES_DIR.parent.parent
 
 _TRUTHY = {"true", "1", "yes", "on"}
 
@@ -182,7 +180,7 @@ class IntegrationDescriptor:
     descriptor declares.
 
     ``mcp_servers`` maps each tool server this integration owns to its entry,
-    written as ``mcp-config.json`` writes one: ``command``/``args``/``cwd``/
+    in the standard MCP server-entry shape: ``command``/``args``/``cwd``/
     ``env`` for a launch, or ``url``/``headers``/``oauth`` for a remote server,
     unsubstituted. ``cwd`` is ``${workspaceFolder}``, the project root. One
     vendor can back several servers — Splunk has both an official server and
@@ -297,29 +295,20 @@ class CatalogConflict(ValueError):
     """One server name defined in two places; the catalogue refuses to load."""
 
 
-def catalog_entries(root: Optional[Path] = None) -> Dict[str, dict]:
-    """The raw catalogue: every descriptor's ``mcp_servers``, then the entries
-    still in ``<root>/mcp-config.json`` (``root`` defaults to this checkout),
-    unsubstituted, comment keys dropped.
+def catalog_entries() -> Dict[str, dict]:
+    """The raw catalogue: every descriptor's ``mcp_servers``, unsubstituted.
 
-    Descriptors are always this package's own; ``root`` names only the file.
-    Raises when the file does not parse, and ``CatalogConflict`` when a name is
-    defined twice. A missing file contributes nothing.
+    Raises ``CatalogConflict`` when a name is defined twice.
     """
-    path = Path(root or _REPO_ROOT) / "mcp-config.json"
-    try:
-        stamp: Optional[int] = path.stat().st_mtime_ns
-    except FileNotFoundError:
-        stamp = None
     _discover()
     if not _discovered:  # mid-sweep (a descriptor reaching back): never cache
-        return _read_catalog.__wrapped__(path, stamp)
-    # Keyed on the file's mtime, so a reload sees an edit and nothing else rereads.
-    return _read_catalog(path, stamp)
+        return _read_catalog.__wrapped__()
+    # Descriptors are fixed once discovered, so one read serves every caller.
+    return _read_catalog()
 
 
-@lru_cache(maxsize=8)
-def _read_catalog(path: Path, stamp: Optional[int]) -> Dict[str, dict]:
+@lru_cache(maxsize=1)
+def _read_catalog() -> Dict[str, dict]:
     entries: Dict[str, dict] = {}
     places: Dict[str, str] = {}
 
@@ -335,10 +324,4 @@ def _read_catalog(path: Path, stamp: Optional[int]) -> Dict[str, dict]:
     for descriptor in iter_descriptors():
         for name, entry in descriptor.mcp_servers.items():
             add(name, entry, f"the {descriptor.id!r} descriptor's mcp_servers")
-    if stamp is not None:
-        raw = json.loads(path.read_text()).get("mcpServers", {})
-        # String values are the file's _comment_* section headers.
-        for name, entry in raw.items():
-            if isinstance(entry, dict):
-                add(name, entry, str(path))
     return entries

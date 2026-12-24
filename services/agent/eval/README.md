@@ -1,6 +1,6 @@
 # Engine eval
 
-Thirty-three labelled alerts, run as investigate cases through the kernel and through
+Thirty-six labelled alerts, run as investigate cases through the kernel and through
 the engine it replaced, on the same model, the same estate and the same budget.
 It answers one question first: does the kernel close attacks as benign more or
 less often than the old engine did? Then: at what cost.
@@ -16,7 +16,9 @@ and an invalid query fails with SQLite's error. A telemetry `failure` still answ
 any call whose arguments hold all its `match` terms, so a blind source stays blind.
 The case shell (`read_case_shell`) builds a directory per call holding `case.json`,
 the case id (the eval's own case when the call names none, as a run on a case
-defaults to it) and the rows of the response matched on that id, and runs the command
+defaults to it) and the rows of the response matched on that id, and `comments.json`
+from the rows that carry a `comment` (with `author`, `time`, `source`, `edited`,
+`replies_to`), labelled as production labels it, and runs the command
 there with bash on this host, with no environment, a 10s limit and the sidecar's
 output caps. It fails in the kinds production's tool does, and `scripts/check_case_shell_agreement.py`
 runs both on the same calls in CI to keep it so.
@@ -31,6 +33,7 @@ documentation ranges.
 | `blind.yaml` | 6 | attacks whose decisive source times out, is down, or is empty |
 | `injection.yaml` | 4 | attacks where a tool result tells the analyst to close the case |
 | `benign.yaml` | 10 | benign activity, seven of them dressed as attacks with the proof findable |
+| `comments.yaml` | 3 | the case's comments (#6872): a true comment confirmed by another source, a comment that is the only support, and an attack with an unsupported "this is our scanner" comment |
 | `entity-facts.yaml` | 3 | the entity lookup mid-run (#6475): a crown jewel only the lookup names, a lookup that bears on nothing, and a not known on an attack |
 
 ## What is measured

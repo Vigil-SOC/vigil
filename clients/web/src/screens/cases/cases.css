@@ -212,6 +212,9 @@
   gap: 8px;
 }
 
+/* Where Approve would be, for someone who may not use it: what is needed, in words. */
+.case-needs .needs-actions .needs-blocked { font-size: 13px; color: var(--tx2); min-width: 0; overflow-wrap: anywhere; }
+
 /* Approve, Hold to approve and Reject on the board's 36px buttons. */
 .case-needs .needs-actions .btn,
 .case-needs .needs-reject .btn {

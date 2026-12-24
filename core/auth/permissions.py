@@ -41,6 +41,9 @@ MEDIC_READ_PERMISSION = "medic.read"
 MEDIC_ADMIN_PERMISSION = "medic.admin"
 # Erases re-decision ledgers once the import is gone. A person's own act.
 LEDGERS_ERASE = "ledgers.erase"
+# Real entity values (users, hosts, addresses). A role without it is a
+# hidden-identity role: the route gate below refuses it every route not covered.
+ENTITIES_CLEAR = "entities.clear"
 
 # The permission vocabulary (#2915). ``permissions`` is each name's origin.
 # ``builtins`` is what an unmodified built-in holds once 0008 has run.
@@ -51,6 +54,7 @@ LEDGERS_ERASE = "ledgers.erase"
 # 0030 removed them from every role; "split from" below records the origin.
 _SIGNED_IN_READ = "signed-in read"
 _NEW_CAPABILITY = "new capability"
+_EVERY_ROLE = "held by every role"
 
 
 def _split_from(parent: str) -> str:
@@ -87,6 +91,8 @@ CATALOG = {
         # Erases re-decision ledgers after the import is gone. Apart from
         # findings.write, which deletes the import and keeps the ledgers.
         LEDGERS_ERASE: _NEW_CAPABILITY,
+        # Every role held real values before it existed; taking it away hides them.
+        ENTITIES_CLEAR: _EVERY_ROLE,
     },
     "builtins": {
         "role-admin": {
@@ -109,6 +115,7 @@ CATALOG = {
             "cases.write": True,
             "detections.read": True,
             "detections.write": True,
+            ENTITIES_CLEAR: True,
             "findings.delete": True,
             "findings.read": True,
             "findings.write": True,
@@ -139,6 +146,7 @@ CATALOG = {
             "cases.read": True,
             "cases.write": True,
             "detections.read": True,
+            ENTITIES_CLEAR: True,
             "findings.delete": False,
             "findings.read": True,
             "findings.write": True,
@@ -165,6 +173,7 @@ CATALOG = {
             "cases.write": True,
             "detections.read": True,
             "detections.write": True,
+            ENTITIES_CLEAR: True,
             "findings.delete": True,
             "findings.read": True,
             "findings.write": True,
@@ -192,6 +201,7 @@ CATALOG = {
             "cases.read": True,
             "cases.write": True,
             "detections.read": True,
+            ENTITIES_CLEAR: True,
             "findings.delete": True,
             "findings.read": True,
             "findings.write": True,
@@ -209,6 +219,7 @@ CATALOG = {
             "automation.read": True,
             "cases.read": True,
             "detections.read": True,
+            ENTITIES_CLEAR: True,
             "findings.read": True,
             "integrations.read": True,
             "platform.read": True,
@@ -287,7 +298,7 @@ PRESETS = {
         "permissions": {
             k: True
             for k in sorted(KNOWN_PERMISSIONS)
-            if k.endswith(".read") or k == "cases.export"
+            if k.endswith(".read") or k in ("cases.export", ENTITIES_CLEAR)
         },
     },
 }
@@ -485,6 +496,43 @@ def require_person_permission(
 def permission_gate(permission: str, *, unsafe_only: bool = False) -> Depends:
     """``Depends(require_permission(...))``, ready for ``dependencies=[...]``."""
     return Depends(require_permission(permission, unsafe_only=unsafe_only))
+
+
+# ---- Hidden-identity roles (#6993) ------------------------------------------
+# A caller whose role lacks entities.clear reaches only routes marked covered:
+# routes that hide identities, or hold none (a person's own account). The mark
+# is on the route itself; there is no list of covered routes anywhere else.
+HIDDEN_ROUTE = (
+    "This is hidden for hidden-identity roles: your role does not hold "
+    f"{ENTITIES_CLEAR}, and this route does not hide identities yet"
+)
+
+
+def covered(endpoint: Callable) -> Callable:
+    """Mark a route a hidden-identity caller may reach. Put it under the route decorator."""
+    endpoint.hidden_identity_covered = True  # type: ignore[attr-defined]
+    return endpoint
+
+
+def hidden_identity_gate(user_dependency: Callable) -> Callable[..., None]:
+    """Dependency refusing a caller without ``entities.clear`` on an uncovered route.
+
+    ``user_dependency`` is the router's own auth dependency, so FastAPI resolves
+    the caller once. The caller is whoever the credential names: a session, an
+    API token, a service account. Run tokens never reach a gated router
+    (``/internal/*``), so an agent working for a hidden person is never refused.
+    """
+
+    def _gate(request: Request, user: User = Depends(user_dependency)) -> None:
+        if getattr(request.scope.get("endpoint"), "hidden_identity_covered", False):
+            return
+        if missing_permission(user.user_id, ENTITIES_CLEAR) is not None:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail=HIDDEN_ROUTE)
+
+    # Read by the generated route table: a route behind this gate and not
+    # covered is closed to a hidden-identity caller.
+    _gate.hidden_identity_gate = True  # type: ignore[attr-defined]
+    return _gate
 
 
 # A run's record holds what the run read: whole alert records and case material.

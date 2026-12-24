@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -63,6 +64,9 @@ class DatabaseDataService:
         # module that builds a module-level service opens no connection (#1456).
         # -inf, not 0.0: monotonic() can be under the interval on a fresh boot.
         self._last_reconnect_attempt = float("-inf")
+        # Callers on other threads wait for an attempt in progress rather than
+        # read it as the database being down.
+        self._connect_lock = threading.Lock()
         # Injected by tests; otherwise the process-wide demo set, built on first use.
         self._injected_demo = demo_data
 
@@ -116,12 +120,15 @@ class DatabaseDataService:
             return True
         if self._demo_mode:
             return False
-        now = time.monotonic()
-        if now - self._last_reconnect_attempt < self._RECONNECT_INTERVAL_SECONDS:
-            return False
-        self._last_reconnect_attempt = now
-        self._init_database()
-        return self._db_connected
+        with self._connect_lock:
+            if self._db_connected:
+                return True
+            now = time.monotonic()
+            if now - self._last_reconnect_attempt < self._RECONNECT_INTERVAL_SECONDS:
+                return False
+            self._last_reconnect_attempt = now
+            self._init_database()
+            return self._db_connected
 
     def probe_connection(self) -> None:
         """Re-check a connection believed healthy, for the health route.
@@ -437,14 +444,12 @@ class DatabaseDataService:
                 cases = [c for c in cases if c.get("priority") == priority]
             return cases[offset : offset + limit]
         if self._db_available:
-            try:
-                cases = self._db_service.get_cases(
+            # A failed read raises: [] means the read worked and nothing matched.
+            return CaseSchema.dump_many(
+                self._db_service.get_cases(
                     status=status, priority=priority, limit=limit, offset=offset
                 )
-                return CaseSchema.dump_many(cases)
-            except Exception as e:
-                logger.error(f"Error getting cases from DB: {e}")
-                return []
+            )
         return []
 
     def get_cases_summary(self) -> Dict[str, Any]:
@@ -531,8 +536,16 @@ class DatabaseDataService:
                 return None
         return None
 
+    def _demo_in(self, session) -> bool:
+        """Demo mode, as the gate already read it on ``session`` when it took a
+        case there: read again, it would need a second connection while the
+        case is held, and the pool may be full of writes queued on that case."""
+        if session is not None and "case_demo" in session.info:
+            return session.info["case_demo"]
+        return self._demo_mode
+
     def update_case(self, case_id: str, *, session=None, **updates) -> bool:
-        if self._demo_mode and self._demo_service:
+        if self._demo_in(session) and self._demo_service:
             return self._demo_service.update_case(case_id, **updates)
         if self._db_available:
             try:
@@ -541,6 +554,60 @@ class DatabaseDataService:
                 raise
             except Exception as e:
                 logger.error(f"Error updating case in DB: {e}")
+                return False
+        return False
+
+    def append_to_case(
+        self,
+        case_id: str,
+        entries: Dict[str, Any],
+        *,
+        session=None,
+        wait=False,
+        **updates,
+    ) -> Optional[bool]:
+        """Add one entry to each list in ``entries`` (column -> entry) under the
+        case's lock. True when written, None when there is no case, False when
+        the write failed. See ``DatabaseService.append_to_case``."""
+        if self._demo_in(session) and self._demo_service:
+            case = self._demo_service.get_case(case_id)
+            if not case:
+                return None
+            lists = {k: [*(case.get(k) or []), e] for k, e in entries.items()}
+            if "timeline" in lists:
+                lists["timeline"].sort(key=lambda e: e.get("timestamp") or "")
+            return self._demo_service.update_case(case_id, **lists, **updates)
+        if self._db_available:
+            try:
+                return self._db_service.append_to_case(
+                    case_id, entries, session=session, wait=wait, **updates
+                )
+            except case_trail_hook.RAISED:
+                raise
+            except Exception as e:
+                logger.error(f"Error appending to case in DB: {e}")
+                return False
+        return False
+
+    def add_case_techniques(self, case_id: str, technique_ids: List[str]):
+        """Union technique ids into the case's under its lock: ``{"added", "all"}``;
+        None when there is no case, False when the write failed."""
+        if self._demo_mode and self._demo_service:
+            case = self._demo_service.get_case(case_id)
+            if not case:
+                return None
+            before = set(case.get("mitre_techniques") or [])
+            combined = sorted(before | set(technique_ids))
+            if not self._demo_service.update_case(case_id, mitre_techniques=combined):
+                return False
+            return {"added": sorted(set(technique_ids) - before), "all": combined}
+        if self._db_available:
+            try:
+                return self._db_service.add_case_techniques(case_id, technique_ids)
+            except case_trail_hook.RAISED:
+                raise
+            except Exception as e:
+                logger.error(f"Error adding techniques to case in DB: {e}")
                 return False
         return False
 

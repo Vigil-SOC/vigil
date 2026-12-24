@@ -24,7 +24,7 @@ import {
   Toggle,
 } from '../../shared/ui'
 import { LevelBadge } from '../../shared/LevelBadge'
-import { useBifrostProviders, useProviderModels, bifrostError } from './useBifrost'
+import { useBifrostProviders, useProviderModels, bifrostError, gatewayFailure } from './useBifrost'
 import {
   bifrostApi,
   keyRefusal,
@@ -129,6 +129,7 @@ export default function AiProvidersPanel({
     verdicts,
     phase,
     error,
+    down,
     reload,
     saveKey,
     removeKey,
@@ -363,7 +364,7 @@ export default function AiProvidersPanel({
           error
           compact
           icon="alert"
-          title="Couldn’t reach the Bifrost gateway"
+          title={gatewayFailure(down)}
           body={error}
           primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }}
         />

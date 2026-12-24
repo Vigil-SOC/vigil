@@ -124,6 +124,18 @@ def main() -> int:
     finally:
         server.shutdown()
 
+    # The text the eval lays out in comments.json is production's, word for word.
+    from core.cases.case_view import COMMENTS_ABOUT, README
+
+    shell = (AGENT / "eval" / "case-shell.ts").read_text()
+    lines = README.splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines) if line.startswith("  comments.json"))
+    readme = "".join(lines[start : start + 3])
+    for what, text in (("comments.json's about text", json.dumps(COMMENTS_ABOUT, ensure_ascii=False)), ("README's comments.json lines", readme)):
+        if text not in shell:
+            print(f"case-shell agreement: the eval's {what} differs from production's (core/cases/case_view.py)")
+            return 1
+
     ts = run_eval()
     if ts["missing"]:
         print("case-shell agreement: an entry point the check reaches the eval through has moved\n")

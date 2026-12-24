@@ -4,6 +4,7 @@ import { EmptyState, Field, Popup, Select, SettingsCard, TextInput } from '../..
 import api from '../../services/api'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { useAuth } from '../../contexts/AuthContext'
+import { ENTITIES_CLEAR } from '../../shell/landing'
 import AccountActDialog, { type AccountAct } from './AccountActDialog'
 import RowMenu, { type RowItem } from './RowMenu'
 import TokensCard from './TokensCard'
@@ -71,6 +72,11 @@ export default function ServiceAccountsCard({
   const roleName = (id: string) => {
     const r = roles.find((x) => x.role_id === id)
     return r ? roleLabel(r) : id
+  }
+  // a role without entities.clear hides identities (#6993)
+  const hidesIdentities = (roleId: string) => {
+    const r = roles.find((x) => x.role_id === roleId)
+    return !!r && !r.permissions[ENTITIES_CLEAR]
   }
   // the server refuses an act on an account whose role grants what the viewer lacks; don't offer it
   const covers = (roleId: string) => {
@@ -186,7 +192,14 @@ export default function ServiceAccountsCard({
                       </div>
                     </td>
                     <td>
-                      <span className="chip">{roleName(a.role_id)}</span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="chip">{roleName(a.role_id)}</span>
+                        {hidesIdentities(a.role_id) && (
+                          <span className="chip" title="Its role doesn’t hold entities.clear: the API refuses it every route that doesn’t hide identities yet">
+                            Hidden identities
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td style={{ whiteSpace: 'normal' }}>
                       {a.managed_by_medic ? (

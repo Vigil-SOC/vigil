@@ -227,7 +227,7 @@ Registration, a metadata document's fetch or refusal, consent, the grant and ref
 
 Everything above is about clients signing in to Vigil. Vigil can also be the client: it signs in to a remote MCP server that accepts only OAuth, and then the backend and the daemon read that server with no person present.
 
-**Mark the entry.** A remote entry in `mcp-config.json`, or a declared source's front matter (`sources/<name>.md`), carries `oauth`:
+**Mark the entry.** A remote entry in a descriptor's `mcp_servers`, or a declared source's front matter (`sources/<name>.md`), carries `oauth`:
 
 ```yaml
 url: https://mcp.example.com/mcp

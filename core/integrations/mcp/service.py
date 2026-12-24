@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 _LITERAL_DOLLAR = "\x00"
 
 
-# Matches ${VAR_NAME} placeholders in mcp-config.json values/args. Anchored
+# Matches ${VAR_NAME} placeholders in catalogue entry values/args. Anchored
 # to uppercase+underscore+digits so we don't pick up things like
 # ${workspaceFolder} (filtered explicitly below regardless).
 _ENV_PLACEHOLDER_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")
@@ -46,7 +46,8 @@ def extract_required_env_vars(
     """Collect every ``${VAR}`` placeholder referenced by a server config.
 
     Scans the raw (pre-substitution) ``env`` values and ``args`` entries
-    from ``mcp-config.json``, and a remote entry's ``url`` and ``headers``. Returns a deduplicated, sorted list of
+    of a catalogue entry (the descriptors' ``mcp_servers``), and a remote
+    entry's ``url`` and ``headers``. Returns a deduplicated, sorted list of
     placeholder names. These are treated as required by
     ``mcp_client.connect_to_server`` — if any resolve to empty, the
     server is considered dormant-by-design (not a connect failure).
@@ -139,10 +140,10 @@ class MCPServer:
         self.args = args
         self.cwd = cwd
         self.env = env
-        # Credential placeholders declared in mcp-config.json for this
+        # Credential placeholders declared in the catalogue entry for this
         # server. Read by mcp_client.connect_to_server at connect time.
         self.required_env_vars: List[str] = list(required_env_vars or [])
-        # The env names mcp-config.json declares; ``env`` also carries the
+        # The env names the catalogue entry declares; ``env`` also carries the
         # backend's own environment, which only a stdio child inherits.
         self.declared_env: List[str] = list(declared_env or [])
         # Reaches a remote server (its raw args run mcp-remote), so its tools'
@@ -188,7 +189,7 @@ class MCPService:
 
         Args:
             project_root: Optional project root path. Defaults to the repo root,
-                which is where ``mcp-config.json`` and ``venv/`` live.
+                which is where ``venv/`` and the in-repo servers live.
             declared_sources: Returns the ``sources.applied`` row. The runner
                 and ``verify_catalog`` pass one returning ``{}``, so neither
                 reads the database.
@@ -525,9 +526,9 @@ class MCPService:
         self._initialize_servers()
 
     def _initialize_servers(self):
-        """Merge the catalog (descriptors plus mcp-config.json) into ``self.servers``.
+        """Merge the catalog (the descriptors' ``mcp_servers``) into ``self.servers``.
 
-        A file that does not parse is logged and leaves ``self.servers`` as is.
+        Any other failure is logged and leaves ``self.servers`` as is.
         A server name defined twice refuses to start.
         """
         try:
@@ -539,9 +540,8 @@ class MCPService:
 
     def load_catalog(self) -> Dict[str, "MCPServer"]:
         """Build the server catalog (``catalog_entries``: the descriptors'
-        ``mcp_servers`` plus mcp-config.json) without touching ``self.servers``.
-        Raises when the file does not parse or a name is defined twice; a
-        missing file contributes nothing.
+        ``mcp_servers``) without touching ``self.servers``. Raises
+        ``CatalogConflict`` when a name is defined twice.
         """
         python_exe_str = str(self.python_exe)
         project_path_str = str(self.project_root)
@@ -550,7 +550,7 @@ class MCPService:
         # Launched entries as written, for instances to copy (#5353).
         raw_entries: Dict[str, dict] = {}
 
-        for server_name, server_config in catalog_entries(self.project_root).items():
+        for server_name, server_config in catalog_entries().items():
             if "url" in server_config:
                 # Remote: no process, so no command, args, cwd or launcher.
                 url = str(server_config["url"])
@@ -622,7 +622,7 @@ class MCPService:
                 lambda m: "${" + renames.get(m.group(1), m.group(1)), str(value)
             )
 
-        # Convert config format from mcp-config.json to our internal format
+        # Convert the catalogue entry to our internal format
         command = server_config.get("command", "python")
 
         # Use venv python if command is just "python" or "python3"
@@ -644,7 +644,7 @@ class MCPService:
         # keeps only its declared keys. The rest of the child's env is
         # built at connect time (child_env.stdio_env).
         source = dict(os.environ)  # noqa: ENV001 - substitution source
-        # An mcp-config.json entry may refer to ${VIGIL_DIR}; unset, it
+        # A catalogue entry may refer to ${VIGIL_DIR}; unset, it
         # would substitute to "" and root child paths at "/".
         source.setdefault("VIGIL_DIR", str(vigil_path()))
         # The owner's saved fields first, so a non-secret saved on the card

@@ -61,7 +61,7 @@ socksio>=1.0.0
 # MCP SDK (for MCP tools)
 # Install with: pip install mcp
 
-# `uv` ships `uvx`, which several MCP server configs in mcp-config.json use
+# `uv` ships `uvx`, which several MCP servers in the descriptors' mcp_servers use
 # as their launcher (e.g. crowdstrike/falcon-mcp, sentinelone/purple-mcp,
 # pagerduty-mcp, gcp-* security tools). Installing it here means the venv
 # has `uvx` on PATH and those servers can connect at backend startup

@@ -130,12 +130,6 @@ export function canClose(doc: Doc): boolean {
   return Array.isArray(prop.enum) ? asList(prop.enum).some((v) => guarded.includes(v)) : guarded.length > 0
 }
 
-/** A guard note from the check (compared with investigate's guards), worded as the check words it. */
-export const isGuardNote = (note: string) => /^(Its check on|It ends in prose|Its answer has no disposition)/.test(note)
-/** The check's note that a required need has nothing connected. */
-export const blindSpotNote = (notes: string[], need: string) =>
-  notes.find((n) => n.startsWith(`Nothing connected here provides ${need},`) && n.includes('blind spot'))
-
 /** Where each paragraph sits in the text, in the order `paragraphs` gives them. */
 export function paragraphSpans(s: string): { start: number; end: number }[] {
   const out: { start: number; end: number }[] = []

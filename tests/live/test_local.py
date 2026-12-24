@@ -57,11 +57,12 @@ def _github_file(payload):
     assert isinstance(payload, dict) and payload.get("type") == "file", (
         f"not a file answer: {str(payload)[:300]}"
     )
-    assert payload.get("path") == "mcp-config.json", f"wrong file: {payload.get('path')}"
+    path = "core/integrations/_base/descriptor.py"
+    assert payload.get("path") == path, f"wrong file: {payload.get('path')}"
     body = payload["content"]
-    if not body.lstrip().startswith("{"):  # the server may hand back raw base64
+    if "def catalog_entries" not in body:  # the server may hand back raw base64
         body = base64.b64decode(body).decode()
-    assert "mcpServers" in json.loads(body), "file content is not Vigil's mcp-config.json"
+    assert "def catalog_entries" in body, f"file content is not Vigil's {path}"
     return f"read Vigil-SOC/vigil:{payload['path']} ({payload['size']} bytes)"
 
 
@@ -109,7 +110,7 @@ PROBES = [
     Probe(
         "github",
         "get_file_contents",
-        {"owner": "Vigil-SOC", "repo": "vigil", "path": "mcp-config.json"},
+        {"owner": "Vigil-SOC", "repo": "vigil", "path": "core/integrations/_base/descriptor.py"},
         expect=_github_file,
         name="file",
     ),

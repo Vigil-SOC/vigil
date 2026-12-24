@@ -62,6 +62,7 @@ export function Attempts({ attempts, marked }: { attempts: Attempt[]; marked?: s
               <span className="spv-quiet" title={a.at}>{SHORT_DAY.format(new Date(a.at))}</span>
               <code>{changeWords(a.key, a.from, a.to)}</code>
               <span>{who(a)}{a.outcome === 'dismissed' && a.note ? ` · "${a.note}"` : a.outcome === 'undone' && a.note ? ` · ${a.note}` : ''}</span>
+              {a.outcome === 'applied' && a.context?.model && <span className="spv-attempt-model">under <code>{a.context.model}</code></span>}
               {a.id === marked && <span className="spv-tag fair">Holds this back</span>}
             </span>
             {a.outcome !== 'undone' && (

@@ -6,7 +6,6 @@ from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
-from core.auth.permissions import may_read_case
 from core.cases import case_readers, case_trail
 from core.cases.agent_closure import (
     activity_actor,
@@ -483,18 +482,22 @@ class CaseWorkflowService:
         )
 
         with unit_of_work() as session:
-            target = session.query(Case).filter_by(case_id=target_case_id).first()
-            source = (
-                session.query(Case)
-                .filter_by(case_id=source_case_id)
-                .with_for_update()
-                .first()
-            )
+            # Both through the gate, in case-id order, so a merge the other
+            # way round waits rather than deadlocks, and a list addition to
+            # either case lands before the merge reads it or after it commits.
+            taken = {
+                case_id: case_for_write(session, case_id)
+                for case_id in sorted({target_case_id, source_case_id})
+            }
+            target, source = taken[target_case_id], taken[source_case_id]
             # A case the merger can't read is not there (#4354).
-            if not target or not may_read_case(target):
+            if not isinstance(target, Case):
                 raise NotFoundError(f"Target case {target_case_id} not found")
-            if not source or not may_read_case(source):
+            if not isinstance(source, Case):
                 raise NotFoundError(f"Source case {source_case_id} not found")
+            # The gate loads no findings; the merge moves them.
+            session.expire(target, ["findings"])
+            session.expire(source, ["findings"])
             if source.team_id != target.team_id:
                 require_merge_source(session, merged_by, source.team_id)
             case_readers.merge_readers(
@@ -587,10 +590,6 @@ class CaseWorkflowService:
 
             # The source's asks follow its evidence rather than settle (#5107).
             reparent_for_merge(session, source_case_id, target_case_id, merged_by)
-            # Moved asks no longer name the source. On an already-closed target
-            # they would otherwise never appear in any closure notes (#6483).
-            if target.status == "closed":
-                append_closure_block(session, target_case_id, settling=False)
             standing = session.get(CaseClosureInfo, source_case_id)
             stated = (standing.closure_category or "").strip() if standing else ""
             if stated not in ("", ClosureCategory.UNSPECIFIED.value):
@@ -610,6 +609,12 @@ class CaseWorkflowService:
                     closure_notes=f"Merged into {target_case_id}",
                     on_trail=False,
                 )
+
+            # Moved asks no longer name the source. On an already-closed target
+            # they would otherwise never appear in any closure notes (#6483). After
+            # the source's close, so the block reads the acts that close ended.
+            if target.status == "closed":
+                append_closure_block(session, target_case_id, settling=False)
 
             # Both Cases changed what they hold, whether or not the close ran.
             reconcile_case_safely(session, source_case_id)

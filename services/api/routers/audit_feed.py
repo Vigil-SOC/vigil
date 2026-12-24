@@ -14,7 +14,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from core.audit import feed
-from core.auth.permissions import require_person_permission
+from core.auth.permissions import (
+    hidden_identity_gate,
+    require_person_permission,
+    resolve_signed_in_user,
+)
 from core.integrations import (  # noqa: F401  registers the config redactor
     integration_secrets,
 )
@@ -34,6 +38,8 @@ ROUTER_META = RouterMeta(
         "dependency would turn it into a 401, and requires a person principal "
         "even in dev mode."
     ),
+    # After the credential refusal, on the same caller.
+    extra_dependencies=(Depends(hidden_identity_gate(resolve_signed_in_user)),),
 )
 
 _FORWARD = require_person_permission("audit.forward")

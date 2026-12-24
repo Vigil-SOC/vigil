@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { approvalsApi, type ApprovalAction } from '../../services/api'
+import { approvalsApi, type ApprovalAction, type NeedsYouItem } from '../../services/api'
+import { useAuth } from '../../contexts/AuthContext'
+import { keepReason, reasonFor, refusalOf, useDecisionFail, useDecisionOffer } from '../../shared/decisionOffer'
 import { HoldButton } from '../../shared/HoldButton'
 import { ContainmentState, ContainmentTargets } from '../../shared/containment'
 import { canApprove, chosenCandidate, containmentOf, undoable, useOwnAccount, vendorName, type ContainmentCandidate } from '../../shared/containmentRead'
@@ -15,7 +17,6 @@ import { ConfirmDialog } from '../../shared/ui'
 import { useToast } from '../../shell/toast'
 import { useFusedDecision } from '../../shell/useFusedDecision'
 import { isCaseAskAction, narrativeOf } from './caseAsks'
-import { errorDetail } from './caseFormat'
 
 /** Each kind's undo verb and the state it undoes; a kind with none (a session revoke) has no undo. */
 const UNDO: Record<string, { verb: string; done: string }> = {
@@ -63,7 +64,11 @@ const FAIL = 'Could not update that decision'
  * The case's asks, one list, each by its disposition. Execution, undo and run-again
  * sit on the accepted row; an undo is a lift on that act, not a row of its own.
  */
-export function CaseRecommendations({ caseId, canDecide, refreshKey }: { caseId: string; canDecide: boolean; refreshKey: number }) {
+export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { caseId: string; needs: NeedsYouItem[]; refreshKey: number; onRefused: () => void }) {
+  const { can } = useAuth()
+  const canDecide = can('post /api/approvals/{action_id}/undo')
+  const offerOf = useDecisionOffer()
+  const failText = useDecisionFail(FAIL)
   const [rows, setRows] = useState<ApprovalAction[]>([])
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
@@ -110,10 +115,10 @@ export function CaseRecommendations({ caseId, canDecide, refreshKey }: { caseId:
   }, [settled, load])
 
   const onRefuse = useCallback((err: unknown, sourceId: string) => {
-    const text = errorDetail(err, FAIL)
+    const text = failText(err)
     if (responseStatus(err) === 409) setNotice({ id: sourceId, text })
     return text
-  }, [])
+  }, [failText])
   const fused = useFusedDecision(onRefuse)
 
   const act = async (id: string, call: () => Promise<unknown>, propose = false) => {
@@ -123,7 +128,9 @@ export function CaseRecommendations({ caseId, canDecide, refreshKey }: { caseId:
     try {
       await call()
     } catch (e) {
-      const text = errorDetail(e, FAIL)
+      const text = failText(e)
+      // An item rule changed under the page: read the item again
+      if (refusalOf(e)) onRefused()
       // A carrier mismatch on a proposal is shown on that step. Undo and run-again
       // stay the section alert: the row is no longer proposed, so a step notice would be cleared.
       if (propose && responseStatus(e) === 409) setNotice({ id, text })
@@ -164,7 +171,15 @@ export function CaseRecommendations({ caseId, canDecide, refreshKey }: { caseId:
     clearNotice(id)
     setRejecting(null)
     setReason('')
-    fused.reject({ source_id: id, title: a.title || 'this step' }, text)
+    keepReason(id, text)
+    fused.reject({ source_id: id, title: a.title || 'this step' }, text, {
+      done: () => keepReason(id, ''),
+      // A refused reject opens its form again with what was typed
+      fail: () => {
+        setRejecting(id)
+        setReason(text)
+      },
+    })
   }
 
   const asks = rows.filter((a) => isCaseAskAction(a) && !undoesOf(a))
@@ -197,6 +212,7 @@ export function CaseRecommendations({ caseId, canDecide, refreshKey }: { caseId:
             const noTarget = !recording && !!containment && containment.candidates.length === 0
             const ready = recording || canApprove(containment, picked[id] ?? null)
             const locked = busy !== null || pending.includes(id)
+            const offer = offerOf(needs.find((item) => item.source_id === id))
             const params = paramsOf(a)
             const ran = RAN.has(a.status ?? '')
             const narrative = narrativeOf(a.reason)
@@ -207,7 +223,9 @@ export function CaseRecommendations({ caseId, canDecide, refreshKey }: { caseId:
                   <span className="needs-row-title">{visibleText(a.title || 'Recommendation')}</span>
                   {proposed && (
                     <div className="needs-actions">
-                      {noTarget ? null : a.reversibility !== 'reversible' && !recording ? (
+                      {!offer.approve ? (
+                        offer.note && <span className="needs-blocked">{offer.note}</span>
+                      ) : noTarget ? null : a.reversibility !== 'reversible' && !recording ? (
                         <HoldButton
                           label="Accept"
                           name={`Accept ${a.title || 'this step'}`}
@@ -225,19 +243,21 @@ export function CaseRecommendations({ caseId, canDecide, refreshKey }: { caseId:
                           Accept
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="btn neutral"
-                        aria-label={`Reject ${a.title || 'this step'}`}
-                        aria-expanded={rejecting === id}
-                        disabled={locked}
-                        onClick={() => {
-                          setRejecting((open) => (open === id ? null : id))
-                          setReason('')
-                        }}
-                      >
-                        Reject
-                      </button>
+                      {offer.reject && (
+                        <button
+                          type="button"
+                          className="btn neutral"
+                          aria-label={`Reject ${a.title || 'this step'}`}
+                          aria-expanded={rejecting === id}
+                          disabled={locked}
+                          onClick={() => {
+                            setRejecting((open) => (open === id ? null : id))
+                            setReason(reasonFor(id))
+                          }}
+                        >
+                          Reject
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -297,7 +317,10 @@ export function CaseRecommendations({ caseId, canDecide, refreshKey }: { caseId:
                       className="feedback-box"
                       aria-label="Rejection reason"
                       value={reason}
-                      onChange={(event) => setReason(event.target.value)}
+                      onChange={(event) => {
+                        setReason(event.target.value)
+                        keepReason(id, event.target.value)
+                      }}
                       placeholder="Why is this being rejected?"
                       autoFocus
                     />

@@ -19,16 +19,6 @@ export const isOwnerOffTeam = (e: unknown) =>
 
 export const NOT_CURRENT = 'not a current account'
 
-/** A stored owner as stored, labelled when it isn't a current account. */
-export function OwnerName({ name, state }: { name: string; state?: OwnerState }) {
-  return (
-    <span className="owner-name">
-      {name}
-      {state === 'not_current' && <span className="owner-stale"> · {NOT_CURRENT}</span>}
-    </span>
-  )
-}
-
 // One read shared by every picker open within a minute; a failure is retried by the next picker.
 let cached: Promise<Person[]> | null = null
 let cachedAt = 0

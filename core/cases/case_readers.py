@@ -411,6 +411,18 @@ def merge_readers(
         )
 
 
+def live_person():
+    """SQL clause on ``Principal`` joined to ``User``: a person who can sign in."""
+    from sqlalchemy import and_
+
+    return and_(
+        Principal.kind == principals.PERSON,
+        Principal.deleted_at.is_(None),
+        User.principal_id == Principal.principal_id,
+        User.is_active.is_(True),
+    )
+
+
 def no_active_reader():
     """SQL clause on ``cases``: restricted, with no one left who can read it (#4363).
 
@@ -425,12 +437,7 @@ def no_active_reader():
 
     from core.storage.models import TeamMembership
 
-    live = and_(
-        Principal.kind == principals.PERSON,
-        Principal.deleted_at.is_(None),
-        User.principal_id == Principal.principal_id,
-        User.is_active.is_(True),
-    )
+    live = live_person()
     named = exists().where(Case.reader_principal_ids.any(Principal.principal_id), live)
     on_team = exists().where(
         Case.reader_team_ids.any(TeamMembership.team_id),

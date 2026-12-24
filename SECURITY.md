@@ -247,7 +247,7 @@ Anything in this repository that a deployment actually runs:
   of secrets or another tenant's case data, bypass of the response-approval
   gate) is in scope. Getting an agent to produce impolite or wrong text is not.
 - **MCP integrations** — `core/integrations/<vendor>/`, `tools/mcp/`,
-  `mcp-config.json`, and `core/integrations/mcp/service.py`: credential
+  the descriptors' `mcp_servers`, and `core/integrations/mcp/service.py`: credential
   leakage into logs or agent context, command injection into a spawned
   server, TLS
   verification that can be silently disabled, and bypass of the
