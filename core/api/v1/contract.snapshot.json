@@ -1933,6 +1933,14 @@
             "title": "Investigations",
             "type": "array"
           },
+          "jira": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CaseJiraTicket"
+            },
+            "title": "Jira",
+            "type": "array"
+          },
           "linked_findings": {
             "default": [],
             "items": {
@@ -2932,6 +2940,146 @@
         "title": "CaseInvestigationRef",
         "type": "object"
       },
+      "CaseJiraKeptOpen": {
+        "description": "A person's answer to the issue's resolution: the case stays open.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          }
+        },
+        "title": "CaseJiraKeptOpen",
+        "type": "object"
+      },
+      "CaseJiraTicket": {
+        "description": "One Jira issue of the case, as Vigil last read it (#6942). The resolution\nis null while the issue is unresolved or after a reopen.",
+        "properties": {
+          "kept_open": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseJiraKeptOpen"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "last_read": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Read"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "resolver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolver"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "unreadable_since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unreadable Since"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "CaseJiraTicket",
+        "type": "object"
+      },
+      "CaseKeepOpenResponse": {
+        "properties": {
+          "issue_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Issue Keys",
+            "type": "array"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "issue_keys"
+        ],
+        "title": "CaseKeepOpenResponse",
+        "type": "object"
+      },
       "CaseLinkedFinding": {
         "description": "One finding the case already links, and the source door when one exists.",
         "properties": {
@@ -3325,7 +3473,8 @@
                   "alarm",
                   "not_settled",
                   "held_dismissal",
-                  "challenge"
+                  "challenge",
+                  "jira_resolution"
                 ],
                 "type": "string"
               },
@@ -6246,7 +6395,8 @@
                   "alarm",
                   "not_settled",
                   "held_dismissal",
-                  "challenge"
+                  "challenge",
+                  "jira_resolution"
                 ],
                 "type": "string"
               },
@@ -6254,7 +6404,7 @@
                 "type": "null"
               }
             ],
-            "description": "Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, or an agent's open challenge to a person's conclusion. Absent on an ask, a demo case and a restricted placeholder.",
+            "description": "Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, an agent's open challenge to a person's conclusion, or a Jira issue of the case resolved. Absent on an ask, a demo case and a restricted placeholder.",
             "title": "Group"
           },
           "hypotheses": {
@@ -6282,6 +6432,17 @@
             ],
             "description": "An interrupted open_case's investigation, which POST /api/orchestrator/investigations/{id}/wake runs again.",
             "title": "Investigation Id"
+          },
+          "jira": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NeedsYouJira"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A jira_resolution open_case: each Jira issue of the case, the close its resolutions prepare, and what is unsettled on the case."
           },
           "kind": {
             "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.",
@@ -6391,6 +6552,167 @@
           "reversibility"
         ],
         "title": "NeedsYouItem",
+        "type": "object"
+      },
+      "NeedsYouJira": {
+        "properties": {
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/NeedsYouJiraIssue"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "prepared": {
+            "$ref": "#/components/schemas/NeedsYouJiraClose"
+          },
+          "unsettled": {
+            "description": "What a close would leave: runs, response work, containment in force, unread alerts.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Unsettled",
+            "type": "array"
+          }
+        },
+        "required": [
+          "issues",
+          "prepared"
+        ],
+        "title": "NeedsYouJira",
+        "type": "object"
+      },
+      "NeedsYouJiraClose": {
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The closure category, only when every issue is resolved and mapped and they agree; else null.",
+            "title": "Category"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why nothing is prepared: an issue unresolved, unmapped, or disagreeing.",
+            "title": "Note"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "NeedsYouJiraClose",
+        "type": "object"
+      },
+      "NeedsYouJiraIssue": {
+        "properties": {
+          "kept_open": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept Open"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "last_read": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Read"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "resolver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolver"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "unreadable_since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set once the issue has been unreadable for a day.",
+            "title": "Unreadable Since"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "NeedsYouJiraIssue",
         "type": "object"
       },
       "NeedsYouResponse": {
@@ -10745,6 +11067,7 @@
                   "enum": [
                     "agent",
                     "person",
+                    "jira",
                     "draw"
                   ],
                   "type": "string"
@@ -12431,6 +12754,64 @@
           }
         },
         "summary": "Mark Ioc False Positive",
+        "tags": [
+          "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/jira/keep-open": {
+      "post": {
+        "operationId": "post_api_v1_cases_case_id_jira_keep-open",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseKeepOpenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Keep Jira Open",
         "tags": [
           "cases"
         ]

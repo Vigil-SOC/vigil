@@ -54,11 +54,13 @@ JIRA = register_descriptor(
                 label="Resolution Map",
                 placeholder="Won't Do=false_positive; Done=resolved",
                 help=(
-                    "Which resolutions of an exported issue close its case as a "
-                    "person's determination: Name=category pairs separated by "
-                    f'";". Categories: {", ".join(CATEGORIES)}. An unmapped '
-                    "resolution goes on the case trail only. Empty: nothing "
-                    "closes a case."
+                    "Which resolutions of an exported issue prepare a close of its "
+                    "case: Name=category pairs separated by "
+                    f'";". Categories: {", ".join(CATEGORIES)}. A mapped resolution '
+                    "puts the case in Needs you with that category filled in, for a "
+                    "person to confirm; Jira never closes the case. An unmapped "
+                    "resolution prepares no category, and the person picks one. "
+                    "Empty: no category is prepared."
                 ),
                 server_checked=True,
             ),

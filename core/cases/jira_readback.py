@@ -3,31 +3,38 @@
 The daemon calls :func:`poll` every two minutes. Each ``jira`` link whose
 resolution has not been recorded is read with the export's REST call and
 credentials. New status changes go on the case trail, new comments become case
-comments marked ``source='jira'``, and a resolution the operator mapped in
-``resolution_map`` closes the case as a person's determination on the ``jira``
-channel. After the resolution is recorded the link is no longer read.
+comments marked ``source='jira'``, and a resolution is kept in the link's cursor
+for Needs you to prepare a close from (#6942). Jira never closes the case. A link
+is read for as long as its case is open.
+
+Cursor keys, plain JSON: ``history_id``, ``comment_id``, ``updated``, ``status``,
+``last_read`` (ISO UTC), and while resolved ``resolution``, ``resolution_history_id``,
+``resolver``, ``resolver_account_type`` (absent on Data Center), ``resolver_is_vigil``
+(null when unreadable), ``resolved_at``. ``reopened_at`` once a resolution was cleared,
+``kept_open`` {``by``, ``at``, ``history_id``}, ``unreadable_since``, and ``look``
+{``history_id``, ``at``} (written elsewhere).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import httpx
-from sqlalchemy import cast, func, or_
-from sqlalchemy.dialects.postgresql import JSONB
 
 from core.auth.permissions import builtin_reader
 from core.cases import case_trail
-from core.cases.agent_closure import bound_close_channel
-from core.cases.closure import CHANNEL_JIRA, ClosureCategory, closed_by_person
+from core.cases.case_status import CLOSED
+from core.exceptions import CaseBusy
 from core.integrations._base.config import resolve
 from core.integrations.jira import resolution_map
 from core.integrations.jira.descriptor import JIRA
-from core.storage.models import CaseClosureInfo, CaseExternalLink
+from core.storage.models import Case, CaseExternalLink
 from core.storage.service import OPEN, case_for_write, in_database
 from core.storage.unit_of_work import unit_of_work
+from core.time import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +43,11 @@ STATUS = "case.jira.status"
 RESOLUTION = "case.jira.resolution"
 # closed_by and closed_by_text are String(100); a comment's author too.
 _NAME_MAX = 100
+# An unreadable issue is surfaced once it has been unreadable this long.
+UNREADABLE_AFTER = timedelta(days=1)
+# Vigil's own Jira account id, read once per process (with the credentials it was
+# read with); a failed read is not kept.
+_account: Optional[tuple[tuple[str, str], str]] = None
 
 
 def add_link(session, case_id: str, issue_key: str) -> None:
@@ -46,11 +58,7 @@ def add_link(session, case_id: str, issue_key: str) -> None:
 
 
 def _cursor(link: CaseExternalLink) -> dict[str, Any]:
-    try:
-        value = json.loads(link.cursor or "{}")
-    except ValueError:
-        value = {}
-    return value if isinstance(value, dict) else {}
+    return cursor_of(link.cursor)
 
 
 def _int(value: Any) -> int:
@@ -69,53 +77,81 @@ def _closer(name: str) -> str:
     return f"jira:{name}"[:_NAME_MAX]
 
 
+def _stamp(at: Optional[datetime] = None) -> str:
+    return (at or utcnow()).isoformat() + "Z"
+
+
 def _pending_ids() -> list[int]:
-    """Links whose issue has no recorded resolution."""
-    resolved = cast(CaseExternalLink.cursor, JSONB).op("->>")("resolution")
+    """Links whose case is open: an issue is read until its case closes."""
     with unit_of_work() as session:
         return [
             row[0]
             for row in session.query(CaseExternalLink.link_id)
-            .filter(
-                CaseExternalLink.system == SYSTEM,
-                or_(
-                    CaseExternalLink.cursor.is_(None), func.coalesce(resolved, "") == ""
-                ),
-            )
+            .join(Case, Case.case_id == CaseExternalLink.case_id)
+            .filter(CaseExternalLink.system == SYSTEM, Case.status != CLOSED)
             .order_by(CaseExternalLink.link_id)
         ]
 
 
+def _vigil_account(url: str, auth: tuple[str, str]) -> Optional[str]:
+    """The id of the account Vigil reads Jira as, kept for the process; None when
+    unread, and a failed read is tried again next tick."""
+    global _account
+    if _account is None or _account[0] != (url, auth[0]):
+        _account = None
+        try:
+            response = httpx.get(
+                f"{url}/rest/api/2/myself", auth=auth, timeout=10, follow_redirects=True
+            )
+            response.raise_for_status()
+            me = response.json()
+            found = me.get("accountId") or me.get("name") or me.get("key")
+            if found:
+                _account = ((url, auth[0]), str(found))
+        except Exception as exc:  # noqa: BLE001 — its resolutions count for nothing
+            logger.warning("Jira account of Vigil not read; retried next tick: %s", exc)
+    return _account[1] if _account else None
+
+
 def poll() -> int:
-    """Read every pending link once; returns how many were read. A failed read waits for the next tick."""
+    """Read every open case's link once; returns how many were read. A failed read waits for the next tick."""
     jira = resolve(JIRA)
     url, username, token = jira.get("url"), jira.get("username"), jira.get("api_token")
     if not all([url, username, token]):
         return 0
+    auth = (str(username), str(token))
     mapping = resolution_map.parse(jira.get(resolution_map.FIELD))
+    ids = _pending_ids()
+    if not ids:
+        return 0
+    account = _vigil_account(url, auth)
     read = 0
-    for link_id in _pending_ids():
+    for link_id in ids:
         try:
             with unit_of_work() as session:
                 link = session.get(CaseExternalLink, link_id)
                 if link is None:  # its case was deleted since the list was read
                     continue
                 key = link.external_ref
-            # Outside any transaction: a slow Jira holds no row.
-            response = httpx.get(
-                f"{url}/rest/api/2/issue/{key}",
-                params={
-                    "fields": "status,resolution,comment,updated",
-                    "expand": "changelog",
-                },
-                auth=(str(username), str(token)),
-                # Short: the scheduler waits for this task before any other.
-                timeout=10,
-                follow_redirects=True,
-            )
-            response.raise_for_status()
-            issue = response.json()
-            _apply(link_id, issue, mapping)
+            try:
+                # Outside any transaction: a slow Jira holds no row.
+                response = httpx.get(
+                    f"{url}/rest/api/2/issue/{key}",
+                    params={
+                        "fields": "status,resolution,resolutiondate,comment,updated",
+                        "expand": "changelog",
+                    },
+                    auth=auth,
+                    # Short: the scheduler waits for this task before any other.
+                    timeout=10,
+                    follow_redirects=True,
+                )
+                response.raise_for_status()
+                issue = response.json()
+            except Exception as exc:  # noqa: BLE001
+                _mark_unreadable(link_id, key, exc)
+                continue
+            _apply(link_id, issue, mapping, account)
             read += 1
         # One issue's failure is not the tick's.
         except Exception as exc:  # noqa: BLE001
@@ -125,7 +161,41 @@ def poll() -> int:
     return read
 
 
-def _apply(link_id: int, issue: dict, mapping: dict[str, str]) -> None:
+def _mark_unreadable(link_id: int, key: str, exc: Exception) -> None:
+    """Note since when an issue can't be read; logged once, when first set."""
+    with unit_of_work() as session:
+        link = (
+            session.query(CaseExternalLink)
+            .filter(CaseExternalLink.link_id == link_id)
+            .with_for_update(skip_locked=True)
+            .one_or_none()
+        )
+        if link is None:
+            return
+        cursor = _cursor(link)
+        if cursor.get("unreadable_since"):
+            return
+        cursor["unreadable_since"] = _stamp()
+        link.cursor = json.dumps(cursor)
+    logger.warning("Jira issue %s cannot be read, retried every tick: %s", key, exc)
+
+
+def _latest_resolution(histories: list[dict]) -> Optional[dict]:
+    """The newest history that set a resolution."""
+    return next(
+        (
+            h
+            for h in reversed(histories)
+            for i in h.get("items") or []
+            if i.get("field") == "resolution" and i.get("toString")
+        ),
+        None,
+    )
+
+
+def _apply(
+    link_id: int, issue: dict, mapping: dict[str, str], account: Optional[str]
+) -> None:
     """Record what is new on one issue, in one transaction with its cursor."""
     from core.cases.case_collaboration_service import CaseCollaborationService
     from core.platform.notices import send_notices
@@ -151,16 +221,14 @@ def _apply(link_id: int, issue: dict, mapping: dict[str, str]) -> None:
         if link is None:
             return
         cursor = _cursor(link)
-        if cursor.get("resolution"):
-            return
         case_id, key = link.case_id, link.external_ref
         # The case before the trail's lock, as every case write takes them; a
         # console close takes the same two in the same order. Busy: next tick.
         # The linked case is a Postgres row whatever the demo toggle (#2236).
-        # Not sealed (#6967): its comments land marked After close, and its
-        # close of a closed case never replaces a person's (below).
-        if case_for_write(in_database(session), case_id, write=OPEN) is None:
-            return
+        # Not sealed (#6967): its comments land marked After close.
+        case = case_for_write(in_database(session), case_id, write=OPEN)
+        if case is None or getattr(case, "status", None) == CLOSED:
+            return  # a read stops with the close
 
         for history in histories:
             if _int(history.get("id")) <= cursor.get("history_id", -1):
@@ -207,93 +275,223 @@ def _apply(link_id: int, issue: dict, mapping: dict[str, str]) -> None:
                     )
             cursor["comment_id"] = _int(comment.get("id"))
 
-        resolution = (fields.get("resolution") or {}).get("name")
-        if resolution:
-            _resolve(session, case_id, key, str(resolution), histories, mapping)
-            cursor["resolution"] = str(resolution)
+        status = fields.get("status") or {}
+        _record_resolution(
+            session, cursor, case_id, key, fields, histories, mapping, account
+        )
         cursor["updated"] = fields.get("updated")
-        cursor["status"] = (fields.get("status") or {}).get("name")
+        cursor["status"] = status.get("name")
+        cursor["last_read"] = _stamp()
+        cursor.pop("unreadable_since", None)
         link.cursor = json.dumps(cursor)
     send_notices(notices)  # the comments have committed
 
 
-def _resolve(session, case_id, key, resolution, histories, mapping) -> None:
-    """Close the case on a mapped resolution, or note why it did not."""
-    from core.cases.case_workflow_service import CaseWorkflowService
+def _record_resolution(
+    session, cursor, case_id, key, fields, histories, mapping, account
+) -> None:
+    """Keep the issue's resolution in ``cursor``, and note a new or withdrawn one.
 
-    # The resolver is whoever set the resolution last.
-    resolver = next(
-        (
-            _person(h)
-            for h in reversed(histories)
-            for i in h.get("items") or []
-            if i.get("field") == "resolution" and i.get("toString")
-        ),
-        "unknown",
-    )
-    closer = _closer(resolver)
-    at = next(
-        (
-            h.get("created")
-            for h in reversed(histories)
-            for i in h.get("items") or []
-            if i.get("field") == "resolution" and i.get("toString")
-        ),
-        None,
-    )
-    category = mapping.get(resolution.casefold())
+    Resolved is a resolution on a status that is done: a status moved back reads
+    as a reopen even where Jira kept the resolution.
+    """
+    resolution = (fields.get("resolution") or {}).get("name")
+    category = ((fields.get("status") or {}).get("statusCategory") or {}).get("key")
+    was = cursor.get("resolution")
 
-    def note(outcome: str, operator_text: Optional[str] = None, **extra) -> None:
+    def note(outcome: str, name: str, who: str, at: Optional[str], **extra) -> None:
         case_trail.append_or_legacy(
             session,
             action=RESOLUTION,
-            signed_in=closer,
+            signed_in=_closer(who),
             case_id=case_id,
-            operator_text=operator_text,
             ids=lambda: {
                 "source": SYSTEM,
                 "issue_key": key,
-                "resolution": resolution,
+                "resolution": name,
                 "outcome": outcome,
                 "changed_at": at,
                 **extra,
             },
         )
 
-    if category is None:
-        note("unmapped")
+    if not resolution or category not in (None, "done"):
+        if was:
+            # A person reading this later sees why the prepared close went.
+            for k in _RESOLVED_KEYS:
+                cursor.pop(k, None)
+            cursor["reopened_at"] = _stamp()
+            note("reopened", str(was), "jira", cursor["reopened_at"])
         return
-    # Locked, so a console close landing now is seen as standing, not overwritten.
-    closure = (
-        session.query(CaseClosureInfo)
-        .filter(CaseClosureInfo.case_id == case_id)
-        .with_for_update()
-        .one_or_none()
-    )
-    standing = (
-        closure is not None
-        and closed_by_person(closure.close_channel)
-        and closure.closure_category != ClosureCategory.UNSPECIFIED.value
-    )
-    if not standing:
-        with bound_close_channel(CHANNEL_JIRA):
-            CaseWorkflowService().close_case(
-                session,
-                case_id,
-                closure_category=ClosureCategory(category),
-                closed_by=closer,
-                closure_notes=f"Resolved in Jira {key} as {resolution} by {resolver}.",
-                write=OPEN,
-            )
-    elif closure.closure_category != category:
-        # Neither replaces the other: the entry is the flag.
-        note(
-            "disagrees",
-            operator_text=(
-                f"Jira {key} resolved as {resolution} ({category}) by {resolver}; "
-                f"the case stands as {closure.closure_category} by "
-                f"{closure.closed_by_text or closure.closed_by}."
-            ),
-            category=category,
-            standing_category=closure.closure_category,
+
+    # The resolver is whoever set the resolution last.
+    latest = _latest_resolution(histories)
+    author = (latest or {}).get("author") or {}
+    history_id = None if latest is None else str(latest.get("id"))
+    resolver = _person(latest) if latest else "unknown"
+    at = when((latest or {}).get("created") or fields.get("resolutiondate"))
+    # Before this read, a cursor held only the name: fill it in, note nothing again.
+    legacy = bool(was) and "resolution_history_id" not in cursor
+    new = not was or (
+        not legacy
+        and (
+            history_id != cursor.get("resolution_history_id")
+            if history_id
+            else resolution != was
         )
+    )
+    cursor.update(
+        resolution=str(resolution),
+        resolution_history_id=history_id,
+        resolver=resolver,
+        resolved_at=_stamp(at) if at else None,
+        resolver_is_vigil=(
+            None
+            if account is None or not author
+            else (author.get("accountId") or author.get("name") or author.get("key"))
+            == account
+        ),
+    )
+    if author.get("accountType"):
+        cursor["resolver_account_type"] = author["accountType"]
+    else:
+        cursor.pop("resolver_account_type", None)
+    if new:
+        # A different resolution is a new answer to what a person said before.
+        cursor.pop("kept_open", None)
+        cursor.pop("reopened_at", None)
+        mapped = mapping.get(str(resolution).casefold())
+        note(
+            "mapped" if mapped else "unmapped",
+            str(resolution),
+            resolver,
+            cursor["resolved_at"],
+            **({"category": mapped} if mapped else {}),
+        )
+
+
+# What a reopen withdraws from the cursor; ``kept_open`` and ``look`` stay.
+_RESOLVED_KEYS = (
+    "resolution",
+    "resolution_history_id",
+    "resolver",
+    "resolver_account_type",
+    "resolver_is_vigil",
+    "resolved_at",
+)
+
+
+def when(value: Any) -> Optional[datetime]:
+    """A time in the cursor, or from Jira ("...+0000"), as naive UTC; None if unread."""
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at
+
+
+def cursor_of(raw: Optional[str]) -> dict[str, Any]:
+    """A link's stored cursor as a dict; empty when unset or unreadable."""
+    try:
+        value = json.loads(raw or "{}")
+    except ValueError:
+        value = {}
+    return value if isinstance(value, dict) else {}
+
+
+def countable(
+    cursor: dict[str, Any],
+    mapping: Optional[dict[str, str]] = None,
+    reopened_in_vigil: bool = False,
+) -> bool:
+    """Whether the link's resolution is one an agent may count (#6942): mapped, set
+    by a person who is not Vigil's own account, not kept open, not reopened.
+
+    ``mapping`` is the ``resolution_map`` read now when not given. A resolver that
+    could not be told is not a person. Reads no request context.
+    """
+    resolution = cursor.get("resolution")
+    if not resolution:
+        return False
+    if mapping is None:
+        mapping = resolution_map.parse(resolve(JIRA).get(resolution_map.FIELD))
+    return (
+        str(resolution).casefold() in mapping
+        and cursor.get("resolver", "unknown") != "unknown"
+        # Atlassian Cloud names a person "atlassian"; Data Center names no type.
+        and cursor.get("resolver_account_type") in (None, "atlassian")
+        and cursor.get("resolver_is_vigil") is False
+        and not cursor.get("kept_open")
+        and not cursor.get("reopened_at")
+        and not reopened_in_vigil
+    )
+
+
+def ticket_view(key: str, cursor: dict[str, Any]) -> dict[str, Any]:
+    """One issue as the case page and Needs you read it. ``unreadable_since`` shows
+    only once it is a day old."""
+    since = cursor.get("unreadable_since")
+    start = when(since)
+    old = start is not None and utcnow() - start >= UNREADABLE_AFTER
+    return {
+        "key": key,
+        "status": cursor.get("status"),
+        "last_read": cursor.get("last_read"),
+        "resolution": cursor.get("resolution"),
+        "resolver": cursor.get("resolver") if cursor.get("resolution") else None,
+        "resolved_at": cursor.get("resolved_at"),
+        "unreadable_since": since if old else None,
+        "kept_open": cursor.get("kept_open") or None,
+    }
+
+
+def tickets(session, case_id: str) -> list[dict[str, Any]]:
+    """The case's Jira issues, oldest first, as ``ticket_view`` reads each."""
+    return [
+        ticket_view(key, cursor_of(raw))
+        for key, raw in session.query(
+            CaseExternalLink.external_ref, CaseExternalLink.cursor
+        )
+        .filter(CaseExternalLink.case_id == case_id, CaseExternalLink.system == SYSTEM)
+        .order_by(CaseExternalLink.link_id)
+    ]
+
+
+def keep_open(session, case_id: str, by: str) -> list[str]:
+    """A person's answer to a Jira resolution: keep the case open. Stored on each
+    resolved link's cursor beside the resolution it answers, and on the trail.
+    Returns the issue keys answered; none when no issue is resolved.
+
+    The caller holds the case. The poller takes a link before its case, so a link
+    it holds is not waited for: the case is busy, and nothing is written.
+    """
+    query = session.query(CaseExternalLink).filter(
+        CaseExternalLink.case_id == case_id, CaseExternalLink.system == SYSTEM
+    )
+    total = query.count()
+    links = (
+        query.with_for_update(skip_locked=True).order_by(CaseExternalLink.link_id).all()
+    )
+    if len(links) < total:
+        raise CaseBusy(case_id)
+    kept = []
+    for link in links:
+        cursor = _cursor(link)
+        if not cursor.get("resolution"):
+            continue
+        cursor["kept_open"] = {
+            "by": by,
+            "at": _stamp(),
+            "history_id": cursor.get("resolution_history_id"),
+        }
+        link.cursor = json.dumps(cursor)
+        kept.append(link.external_ref)
+    if kept:
+        case_trail.append_or_legacy(
+            session,
+            action=case_trail.JIRA_KEEP_OPEN,
+            signed_in=by,
+            case_id=case_id,
+            ids=lambda: {"source": SYSTEM, "issue_keys": kept},
+        )
+    return kept

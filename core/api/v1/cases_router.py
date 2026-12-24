@@ -41,6 +41,7 @@ from core.cases import (
     case_readers,
     case_records_service,
     elastic_alert_sync,
+    jira_readback,
 )
 from core.cases.agent_closure import title_edited_activity
 from core.cases.assignee import (
@@ -112,6 +113,7 @@ from core.storage.schemas.case_api import (
     CaseIOCBulkResponse,
     CaseIOCExportResponse,
     CaseIOCListResponse,
+    CaseKeepOpenResponse,
     CaseLinkedFinding,
     CaseListResponse,
     CaseMergeResponse,
@@ -446,7 +448,7 @@ def get_cases(
     needs_you_only: bool = Query(default=False, alias="needs_you"),
     working: bool = False,
     idle: bool = False,
-    closed_by: Optional[Literal["agent", "person", "draw"]] = None,
+    closed_by: Optional[Literal["agent", "person", "jira", "draw"]] = None,
     alerts_from: Optional[Literal["today", "24h", "all"]] = None,
     alerts_or_new_from: Optional[Literal["today", "24h", "all"]] = None,
     kind: Optional[str] = None,
@@ -469,7 +471,7 @@ def get_cases(
     workflow has it); both compose with the other filters. ``working=true``
     keeps open cases with an assigned or executing run (the Status column's
     live states) that do not need you, ``idle=true`` keeps the other open cases
-    that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
+    that do not need you (the Overview's idle count), ``closed_by=agent|person|jira|draw`` keeps
     closed cases by who closed them (``draw`` is a sampled dismissal still on
     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
     alert created that UTC day, in the last 24 hours, or ever.
@@ -719,10 +721,15 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
         case["alerts_since_last_run"] = case_records_service.alerts_since_last_run(
             session, case_id
         )
+    # Past the read check above: a case the caller can't read never gets here.
+    case["jira"] = jira_readback.tickets(session, case_id) if session else []
     if data_service.is_demo_mode():
-        from core.findings.demo_reads import linked_findings, load_demo
+        from core.findings.demo_reads import demo_jira, linked_findings, load_demo
 
-        findings, _cases = load_demo()
+        findings, cases = load_demo()
+        sample = demo_jira(cases)
+        if sample and sample[0] == case_id:
+            case["jira"] = sample[1]["issues"]
         case["linked_findings"] = linked_findings(case.get("finding_ids"), findings)
     else:
         case["linked_findings"] = _linked_findings(session, case.get("finding_ids"))
@@ -1631,6 +1638,32 @@ def close_case(
             else {}
         ),
     }
+
+
+@router.post(
+    "/{case_id}/jira/keep-open",
+    dependencies=_CASES_WRITE,
+    response_model=CaseKeepOpenResponse,
+)
+def keep_jira_open(
+    case_id: str,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
+    """Keep the case open against Jira's resolution (#6942).
+
+    Clears the case's Jira item in Needs you until Jira has a new resolution, and
+    stores who and when. Refused with 409 when no issue is resolved.
+    """
+    # The read check, as a close takes it; a closed case is sealed (409).
+    if case_for_write(session, case_id, write=EDIT) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    kept = jira_readback.keep_open(session, case_id, current_user.username)
+    if not kept:
+        raise HTTPException(
+            status_code=409, detail="No Jira issue on this case is resolved"
+        )
+    return {"success": True, "issue_keys": kept}
 
 
 @router.post(

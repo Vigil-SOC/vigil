@@ -2498,7 +2498,7 @@ export interface paths {
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
          *     live states) that do not need you, ``idle=true`` keeps the other open cases
-         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
+         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|jira|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -3425,6 +3425,29 @@ export interface paths {
          */
         put: operations["put_api_cases_case_id_iocs_false-positive"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cases/{case_id}/jira/keep-open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Jira Open
+         * @description Keep the case open against Jira's resolution (#6942).
+         *
+         *     Clears the case's Jira item in Needs you until Jira has a new resolution, and
+         *     stores who and when. Refused with 409 when no issue is resolved.
+         */
+        post: operations["post_api_cases_case_id_jira_keep-open"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11302,7 +11325,7 @@ export interface paths {
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
          *     live states) that do not need you, ``idle=true`` keeps the other open cases
-         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
+         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|jira|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -11934,6 +11957,29 @@ export interface paths {
          */
         put: operations["put_api_v1_cases_case_id_iocs_false-positive"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/jira/keep-open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Jira Open
+         * @description Keep the case open against Jira's resolution (#6942).
+         *
+         *     Clears the case's Jira item in Needs you until Jira has a new resolution, and
+         *     stores who and when. Refused with 409 when no issue is resolved.
+         */
+        post: operations["post_api_v1_cases_case_id_jira_keep-open"];
         delete?: never;
         options?: never;
         head?: never;
@@ -14336,6 +14382,11 @@ export interface components {
              */
             investigations: components["schemas"]["CaseInvestigationRef"][];
             /**
+             * Jira
+             * @default []
+             */
+            jira: components["schemas"]["CaseJiraTicket"][];
+            /**
              * Linked Findings
              * @default []
              */
@@ -14709,6 +14760,45 @@ export interface components {
             workflow_version?: number | null;
         };
         /**
+         * CaseJiraKeptOpen
+         * @description A person's answer to the issue's resolution: the case stays open.
+         */
+        CaseJiraKeptOpen: {
+            /** At */
+            at?: string | null;
+            /** By */
+            by?: string | null;
+        };
+        /**
+         * CaseJiraTicket
+         * @description One Jira issue of the case, as Vigil last read it (#6942). The resolution
+         *     is null while the issue is unresolved or after a reopen.
+         */
+        CaseJiraTicket: {
+            kept_open?: components["schemas"]["CaseJiraKeptOpen"] | null;
+            /** Key */
+            key: string;
+            /** Last Read */
+            last_read?: string | null;
+            /** Resolution */
+            resolution?: string | null;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /** Resolver */
+            resolver?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Unreadable Since */
+            unreadable_since?: string | null;
+        };
+        /** CaseKeepOpenResponse */
+        CaseKeepOpenResponse: {
+            /** Issue Keys */
+            issue_keys: string[];
+            /** Success */
+            success: boolean;
+        };
+        /**
          * CaseLinkedFinding
          * @description One finding the case already links, and the source door when one exists.
          */
@@ -14893,7 +14983,7 @@ export interface components {
              */
             needs_you: boolean;
             /** Needs You Group */
-            needs_you_group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge") | null;
+            needs_you_group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge" | "jira_resolution") | null;
             /** Needs You Reason */
             needs_you_reason?: string | null;
             /** Owner Cannot Read */
@@ -19844,9 +19934,9 @@ export interface components {
             finding_id?: string | null;
             /**
              * Group
-             * @description Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, or an agent's open challenge to a person's conclusion. Absent on an ask, a demo case and a restricted placeholder.
+             * @description Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, an agent's open challenge to a person's conclusion, or a Jira issue of the case resolved. Absent on an ask, a demo case and a restricted placeholder.
              */
-            group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge") | null;
+            group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge" | "jira_resolution") | null;
             /**
              * Hypotheses
              * @description A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.
@@ -19863,6 +19953,8 @@ export interface components {
              * @description An interrupted open_case's investigation, which POST /api/orchestrator/investigations/{id}/wake runs again.
              */
             investigation_id?: string | null;
+            /** @description A jira_resolution open_case: each Jira issue of the case, the close its resolutions prepare, and what is unsettled on the case. */
+            jira?: components["schemas"]["NeedsYouJira"] | null;
             /**
              * Kind
              * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
@@ -19907,6 +19999,56 @@ export interface components {
              * @description Why it waits: no reader of its restricted case can approve it.
              */
             waiting?: string | null;
+        };
+        /** NeedsYouJira */
+        NeedsYouJira: {
+            /** Issues */
+            issues: components["schemas"]["NeedsYouJiraIssue"][];
+            prepared: components["schemas"]["NeedsYouJiraClose"];
+            /**
+             * Unsettled
+             * @description What a close would leave: runs, response work, containment in force, unread alerts.
+             */
+            unsettled?: string[];
+        };
+        /** NeedsYouJiraClose */
+        NeedsYouJiraClose: {
+            /**
+             * Category
+             * @description The closure category, only when every issue is resolved and mapped and they agree; else null.
+             */
+            category?: string | null;
+            /**
+             * Note
+             * @description Why nothing is prepared: an issue unresolved, unmapped, or disagreeing.
+             */
+            note?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** NeedsYouJiraIssue */
+        NeedsYouJiraIssue: {
+            /** Kept Open */
+            kept_open?: {
+                [key: string]: unknown;
+            } | null;
+            /** Key */
+            key: string;
+            /** Last Read */
+            last_read?: string | null;
+            /** Resolution */
+            resolution?: string | null;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /** Resolver */
+            resolver?: string | null;
+            /** Status */
+            status?: string | null;
+            /**
+             * Unreadable Since
+             * @description Set once the issue has been unreadable for a day.
+             */
+            unreadable_since?: string | null;
         };
         /** NeedsYouResponse */
         NeedsYouResponse: {
@@ -29450,7 +29592,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 idle?: boolean;
-                closed_by?: ("agent" | "person" | "draw") | null;
+                closed_by?: ("agent" | "person" | "jira" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
@@ -31057,6 +31199,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseIOCListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_cases_case_id_jira_keep-open": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseKeepOpenResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45447,7 +45622,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 idle?: boolean;
-                closed_by?: ("agent" | "person" | "draw") | null;
+                closed_by?: ("agent" | "person" | "jira" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
@@ -46484,6 +46659,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseIOCListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_v1_cases_case_id_jira_keep-open": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseKeepOpenResponse"];
                 };
             };
             /** @description Validation Error */

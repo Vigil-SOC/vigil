@@ -19,7 +19,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from core.auth import principals
 from core.call_view_frozen import rows_in
-from core.cases.closure import closed_by_person, trust_word
+from core.cases.closure import CHANNEL_JIRA, closed_by_person, trust_word
 from core.shared_facts import GAP_PROVENANCES, HYPOTHESIS_STATUSES
 from core.storage.models import CaseAuditLog
 from core.workflows.handoff_cases import filed_case
@@ -640,7 +640,9 @@ def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
                 f"Replaced {name}'s {category} ({trust_word(was.get('channel'))})"
             )
         else:
-            who = "a person" if closed_by_person(was.get("channel")) else "an agent"
+            who = {"analyst": "a person", "jira": "Jira"}.get(
+                trust_word(was.get("channel")), "an agent"
+            )
             replaced = f"Replaced {who}'s {category}"
     # #7004: a person's conclusion kept through a close or a reopen.
     stood = payload.get("stood")
@@ -803,16 +805,20 @@ def merge_record(
         # case-audit row nobody could be linked to stays a person's, as it read.
         # A person outside Vigil (a Jira user) has no principal but is a person.
         outside = (
-            payload.get("source") == "jira" or payload.get("closed_as") == "person"
+            payload.get("source") == "jira"
+            or payload.get("closed_as") == "person"
+            or payload.get("channel") == CHANNEL_JIRA
         )
         kind = (principal or {}).get("kind") or (
             principals.PERSON if legacy is not None or outside else "agent"
         )
         # A close or reopen reads who by its stored channel, as the case page does.
+        # A Jira close keeps the kind above: a person outside Vigil, not an agent.
         if payload.get("action") in _CLOSING and payload.get("channel"):
-            kind = (
-                principals.PERSON if closed_by_person(payload["channel"]) else "agent"
-            )
+            if closed_by_person(payload["channel"]):
+                kind = principals.PERSON
+            elif payload["channel"] != CHANNEL_JIRA:
+                kind = "agent"
         index = _journaled(entry, activities)
         mark = payload.get("after_close")
         if index is None:

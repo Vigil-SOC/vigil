@@ -75,7 +75,7 @@ export interface CaseLinkedFinding {
 /** Matches ``CaseRepository`` page size. */
 export const CASE_PAGE_LIMIT = 100
 
-export const CLOSED_BY_VALUES = ['agent', 'person', 'draw'] as const
+export const CLOSED_BY_VALUES = ['agent', 'person', 'jira', 'draw'] as const
 export type ClosedByFilter = (typeof CLOSED_BY_VALUES)[number]
 
 export function isClosedBy(value: string | null): value is ClosedByFilter {

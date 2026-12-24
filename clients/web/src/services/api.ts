@@ -391,7 +391,7 @@ export const casesApi = {
     needs_you?: boolean
     working?: boolean
     idle?: boolean
-    closed_by?: 'agent' | 'person' | 'draw'
+    closed_by?: 'agent' | 'person' | 'jira' | 'draw'
     alerts_from?: CountRange
     /** alerts_from's cases, plus those opened in the span that hold no alert */
     alerts_or_new_from?: CountRange

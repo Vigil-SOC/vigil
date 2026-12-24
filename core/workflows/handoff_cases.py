@@ -31,9 +31,36 @@ def handoff_case_id(source_run_id: str, handoff_key: str) -> str:
     return f"case-handoff-{digest[:16]}"
 
 
+def _opened(ids: List[str]) -> set:
+    """Which of these handoff cases exist. Empty when unread: the origin is named."""
+    from core.storage.connection import get_db_manager
+    from core.storage.models import Case
+
+    try:
+        with get_db_manager().session_scope() as session:
+            rows = session.query(Case.case_id).filter(Case.case_id.in_(ids)).all()
+            return {row[0] for row in rows}
+    except Exception:  # noqa: BLE001 - a case that cannot be read is not named
+        return set()
+
+
+def filed_cases(run_id: str, keys: List[str], origin: Optional[str]) -> Dict[str, str]:
+    """Each handoff key to the case it was filed on: the rule the Escalations table uses.
+
+    The hunt's own case, unless the handoff opened a case of its own while that one was
+    closed (see run_bridge_router._process_handoff): the case it opened.
+    """
+    derived = {key: handoff_case_id(run_id, key) for key in keys}
+    opened = _opened(list(derived.values())) if origin and keys else set()
+    return {
+        key: derived[key] if derived[key] in opened else origin or derived[key]
+        for key in keys
+    }
+
+
 def filed_case(source_run_id: str, handoff_key: str, origin: Optional[str]) -> str:
-    """The case a handoff is filed on: the hunt's own case, else the one it opens."""
-    return origin or handoff_case_id(source_run_id, handoff_key)
+    """The case a handoff is filed on: see ``filed_cases``."""
+    return filed_cases(source_run_id, [handoff_key], origin)[handoff_key]
 
 
 def handoff_keys(handoffs: Any) -> List[str]:
@@ -48,11 +75,6 @@ def handoff_keys(handoffs: Any) -> List[str]:
         if isinstance(key, str) and key and key not in keys:
             keys.append(key)
     return keys
-
-
-def filed_cases(run_id: str, keys: List[str], origin: Optional[str]) -> Dict[str, str]:
-    """Each handoff key to the case it was filed on: the rule the Escalations table uses."""
-    return {key: filed_case(run_id, key, origin) for key in keys}
 
 
 def resolve_cases(text: Any, cases: Dict[str, str]) -> Any:
