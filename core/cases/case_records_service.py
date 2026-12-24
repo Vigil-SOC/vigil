@@ -83,9 +83,25 @@ _CASE_OWNED_MODELS = (
 )
 
 
-def readable_case(session: Session, case_id: str, what: str = "Case") -> Case:
-    """The case row if the caller may read it. A restricted case they may not
-    read answers as one that isn't there: the same 404, on reads and writes."""
+def case_to_write(
+    session: Session, case_id: str, what: str = "Case", *, wait: bool = False
+) -> Case:
+    """The case taken through the gate (``case_for_write``), locked to the end
+    of the transaction, for a write to one of its records. A case the caller may
+    not read, or none (a demo case has no row), raises ``NotFoundError``; another
+    write holding it past the gate's wait, ``CaseBusy``. Take it before the first
+    trail append."""
+    from core.storage.service import case_for_write
+
+    case = case_for_write(session, case_id, wait=wait)
+    if not isinstance(case, Case):
+        raise NotFoundError(f"{what} not found")
+    return case
+
+
+def case_to_read(session: Session, case_id: str, what: str = "Case") -> Case:
+    """The case row for a read of its records, unlocked. A restricted case the
+    caller may not read answers as one that isn't there: the same 404."""
     case = session.get(Case, case_id)
     if case is None or not may_read_case(case):
         raise NotFoundError(f"{what} not found")
@@ -382,7 +398,7 @@ def add_task(
     signed_in: Optional[str],
 ) -> CaseTask:
     """Add a task and its trail entry. ``signed_in`` is who added it."""
-    readable_case(session, case_id)
+    case_to_write(session, case_id)
     task = CaseTask(
         case_id=case_id,
         title=title,
@@ -442,7 +458,7 @@ def list_tasks(case_id: str) -> List[CaseTask]:
 
     try:
         with unit_of_work() as session:
-            readable_case(session, case_id)
+            case_to_read(session, case_id)
             return tasks_on_case(session, case_id)
     except NotFoundError:
         raise
@@ -471,15 +487,21 @@ def update_task(
     """
     from core.cases.assignee import require_owner_reads, resolve_assignee
 
-    query = session.query(CaseTask).filter(CaseTask.task_id == task_id)
-    if case_id is not None:
-        readable_case(session, case_id)
-        query = query.filter(CaseTask.case_id == case_id)
-    task = query.first()
+    if case_id is None:
+        case_id = session.scalar(
+            select(CaseTask.case_id).where(CaseTask.task_id == task_id)
+        )
+        if case_id is None:
+            return None
+    # The task is read under its case's lock, so two updates queue.
+    case = case_to_write(session, case_id)
+    task = (
+        session.query(CaseTask)
+        .filter(CaseTask.task_id == task_id, CaseTask.case_id == case_id)
+        .first()
+    )
     if task is None:
         return None
-    if case_id is None:
-        readable_case(session, task.case_id)
     updates = dict(updates)
     owner = None
     raw = updates.pop("assignee", None)
@@ -489,7 +511,7 @@ def update_task(
         if task.assignee != previous:
             owner = (previous, task.assignee)
             # A newly named assignee must read a restricted case; an echo saves.
-            require_owner_reads(session, session.get(Case, task.case_id), task.assignee)
+            require_owner_reads(session, case, task.assignee)
     for field, value in updates.items():
         if value is not None and hasattr(task, field):
             setattr(task, field, value)
@@ -513,14 +535,19 @@ def add_relationship(
     relationship_type: str,
     created_by: str,
     notes: Optional[str] = None,
+    wait: bool = False,
 ) -> CaseRelationship:
     """One link and its entry on this case's trail; ``created_by`` is the actor.
 
     Both cases must be ones the caller may read: a target they may not read is
-    not there, as one that doesn't exist.
+    not there, as one that doesn't exist. ``wait``: the gate's, for Vigil's own
+    link that nothing would retry.
     """
-    readable_case(session, case_id)
-    readable_case(session, related_case_id, "Related case")
+    # Both through the gate, in case-id order, so a link the other way waits.
+    for one in sorted({case_id, related_case_id}):
+        case_to_write(
+            session, one, "Case" if one == case_id else "Related case", wait=wait
+        )
     rel = CaseRelationship(
         case_id=case_id,
         related_case_id=related_case_id,
@@ -553,6 +580,7 @@ def link_cases(
     relationship_type: str,
     created_by: str,
     notes: Optional[str] = None,
+    wait: bool = False,
 ) -> None:
     """Link two cases both ways, skipping a direction that already has the link.
 
@@ -577,6 +605,7 @@ def link_cases(
                 relationship_type=relationship_type,
                 created_by=created_by,
                 notes=notes,
+                wait=wait,
             )
 
 
@@ -590,7 +619,7 @@ def list_relationships(
     so in Postgres there is none to drop. A hidden link gives only the count:
     never its id, title or status.
     """
-    readable_case(session, case_id)
+    case_to_read(session, case_id)
     readable = case_read_clause()
     rows = (
         session.query(CaseRelationship, Case.title, Case.status, readable)
@@ -604,7 +633,7 @@ def list_relationships(
 
 
 def list_escalations(session: Session, case_id: str) -> List[CaseEscalation]:
-    readable_case(session, case_id)
+    case_to_read(session, case_id)
     return session.query(CaseEscalation).filter(CaseEscalation.case_id == case_id).all()
 
 

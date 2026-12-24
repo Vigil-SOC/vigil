@@ -78,6 +78,10 @@ READERS_ADD = "case.readers.add"
 READERS_REMOVE = "case.readers.remove"
 UNRESTRICT = "case.unrestrict"
 
+# A record added to a case (#6965): added to a closed one, its entry carries
+# ``after_close``, the time of the close it followed.
+ADDED = {COMMENT, EVIDENCE, CUSTODY, IOC, IOC_BULK, WATCHER_ADD, TASK, LINK}
+
 # What a write of one field alone is. More than one field is an EDIT.
 _ALONE = {
     "status": STATUS,
@@ -155,6 +159,17 @@ def _actor(session, signed_in: Optional[str]) -> tuple:
     return principal, actor_text, None
 
 
+def _after_close(session, action: str, case_id: Optional[str]) -> Optional[str]:
+    """The mark for a record added to a closed case, read from the case its
+    writer took through the gate (in the session already, so no query)."""
+    if action not in ADDED or not case_id:
+        return None
+    from core.storage.models import Case
+    from core.storage.service import after_close_mark, closed_since
+
+    return after_close_mark(closed_since(session, session.get(Case, case_id)))
+
+
 def append_or_legacy(
     session,
     *,
@@ -184,6 +199,7 @@ def append_or_legacy(
                 "case_id": case_id,
                 **(ids() if ids else {}),
                 trail.ON_BEHALF_OF: on_behalf_of,
+                "after_close": _after_close(session, action, case_id),
             }
             trail.append(
                 session,
@@ -350,10 +366,12 @@ def append_approval(
     action_type: Optional[str] = None,
     kind: Optional[str] = None,
     via: Optional[str] = None,
+    arrived_after_close: Optional[bool] = None,
 ) -> None:
     """Append an approve, accept, reject, release, or settle in the caller's transaction.
 
     ``via`` names the channel a decision came through, when not the console.
+    ``arrived_after_close`` marks a settle of an ask that found its case closed.
 
     ``principal_id`` is the one the caller already resolved; ``approved_by``
     and ``approved_by_principal_id`` are not changed. No legacy row:
@@ -371,6 +389,7 @@ def append_approval(
             action_type=action_type,
             kind=kind,
             via=via,
+            arrived_after_close=arrived_after_close,
         ),
         **_beside(username or None, operator_text),
     )

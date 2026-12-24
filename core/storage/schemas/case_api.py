@@ -322,6 +322,8 @@ class CaseRecordRow(BaseModel):
     text: str
     # The run a run row is from; absent on audit and activity rows.
     run_id: Optional[str] = None
+    # Added to a closed case: the time of the close it followed (#6965).
+    after_close: Optional[str] = None
 
 
 class CaseRecordResponse(BaseModel):

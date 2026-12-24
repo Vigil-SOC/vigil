@@ -13,8 +13,20 @@
 # (or from a name that was), or when it is a parameter of a helper every caller in
 # the same file passes a taken row. The gate's own module is not scanned.
 #
+# The case's records (#6965): the tables _CASE_OWNED_MODELS names in
+# core/cases/case_records_service.py. A function that inserts one (calls its model,
+# insert(Model), or a bulk_insert_mappings of it),
+# or updates or deletes one (an assignment to, setattr, flag_modified or
+# session.delete of a row bound from an expression naming the model; update(Model),
+# delete(Model), or a query's .update()/.delete()), must take the case through
+# case_for_write itself (or append_to_case; case_to_write in case_records_service,
+# which raises the 404; case_held, for a helper its caller took the case for), or
+# be called in its file only from functions that do. A notice (CaseNotification)
+# is a person's bell, not a record of the case, so it is not held to the gate.
+#
 # Writers that stay outside the gate for now are named in OUTSIDE, each with why.
-# Later children of #6955 (#6965, #6967) shrink it; a new entry needs a reason.
+# Later children of #6955 (#6967) shrink it; a new entry needs a reason, and the
+# list may only shrink.
 
 from __future__ import annotations
 
@@ -29,7 +41,8 @@ MODEL = ROOT / "core" / "storage" / "models" / "case.py"
 GATE_MODULE = ROOT / "core" / "storage" / "service.py"
 GATE = "case_for_write"
 # What returns the row case_for_write took.
-TAKERS = {GATE}
+TAKERS = {GATE, "append_to_case", "case_to_write", "case_held"}
+RECORDS_MODULE = ROOT / "core" / "cases" / "case_records_service.py"
 SKIPPED = (GATE_MODULE, ROOT / "core" / "upgrade" / "versions")
 LIST_CHANGES = {"append", "extend", "insert", "remove", "pop", "clear", "sort"}
 
@@ -46,10 +59,6 @@ OUTSIDE = {
     "core/auth/recover_admin.py": (
         "must still reach a restricted case nobody may read, which the gate refuses"
     ),
-    "core/cases/case_readers.py": (
-        "writes the readers of a case its caller already holds (merge, restrict); "
-        "moved with the record tables in #6965"
-    ),
     "core/storage/shared_ioc_repository.py": (
         "bulk updates of the indicator-sync timestamps only, which no person edits"
     ),
@@ -57,6 +66,27 @@ OUTSIDE = {
         "bulk updates of the indicator-sync timestamps only, which no person edits"
     ),
 }
+
+
+def records() -> set[str]:
+    """The record models: the names in ``_CASE_OWNED_MODELS``."""
+    tree = ast.parse(RECORDS_MODULE.read_text())
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(t, ast.Name) and t.id == "_CASE_OWNED_MODELS"
+                for t in node.targets
+            )
+            and isinstance(node.value, ast.Tuple)
+        ):
+            names = {e.id for e in node.value.elts if isinstance(e, ast.Name)}
+            return names - {"CaseNotification"}
+    raise SystemExit(f"no _CASE_OWNED_MODELS in {RECORDS_MODULE.relative_to(ROOT)}")
+
+
+# Statement and bulk calls whose first argument names the model.
+BULK = {"insert", "bulk_insert_mappings", "bulk_update_mappings", "bulk_save_objects"}
 
 RAW_UPDATE = re.compile(r"\bUPDATE\s+cases\b", re.I)
 
@@ -275,8 +305,100 @@ def violations_in(path: Path, cols: set[str]) -> list[tuple[int, str]]:
     return sorted(found)
 
 
+def record_violations_in(path: Path, models: set[str]) -> list[tuple[int, str]]:
+    """Record rows written in a function that did not take the case."""
+    text = path.read_text()
+    if not any(re.search(rf"\b{m}\b", text) for m in models):
+        return []
+    tree = ast.parse(text)
+    _BOUND.clear()
+    fns = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    parent: dict[int, ast.AST] = {}
+    for n in ast.walk(tree):
+        for child in ast.iter_child_nodes(n):
+            parent[id(child)] = n
+
+    def owner(node: ast.AST):
+        while (node := parent.get(id(node))) is not None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return node
+        return None
+
+    # Taken: calls the gate itself, sits inside a function that did, or every
+    # caller in this file is taken (repeated, for a helper's helper).
+    callers: dict[str, list[ast.AST]] = {}
+    for call in ast.walk(tree):
+        if isinstance(call, ast.Call) and (name := _callee(call.func)):
+            if (fn := owner(call)) is not None:
+                callers.setdefault(name, []).append(fn)
+    gated = {id(fn) for fn in fns if _calls(fn) & TAKERS}
+    changed = True
+    while changed:
+        changed = False
+        for fn in fns:
+            if id(fn) in gated:
+                continue
+            up = owner(fn)
+            by = callers.get(fn.name, [])
+            if (up is not None and id(up) in gated) or (
+                by and all(id(c) in gated for c in by)
+            ):
+                gated.add(id(fn))
+                changed = True
+
+    def named(node: ast.AST) -> bool:
+        return bool(_names(node) & models)
+
+    found: set[tuple[int, str]] = set()
+    for fn in fns:
+        if id(fn) in gated:
+            continue
+        rows = _closure(fn, set(), named)
+        for n in ast.walk(fn):
+            if owner(n) is not fn:
+                continue
+            what = None
+            if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                if any(
+                    isinstance(t, ast.Attribute)
+                    and isinstance(t.value, ast.Name)
+                    and t.value.id in rows
+                    for t in targets
+                ):
+                    what = "updates a record"
+            elif isinstance(n, ast.Call):
+                name = _callee(n.func)
+                first = n.args[0] if n.args else None
+                if name in models:
+                    what = f"inserts a {name}"
+                elif (
+                    name in ("setattr", "flag_modified", "delete")
+                    and isinstance(first, ast.Name)
+                    and first.id in rows
+                ):
+                    what = (
+                        "updates a record" if name != "delete" else "deletes a record"
+                    )
+                elif name in BULK and (first is not None and named(first)):
+                    what = f"{name} of records"
+                elif name in ("update", "delete") and (
+                    (first is not None and named(first))
+                    or (isinstance(n.func, ast.Attribute) and named(n.func))
+                ):
+                    what = f"{name}s records"
+            if what:
+                found.add((n.lineno, f"{what} of a case outside {GATE}"))
+    return sorted(found)
+
+
 def main() -> int:
     cols = columns()
+    models = records()
     bad: list[str] = []
     clean_outside: list[str] = []
     for root in SCANNED:
@@ -286,7 +408,7 @@ def main() -> int:
             ):
                 continue
             rel = path.relative_to(ROOT).as_posix()
-            hits = violations_in(path, cols)
+            hits = violations_in(path, cols) + record_violations_in(path, models)
             if rel in OUTSIDE:
                 if not hits:
                     clean_outside.append(rel)

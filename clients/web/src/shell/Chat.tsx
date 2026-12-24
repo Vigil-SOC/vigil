@@ -27,6 +27,7 @@ import api, {
 } from '../services/api'
 import { notificationService } from '../services/notifications'
 import { useAuth } from '../contexts/AuthContext'
+import { ENTITIES_CLEAR } from './landing'
 import { useConversations } from './useConversations'
 import {
   loadHistory,
@@ -299,6 +300,9 @@ export default function Chat(props: ComponentProps<typeof ChatPanel>) {
   return useAuth().can('post /api/claude/chat/stream') ? <ChatPanel {...props} /> : null
 }
 
+// What hiding a stream's blocks can and cannot promise, said once in the dock (#6999).
+const HIDDEN_LIMIT = 'Text written by agents and people is checked for known names and addresses. Unusual spellings and descriptions may not be caught.'
+
 function ChatPanel({
   open,
   onClose,
@@ -349,6 +353,10 @@ function ChatPanel({
   // past conversations are their own route: refused, the list says so rather than "none yet"
   const canHistory = auth.can('get /api/conversations/')
   const can = auth.can
+  // A role without entities.clear reads every block hidden; what the dock offers it is what its routes allow (#6999).
+  const hidesIdentities = !auth.hasPermission(ENTITIES_CLEAR)
+  const canMention = can('get /api/cases') && can('get /api/cases/search/full-text')
+  const canFile = can('post /api/workflows/threat-hunt/document')
   const [messages, setMessages] = useState<ChatMsg[]>([])
   const [draft, setDraft] = useState('')
   const [loading, setLoading] = useState(false)
@@ -422,6 +430,7 @@ function ChatPanel({
   const restoreAgent = (id: string | null | undefined) => {
     if (!id) return rememberAgent(null)
     rememberAgent({ id, name: prettyHandle(id) })
+    if (!can('get /api/agents/agents/{agent_id}')) return
     agentsApi.getAgent(id).then((res) => {
       const name = (res.data as { name?: string } | undefined)?.name
       if (name && agentRef.current?.id === id) rememberAgent({ id, name })
@@ -536,7 +545,7 @@ function ChatPanel({
     ta.style.height = Math.min(ta.scrollHeight, 130) + 'px'
   }, [draft])
 
-  const token = lockedCaseId ? null : mentionToken(draft)
+  const token = lockedCaseId || !canMention ? null : mentionToken(draft)
   useEffect(() => {
     setMentionActive(0)
     if (token == null) {
@@ -583,6 +592,7 @@ function ChatPanel({
 
   // The hunt's attachment reading: the types, size cap and condensing are the server's.
   const attachFile = async (picked: File) => {
+    if (!canFile) return
     const seq = ++fileSeq.current
     const refusal = attachRefusal(picked)
     if (refusal) {
@@ -604,7 +614,7 @@ function ChatPanel({
   }
 
   // only a dragged file is taken; dragged text still drops into the textarea
-  const carriesFile = (event: DragEvent<HTMLDivElement>) => event.dataTransfer.types.includes('Files')
+  const carriesFile = (event: DragEvent<HTMLDivElement>) => canFile && event.dataTransfer.types.includes('Files')
 
   const onDropFile = (event: DragEvent<HTMLDivElement>) => {
     if (!carriesFile(event)) return
@@ -1322,7 +1332,7 @@ function ChatPanel({
         <textarea
           ref={taRef}
           rows={1}
-          placeholder={lockedCaseId ? 'Ask about this case' : 'Ask Vigil · @ to attach a case'}
+          placeholder={lockedCaseId ? 'Ask about this case' : canMention ? 'Ask Vigil · @ to attach a case' : 'Ask Vigil'}
           aria-label={lockedCaseId ? 'Ask about this case' : 'Ask Vigil'}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
@@ -1337,7 +1347,7 @@ function ChatPanel({
         />
         <div className="ci-row">
           {/* the case composer shows no chip; the dock's chip sits above the textarea */}
-          {pinned ? null : (
+          {pinned || !canMention ? null : (
             <button type="button" className="ci-at" aria-label="Mention a case" title="Mention a case" onClick={addAt}>@</button>
           )}
           <div className="ci-grow" />
@@ -1360,8 +1370,13 @@ function ChatPanel({
           {starting ? 'Starting…' : binding.state === 'bound' ? `${binding.line}${binding.note ? ` · ${binding.note}` : ''} · Enter runs` : binding.reason}
         </div>
       ) : (
-        <div className="chat-hint">Saved privately to your history · @ attaches · drop a file · /hunt or /investigate starts a run · Enter sends</div>
+        <div className="chat-hint">
+          {['Saved privately to your history', canMention && '@ attaches', canFile && 'drop a file', '/hunt or /investigate starts a run', 'Enter sends'].filter(Boolean).join(' · ')}
+        </div>
       ))}
+      {hidesIdentities && (
+        <div className="chat-hint" role="note" data-testid="hidden-identity-limit">{HIDDEN_LIMIT}</div>
+      )}
     </div>
   )
 

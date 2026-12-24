@@ -12,7 +12,8 @@ execution reads real values (``/internal/tools/invoke`` is never gated).
 order, it collects the body's known values (each entity-context-shaped dict, as
 ``CONTEXT_LISTS``/``CONTEXT_SCALARS`` and ``SUMMARY_KEYS`` spell it, and identity
 enrichment's names, title and manager), then rewrites every string and key in
-one pass: every email's local part, known values, internal IPs. Any error
+one pass: every email's local part, known values, internal IPs, each also
+within a URL-encoded run (``CORP%5Cjsmith``). Any error
 propagates, and the caller refuses the reply: it is never sent raw.
 
 A pseudonym is an HMAC-SHA256 of the value's Entity Key under the ``pseudonym``
@@ -28,8 +29,10 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import json
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import quote, unquote
 
 from core.auth import key_ring
 from core.cases.linked_entities import ENTITY_KEYS, SUMMARY_KEYS
@@ -89,6 +92,12 @@ _RDNS = rf"(?<![\d.])\d{{1,3}}(?:{_DOT}\d{{1,3}}){{3}}{_DOT}in-addr{_DOT}arpa"
 _WORD = r"(?<![a-z0-9_])"
 _END = r"(?![a-z0-9_])"
 _MAX_KNOWN = 256  # longer prose matches are not attempted; structured fields still are
+# A run of URL characters holding at least one %XX escape: `CORP%5Cjsmith`. Only
+# from a run's start, so a long run with no escape is scanned once, not per offset.
+_URL_CHAR = r"(?:[\w.~+\-]|%[0-9a-f]{2})"
+_PERCENT = re.compile(
+    rf"(?<![\w.~+\-]){_URL_CHAR}*%[0-9a-f]{{2}}{_URL_CHAR}*", re.IGNORECASE
+)
 
 
 def token(key: str) -> str:
@@ -348,7 +357,20 @@ class _Hider:
 
     def text(self, value: str) -> str:
         assert self.pattern is not None
+        if "%" in value:  # URL-encoded runs are read decoded (#6995)
+            value = _PERCENT.sub(self._encoded, value)
         return self.pattern.sub(self._sub, value)
+
+    def _encoded(self, match: re.Match) -> str:
+        """A URL-encoded run with any value in it hidden, re-encoded; untouched if
+        it holds none. Decoded up to three times, for double encoding."""
+        run = decoded = match.group(0)
+        for _ in range(3):
+            if (again := unquote(decoded)) == decoded:
+                break
+            decoded = again
+        hidden = self.pattern.sub(self._sub, decoded)  # type: ignore[union-attr]
+        return run if hidden == decoded else quote(hidden, safe="")
 
     def rewrite(self, node: Any) -> Any:
         if isinstance(node, str):
@@ -389,11 +411,56 @@ def hidden_evidence(evidence: Any) -> Dict[str, Any]:
     }
 
 
-def hide(body: Any) -> Any:
+def hide(body: Any, known: Iterable[Any] = ()) -> Any:
     """``body`` with every identity value a hidden-identity person may not see
-    replaced. Raises on any error; the caller refuses the reply."""
+    replaced. Raises on any error; the caller refuses the reply.
+
+    ``known`` is more of the body's world, read for known values only and never
+    rewritten or returned: a chat block or stored message names no entity
+    fields, so its run's tool results (:func:`call_results`) are passed here."""
     hider = _Hider()
+    for extra in known:
+        hider.collect(extra)
     hider.collect(body)
     hider.link()
     hider.compile()
     return hider.rewrite(body)
+
+
+# A ledger call's result as the model read it (services/agent/core/security.ts):
+# the wrapper, a one-line header, then the rows as JSON, perhaps cut. A failed
+# call is its header alone, and names nothing.
+_WRAPPER = re.compile(r"^\s*<vigil:tool_result[^>]*>\s*|\s*</vigil:tool_result>\s*$")
+_STRING = r'"((?:[^"\\]|\\.){1,256})"'
+# A field and its string, or its list of strings (usernames: [...]).
+_PAIR = re.compile(
+    rf'"([A-Za-z_ ]{{2,40}})"\s*:\s*(?:{_STRING}|\[((?:\s*{_STRING}\s*,?)*))'
+)
+_ITEM = re.compile(_STRING)
+
+
+def call_results(events: Optional[Iterable[Dict[str, Any]]]) -> List[Any]:
+    """What each call of a run's ledger returned, as values for ``hide(known=)``.
+    A result that is not whole JSON (cut at its cap) still gives its
+    ``"field": "value"`` pairs, so a cut list's names are known too."""
+    out: List[Any] = []
+    for event in events or ():
+        result = (event.get("payload") or {}).get("result")
+        if event.get("kind") != "call" or not isinstance(result, str):
+            continue
+        body = _WRAPPER.sub("", result).partition("\n")[2]
+        try:
+            out.append(json.loads(body))
+        except ValueError:
+            pairs: Dict[str, List[str]] = {}
+            for m in _PAIR.finditer(body):
+                items = [m.group(2)] if m.group(2) is not None else []
+                items += _ITEM.findall(m.group(3) or "")
+                for value in items:
+                    try:
+                        value = json.loads(f'"{value}"')
+                    except ValueError:
+                        pass
+                    pairs.setdefault(m.group(1), []).append(value)
+            out += [pairs, body]
+    return out
