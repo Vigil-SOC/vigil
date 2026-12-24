@@ -19,7 +19,17 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from opentelemetry.metrics import Observation
 from sqlalchemy import String, and_, bindparam, func, or_, select, text, update
@@ -95,6 +105,110 @@ def _stale_run(row: ApprovalActionRow) -> bool:
     except ValueError:
         return True
     return utcnow() - started >= _STALE_RUN
+
+
+def _at(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(value or "")
+    except (TypeError, ValueError):
+        return None
+
+
+def unanswered_start(result: Any) -> Optional[Dict[str, Any]]:
+    """The newest attempt Vigil marked running and never recorded an answer for:
+    the running mark itself, else the one a later attempt carried forward."""
+    result = result if isinstance(result, dict) else {}
+    if result.get("state") == RUNNING:
+        return {"started_at": result.get("started_at"), "by": result.get("by")}
+    earlier = result.get("unanswered")
+    return earlier if isinstance(earlier, dict) else None
+
+
+def _carried(old: Any, new: Dict[str, Any], action_type: str) -> Dict[str, Any]:
+    """``new``, an answer to the claim now standing, as an act's next result, with
+    the earlier unanswered start it carried kept until a later attempt is confirmed
+    done: ``requested`` does not clear it. Merged, never replaced (#6977)."""
+    earlier = (old if isinstance(old, dict) else {}).get("unanswered")
+    if not isinstance(earlier, dict) or new.get("state") == DONE_STATE.get(action_type):
+        return new
+    return {**new, "unanswered": earlier}
+
+
+def is_act(row: Any) -> bool:
+    """A containment Vigil's backend sends to a tool: not an undo, not a checkpoint."""
+    params = row.parameters if isinstance(row.parameters, dict) else {}
+    return (
+        row.action_type in CONTAINMENT_TYPES
+        and not params.get("undoes")
+        and runs_here(params)
+    )
+
+
+def attempt_of(row: Any) -> Optional[Dict[str, Any]]:
+    """What is known of an act's attempts, computed at each read from facts on the
+    row; nothing marks an act interrupted and its status stays ``approved``.
+
+    ``interrupted``: approved, not held, and 15 minutes past the latest of its
+    start, its release from a stop and its approval, with no recorded outcome. A
+    release does not restart the clock of an act with an unanswered start.
+    ``started``: an attempt was marked running and has no recorded answer
+    (``unanswered_at``, ``unanswered_by``). ``carried_by`` says who sends it: Vigil,
+    the run that asked (a checkpoint), or nobody (no tool). None for what is no
+    containment, an undo, or an act with nothing to say."""
+    params = row.parameters if isinstance(row.parameters, dict) else {}
+    if row.action_type not in CONTAINMENT_TYPES or params.get("undoes"):
+        return None
+    if not runs_here(params):
+        if row.status != ActionStatus.APPROVED.value:
+            return None
+        return {
+            "carried_by": "run" if params.get("checkpoint_id") else "nobody",
+            "interrupted": False,
+            "started": False,
+        }
+    result = row.execution_result if isinstance(row.execution_result, dict) else {}
+    unanswered = unanswered_start(result)
+    approved = row.status == ActionStatus.APPROVED.value
+    if not approved and unanswered is None:
+        return None
+    reading: Dict[str, Any] = {
+        "carried_by": "vigil",
+        "interrupted": False,
+        "started": unanswered is not None,
+        "unanswered_at": unanswered.get("started_at") if unanswered else None,
+        "unanswered_by": unanswered.get("by") if unanswered else None,
+        "set_going_at": None,
+    }
+    if approved:
+        stamps = [
+            _at(row.approved_at),
+            _at(result.get("started_at")) if result.get("state") == RUNNING else None,
+            None if unanswered else _at(params.get("released_at")),
+        ]
+        # An unreadable start reads as long ago, as ``_stale_run`` does.
+        going = max((t for t in stamps if t), default=datetime.min)
+        if result.get("state") == RUNNING and stamps[1] is None:
+            going = datetime.min
+        reading["set_going_at"] = _iso_utc(going) if going > datetime.min else None
+        reading["interrupted"] = not row.held and utcnow() - going >= _STALE_RUN
+    return reading
+
+
+def _interruption_note(row: Any, _now: datetime) -> str:
+    """The trail's words for an interrupted act a person runs again."""
+    reading = attempt_of(row) or {}
+    if reading.get("started"):
+        return (
+            f"{row.title}: the attempt set going at {reading['unanswered_at']}"
+            f" by {reading.get('unanswered_by') or 'unknown'} has no recorded answer;"
+            " Vigil cannot tell whether it took effect"
+        )
+    return (
+        f"{row.title}: set going at {reading.get('set_going_at')}"
+        f" (approved by {row.approved_by}) and never sent"
+    )
 
 
 def runs_here(params: Any) -> bool:
@@ -348,6 +462,8 @@ class PendingAction:
     # ``disposition_of`` and whether Vigil can carry the step out, set at read.
     disposition: str = PROPOSED
     can_carry_out: bool = True
+    # ``attempt_of``, set at read: interrupted, and what is known of its attempts.
+    attempt: Optional[Dict[str, Any]] = None
     # How the calls behind this request were reviewed, set at read. None on a
     # placeholder: a restricted case carries none of this.
     review: Optional[Dict[str, Any]] = None
@@ -452,6 +568,7 @@ def _row_to_pending(row: ApprovalActionRow) -> PendingAction:
         idempotency_key=row.idempotency_key,
         held=bool(row.held),
         disposition=disposition_of(row),
+        attempt=attempt_of(row),
     )
     action.can_carry_out = _kind_for_action(action) != "recommendation"
     return action
@@ -945,9 +1062,19 @@ class ApprovalService:
                         row.status == ActionStatus.FAILED.value
                         or (
                             row.status == ActionStatus.APPROVED.value
-                            and _stale_run(row)
+                            and (
+                                (attempt_of(row) or {}).get("interrupted")
+                                if is_act(row)
+                                else _stale_run(row)
+                            )
                         )
                     )
+                )
+                # What a re-approval overwrites on the row, kept in the trail.
+                again = (
+                    _interruption_note(row, utcnow())
+                    if retry and row.status == ActionStatus.APPROVED.value
+                    else None
                 )
                 if row.status == ActionStatus.PENDING.value:
                     now = _row_to_pending(row)
@@ -1001,12 +1128,24 @@ class ApprovalService:
                     if stopped and runs_here(row.parameters):
                         row.held = True
                     session.flush()
+                    if again:
+                        case_trail.append_approval(
+                            session,
+                            action=case_trail.INTERRUPTED,
+                            principal_id=row.approved_by_principal_id,
+                            action_id=action_id,
+                            username=approved_by,
+                            operator_text=again,
+                        )
                     case_trail.append_approval(
                         session,
                         action=case_trail.APPROVE,
                         principal_id=row.approved_by_principal_id,
                         action_id=action_id,
                         username=approved_by,
+                        operator_text=(
+                            f"{row.title} run again by {approved_by}" if again else None
+                        ),
                     )
                     pending = _row_to_pending(row)
             if decided is not None:
@@ -1132,14 +1271,8 @@ class ApprovalService:
             if row.status != ActionStatus.APPROVED.value or not row.held:
                 not_held = True
             else:
-                row.held = False
-                session.flush()
-                case_trail.append_approval(
-                    session,
-                    action=case_trail.RELEASE,
-                    principal_id=_release_actor(principal_id, released_by),
-                    action_id=action_id,
-                    username=released_by,
+                _unhold(
+                    session, row, released_by, _release_actor(principal_id, released_by)
                 )
                 pending = _row_to_pending(row)
         if not_held:
@@ -1174,15 +1307,7 @@ class ApprovalService:
             for row in rows:
                 if not may_decide(_row_to_pending(row)):
                     continue
-                row.held = False
-                session.flush()
-                case_trail.append_approval(
-                    session,
-                    action=case_trail.RELEASE,
-                    principal_id=actor,
-                    action_id=row.action_id,
-                    username=released_by,
-                )
+                _unhold(session, row, released_by, actor)
                 released.append(_row_to_pending(row))
         return released
 
@@ -1207,7 +1332,9 @@ class ApprovalService:
                     return _row_to_pending(row)
                 row.status = ActionStatus.EXECUTED.value
                 row.executed_at = utcnow()
-                row.execution_result = result
+                row.execution_result = _carried(
+                    row.execution_result, result, row.action_type
+                )
                 session.flush()
                 return _row_to_pending(row)
         except SQLAlchemyError as e:
@@ -1229,7 +1356,11 @@ class ApprovalService:
                     return None
                 row.status = ActionStatus.FAILED.value
                 row.executed_at = utcnow()
-                row.execution_result = {**(result or {}), "error": error}
+                row.execution_result = _carried(
+                    row.execution_result,
+                    {**(result or {}), "error": error},
+                    row.action_type,
+                )
                 session.flush()
                 logger.error("Action %s failed: %s", action_id, error)
                 return _row_to_pending(row)
@@ -1412,33 +1543,38 @@ class ApprovalService:
 
     def claim_run(self, action_id: str, by: str) -> Optional[PendingAction]:
         """Mark an approved, unheld row running, once. None when it is not one,
-        or another call already holds it."""
+        or another call already holds it. An act whose mark is past 15 minutes
+        may be claimed again, under the lock: the old start is kept as unanswered."""
         db = get_db_manager()
         with db.session_scope() as session:
             row = session.get(ApprovalActionRow, action_id, with_for_update=True)
-            if (
-                row is None
-                or row.status != ActionStatus.APPROVED.value
-                or row.held
-                or (row.execution_result or {}).get("state") == RUNNING
-            ):
+            if row is None or row.status != ActionStatus.APPROVED.value or row.held:
                 return None
+            old = row.execution_result
+            running = (old or {}).get("state") == RUNNING
+            # An undo or a drafted fix shares the mark but never repeats a call.
+            if running and not (is_act(row) and _stale_run(row)):
+                return None
+            earlier = unanswered_start(old)
             row.execution_result = {
                 "state": RUNNING,
                 "by": by,
                 "started_at": utcnow().isoformat(),
+                **({"unanswered": earlier} if earlier else {}),
             }
             session.flush()
             return _row_to_pending(row)
 
     def unclaim_run(self, action_id: str, held: bool) -> Optional[PendingAction]:
-        """Drop a running claim on a row still approved, holding it if ``held``."""
+        """Drop a running claim on a row still approved, holding it if ``held``.
+        An unanswered start from before the claim stays on record."""
         db = get_db_manager()
         with db.session_scope() as session:
             row = session.get(ApprovalActionRow, action_id, with_for_update=True)
             if row is None or row.status != ActionStatus.APPROVED.value:
                 return None
-            row.execution_result = None
+            earlier = (row.execution_result or {}).get("unanswered")
+            row.execution_result = {"unanswered": earlier} if earlier else None
             row.held = held
             session.flush()
             return _row_to_pending(row)
@@ -1549,6 +1685,38 @@ def _release_actor(principal_id: Optional[str], username: str) -> Optional[str]:
     return "system" if username == "system" else None
 
 
+def _unhold(session, row: ApprovalActionRow, released_by: str, actor: Optional[str]):
+    """Clear a stop's hold and keep when it was released: it restarts the clock of
+    an act with no unanswered start. One with an unanswered start is not sent."""
+    # A new dict: an in-place change to a JSON column is not flushed.
+    row.parameters = {**(row.parameters or {}), "released_at": utcnow().isoformat()}
+    row.held = False
+    session.flush()
+    case_trail.append_approval(
+        session,
+        action=case_trail.RELEASE,
+        principal_id=actor,
+        action_id=row.action_id,
+        username=released_by,
+        operator_text=(
+            "not sent: an earlier attempt has no recorded answer"
+            if unanswered_start(row.execution_result)
+            else None
+        ),
+    )
+
+
+def sent_on_release(action: PendingAction) -> Tuple[bool, str]:
+    """Whether releasing ``action`` sends it, and why not: an act with an
+    unanswered start may already be in force, so it is not sent a second time."""
+    if unanswered_start(action.execution_result):
+        return False, (
+            "an earlier attempt has no recorded answer and may have taken effect; "
+            "run it again from its case"
+        )
+    return True, ""
+
+
 def stamp_held_approvals(session) -> None:
     """Mark approved rows the backend runs held, in the caller's transaction."""
     session.execute(
@@ -1600,6 +1768,8 @@ def _held_payload(action: PendingAction) -> dict:
         "approved_by": action.approved_by,
         "approved_at": action.approved_at,
         "restricted": False,
+        # An earlier attempt with no recorded answer: a release will not send it.
+        "unanswered_at": (action.attempt or {}).get("unanswered_at"),
     }
 
 
@@ -3067,7 +3237,10 @@ def _alarm_reason(record: Dict[str, Any]) -> str:
 
 
 def _group_entries(
-    outstanding: set[str], wanted: Optional[str], blocked: Iterable[str] = ()
+    outstanding: set[str],
+    wanted: Optional[str],
+    blocked: Iterable[str] = (),
+    every: Optional[List["_GroupedRun"]] = None,
 ) -> tuple[List[Dict[str, Any]], set[str]]:
     """One open_case item per open case, the most urgent run since it moved on.
 
@@ -3083,7 +3256,7 @@ def _group_entries(
     alarms = _alarms(wanted)
     # Runs a stored alarm rests on make no derived entry of their own (#7019).
     resting = {one for record in alarms.values() for one in record["alarm"]["runs"]}
-    every = _case_runs(wanted)
+    every = _case_runs(wanted) if every is None else every
     runs = [
         run for run in every if run.run_id not in blocked and run.run_id not in resting
     ]
@@ -3283,12 +3456,27 @@ _CHALLENGE_RANK = 3.5
 CHALLENGE_GROUP = "challenge"
 
 
+def merged_homes() -> Dict[str, str]:
+    """Each merged case's surviving case: its last merge's target, followed on."""
+    merges = _merges()
+    homes: Dict[str, str] = {}
+    for source in merges:
+        current, seen = source, {source}
+        while current in merges and (to := merges[current][-1][1]) not in seen:
+            seen.add(to)
+            current = to
+        homes[source] = current
+    return homes
+
+
 def _challenge_entries(
     wanted: Optional[str],
 ) -> tuple[List[Dict[str, Any]], set[str]]:
-    """One open_case item per case with an open challenge, whatever runs or asks
-    it holds, and the ids of those the caller can't read: each of those gives
-    the placeholder line instead. Nothing ends one yet: answering is #7006's."""
+    """One open_case item per open challenge, whatever runs or asks its case
+    holds, and the ids of those the caller can't read: each of those gives the
+    placeholder line instead. An answer ends one (#7006). A merged case's is
+    listed against the surviving case and names the source (D32, D33); it is
+    answered on the source."""
     from core.cases.closure import conclusion_author, open_challenge
     from core.storage.models import CaseClosureInfo
 
@@ -3297,27 +3485,45 @@ def _challenge_entries(
             Case, Case.case_id == CaseClosureInfo.case_id
         )
         query = query.filter(CaseClosureInfo.challenge.isnot(None))
-        if wanted:
-            query = query.filter(CaseClosureInfo.case_id == wanted)
         found = {
             closure.case_id: (challenge, title, conclusion_author(closure))
             for closure, title in query
             if (challenge := open_challenge(closure)) is not None
         }
-    hidden, _readers = _restricted_cases(set(found))
+    homes = (
+        {source: home for source, home in merged_homes().items() if source in found}
+        if found
+        else {}
+    )
+    if wanted:
+        found = {
+            cid: one for cid, one in found.items() if homes.get(cid, cid) == wanted
+        }
+    titles: Dict[str, str] = {}
+    if homes:
+        with get_db_manager().session_scope() as session:
+            titles = dict(
+                session.query(Case.case_id, Case.title).filter(
+                    Case.case_id.in_(set(homes.values()))
+                )
+            )
+    hidden, _readers = _restricted_cases(set(found) | set(homes.values()))
     items: List[Dict[str, Any]] = []
+    hidden_ids: set[str] = set()
     for case_id, (challenge, title, author) in found.items():
+        home = homes.get(case_id, case_id)
         created = str(challenge.get("raised_at") or "")
         item: Dict[str, Any] = {
             "kind": "open_case",
             "group": CHALLENGE_GROUP,
             "source_id": case_id,
-            "title": title or case_id,
+            "title": (titles.get(home) if home != case_id else title) or home,
             "reason": "",
             "created_at": created,
             "reversibility": REVERSIBLE,
-            "case_id": case_id,
-            "case_ids": [case_id],
+            "case_id": home,
+            # The surviving case only, so it counts once (as #6970's alarms).
+            "case_ids": [home],
             "finding_id": None,
             "run_id": challenge.get("run_id"),
             "checkpoint_id": None,
@@ -3325,8 +3531,9 @@ def _challenge_entries(
             "hypotheses": [],
             "_ord": (_CHALLENGE_RANK, created or "\uffff", case_id),
         }
-        if case_id in hidden:
+        if case_id in hidden or home in hidden:
             # The line a hidden ask gets: no case, run, group or words.
+            hidden_ids.update(c for c in (case_id, home) if c in hidden)
             item.update(
                 group=None,
                 source_id=f"restricted-challenge-{len(items)}",
@@ -3344,9 +3551,283 @@ def _challenge_entries(
         who = author
         would = str(challenge.get("conclusion") or "").replace("_", " ")
         # Short enough for a Home card's two lines; the evidence is on the case.
-        item["reason"] = f"Challenged: {who}'s {was}. An agent would conclude {would}"
+        merged = f" on {case_id}, merged here" if home != case_id else ""
+        item["reason"] = (
+            f"Challenged{merged}: {who}'s {was}. An agent would conclude {would}"
+        )
         items.append(item)
-    return items, set(found) & hidden
+    return items, hidden_ids
+
+
+def carried_challenges(session, case_id: str) -> List[Dict[str, Any]]:
+    """Open challenges on cases merged into ``case_id`` that the caller can
+    read, for its page (#7006). Each is answered on its source."""
+    from core.auth.permissions import may_read_case
+    from core.cases.closure import open_challenge
+    from core.storage.models import CaseClosureInfo
+
+    rows = (
+        session.query(CaseClosureInfo, Case)
+        .join(Case, Case.case_id == CaseClosureInfo.case_id)
+        .filter(CaseClosureInfo.challenge.isnot(None))
+        .filter(CaseClosureInfo.case_id != case_id)
+        .all()
+    )
+    rows = [(c, case) for c, case in rows if open_challenge(c) is not None]
+    if not rows:
+        return []
+    homes = merged_homes()
+    carried = []
+    for closure, source in rows:
+        if homes.get(source.case_id) != case_id or not may_read_case(source):
+            continue
+        challenge = closure.challenge
+        carried.append(
+            {
+                "case_id": source.case_id,
+                "title": source.title or source.case_id,
+                "conclusion": challenge.get("conclusion"),
+                "stood_category": (challenge.get("stood") or {}).get("category"),
+                "raised_at": challenge.get("raised_at"),
+            }
+        )
+    return carried
+
+
+# A Jira issue of an open case resolved, and a close prepared for a person (#6942):
+# after a challenge, ahead of the asks.
+_JIRA_RANK = 3.6
+JIRA_GROUP = "jira_resolution"
+
+
+def _containment_in_force(case_ids: set[str]) -> Dict[str, List[str]]:
+    """Carried-out containment not undone since, by the open case it names."""
+    from core.response.proposal_targets import undone
+
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+            .where(ApprovalActionRow.action_type.in_(CONTAINMENT_TYPES))
+            .order_by(ApprovalActionRow.created_at.asc())
+        ).scalars()
+        held = [
+            _row_to_pending(row)
+            for row in rows
+            if not (row.parameters or {}).get("undoes")
+            and (row.execution_result or {}).get("state")
+            == DONE_STATE.get(row.action_type)
+            and not undone(row.action_type, row.execution_result)
+        ]
+        lookups = _case_lookups(held, session)[:3] if held else ()
+        found: Dict[str, List[str]] = {}
+        for action in held:
+            for case_id in _case_ids_for_action(action, *lookups):
+                if case_id in case_ids:
+                    found.setdefault(case_id, []).append(action.title)
+    return found
+
+
+def _vigil_reopens(case_ids: set[str]) -> Dict[str, List[datetime]]:
+    """When each case was reopened, from the audit trail's ``case.reopen`` entries."""
+    stmt = text(
+        "SELECT payload->>'case_id', occurred_at FROM public.audit_trail"
+        " WHERE payload->>'action' = :reopen AND payload->>'case_id' IN :ids"
+    ).bindparams(bindparam("ids", expanding=True))
+    found: Dict[str, List[datetime]] = {}
+    if not case_ids:
+        return found
+    with get_db_manager().session_scope() as session:
+        for case_id, at in session.execute(
+            stmt, {"reopen": case_trail.REOPEN, "ids": sorted(case_ids)}
+        ):
+            if (when := _naive(at)) is not None:
+                found.setdefault(case_id, []).append(when)
+    return found
+
+
+def _prepared_close(links: List[tuple], mapping: Dict[str, str]) -> Dict[str, Any]:
+    """The close Jira's resolutions prepare: filled in only when every issue is
+    resolved and mapped and they agree; else empty, with the reason in ``note``."""
+    categories: Dict[str, str] = {}
+    for key, cursor in links:
+        resolution = cursor.get("resolution")
+        if not resolution:
+            return _unprepared(f"{key} is not resolved")
+        category = mapping.get(str(resolution).casefold())
+        if category is None:
+            return _unprepared(f"{key}'s resolution {resolution} is not mapped")
+        categories[key] = category
+    if len(set(categories.values())) > 1:
+        said = ", ".join(f"{k} as {c}" for k, c in categories.items())
+        return _unprepared(f"The issues' resolutions disagree: {said}")
+    said = "; ".join(
+        f"{k} as {c.get('resolution')} by {c.get('resolver') or 'unknown'}"
+        for k, c in links
+    )
+    return {
+        "category": next(iter(categories.values())),
+        "reason": f"Resolved in Jira: {said}.",
+        "note": None,
+    }
+
+
+def _unprepared(note: str) -> Dict[str, Any]:
+    return {"category": None, "reason": None, "note": note}
+
+
+def _jira_entries(
+    wanted: Optional[str],
+    outstanding: set[str],
+    every: List["_GroupedRun"],
+    blocked: Iterable[str],
+) -> tuple[List[Dict[str, Any]], set[str]]:
+    """One open_case item per open case with a Jira issue still resolved, and the
+    ids of those the caller can't read: each of those gives the placeholder line.
+
+    A run live on the case hides it, unless the run is blocked on a person. Where
+    agents may not close the case it shows at once; where they may, only while no
+    look is recorded for the resolution (``cursor["look"]``, written elsewhere).
+    A resolution a person kept open, or reopened the case after, adds nothing.
+    """
+    from core.cases import jira_readback
+    from core.cases.case_records_service import alerts_since_last_run
+    from core.integrations._base.config import resolve
+    from core.integrations.jira import resolution_map
+    from core.integrations.jira.descriptor import JIRA
+    from core.response.ceiling import close_held, finding_keys
+    from core.storage.models import CaseExternalLink
+    from core.workflows.run_bridge_router import _outstanding_response
+
+    with get_db_manager().session_scope() as session:
+        query = (
+            session.query(
+                CaseExternalLink.case_id,
+                CaseExternalLink.external_ref,
+                CaseExternalLink.cursor,
+                Case.title,
+                Case.priority,
+            )
+            .join(Case, Case.case_id == CaseExternalLink.case_id)
+            .filter(
+                CaseExternalLink.system == jira_readback.SYSTEM, Case.status != CLOSED
+            )
+            .order_by(CaseExternalLink.link_id)
+        )
+        if wanted:
+            query = query.filter(CaseExternalLink.case_id == wanted)
+        by_case: Dict[str, Dict[str, Any]] = {}
+        for case_id, key, raw, title, priority in query:
+            one = by_case.setdefault(
+                case_id, {"title": title, "priority": priority, "links": []}
+            )
+            one["links"].append((key, jira_readback.cursor_of(raw)))
+    by_case = {
+        c: one
+        for c, one in by_case.items()
+        if any(cursor.get("resolution") for _k, cursor in one["links"])
+    }
+    if not by_case:
+        return [], set()
+    blocked = set(blocked)
+    live = {
+        run.case_id
+        for run in every
+        if run.status in LIVE_RUN_STATUSES
+        and not run.origin
+        and run.run_id not in blocked
+    }
+    by_case = {c: one for c, one in by_case.items() if c not in live}
+    hidden, _readers = _restricted_cases(set(by_case))
+    mapping = resolution_map.parse(resolve(JIRA).get(resolution_map.FIELD))
+    reopens = _vigil_reopens(set(by_case) - hidden)
+    held_in_force = _containment_in_force(set(by_case) - hidden)
+    items: List[Dict[str, Any]] = []
+    unreadable: set[str] = set()
+    for case_id, one in by_case.items():
+        links = one["links"]
+        standing = []
+        for key, cursor in links:
+            if not cursor.get("resolution"):
+                continue
+            at = jira_readback.when(cursor.get("resolved_at"))
+            # A person's reopen after the resolution answers it as Keep open does.
+            if cursor.get("kept_open") or (
+                at is not None and any(r > at for r in reopens.get(case_id, ()))
+            ):
+                continue
+            standing.append((key, cursor))
+        if not standing:
+            continue
+        # Agents may close: it waits for a look no one has recorded yet. Before the
+        # read check, so a case with nothing waiting adds no placeholder either.
+        if not close_held(
+            None,
+            lambda: finding_keys(case_id=case_id),
+            priority=one["priority"],
+        ) and all(
+            c.get("look")
+            and c["look"].get("history_id") == c.get("resolution_history_id")
+            for _k, c in standing
+        ):
+            continue
+        if case_id in hidden:
+            unreadable.add(case_id)
+            continue
+        with get_db_manager().session_scope() as session:
+            unread = alerts_since_last_run(session, case_id)
+        going = sum(
+            1
+            for r in every
+            if r.case_id == case_id and r.status in LIVE_RUN_STATUSES and not r.origin
+        )
+        unsettled = [f"{going} run{'' if going == 1 else 's'} still going"] * bool(
+            going
+        )
+        if case_id in outstanding and (said := _outstanding_response(case_id)):
+            unsettled.append(said[0].upper() + said[1:])
+        unsettled += [
+            f"Containment in force: {t}" for t in held_in_force.get(case_id, [])
+        ]
+        if unread:
+            unsettled.append(
+                f"{unread} alert{'' if unread == 1 else 's'} since the last run"
+            )
+        ticks = [jira_readback.when(c.get("resolved_at")) for _k, c in standing]
+        started = max((t for t in ticks if t), default=None)
+        created = _iso_utc(started) if started else ""
+        key, cursor = standing[0]
+        reason = (
+            f"Jira {key} resolved as {cursor['resolution']} by "
+            f"{cursor.get('resolver') or 'unknown'}"
+            if len(standing) == 1
+            else f"Jira resolved {len(standing)} issues of this case"
+        )
+        items.append(
+            {
+                "kind": "open_case",
+                "group": JIRA_GROUP,
+                "source_id": case_id,
+                "title": one["title"] or case_id,
+                "reason": reason,
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": case_id,
+                "case_ids": [case_id],
+                "finding_id": None,
+                "run_id": None,
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "jira": {
+                    "issues": [jira_readback.ticket_view(k, c) for k, c in links],
+                    "prepared": _prepared_close(links, mapping),
+                    "unsettled": unsettled,
+                },
+                "_ord": (_JIRA_RANK, created or "\uffff", case_id),
+            }
+        )
+    return items, unreadable
 
 
 def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:
@@ -3502,8 +3983,13 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         rank = parked.pop("_rank", _ASK_RANK)
         parked["_ord"] = (rank, started or "\uffff", parked["source_id"])
         items.append(parked)
-    entries, hidden_entries = _group_entries(outstanding, wanted, blocked)
+    every = _case_runs(wanted)
+    entries, hidden_entries = _group_entries(outstanding, wanted, blocked, every)
     items.extend(entries)
+    # A resolved Jira issue on an open case, a close prepared for a person (#6942).
+    resolved, hidden_jira = _jira_entries(wanted, outstanding, every, blocked)
+    items.extend(resolved)
+    hidden_entries |= hidden_jira
     # Open challenges, even while a run works the case (#7005).
     challenged, hidden_challenges = _challenge_entries(wanted)
     hidden_entries |= hidden_challenges

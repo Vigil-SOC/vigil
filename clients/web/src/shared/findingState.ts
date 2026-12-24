@@ -10,6 +10,7 @@ export type TerminalState =
   | 'needs_you'
   | 'resolved_auto'
   | 'resolved_person'
+  | 'resolved_jira'
   | 'dismissed'
   | 'excluded'
 
@@ -27,6 +28,8 @@ export function stateWord(state: string | null | undefined, caseId?: string | nu
     case 'resolved_auto':
     case 'resolved_person':
       return 'Resolved'
+    case 'resolved_jira':
+      return 'Closed from Jira'
     case 'dismissed':
       return 'Dropped'
     case 'excluded':
@@ -45,6 +48,7 @@ export const STATE_RANK: Record<TerminalState, number> = {
   needs_you: 2,
   resolved_auto: 3,
   resolved_person: 3,
+  resolved_jira: 3,
   dismissed: 4,
   excluded: 4,
 }

@@ -2169,7 +2169,9 @@ export interface paths {
         put?: never;
         /**
          * Post Release Held
-         * @description Clear the hold on every held action this person may decide, and run them.
+         * @description Clear the hold on every held action this person may decide, and send them,
+         *     except an act with an unanswered start: it returns to "Interrupted" and is
+         *     reported as not sent.
          *
          *     Each released row writes one trail entry.
          */
@@ -2191,7 +2193,8 @@ export interface paths {
         put?: never;
         /**
          * Post Release Action
-         * @description Clear the hold on one action and run it, as the person releasing it.
+         * @description Clear the hold on one action and send it, as the person releasing it, unless
+         *     an earlier attempt has no recorded answer: then it is not sent (#6977).
          */
         post: operations["post_api_autonomy_held_action_id_release"];
         delete?: never;
@@ -2495,7 +2498,7 @@ export interface paths {
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
          *     live states) that do not need you, ``idle=true`` keeps the other open cases
-         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
+         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|jira|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -2995,6 +2998,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cases/{case_id}/challenge/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Challenge
+         * @description A person answers an agent's challenge to the conclusion: Keep or Change (#7006).
+         *
+         *     Only the console cookie, or the dev-mode local account: a bearer session, an
+         *     API token, /mcp and every agent are refused with a 403. Keep re-closes an
+         *     open case with the conclusion that stands. Change closes with the new
+         *     conclusion, or with ``close`` false keeps the case open with it standing.
+         *     A merged source's challenge is answered on the source; the surviving case
+         *     is never touched.
+         */
+        post: operations["post_api_cases_case_id_challenge_answer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/claim": {
         parameters: {
             query?: never;
@@ -3033,6 +3063,27 @@ export interface paths {
          * @description Close case with closure metadata.
          */
         post: operations["post_api_cases_case_id_close"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cases/{case_id}/close-stops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Close Stops
+         * @description The runs a person's close of this case would stop now (#7006): the same
+         *     read ``close_stop.stop`` makes once the close commits.
+         */
+        get: operations["get_api_cases_case_id_close-stops"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3422,6 +3473,29 @@ export interface paths {
          */
         put: operations["put_api_cases_case_id_iocs_false-positive"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cases/{case_id}/jira/keep-open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Jira Open
+         * @description Keep the case open against Jira's resolution (#6942).
+         *
+         *     Clears the case's Jira item in Needs you until Jira has a new resolution, and
+         *     stores who and when. Refused with 409 when no issue is resolved.
+         */
+        post: operations["post_api_cases_case_id_jira_keep-open"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11146,7 +11220,9 @@ export interface paths {
         put?: never;
         /**
          * Post Release Held
-         * @description Clear the hold on every held action this person may decide, and run them.
+         * @description Clear the hold on every held action this person may decide, and send them,
+         *     except an act with an unanswered start: it returns to "Interrupted" and is
+         *     reported as not sent.
          *
          *     Each released row writes one trail entry.
          */
@@ -11168,7 +11244,8 @@ export interface paths {
         put?: never;
         /**
          * Post Release Action
-         * @description Clear the hold on one action and run it, as the person releasing it.
+         * @description Clear the hold on one action and send it, as the person releasing it, unless
+         *     an earlier attempt has no recorded answer: then it is not sent (#6977).
          */
         post: operations["post_api_v1_autonomy_held_action_id_release"];
         delete?: never;
@@ -11296,7 +11373,7 @@ export interface paths {
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
          *     live states) that do not need you, ``idle=true`` keeps the other open cases
-         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
+         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|jira|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -11660,6 +11737,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/challenge/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Challenge
+         * @description A person answers an agent's challenge to the conclusion: Keep or Change (#7006).
+         *
+         *     Only the console cookie, or the dev-mode local account: a bearer session, an
+         *     API token, /mcp and every agent are refused with a 403. Keep re-closes an
+         *     open case with the conclusion that stands. Change closes with the new
+         *     conclusion, or with ``close`` false keeps the case open with it standing.
+         *     A merged source's challenge is answered on the source; the surviving case
+         *     is never touched.
+         */
+        post: operations["post_api_v1_cases_case_id_challenge_answer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/claim": {
         parameters: {
             query?: never;
@@ -11698,6 +11802,27 @@ export interface paths {
          * @description Close case with closure metadata.
          */
         post: operations["post_api_v1_cases_case_id_close"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/close-stops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Close Stops
+         * @description The runs a person's close of this case would stop now (#7006): the same
+         *     read ``close_stop.stop`` makes once the close commits.
+         */
+        get: operations["get_api_v1_cases_case_id_close-stops"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -11928,6 +12053,29 @@ export interface paths {
          */
         put: operations["put_api_v1_cases_case_id_iocs_false-positive"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/jira/keep-open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Jira Open
+         * @description Keep the case open against Jira's resolution (#6942).
+         *
+         *     Clears the case's Jira item in Needs you until Jira has a new resolution, and
+         *     stores who and when. Refused with 409 when no issue is resolved.
+         */
+        post: operations["post_api_v1_cases_case_id_jira_keep-open"];
         delete?: never;
         options?: never;
         head?: never;
@@ -13451,6 +13599,40 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /**
+         * ApprovalAttempt
+         * @description What is known of a containment's attempts, computed at each read.
+         */
+        ApprovalAttempt: {
+            /**
+             * Carried By
+             * @description Who sends it: Vigil's backend, the run that asked (a run's checkpoint), or nobody (approved with no tool). Only vigil's can be interrupted.
+             * @enum {string}
+             */
+            carried_by: "vigil" | "run" | "nobody";
+            /**
+             * Interrupted
+             * @description An approved containment, not held, with no recorded outcome 15 minutes after it was set going: its call may never have been sent, or its answer never recorded. Its status stays approved.
+             */
+            interrupted: boolean;
+            /**
+             * Set Going At
+             * @description The latest of its start, its release from a stop and its approval.
+             */
+            set_going_at?: string | null;
+            /**
+             * Started
+             * @description An attempt was marked running and no answer was recorded for it, so Vigil cannot tell whether it took effect. False: nothing was sent.
+             */
+            started: boolean;
+            /**
+             * Unanswered At
+             * @description When the attempt with no recorded answer started.
+             */
+            unanswered_at?: string | null;
+            /** Unanswered By */
+            unanswered_by?: string | null;
+        };
         /** ApprovalListResponse */
         ApprovalListResponse: {
             /** Actions */
@@ -14001,6 +14183,23 @@ export interface components {
             title?: string | null;
         };
         /**
+         * CarriedChallenge
+         * @description An open challenge on a case merged into this one (#7006): answered on
+         *     the source, never on this case.
+         */
+        CarriedChallenge: {
+            /** Case Id */
+            case_id: string;
+            /** Conclusion */
+            conclusion?: string | null;
+            /** Raised At */
+            raised_at?: string | null;
+            /** Stood Category */
+            stood_category?: string | null;
+            /** Title */
+            title: string;
+        };
+        /**
          * CaseAlarmView
          * @description A confirmed attack's alarm on the case (#7019). Read only.
          *
@@ -14061,6 +14260,21 @@ export interface components {
             standing_conclusion?: components["schemas"]["StandingConclusion"] | null;
             /** Success */
             success: boolean;
+        };
+        /** CaseCloseStop */
+        CaseCloseStop: {
+            /** Label */
+            label: string;
+            /** Run Id */
+            run_id: string;
+        };
+        /**
+         * CaseCloseStopsResponse
+         * @description The runs a close of the case would stop now (#7006).
+         */
+        CaseCloseStopsResponse: {
+            /** Runs */
+            runs: components["schemas"]["CaseCloseStop"][];
         };
         /**
          * CaseClosedResponse
@@ -14138,6 +14352,7 @@ export interface components {
          * @description What the closed summary shows. ``verdict`` is the stated reason.
          */
         CaseClosureView: {
+            challenge?: components["schemas"]["ChallengeView"] | null;
             /** Closed At */
             closed_at?: string | null;
             /** Closed By */
@@ -14278,6 +14493,11 @@ export interface components {
             alerts_since_last_run: number;
             /** Assignee */
             assignee?: string | null;
+            /**
+             * Carried Challenges
+             * @default []
+             */
+            carried_challenges: components["schemas"]["CarriedChallenge"][];
             /** Case Id */
             case_id?: string | null;
             closure?: components["schemas"]["CaseClosureView"] | null;
@@ -14295,6 +14515,11 @@ export interface components {
              * @default []
              */
             investigations: components["schemas"]["CaseInvestigationRef"][];
+            /**
+             * Jira
+             * @default []
+             */
+            jira: components["schemas"]["CaseJiraTicket"][];
             /**
              * Linked Findings
              * @default []
@@ -14669,6 +14894,45 @@ export interface components {
             workflow_version?: number | null;
         };
         /**
+         * CaseJiraKeptOpen
+         * @description A person's answer to the issue's resolution: the case stays open.
+         */
+        CaseJiraKeptOpen: {
+            /** At */
+            at?: string | null;
+            /** By */
+            by?: string | null;
+        };
+        /**
+         * CaseJiraTicket
+         * @description One Jira issue of the case, as Vigil last read it (#6942). The resolution
+         *     is null while the issue is unresolved or after a reopen.
+         */
+        CaseJiraTicket: {
+            kept_open?: components["schemas"]["CaseJiraKeptOpen"] | null;
+            /** Key */
+            key: string;
+            /** Last Read */
+            last_read?: string | null;
+            /** Resolution */
+            resolution?: string | null;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /** Resolver */
+            resolver?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Unreadable Since */
+            unreadable_since?: string | null;
+        };
+        /** CaseKeepOpenResponse */
+        CaseKeepOpenResponse: {
+            /** Issue Keys */
+            issue_keys: string[];
+            /** Success */
+            success: boolean;
+        };
+        /**
          * CaseLinkedFinding
          * @description One finding the case already links, and the source door when one exists.
          */
@@ -14853,7 +15117,7 @@ export interface components {
              */
             needs_you: boolean;
             /** Needs You Group */
-            needs_you_group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge") | null;
+            needs_you_group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge" | "jira_resolution") | null;
             /** Needs You Reason */
             needs_you_reason?: string | null;
             /** Owner Cannot Read */
@@ -15520,6 +15784,11 @@ export interface components {
          * @description Case update request.
          */
         CaseUpdate: {
+            /**
+             * Answers Challenge
+             * @description On a person's close: the ``raised_at`` of the open challenge it answers (#7006). Another, or one already answered, is a 409.
+             */
+            answers_challenge?: string | null;
             /** Assignee */
             assignee?: string | null;
             /**
@@ -15715,6 +15984,107 @@ export interface components {
             user?: string | null;
         };
         /**
+         * ChallengeAnswerRequest
+         * @description A person's answer to an agent's challenge (#7006). ``raised_at`` names the
+         *     challenge answered. Change states the new conclusion, and closes or (``close``
+         *     false) keeps working.
+         */
+        ChallengeAnswerRequest: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "keep" | "change";
+            /**
+             * Close
+             * @default true
+             */
+            close: boolean;
+            closure_category?: components["schemas"]["ClosureCategory"] | null;
+            /** Raised At */
+            raised_at: string;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** ChallengeAnswerResponse */
+        ChallengeAnswerResponse: {
+            answer: components["schemas"]["ChallengeAnswerView"];
+            /** Success */
+            success: boolean;
+        };
+        /**
+         * ChallengeAnswerView
+         * @description A person's answer to an agent's challenge (#7006). ``by`` is read live.
+         */
+        ChallengeAnswerView: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "keep" | "change" | "no_longer_holds";
+            /** At */
+            at?: string | null;
+            /** By */
+            by: string;
+            /** Category */
+            category?: string | null;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Replaced */
+            replaced?: string | null;
+        };
+        /**
+         * ChallengeEvidenceView
+         * @description One piece of an agent's evidence for its challenge.
+         */
+        ChallengeEvidenceView: {
+            /** At */
+            at?: string | null;
+            /**
+             * Finding Ids
+             * @default []
+             */
+            finding_ids: string[];
+            /** Run Id */
+            run_id?: string | null;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+        };
+        /**
+         * ChallengeView
+         * @description An agent's challenge to a person's conclusion (#7005), and any answer.
+         */
+        ChallengeView: {
+            answered?: components["schemas"]["ChallengeAnswerView"] | null;
+            /** Conclusion */
+            conclusion?: string | null;
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: components["schemas"]["ChallengeEvidenceView"][];
+            /**
+             * Finding Ids
+             * @default []
+             */
+            finding_ids: string[];
+            /** Raised At */
+            raised_at?: string | null;
+            /**
+             * Runs
+             * @default []
+             */
+            runs: string[];
+            /** Stood Category */
+            stood_category?: string | null;
+        };
+        /**
          * ChangePasswordRequest
          * @description Change password request.
          */
@@ -15848,6 +16218,8 @@ export interface components {
          *     would let any caller claim an analyst concluded.
          */
         ClosureInfo: {
+            /** Answers Challenge */
+            answers_challenge?: string | null;
             closure_category: components["schemas"]["ClosureCategory"];
             /** Closure Notes */
             closure_notes?: string | null;
@@ -17499,6 +17871,8 @@ export interface components {
              * @default
              */
             title: string;
+            /** Unanswered At */
+            unanswered_at?: string | null;
         };
         /** HistoryBand */
         HistoryBand: {
@@ -19802,9 +20176,9 @@ export interface components {
             finding_id?: string | null;
             /**
              * Group
-             * @description Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, or an agent's open challenge to a person's conclusion. Absent on an ask, a demo case and a restricted placeholder.
+             * @description Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, an agent's open challenge to a person's conclusion, or a Jira issue of the case resolved. Absent on an ask, a demo case and a restricted placeholder.
              */
-            group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge") | null;
+            group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge" | "jira_resolution") | null;
             /**
              * Hypotheses
              * @description A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.
@@ -19821,6 +20195,8 @@ export interface components {
              * @description An interrupted open_case's investigation, which POST /api/orchestrator/investigations/{id}/wake runs again.
              */
             investigation_id?: string | null;
+            /** @description A jira_resolution open_case: each Jira issue of the case, the close its resolutions prepare, and what is unsettled on the case. */
+            jira?: components["schemas"]["NeedsYouJira"] | null;
             /**
              * Kind
              * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
@@ -19865,6 +20241,56 @@ export interface components {
              * @description Why it waits: no reader of its restricted case can approve it.
              */
             waiting?: string | null;
+        };
+        /** NeedsYouJira */
+        NeedsYouJira: {
+            /** Issues */
+            issues: components["schemas"]["NeedsYouJiraIssue"][];
+            prepared: components["schemas"]["NeedsYouJiraClose"];
+            /**
+             * Unsettled
+             * @description What a close would leave: runs, response work, containment in force, unread alerts.
+             */
+            unsettled?: string[];
+        };
+        /** NeedsYouJiraClose */
+        NeedsYouJiraClose: {
+            /**
+             * Category
+             * @description The closure category, only when every issue is resolved and mapped and they agree; else null.
+             */
+            category?: string | null;
+            /**
+             * Note
+             * @description Why nothing is prepared: an issue unresolved, unmapped, or disagreeing.
+             */
+            note?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** NeedsYouJiraIssue */
+        NeedsYouJiraIssue: {
+            /** Kept Open */
+            kept_open?: {
+                [key: string]: unknown;
+            } | null;
+            /** Key */
+            key: string;
+            /** Last Read */
+            last_read?: string | null;
+            /** Resolution */
+            resolution?: string | null;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /** Resolver */
+            resolver?: string | null;
+            /** Status */
+            status?: string | null;
+            /**
+             * Unreadable Since
+             * @description Set once the issue has been unreadable for a day.
+             */
+            unreadable_since?: string | null;
         };
         /** NeedsYouResponse */
         NeedsYouResponse: {
@@ -20280,6 +20706,8 @@ export interface components {
             approved_at?: string | null;
             /** Approved By */
             approved_by?: string | null;
+            /** @description A containment Vigil sends to a tool: whether it is interrupted, and whether an attempt has no recorded answer. Null for anything else. */
+            attempt?: components["schemas"]["ApprovalAttempt"] | null;
             /**
              * Can Carry Out
              * @description Whether Vigil can carry the step out: a carrier is bound for it, or its run or rollout acts on the answer.
@@ -21107,6 +21535,97 @@ export interface components {
             latest_version: string;
             /** Upgrade Available */
             upgrade_available: boolean | null;
+        };
+        /** ReleaseResponse */
+        ReleaseResponse: {
+            /** Act Irreversible */
+            act_irreversible: boolean;
+            /** Act Reversible */
+            act_reversible: boolean;
+            /** Auto Model Changes */
+            auto_model_changes: boolean;
+            /** Confidence Blind Spots */
+            confidence_blind_spots: boolean;
+            /** Confidence Detector Score */
+            confidence_detector_score: boolean;
+            /** Confidence Precedent */
+            confidence_precedent: boolean;
+            /** Confidence Proven Detection */
+            confidence_proven_detection: boolean;
+            /** Confidence Rule Guide */
+            confidence_rule_guide: boolean;
+            /** Confidence Run Quality */
+            confidence_run_quality: boolean;
+            /** Confidence Seen Before */
+            confidence_seen_before: boolean;
+            /** Crown Jewels */
+            crown_jewels: number;
+            /** Environment Locked */
+            environment_locked: boolean;
+            /** Four Eyes */
+            four_eyes: boolean;
+            /**
+             * Held
+             * @default []
+             */
+            held: components["schemas"]["HeldAction"][];
+            /** Hold Crown Jewels */
+            hold_crown_jewels: boolean;
+            /** Propose */
+            propose: boolean;
+            /** Read */
+            read: boolean;
+            /**
+             * Released
+             * @default []
+             */
+            released: components["schemas"]["ReleasedAct"][];
+            /** Released Per Hour */
+            released_per_hour: number;
+            /** Stopped */
+            stopped: boolean;
+            /** Stopped At */
+            stopped_at?: string | null;
+            /** Stopped By */
+            stopped_by?: string | null;
+            /** Stopped By Label */
+            stopped_by_label?: string | null;
+            /**
+             * Workflows
+             * @default {}
+             */
+            workflows: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Write */
+            write: boolean;
+        };
+        /**
+         * ReleasedAct
+         * @description One act a release un-held: whether it was sent, and if not, why.
+         */
+        ReleasedAct: {
+            /** Action Id */
+            action_id: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Sent */
+            sent: boolean;
+            /**
+             * Target
+             * @default
+             */
+            target: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
         };
         /** ReplayCaseRow */
         ReplayCaseRow: {
@@ -28786,7 +29305,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CeilingResponse"];
+                    "application/json": components["schemas"]["ReleaseResponse"];
                 };
             };
             /** @description Validation Error */
@@ -28819,7 +29338,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CeilingResponse"];
+                    "application/json": components["schemas"]["ReleaseResponse"];
                 };
             };
             /** @description Validation Error */
@@ -29317,7 +29836,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 idle?: boolean;
-                closed_by?: ("agent" | "person" | "draw") | null;
+                closed_by?: ("agent" | "person" | "jira" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
@@ -30051,6 +30570,57 @@ export interface operations {
             };
         };
     };
+    post_api_cases_case_id_challenge_answer: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChallengeAnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeAnswerResponse"];
+                };
+            };
+            /** @description Not a person in the console: answer it there. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Answered already, or another challenge: `answer` is the one that stands. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_api_cases_case_id_claim: {
         parameters: {
             query?: never;
@@ -30117,6 +30687,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_cases_case_id_close-stops": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseCloseStopsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -30924,6 +31527,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseIOCListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_cases_case_id_jira_keep-open": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseKeepOpenResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45117,7 +45753,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CeilingResponse"];
+                    "application/json": components["schemas"]["ReleaseResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45150,7 +45786,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CeilingResponse"];
+                    "application/json": components["schemas"]["ReleaseResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45314,7 +45950,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 idle?: boolean;
-                closed_by?: ("agent" | "person" | "draw") | null;
+                closed_by?: ("agent" | "person" | "jira" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
@@ -45830,6 +46466,57 @@ export interface operations {
             };
         };
     };
+    post_api_v1_cases_case_id_challenge_answer: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChallengeAnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeAnswerResponse"];
+                };
+            };
+            /** @description Not a person in the console: answer it there. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Answered already, or another challenge: `answer` is the one that stands. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_api_v1_cases_case_id_claim: {
         parameters: {
             query?: never;
@@ -45896,6 +46583,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_cases_case_id_close-stops": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseCloseStopsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -46351,6 +47071,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseIOCListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_v1_cases_case_id_jira_keep-open": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseKeepOpenResponse"];
                 };
             };
             /** @description Validation Error */

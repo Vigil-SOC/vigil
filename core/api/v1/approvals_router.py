@@ -133,6 +133,38 @@ class ApprovalReview(BaseModel):
     )
 
 
+class ApprovalAttempt(BaseModel):
+    """What is known of a containment's attempts, computed at each read."""
+
+    carried_by: Literal["vigil", "run", "nobody"] = Field(
+        description=(
+            "Who sends it: Vigil's backend, the run that asked (a run's checkpoint), "
+            "or nobody (approved with no tool). Only vigil's can be interrupted."
+        )
+    )
+    interrupted: bool = Field(
+        description=(
+            "An approved containment, not held, with no recorded outcome 15 minutes "
+            "after it was set going: its call may never have been sent, or its answer "
+            "never recorded. Its status stays approved."
+        )
+    )
+    started: bool = Field(
+        description=(
+            "An attempt was marked running and no answer was recorded for it, so "
+            "Vigil cannot tell whether it took effect. False: nothing was sent."
+        )
+    )
+    set_going_at: Optional[str] = Field(
+        default=None,
+        description="The latest of its start, its release from a stop and its approval.",
+    )
+    unanswered_at: Optional[str] = Field(
+        default=None, description="When the attempt with no recorded answer started."
+    )
+    unanswered_by: Optional[str] = None
+
+
 class PendingActionResponse(BaseModel):
     """Frozen shape of an approval action.
 
@@ -197,6 +229,13 @@ class PendingActionResponse(BaseModel):
         default=None,
         description="Whether Vigil can carry the step out: a carrier is bound for it, or its run or rollout acts on the answer.",
     )
+    attempt: Optional[ApprovalAttempt] = Field(
+        default=None,
+        description=(
+            "A containment Vigil sends to a tool: whether it is interrupted, and "
+            "whether an attempt has no recorded answer. Null for anything else."
+        ),
+    )
     review: Optional[ApprovalReview] = Field(
         default=None,
         description=(
@@ -220,6 +259,43 @@ class NeedsYouHypothesis(BaseModel):
     hypothesis_id: str = ""
     statement: str
     provenance: str = ""
+
+
+class NeedsYouJiraIssue(BaseModel):
+    key: str
+    status: Optional[str] = None
+    last_read: Optional[str] = None
+    resolution: Optional[str] = None
+    resolver: Optional[str] = None
+    resolved_at: Optional[str] = None
+    unreadable_since: Optional[str] = Field(
+        default=None, description="Set once the issue has been unreadable for a day."
+    )
+    kept_open: Optional[Dict[str, Any]] = None
+
+
+class NeedsYouJiraClose(BaseModel):
+    category: Optional[str] = Field(
+        default=None,
+        description=(
+            "The closure category, only when every issue is resolved and mapped "
+            "and they agree; else null."
+        ),
+    )
+    reason: Optional[str] = None
+    note: Optional[str] = Field(
+        default=None,
+        description="Why nothing is prepared: an issue unresolved, unmapped, or disagreeing.",
+    )
+
+
+class NeedsYouJira(BaseModel):
+    issues: List[NeedsYouJiraIssue]
+    prepared: NeedsYouJiraClose
+    unsettled: List[str] = Field(
+        default_factory=list,
+        description="What a close would leave: runs, response work, containment in force, unread alerts.",
+    )
 
 
 class NeedsYouItem(BaseModel):
@@ -297,15 +373,25 @@ class NeedsYouItem(BaseModel):
             "lowest factor, the line on what would raise it, and the factors."
         ),
     )
-    group: Optional[Literal["alarm", "not_settled", "held_dismissal", "challenge"]] = (
-        Field(
-            default=None,
-            description=(
-                "Which wait an open_case is: an alarm, a run that did not settle, a "
-                "held dismissal, or an agent's open challenge to a person's "
-                "conclusion. Absent on an ask, a demo case and a restricted placeholder."
-            ),
-        )
+    group: Optional[
+        Literal[
+            "alarm", "not_settled", "held_dismissal", "challenge", "jira_resolution"
+        ]
+    ] = Field(
+        default=None,
+        description=(
+            "Which wait an open_case is: an alarm, a run that did not settle, a "
+            "held dismissal, an agent's open challenge to a person's conclusion, or "
+            "a Jira issue of the case resolved. Absent on an ask, a demo case and a "
+            "restricted placeholder."
+        ),
+    )
+    jira: Optional[NeedsYouJira] = Field(
+        default=None,
+        description=(
+            "A jira_resolution open_case: each Jira issue of the case, the close "
+            "its resolutions prepare, and what is unsettled on the case."
+        ),
     )
     restricted: bool = Field(
         default=False,
@@ -571,7 +657,11 @@ async def approve_action(
         raise HTTPException(status_code=403, detail=str(e))
     if updated is None:
         raise HTTPException(status_code=500, detail="Failed to approve action")
-    record_decision(updated, approved_by)
+    record_decision(
+        updated,
+        approved_by,
+        again=action.attempt if (action.attempt or {}).get("interrupted") else None,
+    )
     await rollout_decided(updated, approved_by)
     updated = await fix_decided(updated, approved_by)
     if call is not None:

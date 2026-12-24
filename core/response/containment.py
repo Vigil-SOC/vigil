@@ -576,6 +576,22 @@ def choose(action: PendingAction, candidate: Optional[str]) -> Tuple[str, str]:
         raise Unapprovable(f"Its end time, {until}, has passed: propose it again")
     stored = params.get("containment") or {}
     candidates = stored.get("candidates") or []
+    if action.status == ActionStatus.APPROVED.value and params.get("tool"):
+        # An interrupted act is run again as approved, whichever match was picked.
+        sent = next(
+            (
+                c
+                for c in candidates
+                if c.get("tool") == params["tool"] and c.get("args") == _args_of(params)
+            ),
+            None,
+        )
+        if candidate and sent and candidate != sent.get("id"):
+            raise Unapprovable(
+                f"This was approved for {sent['id']}, not {candidate}: "
+                "the approval was for one target"
+            )
+        return params["tool"], json.dumps(_args_of(params), sort_keys=True)
     if not candidates:
         raise Unapprovable(
             stored.get("missing") or "The target has not been resolved to a vendor ID"
@@ -768,6 +784,8 @@ async def read_state(action: PendingAction, registry) -> PendingAction:
         )
     else:
         read = {"state": state, "read": answer, "read_at": utcnow().isoformat()}
+        if state == DONE_STATE.get(action.action_type):
+            read["unanswered"] = None  # a later attempt confirmed done (#6977)
         if _confirms_undo(action, state):
             updated = await asyncio.to_thread(
                 service.confirm_undo,

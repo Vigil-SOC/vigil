@@ -53,7 +53,7 @@ from core.integrations.netbox.descriptor import NETBOX, NETBOX_REQUIRED
 from core.integrations.opencti.descriptor import OPENCTI, OPENCTI_REQUIRED
 from core.integrations.opensearch.descriptor import OPENSEARCH, OPENSEARCH_REQUIRED
 from core.integrations.sentinelone.descriptor import SENTINELONE, SENTINELONE_REQUIRED
-from core.integrations.splunk.descriptor import SPLUNK, SPLUNK_SELFHOSTED_REQUIRED
+from core.integrations.splunk.descriptor import SPLUNK, splunk_missing
 from core.integrations.wazuh.descriptor import WAZUH, WAZUH_REQUIRED
 from core.secrets import get_secret
 from core.sources import TEMPLATE, credential_key
@@ -66,7 +66,6 @@ logger = logging.getLogger(__name__)
 # keyed off descriptor.mcp_server_names: a remote entry such as the official
 # "splunk" gates on its ${VAR} placeholders.
 _DESCRIPTOR_GATED = {
-    "splunk-selfhosted": (SPLUNK, SPLUNK_SELFHOSTED_REQUIRED),
     "elastic": (ELASTIC, ELASTIC_REQUIRED),
     "opensearch": (OPENSEARCH, OPENSEARCH_REQUIRED),
     "wazuh": (WAZUH, WAZUH_REQUIRED),
@@ -113,6 +112,16 @@ def _missing_cribl() -> List[str]:
     except Exception as exc:  # noqa: BLE001 - a lookup failure is not configured
         logger.warning("Config lookup for cribl-stream failed: %s", type(exc).__name__)
     return [env_var_for(CRIBL_STREAM.id, f) for f in cribl_missing(fields)]
+
+
+def _missing_splunk() -> List[str]:
+    """Self-hosted Splunk's absent fields: either/or (a token, or username and
+    password), so not a ``_DESCRIPTOR_GATED`` tuple."""
+    try:
+        return list(splunk_missing(resolve(SPLUNK)))
+    except Exception as exc:  # noqa: BLE001 - a lookup failure is not configured
+        logger.warning("Config lookup for splunk failed: %s", type(exc).__name__)
+        return ["server_url", "username", "password"]
 
 
 def _missing_github(integration_id: str = "github") -> List[str]:
@@ -897,6 +906,8 @@ class MCPClient:
             return _missing_crowdstrike()
         if getattr(server, "name", None) == CRIBL_STREAM.id:
             return _missing_cribl()
+        if getattr(server, "name", None) == "splunk-selfhosted":
+            return _missing_splunk()
         if getattr(server, "name", None) == "gcp-threat-intel":
             return _missing_gcp_threat_intel()
         if getattr(server, "name", None) == "github":
@@ -935,6 +946,8 @@ class MCPClient:
             fields = {}
         if base == CRIBL_STREAM.id:
             return [own.get(f, f) for f in cribl_missing(fields)]
+        if base == SPLUNK.id:
+            return [own.get(f, f) for f in splunk_missing(fields)]
         gated = _DESCRIPTOR_GATED.get(launched_server(base) or "")
         if gated:
             return [own.get(f, f) for f in missing_fields(fields, *gated[1])]

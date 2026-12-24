@@ -80,6 +80,23 @@ class CaseClosed(SOCError):
         }
 
 
+class ChallengeAnswerRefused(SOCError):
+    """A person's answer to an agent's challenge refused before anything is
+    written (#7006). A 409 carries the answer that stands in ``body``."""
+
+    def __init__(
+        self,
+        message: str,
+        code: str,
+        status_code: int = 422,
+        answer: "dict | None" = None,
+    ):
+        super().__init__(message, code)
+        self.status_code = status_code
+        if answer is not None:
+            self.body = {"answer": answer}
+
+
 class TeamRefused(SOCError):
     """A team change the caller can correct.
 

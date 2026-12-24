@@ -4,7 +4,8 @@ import logging
 import secrets
 from typing import List, Optional
 
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, object_session
 
 from core.cases import case_readers, case_trail, elastic_alert_sync
 from core.cases.agent_closure import (
@@ -24,6 +25,9 @@ from core.cases.case_handoff import (
     require_merge_source,
 )
 from core.cases.closure import (
+    ANSWER_CHANGE,
+    ANSWER_KEEP,
+    ANSWER_NO_LONGER_HOLDS,
     CHANNEL_AGENT,
     CHANNEL_COOKIE,
     CHANNEL_JIRA,
@@ -41,7 +45,7 @@ from core.cases.closure import (
     trust_word,
 )
 from core.cases.closure_block import append_closure_block
-from core.exceptions import NotFoundError
+from core.exceptions import ChallengeAnswerRefused, NotFoundError
 from core.storage.models import Case, CaseTask, User
 from core.storage.service import DECISION, EDIT, OPEN, append_to_case, case_for_write
 from core.storage.shared_ioc_repository import reconcile_case_safely
@@ -172,6 +176,53 @@ def standing_conclusion(session: Session, case_id: str) -> Optional[dict]:
     }
 
 
+def merged_into(session: Session, case_id: str) -> Optional[str]:
+    """The case this one was merged into, if any."""
+    from core.storage.models import CaseRelationship
+
+    return session.scalars(
+        select(CaseRelationship.related_case_id).where(
+            CaseRelationship.case_id == case_id,
+            CaseRelationship.relationship_type == "merged_into",
+        )
+    ).first()
+
+
+def _said(*texts: Optional[str]) -> Optional[str]:
+    return next((t.strip() for t in texts if t and t.strip()), None)
+
+
+def _challenge_to_answer(closure, raised_at: Optional[str]) -> dict:
+    """The open challenge an answer names (#7006). Raises a 409 carrying the
+    answer that stands when it was answered already, or is not the one named."""
+    challenge = getattr(closure, "challenge", None)
+    if not isinstance(challenge, dict):
+        raise ChallengeAnswerRefused(
+            "There is no challenge on this case to answer. Nothing was changed.",
+            "no_challenge",
+            409,
+        )
+    answered = challenge.get("answered")
+    if answered:
+        from core.cases.case_state import answer_view
+
+        raise ChallengeAnswerRefused(
+            "Someone already answered this challenge; their answer is below. "
+            "Nothing was changed.",
+            "challenge_answered",
+            409,
+            answer=answer_view(object_session(closure), answered),
+        )
+    if raised_at is not None and raised_at != challenge.get("raised_at"):
+        raise ChallengeAnswerRefused(
+            "The challenge on this case is not the one you answered: reload the "
+            "case to see it. Nothing was changed.",
+            "challenge_changed",
+            409,
+        )
+    return challenge
+
+
 class CaseWorkflowService:
     """Service for case lifecycle workflows."""
 
@@ -203,6 +254,8 @@ class CaseWorkflowService:
         run_id: Optional[str] = None,
         no_conclusion: bool = False,
         authority: Optional[dict] = None,
+        answers: Optional[str] = None,
+        reopens: bool = False,
     ):
         """Mark a case closed and record its closure metadata.
 
@@ -293,6 +346,14 @@ class CaseWorkflowService:
         it is Vigil's own agent (``own_agent``); an outside caller's closes the
         case, writes none of its write-up, and its category goes on its trail
         entry beside the conclusion that ``stood``.
+
+        **A person's close answers an open challenge** (#7006): keep when it
+        states the standing conclusion or none, change when another. It needs a
+        reason. ``answers`` is the ``raised_at`` of the challenge the person saw;
+        another, or one already answered, is a 409. ``reopens`` is an answer that
+        keeps working: the case is reopened in this transaction, so only the
+        conclusion and its entry are written. Runs, asks, timed acts, the SLA,
+        the owner and the alerts are left as an open case has them.
         """
         if false_positive_cause is _CAUSE_OMITTED:
             stated_cause: object = _CAUSE_OMITTED
@@ -342,7 +403,41 @@ class CaseWorkflowService:
         # concludes. A merge's close (off the trail) and outside callers are not refused.
         if on_trail and own_agent(run_id) and open_challenge(closure):
             raise ChallengeOpen(closure.closure_category, conclusion_author(closure))
-        if closed_by_person(channel):
+        if (
+            on_trail
+            and closer_is_person()
+            and (answers is not None or open_challenge(closure))
+        ):
+            current = _challenge_to_answer(closure, answers)
+            said = _said(
+                reason,
+                false_positive_reason,
+                root_cause,
+                executive_summary,
+                closure_notes,
+            )
+            if said is None:
+                raise ChallengeAnswerRefused(
+                    "An agent's challenge to the conclusion on this case is open, and "
+                    "closing the case answers it: say why in the reason. Nothing was "
+                    "changed.",
+                    "reason_required",
+                )
+            same = category.value in (
+                ClosureCategory.UNSPECIFIED.value,
+                closure.closure_category,
+            )
+            self._answer(
+                session,
+                case_id,
+                closure,
+                current,
+                answer=ANSWER_KEEP if same else ANSWER_CHANGE,
+                reason=said,
+                category=None if same else category.value,
+                closed=case.status != "closed" if moved is None else moved,
+            )
+        if closed_by_person(channel) and not reopens:
             from core.response.ceiling import drop_after_commit
 
             # A person's closure can take a workflow under its floor (#3624).
@@ -474,7 +569,8 @@ class CaseWorkflowService:
                 existing.rstrip("\n") + "\n\n" + added if existing.strip() else added
             )
 
-        CaseSLAService().mark_resolution_complete(case_id, session)
+        if not reopens:
+            CaseSLAService().mark_resolution_complete(case_id, session)
         session.flush()
         reconcile_case_safely(session, case_id)
         # A merge's close is part of the merge's one entry.
@@ -498,10 +594,12 @@ class CaseWorkflowService:
                 no_conclusion=no_conclusion,
                 authority=authority if by_model else None,
             )
-            if determining and take_ownership:
+            if determining and take_ownership and not reopens:
                 self._take_on_close(session, case)
         # The console's close stops the runs working the case, once this commits.
         # Not a merge's close, nor Jira's or an agent's.
+        if reopens:
+            return closure
         if on_trail and channel == CHANNEL_COOKIE and (person := closing_person()):
             from core.cases import close_stop
 
@@ -602,6 +700,27 @@ class CaseWorkflowService:
             )
         # Only a person withdraws it; anyone else's flag is not read.
         kept = stands and not (no_longer_holds and closer_is_person())
+        # Withdrawn, it answers an open challenge to it (#7006), with the reason.
+        if (
+            no_longer_holds
+            and closer_is_person()
+            and (current := open_challenge(closure))
+        ):
+            if not (reason or "").strip():
+                raise ChallengeAnswerRefused(
+                    "Saying the conclusion no longer holds answers the agent's "
+                    "challenge to it: say why in the reason. Nothing was changed.",
+                    "reason_required",
+                )
+            self._answer(
+                session,
+                case_id,
+                closure,
+                current,
+                answer=ANSWER_NO_LONGER_HOLDS,
+                reason=reason.strip(),
+                reopened=True,
+            )
         if closure is not None and not kept:
             # The reason went with the determination it explained.
             closure.standing_reason = None
@@ -662,6 +781,28 @@ class CaseWorkflowService:
                 "challenge names a different conclusion. Nothing was changed.",
                 "same_conclusion",
             )
+        # An answered challenge is raised again only on new evidence (D19, #7006):
+        # an alert or finding none of the answered ones cited.
+        answered = (
+            closure.challenge
+            if current is None
+            and isinstance(closure.challenge, dict)
+            and closure.challenge.get("answered")
+            else None
+        )
+        seen = (
+            {*(answered.get("finding_ids") or []), *(answered.get("seen_ids") or [])}
+            if answered
+            else set()
+        )
+        if answered and not set(finding_ids) - seen:
+            raise ChallengeRefused(
+                "A person already answered a challenge to the conclusion on this "
+                "case. A new challenge must cite at least one alert or finding the "
+                "answered one did not, and none given here is new. Nothing was "
+                "changed.",
+                "no_new_evidence",
+            )
         stood = _stored_close(session, closure)
         reopened = case.status == "closed" and stands
         if reopened:
@@ -694,6 +835,8 @@ class CaseWorkflowService:
                 "evidence": [piece],
                 "finding_ids": finding_ids,
                 "runs": [run_id],
+                # What answered challenges cited, for the next one's new evidence.
+                **({"seen_ids": sorted(seen)} if seen else {}),
             }
         else:
             raised = {
@@ -725,6 +868,165 @@ class CaseWorkflowService:
             "reopened": reopened,
             "author": conclusion_author(closure),
         }
+
+    def _answer(
+        self,
+        session: Session,
+        case_id: str,
+        closure,
+        current: dict,
+        *,
+        answer: str,
+        reason: str,
+        category: Optional[str] = None,
+        closed: bool = False,
+        reopened: bool = False,
+    ) -> dict:
+        """Mark ``current`` answered on the locked closure row, with its one
+        ``case.challenge`` entry, the reason beside the hash (#7006). Before the
+        close or reopen it causes, so ``replaced`` is the conclusion that stood."""
+        principal, _text = actor_identity(session)
+        answered = {
+            "answer": answer,
+            "at": utcnow().isoformat() + "Z",
+            "reason": reason,
+            # Who as a principal only; the name is read live.
+            **({"by": principal} if principal else {"by_unresolved": True}),
+            **(
+                {"replaced": closure.closure_category, "category": category}
+                if answer == ANSWER_CHANGE
+                else {}
+            ),
+            **(
+                {"replaced": closure.closure_category}
+                if answer == ANSWER_NO_LONGER_HOLDS
+                else {}
+            ),
+        }
+        closure.challenge = {**current, "answered": answered}
+        # Flushed, so a close below that reads the row afresh sees it answered.
+        session.flush()
+        case_trail.append_case(
+            session,
+            case_trail.CHALLENGE,
+            case_id,
+            operator_text=reason,
+            event="answered",
+            answer=answer,
+            raised_at=current.get("raised_at"),
+            conclusion=current.get("conclusion"),
+            closed=closed,
+            reopened=reopened,
+            **{k: answered[k] for k in ("replaced", "category") if k in answered},
+        )
+        return answered
+
+    def answer_challenge(
+        self,
+        session: Session,
+        case_id: str,
+        *,
+        raised_at: str,
+        answer: str,
+        reason: Optional[str],
+        answered_by: str,
+        category: Optional[ClosureCategory] = None,
+        close: bool = True,
+    ) -> Optional[dict]:
+        """A person's Keep or Change to the open challenge ``raised_at`` (#7006).
+
+        Keep re-closes an open case with the standing conclusion and leaves a
+        closed one closed. Change closes with ``category``, or with ``close``
+        False keeps working: the case is open with the new conclusion standing
+        (closed and reopened, keeping it). Only a person (``closer_is_person``)
+        answers. Returns the answer, or None when the case is unknown or
+        unreadable; raises ``ChallengeAnswerRefused`` before anything is written.
+        """
+        from core.storage.models import CaseClosureInfo
+
+        if not closer_is_person():
+            raise ChallengeAnswerRefused(
+                "Only a person signed in to the console answers a challenge: open "
+                "the case in the console and answer it there. Nothing was changed.",
+                "answer_in_console",
+                403,
+            )
+        reason = (reason or "").strip()
+        if not reason:
+            raise ChallengeAnswerRefused(
+                f"Say why you {'keep' if answer == ANSWER_KEEP else 'change'} the "
+                "conclusion: an answer needs a reason. Nothing was changed.",
+                "reason_required",
+            )
+        case = case_for_write(session, case_id, write=OPEN)
+        if not isinstance(case, Case):
+            return None
+        closure = session.get(CaseClosureInfo, case_id, populate_existing=True)
+        current = _challenge_to_answer(closure, raised_at)
+        standing = closure.closure_category
+        was_closed = case.status == "closed"
+        if answer == ANSWER_CHANGE:
+            if category is None:
+                raise ChallengeAnswerRefused(
+                    "Choose the conclusion that replaces the one that stands. "
+                    "Nothing was changed.",
+                    "conclusion_required",
+                )
+            if category.value in (standing, ClosureCategory.UNSPECIFIED.value):
+                raise ChallengeAnswerRefused(
+                    "That is the conclusion that stands: answer Keep to keep it. "
+                    "Nothing was changed.",
+                    "same_conclusion",
+                )
+            if not close and (into := merged_into(session, case_id)):
+                raise ChallengeAnswerRefused(
+                    f"This case was merged into {into}, so it stays closed: change "
+                    "its conclusion and leave it closed. Nothing was changed.",
+                    "merged",
+                )
+        keep = answer == ANSWER_KEEP
+        reopens = not keep and not close
+        answered = self._answer(
+            session,
+            case_id,
+            closure,
+            current,
+            answer=answer,
+            reason=reason,
+            category=None if keep else category.value,
+            closed=not was_closed and (keep or close),
+            reopened=was_closed and reopens,
+        )
+        if keep and not was_closed:
+            self.close_case(
+                session,
+                case_id,
+                closure_category=ClosureCategory(standing),
+                closed_by=answered_by,
+                reason=reason,
+            )
+        elif not keep:
+            # The reason becomes the standing reason of the new conclusion.
+            fp = category is ClosureCategory.FALSE_POSITIVE
+            self.close_case(
+                session,
+                case_id,
+                closure_category=category,
+                closed_by=answered_by,
+                reason=reason,
+                false_positive_reason=reason if fp else None,
+                closure_notes=None if fp else reason,
+                reopens=reopens,
+            )
+            if reopens:
+                append_to_case(session, case_id, {}, write=OPEN, status="open")
+                self.reopen_case(
+                    session,
+                    case_id,
+                    f"Kept working after answering a challenge: {reason}",
+                    reopened_by=answered_by,
+                )
+        return answered
 
     def merge_cases(
         self,

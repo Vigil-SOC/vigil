@@ -536,7 +536,7 @@ export function recordChip(kind: string, source = 'run'): RecordChip {
   if (source === 'audit_trail') return kind === 'human' || kind === 'system' ? kind : 'agent'
   if (source === 'case_activities') {
     if (kind.startsWith('agent_run_') || kind === 'finding_added' || kind === 'actions_proposed' || kind === 'proposal_rejected') return 'agent'
-    return kind === 'case_merged' || kind === 'alert_added' || kind === 'action_already_requested' ? 'system' : 'human'
+    return kind === 'case_merged' || kind === 'alert_added' || kind === 'request_not_run' || kind === 'action_already_requested' ? 'system' : 'human'
   }
   switch (kind) {
     case 'recall':

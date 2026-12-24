@@ -1,12 +1,12 @@
 """A Slack member ID bound to an account (#7102).
 
-Chains after ``0203_case_challenge``.
+Chains after ``0204_trust_jira``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0204_user_slack_id"
-down_revision = "0203_case_challenge"
+revision = "0205_user_slack_id"
+down_revision = "0204_trust_jira"
 
 
 def upgrade() -> None:

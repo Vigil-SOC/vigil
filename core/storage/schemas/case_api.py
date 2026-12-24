@@ -83,6 +83,68 @@ class CaseHeldImportsResponse(BaseModel):
     held: int
 
 
+class ChallengeAnswerView(BaseModel):
+    """A person's answer to an agent's challenge (#7006). ``by`` is read live."""
+
+    answer: Literal["keep", "change", "no_longer_holds"]
+    at: Optional[str] = None
+    reason: str = ""
+    by: str
+    # The conclusion it replaced and the new one (change); replaced alone on
+    # no_longer_holds.
+    replaced: Optional[str] = None
+    category: Optional[str] = None
+
+
+class ChallengeEvidenceView(BaseModel):
+    """One piece of an agent's evidence for its challenge."""
+
+    text: str = ""
+    finding_ids: List[str] = []
+    run_id: Optional[str] = None
+    at: Optional[str] = None
+
+
+class ChallengeView(BaseModel):
+    """An agent's challenge to a person's conclusion (#7005), and any answer."""
+
+    conclusion: Optional[str] = None
+    # Names the challenge an answer answers.
+    raised_at: Optional[str] = None
+    stood_category: Optional[str] = None
+    evidence: List[ChallengeEvidenceView] = []
+    finding_ids: List[str] = []
+    runs: List[str] = []
+    answered: Optional[ChallengeAnswerView] = None
+
+
+class CarriedChallenge(BaseModel):
+    """An open challenge on a case merged into this one (#7006): answered on
+    the source, never on this case."""
+
+    case_id: str
+    title: str
+    conclusion: Optional[str] = None
+    stood_category: Optional[str] = None
+    raised_at: Optional[str] = None
+
+
+class ChallengeAnswerResponse(BaseModel):
+    success: bool
+    answer: ChallengeAnswerView
+
+
+class CaseCloseStop(BaseModel):
+    run_id: str
+    label: str
+
+
+class CaseCloseStopsResponse(BaseModel):
+    """The runs a close of the case would stop now (#7006)."""
+
+    runs: List[CaseCloseStop]
+
+
 class CaseClosureView(BaseModel):
     """What the closed summary shows. ``verdict`` is the stated reason."""
 
@@ -98,6 +160,8 @@ class CaseClosureView(BaseModel):
     # A person's conclusion: it stands through a reopen until a person says it
     # no longer holds, so an open case may carry it (#7004).
     person_conclusion: bool = False
+    # An agent's challenge to it, open or answered (#7005, #7006).
+    challenge: Optional[ChallengeView] = None
 
 
 class CaseFieldConflict(BaseModel):
@@ -195,7 +259,9 @@ class CaseQueueItem(BaseModel):
     # group is absent when that item is an ask.
     needs_you_reason: Optional[str] = None
     needs_you_group: Optional[
-        Literal["alarm", "not_settled", "held_dismissal", "challenge"]
+        Literal[
+            "alarm", "not_settled", "held_dismissal", "challenge", "jira_resolution"
+        ]
     ] = None
     description: Optional[str] = None
     sla_paused: bool = False
@@ -314,6 +380,34 @@ class RecheckMarkView(BaseModel):
     run_id: str
 
 
+class CaseJiraKeptOpen(BaseModel):
+    """A person's answer to the issue's resolution: the case stays open."""
+
+    by: Optional[str] = None
+    at: Optional[str] = None
+
+
+class CaseJiraTicket(BaseModel):
+    """One Jira issue of the case, as Vigil last read it (#6942). The resolution
+    is null while the issue is unresolved or after a reopen."""
+
+    key: str
+    status: Optional[str] = None
+    last_read: Optional[str] = None
+    resolution: Optional[str] = None
+    resolver: Optional[str] = None
+    resolved_at: Optional[str] = None
+    # Set once the issue has been unreadable for a day.
+    unreadable_since: Optional[str] = None
+    kept_open: Optional[CaseJiraKeptOpen] = None
+
+
+class CaseKeepOpenResponse(BaseModel):
+    success: bool
+    # The issue keys whose resolution this answers.
+    issue_keys: list[str]
+
+
 class CaseDetailResponse(CaseSchema):
     """``GET /cases/{id}`` — the case, its combined state, and the runs on it."""
 
@@ -336,6 +430,10 @@ class CaseDetailResponse(CaseSchema):
     owner_cannot_read: Optional[bool] = None
     handoff: Optional[CaseHandoffView] = None
     alarm: Optional[CaseAlarmView] = None
+    # Open challenges on cases merged into this one, each answered there (#7006).
+    carried_challenges: List[CarriedChallenge] = []
+    # The case's Jira issues; empty when it has none.
+    jira: list[CaseJiraTicket] = []
 
 
 class CaseRuleCard(BaseModel):

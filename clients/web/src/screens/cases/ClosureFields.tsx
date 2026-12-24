@@ -9,6 +9,7 @@ import { CaseConflicts, type CaseConflict } from './CaseConflicts'
 import { FeedIndicators } from './FeedIndicators'
 import { caseConflicts, errorDetail } from './caseFormat'
 import { CLOSURE_CATEGORIES } from './useCases'
+import { UtcTime } from '../../shared/UtcTime'
 
 /** What a closer says a Case turned out to be. `duplicate` is bookkeeping rather
  *  than a determination, so it records a category and mints no verdict. */
@@ -93,10 +94,12 @@ export function ClosureDispositionNote({ caseId, active }: { caseId: string; act
 }
 
 /** The category and reason a Case is closed with; shared by Edit and Close so the rule has one home. */
-export function ClosureFields({ category, reason, cause, onCategory, onReason, onCause }: {
+export function ClosureFields({ category, reason, cause, onCategory, onReason, onCause, reasonNeeded = false }: {
   category: ClosureChoice
   reason: string
   cause: string
+  /** The close answers an agent's challenge, so the reason is required (#7006). */
+  reasonNeeded?: boolean
   onCategory: (c: ClosureCategory) => void
   onReason: (r: string) => void
   onCause: (c: string) => void
@@ -133,7 +136,7 @@ export function ClosureFields({ category, reason, cause, onCategory, onReason, o
           onChange={(e) => onReason(e.target.value)}
           placeholder={category === 'false_positive'
             ? 'The scanner runs from that host every Sunday…'
-            : 'Optional — what a reader should know about how this ended.'}
+            : reasonNeeded ? 'Required — why, since closing answers the agent’s challenge.' : 'Optional — what a reader should know about how this ended.'}
           style={{ resize: 'vertical' }}
         />
         <span className="text-[11.5px] font-normal normal-case tracking-normal text-tx-3 leading-[1.45]">
@@ -150,10 +153,14 @@ export function ClosureFields({ category, reason, cause, onCategory, onReason, o
  *  Calls only the close endpoint, which sets the status itself.
  *  `evidenceOpened` is sent only when the caller passes it. The list's close goes through `closurePayload` and leaves the field off.
  *  `expected` is what the person was looking at; if it moved, the close is refused and "Go ahead anyway" sends it without. */
-export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, expected, onClose, onClosed, onStale, onIndicatorsWritten }: {
+export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, expected, challenge, standing, onClose, onClosed, onStale, onIndicatorsWritten }: {
   open: boolean
   id: string
   title?: string
+  /** An open challenge to the standing conclusion: this close answers it, so it needs a reason (#7006). */
+  challenge?: ChallengeView | null
+  /** The conclusion that stands, for the challenge note. */
+  standing?: string
   /** A "really seen" box was ticked or unticked here; it is written at once, closed or not. */
   onIndicatorsWritten?: () => void
   /** This session opened the Evidence section before the close. Omitted, the body does not carry the flag. */
@@ -184,6 +191,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
   const submit = async (compare: boolean) => {
     if (!category) return
     const problem = closureProblem(category, reason)
+      ?? (challenge && !reason.trim() ? CHALLENGE_REASON : null)
     if (problem) { setErr(problem); return }
     setBusy(true)
     setErr('')
@@ -193,6 +201,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
         ...closurePayload(category, reason, cause),
         ...(evidenceOpened === undefined ? {} : { evidence_opened: evidenceOpened }),
         ...(compare && expected ? { expected } : {}),
+        ...(challenge?.raised_at ? { answers_challenge: challenge.raised_at, reason: reason.trim() } : {}),
       })
       onClosed()
       onClose()
@@ -202,7 +211,8 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
         setConflicts(moved)
         onStale?.()
       } else {
-        setErr(errorDetail(e, 'Couldn’t close the case'))
+        const first = challengeAnswered(e)
+        setErr(first ? `${answerLine(first)}. Your close was not recorded: reload the case to see it.` : errorDetail(e, 'Couldn’t close the case'))
       }
     } finally {
       setBusy(false)
@@ -212,7 +222,13 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
   return (
     <Popup open={open} onClose={onClose} title={title} width={480}>
       <div className="flex flex-col gap-3.5">
-        <ClosureFields category={category} reason={reason} cause={cause} onCategory={setCategory} onReason={setReason} onCause={setCause} />
+        <ClosureFields category={category} reason={reason} cause={cause} onCategory={setCategory} onReason={setReason} onCause={setCause} reasonNeeded={!!challenge} />
+        {challenge && (
+          <p className="text-[12.5px] leading-[1.45] text-tx-2" style={{ margin: 0 }}>
+            An agent’s challenge to {categoryLabel(standing) || 'the conclusion'} is open. Closing answers it: Keep if you choose {categoryLabel(standing) || 'the same conclusion'}, Change if you choose another. Say why in the reason.
+          </p>
+        )}
+        {open && challenge && <CloseStops caseId={id} />}
         {conflicts.length > 0 && (
           <CaseConflicts conflicts={conflicts} lead="This case changed after you looked. Nothing was saved, and what you typed is still here.">
             <button className="btn" onClick={() => void submit(false)} disabled={busy}>Go ahead anyway</button>
@@ -227,5 +243,223 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
         </div>
       </div>
     </Popup>
+  )
+}
+
+type ChallengeView = Schema<'ChallengeView'>
+type ChallengeAnswer = Schema<'ChallengeAnswerView'>
+
+const CHALLENGE_REASON = 'Say why: an answer to the agent’s challenge needs a reason.'
+
+function categoryLabel(value?: string | null): string {
+  if (!value) return ''
+  return CLOSURE_CATEGORIES.find((item) => item.value === value)?.label ?? value.replace(/_/g, ' ')
+}
+
+/** "admin kept the conclusion", "admin changed False positive to Resolved". */
+function answerLine(answer: ChallengeAnswer): string {
+  if (answer.answer === 'keep') return `${answer.by} kept the conclusion`
+  if (answer.answer === 'no_longer_holds') return `${answer.by} said ${categoryLabel(answer.replaced) || 'the conclusion'} no longer holds`
+  return `${answer.by} changed ${categoryLabel(answer.replaced) || 'the conclusion'} to ${categoryLabel(answer.category) || 'another'}`
+}
+
+/** The answer that stands, from a 409 refusing a second answer to the same challenge. */
+function challengeAnswered(error: unknown): ChallengeAnswer | null {
+  const response = (error as { response?: { status?: number; data?: { answer?: ChallengeAnswer } } })?.response
+  return response?.status === 409 && response.data?.answer ? response.data.answer : null
+}
+
+const shortId = (id: string) => (id.length > 12 ? id.slice(0, 8) : id)
+
+/** The runs a close of the case would stop, from the read the close itself makes. */
+function CloseStops({ caseId }: { caseId: string }) {
+  const [runs, setRuns] = useState<Schema<'CaseCloseStop'>[] | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    casesApi.closeStops(caseId)
+      .then((res) => { if (!cancelled) setRuns(res.data.runs) })
+      .catch(() => { if (!cancelled) setRuns(null) })
+    return () => { cancelled = true }
+  }, [caseId])
+  if (runs === null) return null
+  // Tailwind, not the case page's classes: the close dialog renders outside it.
+  const cls = 'm-0 text-[12px] leading-[1.45] text-tx-2 [overflow-wrap:anywhere]'
+  if (runs.length === 0) return <p className={cls}>No run is working the case, so closing it stops none.</p>
+  return (
+    <div className={cls}>
+      Closing stops {runs.length === 1 ? 'this run' : `these ${runs.length} runs`}:{' '}
+      {runs.map((run, i) => (
+        <span key={run.run_id}>
+          {i > 0 && ', '}
+          <Link className="text-accent-2 hover:underline" to={`/workflows?run=${encodeURIComponent(run.run_id)}`}>{run.label || shortId(run.run_id)}</Link>
+        </span>
+      ))}
+    </div>
+  )
+}
+
+function Cited({ ids }: { ids: string[] }) {
+  if (!ids.length) return null
+  const shown = ids.slice(0, 3)
+  return (
+    <span>
+      Cites {ids.length} alert{ids.length === 1 ? '' : 's'}:{' '}
+      {shown.map((one, i) => <span key={one}>{i > 0 && ', '}<span className="mono">{one}</span></span>)}
+      {ids.length > shown.length && ` +${ids.length - shown.length}`}
+    </span>
+  )
+}
+
+/** An agent's challenge beside the conclusion it questions (#7006): its conclusion, evidence and runs,
+ *  and a person's Keep or Change, each with a reason. Once answered, the answer. */
+export function ChallengeCard({ caseId, challenge, standing, standingBy, closed, canAnswer, onAnswered }: {
+  caseId: string
+  challenge: ChallengeView
+  /** The conclusion that stands, and who made it. */
+  standing: string
+  standingBy: string
+  closed: boolean
+  canAnswer: boolean
+  onAnswered: () => void
+}) {
+  const [mode, setMode] = useState<'keep' | 'change' | null>(null)
+  const [reason, setReason] = useState('')
+  const [category, setCategory] = useState<ClosureChoice>('')
+  const [close, setClose] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  // Someone else's answer that refused this one.
+  const [first, setFirst] = useState<ChallengeAnswer | null>(null)
+  const answered = first ?? challenge.answered ?? null
+  const would = categoryLabel(challenge.conclusion)
+  const was = categoryLabel(challenge.stood_category) || categoryLabel(standing) || 'the conclusion'
+  // Every answer that closes, or re-closes a closed case with a new conclusion, stops the case's runs.
+  const closes = (mode === 'keep' && !closed) || (mode === 'change' && close)
+
+  const reset = () => { setMode(null); setReason(''); setCategory(''); setClose(true); setErr('') }
+
+  const submit = async () => {
+    if (!mode || !challenge.raised_at) return
+    if (!reason.trim()) { setErr(CHALLENGE_REASON); return }
+    if (mode === 'change' && !category) { setErr('Choose the conclusion that replaces it.'); return }
+    setBusy(true)
+    setErr('')
+    try {
+      await casesApi.answerChallenge(caseId, {
+        raised_at: challenge.raised_at,
+        answer: mode,
+        reason: reason.trim(),
+        close: mode === 'keep' || close,
+        ...(mode === 'change' ? { closure_category: category as ClosureCategory } : {}),
+      })
+      reset()
+      onAnswered()
+    } catch (e) {
+      const stood = challengeAnswered(e)
+      if (stood) { setFirst(stood); reset(); onAnswered() } else setErr(errorDetail(e, 'Couldn’t record your answer'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (answered) {
+    return (
+      <section className="case-closed case-challenge" aria-label="Challenge answered">
+        <span className="case-closed-line">Challenge answered · an agent would have concluded {would}</span>
+        {first && <p className="challenge-meta">Someone answered first, so your answer was not recorded.</p>}
+        <p className="challenge-answer">
+          {answerLine(answered)}{answered.at && <> · <UtcTime at={answered.at} utc /></>}
+        </p>
+        {answered.reason && <p className="challenge-text">{answered.reason}</p>}
+      </section>
+    )
+  }
+
+  const submitLabel = mode === 'keep'
+    ? (closed ? 'Keep' : 'Keep and close')
+    : close ? (closed ? 'Change, leave closed' : 'Change and close') : (closed ? 'Change and reopen' : 'Change, keep working')
+
+  return (
+    <section className="case-closed case-challenge" aria-label="Challenge">
+      <span className="case-closed-line">Challenge · to {was}, by {standingBy}</span>
+      <p className="case-closed-verdict">An agent would conclude {would || 'otherwise'}</p>
+      <ul className="challenge-evidence">
+        {challenge.evidence.map((piece, i) => (
+          <li key={`${piece.at}-${i}`}>
+            <p className="challenge-text">{piece.text}</p>
+            <span className="challenge-meta">
+              <Cited ids={piece.finding_ids} />
+              {piece.run_id && (
+                <>
+                  {piece.finding_ids.length > 0 && ' · '}
+                  Run <Link className="mono text-accent-2 hover:underline" to={`/workflows?run=${encodeURIComponent(piece.run_id)}`}>{shortId(piece.run_id)}</Link>
+                </>
+              )}
+              {piece.at && <> · <UtcTime at={piece.at} utc /></>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {canAnswer && mode === null && (
+        <div className="case-actions">
+          <button type="button" className="btn primary" onClick={() => setMode('keep')}>Keep {categoryLabel(standing) || 'the conclusion'}</button>
+          <button type="button" className="btn" onClick={() => setMode('change')}>Change</button>
+        </div>
+      )}
+      {canAnswer && mode !== null && (
+        <div className="challenge-form">
+          {mode === 'change' && (
+            <label className="challenge-field">
+              <span>New conclusion</span>
+              <Select
+                value={category}
+                placeholder="Choose one"
+                onSelect={(v) => setCategory(v as ClosureCategory)}
+                options={CLOSURE_CATEGORIES.filter((item) => item.value !== standing)}
+              />
+            </label>
+          )}
+          <label className="challenge-field">
+            <span>{mode === 'keep' ? `Why ${categoryLabel(standing) || 'the conclusion'} stands` : 'Why it changes'}</span>
+            <textarea
+              className={inputCls}
+              rows={3}
+              value={reason}
+              onChange={(e) => { setReason(e.target.value); setErr('') }}
+              autoFocus
+              style={{ resize: 'vertical' }}
+            />
+          </label>
+          {mode === 'change' && (
+            <fieldset className="challenge-choice" aria-label="Then">
+              <label><input type="radio" checked={close} onChange={() => setClose(true)} disabled={busy} /> {closed ? 'Leave it closed' : 'Close the case'}</label>
+              <label><input type="radio" checked={!close} onChange={() => setClose(false)} disabled={busy} /> {closed ? 'Reopen it, the new conclusion standing' : 'Keep working: it stays open, the new conclusion standing'}</label>
+            </fieldset>
+          )}
+          {closes && <CloseStops caseId={caseId} />}
+          {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
+          <div className="case-actions challenge-buttons">
+            <button type="button" className="btn ghost" onClick={reset} disabled={busy}>Cancel</button>
+            <button type="button" className="btn primary" onClick={() => void submit()} disabled={busy}>{busy ? 'Saving…' : submitLabel}</button>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+/** An open challenge on a case merged into this one: answered on its source, never here (#7006). */
+export function CarriedChallengeCard({ carried }: { carried: Schema<'CarriedChallenge'> }) {
+  return (
+    <section className="case-closed case-challenge" aria-label="Challenge on a merged case">
+      <span className="case-closed-line">Challenge · on <span className="mono">{carried.case_id}</span>, merged into this case</span>
+      <p className="case-closed-verdict">
+        An agent would conclude {categoryLabel(carried.conclusion) || 'otherwise'} instead of {categoryLabel(carried.stood_category) || 'its conclusion'}
+      </p>
+      <span className="challenge-meta">
+        It is answered on {carried.title}, against that case’s conclusion; answering leaves this case as it is.{' '}
+        <Link className="text-accent-2 hover:underline" to={`/cases?case=${encodeURIComponent(carried.case_id)}`}>Answer it there</Link>
+      </span>
+    </section>
   )
 }

@@ -33,11 +33,12 @@ const ENGINE_R = 52
 const ENGINE_MAX = 1.6 // the engine grows with the diagram's height, up to this scale
 
 // The nodes that open Cases: Overview counts alerts there, Cases lists cases, so the sub-line says how many.
-const CASE_NODES = new Set(['resolved_auto', 'resolved_person', 'working', 'case_idle', 'needs_you'])
+const CASE_NODES = new Set(['resolved_auto', 'resolved_person', 'resolved_jira', 'working', 'case_idle', 'needs_you'])
 const cases = (n: number) => `in ${n.toLocaleString('en-US')} case${n === 1 ? '' : 's'}`
 const OUTCOME_COLOR: Record<string, string> = {
   resolved_auto: 'var(--good)',
   resolved_person: 'var(--vio)',
+  resolved_jira: 'var(--fair)',
   working: 'var(--ac)',
   case_idle: 'var(--fair)',
   needs_you: 'var(--poor)',
@@ -51,6 +52,7 @@ const OUTCOME_COLOR: Record<string, string> = {
 const OUTCOME_LINK: Record<string, [string, string]> = {
   resolved_auto: ['/cases?state=closed&closed_by=agent', 'Opens the cases closed without a person'],
   resolved_person: ['/cases?state=closed&closed_by=person', 'Opens the cases a person closed'],
+  resolved_jira: ['/cases?state=closed&closed_by=jira', 'Opens the cases closed from Jira'],
   working: ['/cases?working=1', 'Opens the cases with a run assigned or executing'],
   case_idle: ['/cases?idle=1', 'Opens the idle cases'],
   needs_you: ['/cases?needs_you=1', 'Opens the cases that need you'],

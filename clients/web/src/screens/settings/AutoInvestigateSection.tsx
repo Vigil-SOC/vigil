@@ -10,7 +10,7 @@ import { Icon } from '../../shared/icons'
 import { ScrubField } from '../../shared/ScrubField'
 import { ConfirmDialog, Field, NumberInput, Select, SettingsCard, TextInput, Toggle } from '../../shared/ui'
 import { NotMeasured } from '../../shared/NotMeasured'
-import { utcDayClock } from '../../shared/utc'
+import { utcDayClock, utcWhen } from '../../shared/utc'
 import { agreementText, dropWhy, falseCloseText, modelsInOrder, workflowTier, type WorkflowTier } from '../../shared/autonomy'
 import {
   matchesProfile,
@@ -891,6 +891,8 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
   const [resuming, setResuming] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
   const [heldBusy, setHeldBusy] = useState<string | null>(null)
+  // What the last release sent and what it did not, with why (#6977)
+  const [released, setReleased] = useState<Array<{ action_id: string; title?: string; target?: string; sent: boolean; reason?: string }>>([])
   const lastSaved = useRef<OrchestratorConfig | null>(null)
   const configRef = useRef<OrchestratorConfig | null>(null)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -1840,8 +1842,9 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
   const releaseOne = async (actionId: string) => {
     setHeldBusy(actionId)
     try {
-      await ceiling.releaseHeld(actionId)
-      notify('ok', 'Released. It runs on the next pass, once autonomy is not stopped.')
+      const view = await ceiling.releaseHeld(actionId)
+      setReleased(view.released ?? [])
+      notify('ok', 'Released.')
     } catch (err) {
       notify('err', errorText(err, 'Failed to release the action.'))
     } finally {
@@ -1852,8 +1855,9 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
   const releaseAll = async () => {
     setHeldBusy('all')
     try {
-      await ceiling.releaseAllHeld()
-      notify('ok', 'Released. Each one runs on the next pass, once autonomy is not stopped.')
+      const view = await ceiling.releaseAllHeld()
+      setReleased(view.released ?? [])
+      notify('ok', 'Released.')
     } catch (err) {
       notify('err', errorText(err, 'Failed to release the held actions.'))
     } finally {
@@ -1878,6 +1882,25 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
     }
   }
 
+  const releasedReport = () =>
+    released.length === 0 ? null : (
+      <div className="lim-tools mt-3" role="status">
+        <div className="lim-tools-head">
+          <h4>
+            Last release <span className="lim-tools-count">{released.length}</span>
+          </h4>
+          <span>
+            Sent: {released.filter((r) => r.sent).map((r) => r.title || r.action_id).join('; ') || 'none'}.
+          </span>
+          {released.filter((r) => !r.sent).map((r) => (
+            <span key={r.action_id}>
+              Not sent: {r.title || r.action_id}: {r.reason}.
+            </span>
+          ))}
+        </div>
+      </div>
+    )
+
   const heldList = (view: NonNullable<typeof ceil>) => {
     const rows = view.held ?? []
     if (rows.length === 0) return null
@@ -1889,8 +1912,9 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
             Actions the stop is holding <span className="lim-tools-count">{rows.length}</span>
           </h4>
           <span>
-            Approved outside actions stay held after a resume until someone releases them. The next pass runs a
-            released one.
+            Approved outside actions stay held after a resume until someone releases them. A release sends an action that
+            was never started. One with an earlier attempt that has no recorded answer is not sent again: it returns to
+            Interrupted on its case, to be run again by a person.
           </span>
           {!canDecide && releasable.length > 0 && (
             <span>Releasing or rejecting one needs permission to approve a decision.</span>
@@ -1905,6 +1929,12 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
                   {row.action_type}
                   {row.target ? ` · ${row.target}` : ''}
                   {row.approved_by ? ` · approved by ${row.approved_by}` : ''}
+                </span>
+              )}
+              {!row.restricted && row.unanswered_at && (
+                <span>
+                  An earlier attempt, set going {utcWhen(row.unanswered_at) ?? row.unanswered_at} UTC, has no recorded answer and may have reached the
+                  tool. Releasing it will not send it.
                 </span>
               )}
             </span>
@@ -2274,6 +2304,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
               <span className="toggle-row-hint">No factors in force: every step score reads “no factors in force” and holds nothing.</span>
             )}
             {heldList(ceil)}
+            {releasedReport()}
             {workflowList(ceil.stopped)}
             {toolList(ceil.stopped)}
             <EmulatorsBlock

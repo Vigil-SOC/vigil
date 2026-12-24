@@ -962,6 +962,8 @@ secrets:
 
   # Optional data-source integrations.
   splunkPassword: ""
+  # Self-hosted Splunk authentication token; used instead of the password when set.
+  splunkToken: ""
   # Bearer for Splunk's official MCP server at config.SPLUNK_MCP_URL.
   splunkMcpToken: ""
   crowdstrikeClientId: ""

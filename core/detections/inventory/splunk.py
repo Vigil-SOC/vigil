@@ -292,16 +292,9 @@ def latest_run(
 
 
 def service_of(config: Mapping[str, Any]) -> Any:
-    from core.integrations.splunk.client import SplunkService
+    from core.integrations.splunk.client import service_from
 
-    verify = True if config.get("verify_ssl") is None else config["verify_ssl"]
-    return SplunkService(
-        server_url=config["server_url"],
-        username=config["username"],
-        password=config["password"],
-        verify_ssl=verify,
-        ca_cert_path=config.get("ca_cert_path"),
-    )
+    return service_from(config)
 
 
 def per_hour_of(config: Mapping[str, Any]) -> int:
@@ -327,7 +320,7 @@ def read_splunk(config: Mapping[str, Any]) -> List[RuleRecord]:
     unreadable: Optional[str] = None
     if any(scheduled(e) for e in entries):
         if service.can_search_index("_internal") is False:
-            unreadable = f"{service.username} cannot search index=_internal"
+            unreadable = f"{service.who} cannot search index=_internal"
         elif not search_budget.spend(SOURCE, per_hour_of(config)):
             logger.info("detection rules: Splunk Runs not searched, budget spent")
             return [record_of(e, None) for e in entries]

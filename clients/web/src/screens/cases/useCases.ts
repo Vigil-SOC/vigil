@@ -41,6 +41,8 @@ export interface CaseClosureView {
   verdict_state: string
   /** A person's conclusion: it stands through a reopen, so an open case may carry it (#7004). */
   person_conclusion: boolean
+  /** An agent's challenge to it, open or answered (#7005, #7006). */
+  challenge: Schema<'ChallengeView'> | null
 }
 
 export type CaseStatus = NonNullable<Schema<'CaseUpdate'>['status']>
@@ -75,7 +77,7 @@ export interface CaseLinkedFinding {
 /** Matches ``CaseRepository`` page size. */
 export const CASE_PAGE_LIMIT = 100
 
-export const CLOSED_BY_VALUES = ['agent', 'person', 'draw'] as const
+export const CLOSED_BY_VALUES = ['agent', 'person', 'jira', 'draw'] as const
 export type ClosedByFilter = (typeof CLOSED_BY_VALUES)[number]
 
 export function isClosedBy(value: string | null): value is ClosedByFilter {
@@ -283,6 +285,7 @@ function asClosure(raw: unknown): CaseClosureView | null {
     verdict_by: typeof o.verdict_by === 'string' ? o.verdict_by : '',
     verdict_state: typeof o.verdict_state === 'string' ? o.verdict_state : 'none',
     person_conclusion: o.person_conclusion === true,
+    challenge: o.challenge && typeof o.challenge === 'object' ? (o.challenge as Schema<'ChallengeView'>) : null,
   }
 }
 

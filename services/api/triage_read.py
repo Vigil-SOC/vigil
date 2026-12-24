@@ -161,6 +161,7 @@ _NOT_PICKED_UP_REASONS = {
         "and nobody has looked at it."
     ),
     "excluded_ip": "Taken off the queue: it named an excluded IP at the time.",
+    "case_closed": "Taken off the queue: the case it names was closed after it was requested.",
 }
 
 
@@ -660,7 +661,10 @@ def _load(
                         else None
                     ),
                     "reason": (
-                        _not_picked_up_reason(row) if state == NOT_PICKED_UP else None
+                        _not_picked_up_reason(row)
+                        if state == NOT_PICKED_UP
+                        or (row.kind != "detection" and state == "expired")
+                        else None
                     ),
                     "created_at": _naive(row.created_at),
                     "decided_at": _naive(row.decided_at),

@@ -141,7 +141,7 @@ from core.findings.source_evidence import rule_guide
 from core.integrations._base import search_budget
 from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
 from core.integrations.elastic.descriptor import ELASTIC
-from core.integrations.splunk.descriptor import SPLUNK, SPLUNK_SELFHOSTED_REQUIRED
+from core.integrations.splunk.descriptor import SPLUNK, splunk_missing
 from core.integrations.wazuh.client import WazuhError
 from core.storage.connection import get_db_manager
 from core.storage.models import (
@@ -322,7 +322,7 @@ def _elastic_config() -> Optional[Dict[str, Any]]:
 def _splunk_config() -> Optional[Dict[str, Any]]:
     """splunk's resolved config, read as ``sync._sync_splunk`` reads it."""
     from core.config import load_integrations_config
-    from core.integrations._base.config import missing, resolve
+    from core.integrations._base.config import resolve
 
     integrations = load_integrations_config()
     if not integrations["configured"]:
@@ -330,7 +330,7 @@ def _splunk_config() -> Optional[Dict[str, Any]]:
     if SPLUNK.id not in integrations["enabled_integrations"]:
         return None
     config = resolve(SPLUNK)
-    return None if missing(config, *SPLUNK_SELFHOSTED_REQUIRED) else config
+    return None if splunk_missing(config) else config
 
 
 def handed_off(rule_ids: List[int]) -> Set[int]:

@@ -299,6 +299,73 @@
         "title": "ApprovalActionResult",
         "type": "object"
       },
+      "ApprovalAttempt": {
+        "description": "What is known of a containment's attempts, computed at each read.",
+        "properties": {
+          "carried_by": {
+            "description": "Who sends it: Vigil's backend, the run that asked (a run's checkpoint), or nobody (approved with no tool). Only vigil's can be interrupted.",
+            "enum": [
+              "vigil",
+              "run",
+              "nobody"
+            ],
+            "title": "Carried By",
+            "type": "string"
+          },
+          "interrupted": {
+            "description": "An approved containment, not held, with no recorded outcome 15 minutes after it was set going: its call may never have been sent, or its answer never recorded. Its status stays approved.",
+            "title": "Interrupted",
+            "type": "boolean"
+          },
+          "set_going_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest of its start, its release from a stop and its approval.",
+            "title": "Set Going At"
+          },
+          "started": {
+            "description": "An attempt was marked running and no answer was recorded for it, so Vigil cannot tell whether it took effect. False: nothing was sent.",
+            "title": "Started",
+            "type": "boolean"
+          },
+          "unanswered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the attempt with no recorded answer started.",
+            "title": "Unanswered At"
+          },
+          "unanswered_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unanswered By"
+          }
+        },
+        "required": [
+          "carried_by",
+          "interrupted",
+          "started"
+        ],
+        "title": "ApprovalAttempt",
+        "type": "object"
+      },
       "ApprovalListResponse": {
         "properties": {
           "actions": {
@@ -1124,6 +1191,58 @@
         "title": "ByStatusResponse",
         "type": "object"
       },
+      "CarriedChallenge": {
+        "description": "An open challenge on a case merged into this one (#7006): answered on\nthe source, never on this case.",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "raised_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raised At"
+          },
+          "stood_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stood Category"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "title"
+        ],
+        "title": "CarriedChallenge",
+        "type": "object"
+      },
       "CaseAlarmView": {
         "description": "A confirmed attack's alarm on the case (#7019). Read only.\n\n``owed``: its owner has yet to acknowledge it. ``unclaimed``: nobody current\nhas it. ``held``: ``holder`` has it. ``ended``: closed or cleared, with how.",
         "properties": {
@@ -1312,6 +1431,41 @@
           "closure"
         ],
         "title": "CaseCloseResponse",
+        "type": "object"
+      },
+      "CaseCloseStop": {
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "label"
+        ],
+        "title": "CaseCloseStop",
+        "type": "object"
+      },
+      "CaseCloseStopsResponse": {
+        "description": "The runs a close of the case would stop now (#7006).",
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/CaseCloseStop"
+            },
+            "title": "Runs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "title": "CaseCloseStopsResponse",
         "type": "object"
       },
       "CaseClosedResponse": {
@@ -1592,6 +1746,16 @@
       "CaseClosureView": {
         "description": "What the closed summary shows. ``verdict`` is the stated reason.",
         "properties": {
+          "challenge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "closed_at": {
             "anyOf": [
               {
@@ -1794,6 +1958,14 @@
             ],
             "title": "Assignee"
           },
+          "carried_challenges": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CarriedChallenge"
+            },
+            "title": "Carried Challenges",
+            "type": "array"
+          },
           "case_id": {
             "anyOf": [
               {
@@ -1864,6 +2036,14 @@
               "$ref": "#/components/schemas/CaseInvestigationRef"
             },
             "title": "Investigations",
+            "type": "array"
+          },
+          "jira": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CaseJiraTicket"
+            },
+            "title": "Jira",
             "type": "array"
           },
           "linked_findings": {
@@ -2865,6 +3045,146 @@
         "title": "CaseInvestigationRef",
         "type": "object"
       },
+      "CaseJiraKeptOpen": {
+        "description": "A person's answer to the issue's resolution: the case stays open.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          }
+        },
+        "title": "CaseJiraKeptOpen",
+        "type": "object"
+      },
+      "CaseJiraTicket": {
+        "description": "One Jira issue of the case, as Vigil last read it (#6942). The resolution\nis null while the issue is unresolved or after a reopen.",
+        "properties": {
+          "kept_open": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseJiraKeptOpen"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "last_read": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Read"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "resolver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolver"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "unreadable_since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unreadable Since"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "CaseJiraTicket",
+        "type": "object"
+      },
+      "CaseKeepOpenResponse": {
+        "properties": {
+          "issue_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Issue Keys",
+            "type": "array"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "issue_keys"
+        ],
+        "title": "CaseKeepOpenResponse",
+        "type": "object"
+      },
       "CaseLinkedFinding": {
         "description": "One finding the case already links, and the source door when one exists.",
         "properties": {
@@ -3258,7 +3578,8 @@
                   "alarm",
                   "not_settled",
                   "held_dismissal",
-                  "challenge"
+                  "challenge",
+                  "jira_resolution"
                 ],
                 "type": "string"
               },
@@ -4132,6 +4453,18 @@
       "CaseUpdate": {
         "description": "Case update request.",
         "properties": {
+          "answers_challenge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a person's close: the ``raised_at`` of the open challenge it answers (#7006). Another, or one already answered, is a 409.",
+            "title": "Answers Challenge"
+          },
           "assignee": {
             "anyOf": [
               {
@@ -4592,6 +4925,252 @@
         "title": "CeilingResponse",
         "type": "object"
       },
+      "ChallengeAnswerRequest": {
+        "additionalProperties": false,
+        "description": "A person's answer to an agent's challenge (#7006). ``raised_at`` names the\nchallenge answered. Change states the new conclusion, and closes or (``close``\nfalse) keeps working.",
+        "properties": {
+          "answer": {
+            "enum": [
+              "keep",
+              "change"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "close": {
+            "default": true,
+            "title": "Close",
+            "type": "boolean"
+          },
+          "closure_category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClosureCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "raised_at": {
+            "minLength": 1,
+            "title": "Raised At",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "raised_at",
+          "answer"
+        ],
+        "title": "ChallengeAnswerRequest",
+        "type": "object"
+      },
+      "ChallengeAnswerResponse": {
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/ChallengeAnswerView"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "answer"
+        ],
+        "title": "ChallengeAnswerResponse",
+        "type": "object"
+      },
+      "ChallengeAnswerView": {
+        "description": "A person's answer to an agent's challenge (#7006). ``by`` is read live.",
+        "properties": {
+          "answer": {
+            "enum": [
+              "keep",
+              "change",
+              "no_longer_holds"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "replaced": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaced"
+          }
+        },
+        "required": [
+          "answer",
+          "by"
+        ],
+        "title": "ChallengeAnswerView",
+        "type": "object"
+      },
+      "ChallengeEvidenceView": {
+        "description": "One piece of an agent's evidence for its challenge.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "finding_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Finding Ids",
+            "type": "array"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "title": "ChallengeEvidenceView",
+        "type": "object"
+      },
+      "ChallengeView": {
+        "description": "An agent's challenge to a person's conclusion (#7005), and any answer.",
+        "properties": {
+          "answered": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeAnswerView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ChallengeEvidenceView"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "finding_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Finding Ids",
+            "type": "array"
+          },
+          "raised_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raised At"
+          },
+          "runs": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "stood_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stood Category"
+          }
+        },
+        "title": "ChallengeView",
+        "type": "object"
+      },
       "ClosureCategory": {
         "description": "What closing the Case determined.\n\n``UNSPECIFIED`` is the one that is not a determination. It exists because\nthe console closes a Case by setting its status and asks for no category,\nand the alternative to recording that plainly is either dropping the close\nfrom memory or picking a determination on the analyst's behalf. Recorded, it\nreads as what it is \u2014 closed, no reason stated \u2014 and becomes an inconclusive\nVerdict rather than a claim nobody made.",
         "enum": [
@@ -4607,6 +5186,17 @@
       "ClosureInfo": {
         "description": "Close case with metadata.\n\nNo ``closed_by`` and no channel: who closed it, and whether that was the\nconsole cookie, come from the session. A client-supplied name or kind\nwould let any caller claim an analyst concluded.",
         "properties": {
+          "answers_challenge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answers Challenge"
+          },
           "closure_category": {
             "$ref": "#/components/schemas/ClosureCategory"
           },
@@ -5632,6 +6222,17 @@
             "default": "",
             "title": "Title",
             "type": "string"
+          },
+          "unanswered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unanswered At"
           }
         },
         "required": [
@@ -6168,7 +6769,8 @@
                   "alarm",
                   "not_settled",
                   "held_dismissal",
-                  "challenge"
+                  "challenge",
+                  "jira_resolution"
                 ],
                 "type": "string"
               },
@@ -6176,7 +6778,7 @@
                 "type": "null"
               }
             ],
-            "description": "Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, or an agent's open challenge to a person's conclusion. Absent on an ask, a demo case and a restricted placeholder.",
+            "description": "Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, an agent's open challenge to a person's conclusion, or a Jira issue of the case resolved. Absent on an ask, a demo case and a restricted placeholder.",
             "title": "Group"
           },
           "hypotheses": {
@@ -6204,6 +6806,17 @@
             ],
             "description": "An interrupted open_case's investigation, which POST /api/orchestrator/investigations/{id}/wake runs again.",
             "title": "Investigation Id"
+          },
+          "jira": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NeedsYouJira"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A jira_resolution open_case: each Jira issue of the case, the close its resolutions prepare, and what is unsettled on the case."
           },
           "kind": {
             "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.",
@@ -6315,6 +6928,167 @@
         "title": "NeedsYouItem",
         "type": "object"
       },
+      "NeedsYouJira": {
+        "properties": {
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/NeedsYouJiraIssue"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "prepared": {
+            "$ref": "#/components/schemas/NeedsYouJiraClose"
+          },
+          "unsettled": {
+            "description": "What a close would leave: runs, response work, containment in force, unread alerts.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Unsettled",
+            "type": "array"
+          }
+        },
+        "required": [
+          "issues",
+          "prepared"
+        ],
+        "title": "NeedsYouJira",
+        "type": "object"
+      },
+      "NeedsYouJiraClose": {
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The closure category, only when every issue is resolved and mapped and they agree; else null.",
+            "title": "Category"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why nothing is prepared: an issue unresolved, unmapped, or disagreeing.",
+            "title": "Note"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "NeedsYouJiraClose",
+        "type": "object"
+      },
+      "NeedsYouJiraIssue": {
+        "properties": {
+          "kept_open": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept Open"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "last_read": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Read"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "resolver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolver"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "unreadable_since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set once the issue has been unreadable for a day.",
+            "title": "Unreadable Since"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "NeedsYouJiraIssue",
+        "type": "object"
+      },
       "NeedsYouResponse": {
         "properties": {
           "count": {
@@ -6381,6 +7155,17 @@
               }
             ],
             "title": "Approved By"
+          },
+          "attempt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalAttempt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A containment Vigil sends to a tool: whether it is interrupted, and whether an attempt has no recorded answer. Null for anything else."
           },
           "can_carry_out": {
             "anyOf": [
@@ -6714,6 +7499,201 @@
           "reason"
         ],
         "title": "RejectRequest",
+        "type": "object"
+      },
+      "ReleaseResponse": {
+        "properties": {
+          "act_irreversible": {
+            "title": "Act Irreversible",
+            "type": "boolean"
+          },
+          "act_reversible": {
+            "title": "Act Reversible",
+            "type": "boolean"
+          },
+          "auto_model_changes": {
+            "title": "Auto Model Changes",
+            "type": "boolean"
+          },
+          "confidence_blind_spots": {
+            "title": "Confidence Blind Spots",
+            "type": "boolean"
+          },
+          "confidence_detector_score": {
+            "title": "Confidence Detector Score",
+            "type": "boolean"
+          },
+          "confidence_precedent": {
+            "title": "Confidence Precedent",
+            "type": "boolean"
+          },
+          "confidence_proven_detection": {
+            "title": "Confidence Proven Detection",
+            "type": "boolean"
+          },
+          "confidence_rule_guide": {
+            "title": "Confidence Rule Guide",
+            "type": "boolean"
+          },
+          "confidence_run_quality": {
+            "title": "Confidence Run Quality",
+            "type": "boolean"
+          },
+          "confidence_seen_before": {
+            "title": "Confidence Seen Before",
+            "type": "boolean"
+          },
+          "crown_jewels": {
+            "title": "Crown Jewels",
+            "type": "integer"
+          },
+          "environment_locked": {
+            "title": "Environment Locked",
+            "type": "boolean"
+          },
+          "four_eyes": {
+            "title": "Four Eyes",
+            "type": "boolean"
+          },
+          "held": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/HeldAction"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "hold_crown_jewels": {
+            "title": "Hold Crown Jewels",
+            "type": "boolean"
+          },
+          "propose": {
+            "title": "Propose",
+            "type": "boolean"
+          },
+          "read": {
+            "title": "Read",
+            "type": "boolean"
+          },
+          "released": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ReleasedAct"
+            },
+            "title": "Released",
+            "type": "array"
+          },
+          "released_per_hour": {
+            "title": "Released Per Hour",
+            "type": "integer"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "boolean"
+          },
+          "stopped_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped At"
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped By"
+          },
+          "stopped_by_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped By Label"
+          },
+          "workflows": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "default": {},
+            "title": "Workflows",
+            "type": "object"
+          },
+          "write": {
+            "title": "Write",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "act_reversible",
+          "act_irreversible",
+          "stopped",
+          "read",
+          "write",
+          "propose",
+          "environment_locked",
+          "four_eyes",
+          "hold_crown_jewels",
+          "crown_jewels",
+          "confidence_precedent",
+          "confidence_blind_spots",
+          "confidence_run_quality",
+          "confidence_proven_detection",
+          "confidence_detector_score",
+          "confidence_seen_before",
+          "confidence_rule_guide",
+          "released_per_hour",
+          "auto_model_changes"
+        ],
+        "title": "ReleaseResponse",
+        "type": "object"
+      },
+      "ReleasedAct": {
+        "description": "One act a release un-held: whether it was sent, and if not, why.",
+        "properties": {
+          "action_id": {
+            "title": "Action Id",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "sent": {
+            "title": "Sent",
+            "type": "boolean"
+          },
+          "target": {
+            "default": "",
+            "title": "Target",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_id",
+          "sent"
+        ],
+        "title": "ReleasedAct",
         "type": "object"
       },
       "RestartedRun": {
@@ -9949,7 +10929,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CeilingResponse"
+                  "$ref": "#/components/schemas/ReleaseResponse"
                 }
               }
             },
@@ -10007,7 +10987,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CeilingResponse"
+                  "$ref": "#/components/schemas/ReleaseResponse"
                 }
               }
             },
@@ -10461,6 +11441,7 @@
                   "enum": [
                     "agent",
                     "person",
+                    "jira",
                     "draw"
                   ],
                   "type": "string"
@@ -11450,6 +12431,80 @@
         ]
       }
     },
+    "/api/v1/cases/{case_id}/challenge/answer": {
+      "post": {
+        "operationId": "post_api_v1_cases_case_id_challenge_answer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChallengeAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeAnswerResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Not a person in the console: answer it there."
+          },
+          "409": {
+            "description": "Answered already, or another challenge: `answer` is the one that stands."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Answer Challenge",
+        "tags": [
+          "cases"
+        ]
+      }
+    },
     "/api/v1/cases/{case_id}/close": {
       "post": {
         "operationId": "post_api_v1_cases_case_id_close",
@@ -11531,6 +12586,64 @@
           }
         },
         "summary": "Close Case",
+        "tags": [
+          "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/close-stops": {
+      "get": {
+        "operationId": "get_api_v1_cases_case_id_close-stops",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseCloseStopsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Close Stops",
         "tags": [
           "cases"
         ]
@@ -12147,6 +13260,64 @@
           }
         },
         "summary": "Mark Ioc False Positive",
+        "tags": [
+          "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/jira/keep-open": {
+      "post": {
+        "operationId": "post_api_v1_cases_case_id_jira_keep-open",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseKeepOpenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Keep Jira Open",
         "tags": [
           "cases"
         ]

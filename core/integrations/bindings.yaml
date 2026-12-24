@@ -10,6 +10,8 @@ vigil:
   recall_entity: entity_recall
   # The entity lookup (#6473): declared context, facts, and an address at a time.
   read_entity_facts: entity_facts
+  # The Jira resolution on the run's own case (#6944): a source only while it stands.
+  read_case_ticket: ticket_resolution
   # The case shell (#4199); unbound where no sidecar runs.
   read_case_shell: shell
   get_finding: get_finding

@@ -74,6 +74,9 @@ class ClosedByKind(str, Enum):
 
     ANALYST = "analyst"
     AGENT = "agent"
+    # A close made in Jira: findable and labelled, neither a person's conclusion
+    # nor an agent's (#6941).
+    JIRA = "jira"
 
 
 # What each closure category concluded: the one mapping episodic memory writes
@@ -92,22 +95,30 @@ CLOSURE_OUTCOMES: Mapping[ClosureCategory, VerdictOutcome] = {
 # ``close_channel`` values. Trust is derived; the client cannot send either.
 CHANNEL_COOKIE = "cookie"
 CHANNEL_AGENT = "agent"
-# A Jira resolution the operator mapped: a person's close made outside Vigil (#6223).
+# A Jira resolution the operator mapped, made outside Vigil (#6223): not read as
+# a person's close nor as an agent's (#6941).
 CHANNEL_JIRA = "jira"
 # The channels that read as a person; the SQL filters match this same set.
-PERSON_CHANNELS = (CHANNEL_COOKIE, CHANNEL_JIRA)
+PERSON_CHANNELS = (CHANNEL_COOKIE,)
 
 
 def trust_word(channel: str | None) -> str:
-    """``analyst`` for a person's console cookie or a mapped Jira resolution."""
+    """``analyst`` for a person's console cookie, ``jira`` for a Jira close, else ``agent``."""
     if channel in PERSON_CHANNELS:
         return ClosedByKind.ANALYST.value
+    if channel == CHANNEL_JIRA:
+        return ClosedByKind.JIRA.value
     return ClosedByKind.AGENT.value
 
 
 def closed_by_person(channel: str | None) -> bool:
-    """A person closed it; no closure row (``None``) counts as an agent close."""
+    """A person closed it on the console; a Jira close is not that."""
     return trust_word(channel) == ClosedByKind.ANALYST.value
+
+
+def closed_by_agent(channel: str | None) -> bool:
+    """An agent closed it; no closure row (``None``) counts as an agent close."""
+    return trust_word(channel) == ClosedByKind.AGENT.value
 
 
 def _dev_principal(session) -> str | None:
@@ -191,8 +202,8 @@ class ChallengeOpen(ConclusionStands):
             author,
             message=f"A challenge to a person's conclusion on this case ({category}, "
             f"by {author}) is open, so no agent may close the case until a person "
-            f"answers it. Add any new evidence with {CHALLENGE_TOOL}. Nothing was "
-            "changed.",
+            "answers it; a person answers it on the case's page in the console. "
+            f"Add any new evidence with {CHALLENGE_TOOL}. Nothing was changed.",
         )
 
 
@@ -202,6 +213,12 @@ class ChallengeRefused(Exception):
     def __init__(self, message: str, code: str):
         super().__init__(message)
         self.message, self.code = message, code
+
+
+# A person's answers to a challenge (#7006).
+ANSWER_KEEP = "keep"
+ANSWER_CHANGE = "change"
+ANSWER_NO_LONGER_HOLDS = "no_longer_holds"
 
 
 def open_challenge(closure) -> Optional[dict]:
@@ -229,6 +246,9 @@ __all__: Sequence[str] = (
     "CHANNEL_AGENT",
     "CHANNEL_COOKIE",
     "CHANNEL_JIRA",
+    "ANSWER_CHANGE",
+    "ANSWER_KEEP",
+    "ANSWER_NO_LONGER_HOLDS",
     "CHALLENGE_TOOL",
     "CLOSURE_OUTCOMES",
     "ChallengeOpen",
@@ -238,6 +258,7 @@ __all__: Sequence[str] = (
     "ConclusionStands",
     "FalsePositiveCause",
     "PERSON_CHANNELS",
+    "closed_by_agent",
     "closed_by_person",
     "closure_says_real",
     "conclusion_author",
