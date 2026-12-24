@@ -357,6 +357,10 @@ def _apply(link_id: int, replies: list[dict], seen: list[dict]) -> int:
         case = session.get(Case, link.case_id)
         if case is None or case.status == "closed" or case_restricted(case):
             return 0
+        from core.storage.service import in_database
+
+        # The comment's gate takes the Postgres case whatever the demo toggle.
+        in_database(session)
         last = _ts(link.cursor)
         for reply in sorted(replies, key=lambda r: _ts(r.get("ts"))):
             if _ts(reply.get("ts")) <= last or not (reply.get("text") or "").strip():

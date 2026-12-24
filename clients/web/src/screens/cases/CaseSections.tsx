@@ -325,6 +325,8 @@ export interface Comment {
   parent_comment_id?: string
   // Where it came from when not written in Vigil ("jira").
   source?: string
+  // Added to a closed case: when that close was made.
+  afterClose?: string
   replies?: Comment[]
 }
 /* Threading is a view model: the wire type uses integer comment_id /
@@ -339,6 +341,7 @@ function normalizeComment(c: Schema<'CaseCommentSchema'>): Comment | null {
     timestamp: c.created_at ?? undefined,
     parent_comment_id: c.parent_comment_id != null ? String(c.parent_comment_id) : undefined,
     source: c.source ?? undefined,
+    afterClose: c.after_close ?? undefined,
   }
 }
 function flatten(list: Comment[]): Comment[] {
@@ -375,6 +378,7 @@ function CommentNode({ c, onReply }: { c: Comment; onReply: (id: string) => void
             <span className="text-xs text-tx-faint whitespace-nowrap">{fmtDT(c.timestamp)}</span>
             {c.parent_comment_id && <span className="tag">reply</span>}
             {c.source && <span className="tag" title={`Read back from ${SOURCE_NAMES[c.source] ?? c.source}; not written in Vigil`}>from {SOURCE_NAMES[c.source] ?? c.source}</span>}
+            {c.afterClose && <span className="after-close" title={`Added after the case closed at ${fmtDT(c.afterClose)}`}>After close</span>}
           </div>
           <div className="text-[13px] text-tx-2 whitespace-pre-wrap mt-[2px]">{c.content}</div>
           {!c.parent_comment_id && (
