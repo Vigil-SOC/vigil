@@ -2169,7 +2169,9 @@ export interface paths {
         put?: never;
         /**
          * Post Release Held
-         * @description Clear the hold on every held action this person may decide, and run them.
+         * @description Clear the hold on every held action this person may decide, and send them,
+         *     except an act with an unanswered start: it returns to "Interrupted" and is
+         *     reported as not sent.
          *
          *     Each released row writes one trail entry.
          */
@@ -2191,7 +2193,8 @@ export interface paths {
         put?: never;
         /**
          * Post Release Action
-         * @description Clear the hold on one action and run it, as the person releasing it.
+         * @description Clear the hold on one action and send it, as the person releasing it, unless
+         *     an earlier attempt has no recorded answer: then it is not sent (#6977).
          */
         post: operations["post_api_autonomy_held_action_id_release"];
         delete?: never;
@@ -11169,7 +11172,9 @@ export interface paths {
         put?: never;
         /**
          * Post Release Held
-         * @description Clear the hold on every held action this person may decide, and run them.
+         * @description Clear the hold on every held action this person may decide, and send them,
+         *     except an act with an unanswered start: it returns to "Interrupted" and is
+         *     reported as not sent.
          *
          *     Each released row writes one trail entry.
          */
@@ -11191,7 +11196,8 @@ export interface paths {
         put?: never;
         /**
          * Post Release Action
-         * @description Clear the hold on one action and run it, as the person releasing it.
+         * @description Clear the hold on one action and send it, as the person releasing it, unless
+         *     an earlier attempt has no recorded answer: then it is not sent (#6977).
          */
         post: operations["post_api_v1_autonomy_held_action_id_release"];
         delete?: never;
@@ -13496,6 +13502,40 @@ export interface components {
             resume_result?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * ApprovalAttempt
+         * @description What is known of a containment's attempts, computed at each read.
+         */
+        ApprovalAttempt: {
+            /**
+             * Carried By
+             * @description Who sends it: Vigil's backend, the run that asked (a run's checkpoint), or nobody (approved with no tool). Only vigil's can be interrupted.
+             * @enum {string}
+             */
+            carried_by: "vigil" | "run" | "nobody";
+            /**
+             * Interrupted
+             * @description An approved containment, not held, with no recorded outcome 15 minutes after it was set going: its call may never have been sent, or its answer never recorded. Its status stays approved.
+             */
+            interrupted: boolean;
+            /**
+             * Set Going At
+             * @description The latest of its start, its release from a stop and its approval.
+             */
+            set_going_at?: string | null;
+            /**
+             * Started
+             * @description An attempt was marked running and no answer was recorded for it, so Vigil cannot tell whether it took effect. False: nothing was sent.
+             */
+            started: boolean;
+            /**
+             * Unanswered At
+             * @description When the attempt with no recorded answer started.
+             */
+            unanswered_at?: string | null;
+            /** Unanswered By */
+            unanswered_by?: string | null;
         };
         /** ApprovalListResponse */
         ApprovalListResponse: {
@@ -17589,6 +17629,8 @@ export interface components {
              * @default
              */
             title: string;
+            /** Unanswered At */
+            unanswered_at?: string | null;
         };
         /** HistoryBand */
         HistoryBand: {
@@ -20422,6 +20464,8 @@ export interface components {
             approved_at?: string | null;
             /** Approved By */
             approved_by?: string | null;
+            /** @description A containment Vigil sends to a tool: whether it is interrupted, and whether an attempt has no recorded answer. Null for anything else. */
+            attempt?: components["schemas"]["ApprovalAttempt"] | null;
             /**
              * Can Carry Out
              * @description Whether Vigil can carry the step out: a carrier is bound for it, or its run or rollout acts on the answer.
@@ -21249,6 +21293,97 @@ export interface components {
             latest_version: string;
             /** Upgrade Available */
             upgrade_available: boolean | null;
+        };
+        /** ReleaseResponse */
+        ReleaseResponse: {
+            /** Act Irreversible */
+            act_irreversible: boolean;
+            /** Act Reversible */
+            act_reversible: boolean;
+            /** Auto Model Changes */
+            auto_model_changes: boolean;
+            /** Confidence Blind Spots */
+            confidence_blind_spots: boolean;
+            /** Confidence Detector Score */
+            confidence_detector_score: boolean;
+            /** Confidence Precedent */
+            confidence_precedent: boolean;
+            /** Confidence Proven Detection */
+            confidence_proven_detection: boolean;
+            /** Confidence Rule Guide */
+            confidence_rule_guide: boolean;
+            /** Confidence Run Quality */
+            confidence_run_quality: boolean;
+            /** Confidence Seen Before */
+            confidence_seen_before: boolean;
+            /** Crown Jewels */
+            crown_jewels: number;
+            /** Environment Locked */
+            environment_locked: boolean;
+            /** Four Eyes */
+            four_eyes: boolean;
+            /**
+             * Held
+             * @default []
+             */
+            held: components["schemas"]["HeldAction"][];
+            /** Hold Crown Jewels */
+            hold_crown_jewels: boolean;
+            /** Propose */
+            propose: boolean;
+            /** Read */
+            read: boolean;
+            /**
+             * Released
+             * @default []
+             */
+            released: components["schemas"]["ReleasedAct"][];
+            /** Released Per Hour */
+            released_per_hour: number;
+            /** Stopped */
+            stopped: boolean;
+            /** Stopped At */
+            stopped_at?: string | null;
+            /** Stopped By */
+            stopped_by?: string | null;
+            /** Stopped By Label */
+            stopped_by_label?: string | null;
+            /**
+             * Workflows
+             * @default {}
+             */
+            workflows: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Write */
+            write: boolean;
+        };
+        /**
+         * ReleasedAct
+         * @description One act a release un-held: whether it was sent, and if not, why.
+         */
+        ReleasedAct: {
+            /** Action Id */
+            action_id: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Sent */
+            sent: boolean;
+            /**
+             * Target
+             * @default
+             */
+            target: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
         };
         /** ReplayCaseRow */
         ReplayCaseRow: {
@@ -28926,7 +29061,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CeilingResponse"];
+                    "application/json": components["schemas"]["ReleaseResponse"];
                 };
             };
             /** @description Validation Error */
@@ -28959,7 +29094,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CeilingResponse"];
+                    "application/json": components["schemas"]["ReleaseResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45290,7 +45425,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CeilingResponse"];
+                    "application/json": components["schemas"]["ReleaseResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45323,7 +45458,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CeilingResponse"];
+                    "application/json": components["schemas"]["ReleaseResponse"];
                 };
             };
             /** @description Validation Error */

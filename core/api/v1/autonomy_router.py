@@ -109,6 +109,9 @@ class HeldAction(BaseModel):
     approved_by: Optional[str] = None
     approved_at: Optional[str] = None
     restricted: bool = False
+    # When an earlier attempt with no recorded answer started: a release will not
+    # send this act, as that attempt may have reached the tool (#6977).
+    unanswered_at: Optional[str] = None
 
 
 class CeilingResponse(BaseModel):
@@ -385,10 +388,14 @@ def _principal(user: User) -> Optional[str]:
     return getattr(user, "principal_id", None) or getattr(user, "user_id", None)
 
 
-# A released row runs at once, as the person who released it (#5059).
-async def _run_released(actions, user: User, registry: MCPRegistry) -> None:
+# A released row runs at once, as the person who released it (#5059), unless an
+# earlier attempt has no recorded answer: it may be in force, so it is not sent (#6977).
+async def _run_released(
+    actions, user: User, registry: MCPRegistry
+) -> List[Dict[str, Any]]:
     from core.auth.tool_principal import Claims
     from core.response import containment
+    from core.response.approval_service import sent_on_release
 
     principal = _principal(user)
     claims = Claims(
@@ -399,27 +406,61 @@ async def _run_released(actions, user: User, registry: MCPRegistry) -> None:
         origin="person",
     )
     registry = await containment.live_registry(registry)
+    report: List[Dict[str, Any]] = []
     for action in actions:
+        sent, why = sent_on_release(action)
+        entry = {
+            "action_id": action.action_id,
+            "title": action.title,
+            "target": action.target,
+            "sent": sent,
+            "reason": why,
+        }
+        report.append(entry)
+        if not sent:
+            continue
         try:
-            await containment.carry_out(action, claims, registry)
+            done = await containment.carry_out(action, claims, registry)
+            if done.held:
+                entry.update(sent=False, reason="autonomy is stopped again; it is held")
+            elif done is action:  # carry_out claimed nothing
+                entry.update(sent=False, reason="another call already holds it")
         except Exception:  # noqa: BLE001 — the rest still run
             logger.exception("released action %s not run", action.action_id)
+            entry.update(sent=False, reason="it could not be run")
+    return report
 
 
-@router.post("/held/release", dependencies=_DECIDE, response_model=CeilingResponse)
+class ReleasedAct(BaseModel):
+    """One act a release un-held: whether it was sent, and if not, why."""
+
+    action_id: str
+    title: str = ""
+    target: str = ""
+    sent: bool
+    reason: str = ""
+
+
+class ReleaseResponse(CeilingResponse):
+    released: List[ReleasedAct] = []
+
+
+@router.post("/held/release", dependencies=_DECIDE, response_model=ReleaseResponse)
 async def post_release_held(
     service: ApprovalService = Depends(provide_approvals),
     current_user: User = Depends(get_current_user),
     registry: MCPRegistry = Depends(provide_mcp_registry),
-) -> CeilingResponse:
-    """Clear the hold on every held action this person may decide, and run them.
+) -> ReleaseResponse:
+    """Clear the hold on every held action this person may decide, and send them,
+    except an act with an unanswered start: it returns to "Interrupted" and is
+    reported as not sent.
 
     Each released row writes one trail entry.
     """
     try:
         released = service.release_held(current_user.username, _principal(current_user))
-        await _run_released(released, current_user, registry)
-        return _view()
+        report = await _run_released(released, current_user, registry)
+        return ReleaseResponse(**_view().model_dump(), released=report)
     except HTTPException:
         raise
     except Exception as exc:
@@ -431,15 +472,16 @@ async def post_release_held(
 @router.post(
     "/held/{action_id}/release",
     dependencies=_DECIDE,
-    response_model=CeilingResponse,
+    response_model=ReleaseResponse,
 )
 async def post_release_action(
     action_id: str,
     service: ApprovalService = Depends(provide_approvals),
     current_user: User = Depends(get_current_user),
     registry: MCPRegistry = Depends(provide_mcp_registry),
-) -> CeilingResponse:
-    """Clear the hold on one action and run it, as the person releasing it."""
+) -> ReleaseResponse:
+    """Clear the hold on one action and send it, as the person releasing it, unless
+    an earlier attempt has no recorded answer: then it is not sent (#6977)."""
     try:
         updated = service.release_action(
             action_id, current_user.username, _principal(current_user)
@@ -452,9 +494,9 @@ async def post_release_action(
         ) from None
     if updated is None:
         raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
-    await _run_released([updated], current_user, registry)
+    report = await _run_released([updated], current_user, registry)
     try:
-        return _view()
+        return ReleaseResponse(**_view().model_dump(), released=report)
     except Exception as exc:
         raise HTTPException(
             status_code=503, detail="Could not read the autonomy ceiling"

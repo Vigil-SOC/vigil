@@ -47,9 +47,15 @@ const paramsOf = (a: ApprovalAction) => (a.parameters ?? {}) as Params
 const resultOf = (a: ApprovalAction) => (a.execution_result ?? {}) as Result
 const undoesOf = (a: ApprovalAction) => paramsOf(a).undoes
 
-/** An approved containment's state: held by a stop, running, or what the vendor answered. */
+/** An approved containment's state: held by a stop, running or interrupted (the server's reading,
+ *  `attempt`), or what the vendor answered. '' for one Vigil does not send. */
 function stateOf(a: ApprovalAction): string {
-  if (a.status === 'approved') return a.held ? 'held' : 'running'
+  if (a.status === 'approved') {
+    if (a.held) return 'held'
+    if (undoesOf(a) || !a.attempt) return 'running'
+    if (a.attempt.carried_by !== 'vigil') return ''
+    return a.attempt.interrupted ? 'interrupted' : 'running'
+  }
   if (a.status === 'failed') return 'failed'
   return resultOf(a).state ?? 'requested'
 }
@@ -282,6 +288,7 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
                 )}
                 {a.disposition === 'accepted' && <AcceptedLine action={a} />}
                 {a.disposition === 'rejected' && <DecidedLine who={a.approved_by} reason={a.rejection_reason} />}
+                {a.disposition === 'rejected' && <AttemptLine action={a} state="rejected" />}
                 {a.disposition === 'not_taken' && (
                   <DecidedLine who={a.approved_by} at={a.approved_at} reason={a.rejection_reason} />
                 )}
@@ -299,7 +306,9 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
                     onUndo={(undoWhy) => void act(id, () => approvalsApi.undo(id, undoWhy))}
                     onAgain={() => {
                       const result = resultOf(a)
-                      void act(id, () => approvalsApi.approve(id, result.vendor && result.vendor_id !== undefined ? `${result.vendor}:${result.vendor_id}` : undefined))
+                      // An interrupted act is sent to the target already approved.
+                      const target = !a.attempt?.interrupted && result.vendor && result.vendor_id !== undefined ? `${result.vendor}:${result.vendor_id}` : undefined
+                      void act(id, () => approvalsApi.approve(id, target))
                     }}
                   />
                 )}
@@ -403,11 +412,12 @@ function Execution({
   const liftable = canDecide && !!undo && state === undo.done && (!candidate || undoable(candidate)) && !(liftState && OPEN.has(liftState))
   const id = action.action_id ?? ''
   const end = paramsOf(action)
+  const retry = state === 'failed' || state === 'interrupted'
   return (
     <>
-      <div className="needs-row">
-        <ContainmentState state={state} />
-        {(liftable || (canDecide && state === 'failed')) && (
+      {(state || liftable || (canDecide && retry)) && <div className="needs-row">
+        {state && <ContainmentState state={state} />}
+        {(liftable || (canDecide && retry)) && (
           <div className="needs-actions">
             {liftable && (
               <HoldButton
@@ -417,14 +427,14 @@ function Execution({
                 onConfirm={() => onUndo(why.trim() || undefined)}
               />
             )}
-            {canDecide && state === 'failed' && (
+            {canDecide && retry && (
               <button type="button" className="btn neutral" disabled={busy} onClick={onAgain}>
                 Run again
               </button>
             )}
           </div>
         )}
-      </div>
+      </div>}
       {result.vendor && (
         <p className="needs-row-reason">
           {candidate?.carrier ?? vendorName(result.vendor)}
@@ -455,10 +465,47 @@ function Execution({
         </div>
       )}
       {state === 'failed' && result.error && <p className="needs-error">{result.vendor ? vendorName(result.vendor) : 'The vendor'} answered: {result.error}</p>}
-      {state === 'held' && <p className="needs-row-reason">Held by the stop. Releasing it from the stop runs it.</p>}
+      <AttemptLine action={action} state={state} />
       {lift && <LiftLine lift={lift} state={liftState!} verb={verb} of={id} />}
     </>
   )
+}
+
+/** What Vigil knows and doesn't of an act's attempts, from the server's `attempt` reading. */
+function AttemptLine({ action, state }: { action: ApprovalAction; state: string }) {
+  const at = action.attempt
+  if (!at) return state === 'held' ? <p className="needs-row-reason">Held by the stop.</p> : null
+  const earlier = (head: string) =>
+    at.unanswered_at && (
+      <>
+        {head} earlier attempt, set going <UtcTime at={at.unanswered_at} utc />
+        {at.unanswered_by && ` by ${at.unanswered_by}`}, has no recorded answer
+      </>
+    )
+  if (at.carried_by === 'run') return <p className="needs-row-reason">Carried out by the run that asked for it, not by Vigil.</p>
+  if (at.carried_by === 'nobody') return <p className="needs-row-reason">Not carried out by Vigil.</p>
+  const going = at.set_going_at && <UtcTime at={at.set_going_at} utc />
+  if (state === 'held') {
+    return (
+      <p className="needs-row-reason">
+        Held by the stop.{' '}
+        {at.started ? <>Releasing it will not send it: {earlier('an')} and may have reached the tool.</> : 'Releasing it from the stop sends it.'}
+      </p>
+    )
+  }
+  if (state === 'interrupted') {
+    return (
+      <p className="needs-row-reason">
+        {at.started
+          ? <>Set going {going}. No answer was recorded, so Vigil cannot tell whether it took effect. Running it again may repeat it.</>
+          : <>Approved or released {going}; it was never sent.</>}
+      </p>
+    )
+  }
+  if (state === 'running' && at.started) return <p className="needs-row-reason">Set going {going}; no answer yet.</p>
+  // After a refused or failed rerun, or a request not yet read done: the earlier start stands.
+  if (at.started && at.unanswered_at) return <p className="needs-row-reason">{earlier('An')} and {state === 'rejected' ? 'may have reached the tool' : 'may be in force'}.</p>
+  return null
 }
 
 /** The newest Release or Enable on an act: who did it and where it stands. */
@@ -466,7 +513,7 @@ function LiftLine({ lift, state, verb, of }: { lift: ApprovalAction; state: stri
   const said = lift.approved_by === 'system' ? lift.reason?.split(`undid ${of}: `)[1] : undefined
   const by = lift.approved_by ? ` by ${lift.approved_by}${said ? ` (${said})` : ''}` : ''
   if (state === 'failed') return <p className="needs-error">{verb}{by} failed: {resultOf(lift).error ?? 'the vendor refused it'}</p>
-  if (state === 'held') return <p className="needs-row-reason">{verb}{by} is held by the stop. Releasing it from the stop runs it.</p>
+  if (state === 'held') return <p className="needs-row-reason">{verb}{by} is held by the stop.</p>
   if (OPEN.has(state)) return <p className="needs-row-reason">{verb}{by} requested; waiting for the vendor.</p>
   return <p className="needs-row-reason">{pastOf(verb)}{by}.</p>
 }

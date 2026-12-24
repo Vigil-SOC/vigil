@@ -20,7 +20,7 @@ from core.agents.internal_auth import authorise_run
 from core.auth import tool_principal
 from core.auth.permissions import builtin_reader_request
 from core.auth.tool_principal import Claims
-from core.cases import case_alarm
+from core.cases import case_alarm, ticket_resolution
 from core.cases.agent_closure import TITLE_EDITED, activity_actor
 from core.cases.closure import (
     CHANNEL_AGENT,
@@ -1353,6 +1353,21 @@ def _already_asked(
 
     if match.status == "executed" and undone(match.action_type, match.execution_result):
         return False
+    if (match.attempt or {}).get("interrupted"):
+        # Approved, but nobody knows the outcome: not "already approved" (#6977).
+        was = (match.attempt or {}).get("set_going_at") or ""
+        _note_shared(
+            case_id,
+            f"{title} was approved and interrupted"
+            + (f" (set going {was[:16].replace('T', ' ')} UTC)" if was else "")
+            + (
+                ": no answer was recorded, so its outcome is not known"
+                if match.attempt.get("started")
+                else ": it was never sent"
+            ),
+            {"action_id": match.action_id, "run_id": run_id, "status": match.status},
+        )
+        return True
     if match.status in ("approved", "executed"):
         when = (match.executed_at or match.approved_at or "")[:10]
         _note_shared(
@@ -1779,15 +1794,24 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     if stands := _conclusion_held(case_id, category):
         _left_open_by_conclusion(case_id, run_id, disposition, stands, None)
         return
+    # A run served the case's Jira resolution closes only while it still stands (#6944).
+    held: Any = None
+    cited_by_jira: list = []
+    try:
+        held, cited_by_jira = ticket_resolution.recheck(case_id, run_id)
+    except (
+        Exception
+    ):  # noqa: BLE001 — unread, the resolution the run weighed is unchecked
+        logger.exception("could not read the Jira resolution of case %s", case_id)
+        held = "the Jira resolution the run read could not be checked again"
     # Scored whatever the tier (#5275); the workflow's bar reads it last (#5276).
     step_score = safe_score(step, case_id, update.standing())
     quoted = quote(step_score)
-    held: Any = None
     awaiting = False
     # A blocked attempt says no response remains; work left on the case says
     # otherwise. A precautionary identity response it proposed holds the close
     # until each ask is confirmed done (#6153). The asks themselves stand untouched.
-    if category is ClosureCategory.RESOLVED:
+    if category is ClosureCategory.RESOLVED and not held:
         if update.proposed_actions:
             try:
                 held = _unverifiable(case_id, run_id, update.proposed_actions)
@@ -1872,6 +1896,9 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     if category is ClosureCategory.RESOLVED and update.proposed_actions:
         details["action_ids"] = _required_actions(_run_activities(case_id, run_id))
         closed_text = RESPONSE_CLOSED if details["action_ids"] else IN_FORCE_CLOSED
+    closed_text, notes = _name_resolution(
+        cited_by_jira, closed_text, update.summary or None, details
+    )
     try:
         # Before the close: once closed, a redo returns at _already_closed and a
         # score that failed after it would never be retried. Stored once, so a redo is safe.
@@ -1880,7 +1907,7 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
             case_id,
             run_id,
             disposition,
-            update.summary or None,
+            notes,
             quoted,
             closed_text,
             details,
@@ -1892,6 +1919,21 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
             "could not close case %s on the disposition of %s", case_id, run_id
         )
         raise
+
+
+def _name_resolution(
+    cited: list, closed_text: str, notes: Optional[str], details: Dict[str, Any]
+) -> Tuple[str, Optional[str]]:
+    """The close's text and notes naming the Jira resolution the run weighed and who
+    set it; the close stays the agent's. Adds it to ``details`` too."""
+    if not cited:
+        return closed_text, notes
+    said = ticket_resolution.cited(cited)
+    details["jira"] = [
+        {k: i[k] for k in ("issue_key", "resolution", "resolver", "resolved_at")}
+        for i in cited
+    ]
+    return f"{closed_text}. {said}", f"{notes}\n\n{said}." if notes else f"{said}."
 
 
 def _status_held(case_id: str, run_id: str) -> Optional[Dict[str, Any]]:
@@ -2255,6 +2297,15 @@ def _settle_held(case_id: str, run_id: str) -> bool:
     score, summary = held
     if _response_held(case_id, run_id):
         return False
+    # A Jira resolution the run read must still stand now, as at the run's own close.
+    try:
+        jira_held, cited = ticket_resolution.recheck(case_id, run_id)
+    except Exception:  # noqa: BLE001 — unread, left for a person
+        logger.exception("could not read the Jira resolution of case %s", case_id)
+        return False
+    if jira_held:
+        logger.info("run %s: case %s left open, %s", run_id, case_id, jira_held)
+        return False
     if close_held(
         run_id,
         lambda: finding_keys(case_id=case_id),
@@ -2266,14 +2317,10 @@ def _settle_held(case_id: str, run_id: str) -> bool:
         passed = workflow_bar(read_ceiling(), workflow_of(run_id))
     except Exception:  # noqa: BLE001 — close_held read it a moment ago
         passed = None
+    details = {"action_ids": _required_actions(_run_activities(case_id, run_id))}
+    closed_text, notes = _name_resolution(cited, RESPONSE_CLOSED, summary, details)
     closed = _close_by_run(
-        case_id,
-        run_id,
-        "blocked_attempt",
-        summary,
-        quote(score),
-        RESPONSE_CLOSED,
-        {"action_ids": _required_actions(_run_activities(case_id, run_id))},
+        case_id, run_id, "blocked_attempt", notes, quote(score), closed_text, details
     )
     if closed:
         WorkflowRunService().close_held_score(run_id, passed)
