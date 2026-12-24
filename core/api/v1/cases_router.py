@@ -1417,7 +1417,9 @@ def mark_ioc_false_positive(
 
     While marked, no alert joins the case or links to it on that value. It
     covers the value under any spelling, and a value a linked alert names gets
-    a recorded, marked row.
+    a recorded, marked row. Unless the case is closed as a false positive, its
+    Verdict in memory won't list a marked value, and hunts count it as already
+    checked for a time. Clearing may list it again.
     """
     try:
         rows, _ = CaseIOCService().set_false_positive(
