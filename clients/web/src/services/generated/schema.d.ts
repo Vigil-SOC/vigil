@@ -24811,6 +24811,8 @@ export interface components {
             cost_usd?: number | null;
             /** Disposition */
             disposition?: string | null;
+            /** Dropped Suggestions */
+            dropped_suggestions?: unknown[];
             /** Finished At */
             finished_at?: string | null;
             /** Grounded */
