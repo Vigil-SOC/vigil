@@ -12,7 +12,7 @@ import { InfoTip } from '../../shared/InfoTip'
 import { RecordOutageBanner } from '../../shared/AutoOpsOffBanner'
 import { IN_FLIGHT, STOP_NEEDS_APPROVER, extendRun, useRunDetail, type Grant, type WfRunDetail } from '../workflows/runRead'
 import { KeepGoing, RefusedSubjects, provenanceTag } from '../workflows/huntParts'
-import { LevelBadge, slaLevel, type Level } from '../../shared/LevelBadge'
+import { LevelBadge, type Level } from '../../shared/LevelBadge'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { LATER_RELEASE } from '../../shared/later'
 import { SeverityMark } from '../../shared/SeverityMark'
@@ -51,14 +51,14 @@ import { BlindSpots, CheckedList, blindSpotsOf } from './RunChecks'
 import { EvidenceCard, IOCsCard } from './CaseSections'
 import { FeedIndicators } from './FeedIndicators'
 import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, type ClosureCategory } from './ClosureFields'
-import { CaseSide } from './CaseSide'
+import { CaseSide, SlaValue, type Sla } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
 import type { Citation } from '../../shell/citations'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
 import { CaseReopen, ClosedRefusal, closeRefused, ReopenPanel, type Refused } from './ClosedRefusal'
-import { caseConflicts, errorDetail, type CaseClosed, OWNER_CANNOT_READ_NOTE, runLabel, timeLeft, when } from './caseFormat'
+import { caseConflicts, errorDetail, type CaseClosed, OWNER_CANNOT_READ_NOTE, runLabel, when } from './caseFormat'
 import {
   addedBy,
   agentRows,
@@ -1531,7 +1531,8 @@ export function CasePage({
   // True only after this session's tab is Evidence, or a citation focuses an evidence row.
   // The run fetch on mount does not count. Reset when the case changes.
   const [evidenceOpened, setEvidenceOpened] = useState(landingTab === 'Evidence')
-  const [sla, setSla] = useState<{ due: string; health: string } | null>(null)
+  const [sla, setSla] = useState<Sla>('loading')
+  const [slaKey, setSlaKey] = useState(0) // bumped to read the SLA again
   const [heldImports, setHeldImports] = useState(0) // imported tickets a Parallel Run held out of this case's reads
   const [workflowNames, setWorkflowNames] = useState<Record<string, string>>({})
   // What the run form gates its fields on, per workflow; a workflow not listed cannot be run again from here.
@@ -1882,6 +1883,7 @@ export function CasePage({
 
   useEffect(() => {
     let cancelled = false
+    setSla('loading')
     casesApi
       .getSLA(id)
       .then((res) => {
@@ -1889,15 +1891,15 @@ export function CasePage({
         // null: the case has no SLA
         const due = res.data?.resolution_due
         const health = res.data?.health_status
-        setSla(due ? { due, health: health || '' } : null)
+        setSla(due ? { due, health: health || '' } : 'none')
       })
       .catch(() => {
-        if (!cancelled) setSla(null)
+        if (!cancelled) setSla('unreadable') // not "none": the deadline may exist
       })
     return () => {
       cancelled = true
     }
-  }, [id])
+  }, [id, slaKey])
 
   useEffect(() => {
     let cancelled = false
@@ -2275,7 +2277,6 @@ export function CasePage({
     setRunFilter((held) => (held === runId ? held : null)) // citations point at the primary run
     if (cite.kind === 'evidence') focusEvidenceRow(cite.id)
   }
-  const left = sla && !closed ? timeLeft(sla.due) : '' // a closed case's clock has stopped
   // Needs you wins; otherwise a run that is paused or stopped says so over the server's combined state.
   const stopped = closed || needsShown > 0 || answeredHere ? null : stoppedRun(fold, runRow)
   const ended = closed || needsShown > 0 ? null : endedRun(fold, runRow)
@@ -2506,13 +2507,7 @@ export function CasePage({
               <span>Opened {created}</span>
               {jira.map((ticket) => <span key={ticket.key} className="case-ticket">{jiraTicketLine(ticket)}</span>)}
               <span>
-                <Icon name="clock" size={13} /> Resolve by {sla ? when(sla.due) : '—'}
-                {left && (
-                  <>
-                    {' · '}
-                    <span className={`case-sla ${slaLevel(sla?.health) ?? ''}`} title={sla?.health ? `SLA ${sla.health}` : undefined}>{left}</span>
-                  </>
-                )}
+                <Icon name="clock" size={13} /> {sla !== 'unreadable' && 'Resolve by '}<SlaValue sla={sla} closed={closed} onRetry={() => setSlaKey((k) => k + 1)} />
               </span>
               {heldImports > 0 && (
                 <span title="A Parallel Run is open, so Vigil's reads for this case leave out the tickets imported from its window.">
@@ -2838,7 +2833,7 @@ export function CasePage({
         </div>
 
         <aside className="case-side" aria-label="Case details">
-          <CaseSide key={id} caseId={id} linked={linkedFindings} openedFrom={openedFrom} owner={c ? c.ownerName || 'Unassigned' : '—'} ownerStale={c?.ownerStale ?? false} latest={latest} workflowNames={workflowNames} sla={sla} closed={closed} fold={fold} onWritten={onSideWrite} />
+          <CaseSide key={id} caseId={id} linked={linkedFindings} openedFrom={openedFrom} owner={c ? c.ownerName || 'Unassigned' : '—'} ownerStale={c?.ownerStale ?? false} latest={latest} workflowNames={workflowNames} sla={sla} closed={closed} fold={fold} onWritten={onSideWrite} onRetrySla={() => setSlaKey((k) => k + 1)} />
           <details className="case-fold">
             <summary>Files</summary>
             <EvidenceCard caseId={id} title="Files" onWritten={onSideWrite} />

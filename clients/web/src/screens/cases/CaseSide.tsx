@@ -14,7 +14,34 @@ import { entityShown, type RecallProvenance, type RunFold } from './caseFold'
 import { cardsByFinding, ruleLine, type CaseRuleCard } from './caseRuleLine'
 import type { CaseInvestigationRef, CaseLinkedFinding } from './useCases'
 
-type Sla = { due: string; health: string } | null
+// Loading, no SLA, an SLA, or a read that failed: four things that must not look alike.
+export type Sla = 'loading' | 'none' | 'unreadable' | { due: string; health: string }
+
+// The deadline itself, in whichever of the four states it is in.
+export function SlaValue({ sla, closed, onRetry, className }: { sla: Sla; closed: boolean; onRetry: () => void; className?: string }) {
+  if (sla === 'loading') return <span style={{ color: 'var(--tx3)' }} aria-busy="true">Loading…</span>
+  if (sla === 'none') return <>—</>
+  if (sla === 'unreadable') {
+    return (
+      <span role="alert">
+        <span style={{ color: 'var(--tx3)' }}>Deadline couldn’t be read</span>{' '}
+        <button type="button" className="btn ghost" style={{ padding: '2px 8px', fontSize: 12 }} onClick={onRetry}>Retry</button>
+      </span>
+    )
+  }
+  const left = closed ? '' : timeLeft(sla.due) // a closed case's clock has stopped
+  return (
+    <span className={className}>
+      {when(sla.due)}
+      {left && (
+        <>
+          {' · '}
+          <span className={`case-sla ${slaLevel(sla.health) ?? ''}`} title={sla.health ? `SLA ${sla.health}` : undefined}>{left}</span>
+        </>
+      )}
+    </span>
+  )
+}
 
 function Block({ title, children, anchor }: { title: string; children: ReactNode; anchor?: RefObject<HTMLElement | null> }) {
   return (
@@ -25,7 +52,7 @@ function Block({ title, children, anchor }: { title: string; children: ReactNode
   )
 }
 
-function Details({ linked, openedFrom, latest, workflowNames, sla, closed, fold, anchor }: {
+function Details({ linked, openedFrom, latest, workflowNames, sla, closed, fold, anchor, onRetrySla }: {
   anchor: RefObject<HTMLElement | null>
   linked: CaseLinkedFinding[]
   openedFrom: string | null
@@ -34,8 +61,8 @@ function Details({ linked, openedFrom, latest, workflowNames, sla, closed, fold,
   sla: Sla
   closed: boolean
   fold: RunFold | null
+  onRetrySla: () => void
 }) {
-  const left = sla && !closed ? timeLeft(sla.due) : '' // a closed case's clock has stopped
   // What the run asked about, then what the linked alerts name: a hunt's case has alerts before it has recall.
   const recalled = fold?.recall && !fold.recall.unavailable ? fold.recall.keys : []
   const entities = [...new Set([...recalled, ...linked.flatMap((f) => f.entities)])]
@@ -55,15 +82,7 @@ function Details({ linked, openedFrom, latest, workflowNames, sla, closed, fold,
           {latest?.workflow_id.startsWith('agent-run-custom-') && typeof latest.workflow_version === 'number' && ` v${latest.workflow_version}`}
         </dd>
         <dt>Resolve by</dt>
-        <dd>
-          {sla ? when(sla.due) : '—'}
-          {left && (
-            <>
-              {' · '}
-              <span className={`case-sla ${slaLevel(sla?.health) ?? ''}`}>{left}</span>
-            </>
-          )}
-        </dd>
+        <dd><SlaValue sla={sla} closed={closed} onRetry={onRetrySla} /></dd>
         <dt>Entities</dt>
         <dd>{entities.length ? <Entities values={entities} /> : '—'}</dd>
       </dl>
@@ -501,7 +520,7 @@ function People({ caseId, owner, ownerStale, onWritten }: { caseId: string; owne
 }
 
 /** The Details, Alerts, Related cases, Known and People blocks of the case side panel. */
-export function CaseSide({ caseId, linked, openedFrom = null, owner, ownerStale, latest, workflowNames, sla, closed, fold, onWritten }: {
+export function CaseSide({ caseId, linked, openedFrom = null, owner, ownerStale, latest, workflowNames, sla, closed, fold, onWritten, onRetrySla }: {
   caseId: string
   linked: CaseLinkedFinding[]
   /** The finding the case was opened from (the first linked). */
@@ -516,6 +535,8 @@ export function CaseSide({ caseId, linked, openedFrom = null, owner, ownerStale,
   fold: RunFold | null
   /** A side-panel write succeeded; it wrote a trail row. */
   onWritten?: () => void
+  /** Read the case's SLA again, in place. */
+  onRetrySla: () => void
 }) {
   const anchor = useRef<HTMLElement>(null)
   useNoSideways(anchor, 'The case side panel', '.case-side')
@@ -524,7 +545,7 @@ export function CaseSide({ caseId, linked, openedFrom = null, owner, ownerStale,
   const keys = [...new Set([...recalled, ...linked.flatMap((f) => f.entity_keys)])]
   return (
     <>
-      <Details anchor={anchor} linked={linked} openedFrom={openedFrom} latest={latest} workflowNames={workflowNames} sla={sla} closed={closed} fold={fold} />
+      <Details anchor={anchor} linked={linked} openedFrom={openedFrom} latest={latest} workflowNames={workflowNames} sla={sla} closed={closed} fold={fold} onRetrySla={onRetrySla} />
       <Alerts caseId={caseId} items={linked} />
       <RelatedCases caseId={caseId} />
       <Known fold={fold} hasRun={latest !== null} keys={keys} onWritten={onWritten} />

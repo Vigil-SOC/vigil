@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from core.auth.permissions import may_read_case
 from core.cases import case_trail
+from core.cases.case_status import CLOSED
 from core.cases.case_records_service import case_to_read, case_to_write
 from core.storage.connection import get_db_manager
 from core.storage.database_data_service import DatabaseDataService
@@ -43,6 +44,7 @@ class SlaOutcome(str, Enum):
     POLICY_NOT_FOUND = "policy_not_found"
     POLICY_RETIRED = "policy_retired"
     NO_DEFAULT_POLICY = "no_default_policy"
+    CASE_CLOSED = "case_closed"
 
 
 @dataclass(frozen=True)
@@ -212,6 +214,11 @@ class CaseSLAService:
                     existing_sla,
                     existing_sla.sla_policy_id,
                 )
+
+            # A closed case takes no new SLA, whoever asks; reopening allows one.
+            if case.status == CLOSED:
+                logger.info("Case %s is closed; not assigning an SLA", case_id)
+                return SlaAssignment(SlaOutcome.CASE_CLOSED)
 
             policy = None
 
