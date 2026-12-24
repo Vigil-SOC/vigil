@@ -3059,6 +3059,17 @@
             "title": "Max Cost Usd",
             "type": "number"
           },
+          "origin_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Case Id"
+          },
           "outcome": {
             "anyOf": [
               {
@@ -3082,6 +3093,11 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "withheld": {
+            "default": false,
+            "title": "Withheld",
+            "type": "boolean"
           },
           "workflow_id": {
             "title": "Workflow Id",

@@ -735,10 +735,11 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     case = dict(loaded)
     if session is None:
         investigations, closure, runs, steps, facts = [], None, [], {}, {}
+        found = None
     else:
-        investigations = case_records_service.list_case_investigations(session, case_id)
+        found = case_records_service.case_runs(session, case_id, withheld=True)
+        investigations, runs = found.investigations, found.runs
         closure = session.get(CaseClosureInfo, case_id)
-        runs = case_records_service.list_case_runs(session, case_id)
         steps = case_records_service.run_step_counts(
             session, [run.run_id for run in runs]
         )
@@ -746,7 +747,16 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
             session, run_ids(investigations, runs)
         )
     case.update(
-        detail_fields(case.get("status"), investigations, closure, runs, steps, facts)
+        detail_fields(
+            case.get("status"),
+            investigations,
+            closure,
+            runs,
+            steps,
+            facts,
+            found.origins if found else {},
+            found.withheld if found else (),
+        )
     )
     with_owner_state(session, [case])
     with_handoff(session, [case], utcnow())

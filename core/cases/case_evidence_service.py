@@ -12,11 +12,11 @@ from typing import Dict, List, Optional, Set
 
 from sqlalchemy.orm import Session
 
-from core.cases import case_trail
+from core.cases import case_trail, merges
 from core.cases.case_records_service import case_to_read, case_to_write
 from core.config import vigil_path
 from core.exceptions import NotFoundError
-from core.storage.models import CaseAuditLog, CaseEvidence, CaseRelationship
+from core.storage.models import CaseAuditLog, CaseEvidence
 from core.storage.service import OPEN
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -30,19 +30,7 @@ logger = logging.getLogger(__name__)
 def case_dirs(session: Session, case_id: str) -> Set[str]:
     """The cases whose evidence directories hold this case's files: its own,
     and every case merged into it (a merge moves the rows, not the files)."""
-    owned, frontier = {case_id}, [case_id]
-    while frontier:
-        rows = (
-            session.query(CaseRelationship.case_id)
-            .filter(
-                CaseRelationship.related_case_id.in_(frontier),
-                CaseRelationship.relationship_type == "merged_into",
-            )
-            .all()
-        )
-        frontier = [r for (r,) in rows if r not in owned]
-        owned.update(frontier)
-    return owned
+    return {case_id} | merges.merged_into(merges.edges(session), case_id)
 
 
 class CaseEvidenceService:

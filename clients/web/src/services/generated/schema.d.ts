@@ -15061,6 +15061,8 @@ export interface components {
              * @default 0
              */
             max_cost_usd: number;
+            /** Origin Case Id */
+            origin_case_id?: string | null;
             /** Outcome */
             outcome?: string | null;
             /**
@@ -15072,6 +15074,11 @@ export interface components {
             run_id: string;
             /** Status */
             status: string;
+            /**
+             * Withheld
+             * @default false
+             */
+            withheld: boolean;
             /** Workflow Id */
             workflow_id: string;
             /** Workflow Name */
