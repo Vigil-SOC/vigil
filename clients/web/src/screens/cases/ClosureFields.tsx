@@ -333,7 +333,8 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
   const answered = first ?? challenge.answered ?? null
   const would = categoryLabel(challenge.conclusion)
   const was = categoryLabel(challenge.stood_category) || categoryLabel(standing) || 'the conclusion'
-  const closes = !closed && (mode === 'keep' || (mode === 'change' && close))
+  // Every answer that closes, or re-closes a closed case with a new conclusion, stops the case's runs.
+  const closes = (mode === 'keep' && !closed) || (mode === 'change' && close)
 
   const reset = () => { setMode(null); setReason(''); setCategory(''); setClose(true); setErr('') }
 

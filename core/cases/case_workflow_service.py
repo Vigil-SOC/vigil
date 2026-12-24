@@ -255,7 +255,7 @@ class CaseWorkflowService:
         no_conclusion: bool = False,
         authority: Optional[dict] = None,
         answers: Optional[str] = None,
-        stop_runs: bool = True,
+        reopens: bool = False,
     ):
         """Mark a case closed and record its closure metadata.
 
@@ -350,8 +350,10 @@ class CaseWorkflowService:
         **A person's close answers an open challenge** (#7006): keep when it
         states the standing conclusion or none, change when another. It needs a
         reason. ``answers`` is the ``raised_at`` of the challenge the person saw;
-        another, or one already answered, is a 409. ``stop_runs`` False is an
-        answer that keeps working: the case is reopened in this transaction.
+        another, or one already answered, is a 409. ``reopens`` is an answer that
+        keeps working: the case is reopened in this transaction, so only the
+        conclusion and its entry are written. Runs, asks, timed acts, the SLA,
+        the owner and the alerts are left as an open case has them.
         """
         if false_positive_cause is _CAUSE_OMITTED:
             stated_cause: object = _CAUSE_OMITTED
@@ -435,7 +437,7 @@ class CaseWorkflowService:
                 category=None if same else category.value,
                 closed=case.status != "closed" if moved is None else moved,
             )
-        if closed_by_person(channel):
+        if closed_by_person(channel) and not reopens:
             from core.response.ceiling import drop_after_commit
 
             # A person's closure can take a workflow under its floor (#3624).
@@ -567,7 +569,8 @@ class CaseWorkflowService:
                 existing.rstrip("\n") + "\n\n" + added if existing.strip() else added
             )
 
-        CaseSLAService().mark_resolution_complete(case_id, session)
+        if not reopens:
+            CaseSLAService().mark_resolution_complete(case_id, session)
         session.flush()
         reconcile_case_safely(session, case_id)
         # A merge's close is part of the merge's one entry.
@@ -591,16 +594,13 @@ class CaseWorkflowService:
                 no_conclusion=no_conclusion,
                 authority=authority if by_model else None,
             )
-            if determining and take_ownership:
+            if determining and take_ownership and not reopens:
                 self._take_on_close(session, case)
         # The console's close stops the runs working the case, once this commits.
         # Not a merge's close, nor Jira's or an agent's.
-        if (
-            stop_runs
-            and on_trail
-            and channel == CHANNEL_COOKIE
-            and (person := closing_person())
-        ):
+        if reopens:
+            return closure
+        if on_trail and channel == CHANNEL_COOKIE and (person := closing_person()):
             from core.cases import close_stop
 
             close_stop.queue(session, case_id, person, principal)
@@ -1016,7 +1016,7 @@ class CaseWorkflowService:
                 reason=reason,
                 false_positive_reason=reason if fp else None,
                 closure_notes=None if fp else reason,
-                stop_runs=not reopens,
+                reopens=reopens,
             )
             if reopens:
                 append_to_case(session, case_id, {}, write=OPEN, status="open")

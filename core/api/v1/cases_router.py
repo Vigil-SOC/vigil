@@ -1695,6 +1695,11 @@ def answer_challenge(
             status_code=422,
             detail="Choose the conclusion that replaces the one that stands.",
         )
+    # An answer that closes takes cases.close, as every other close does.
+    if data.answer == "keep" or data.close:
+        case = session.get(Case, case_id)
+        if case is not None and (data.answer == "change" or case.status != "closed"):
+            deny_unless(current_user.user_id, "cases.close", session)
     answered = CaseWorkflowService().answer_challenge(
         session,
         case_id,

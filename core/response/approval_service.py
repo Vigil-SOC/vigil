@@ -3336,7 +3336,7 @@ def _challenge_entries(
             )
     hidden, _readers = _restricted_cases(set(found) | set(homes.values()))
     items: List[Dict[str, Any]] = []
-    hidden_homes: set[str] = set()
+    hidden_ids: set[str] = set()
     for case_id, (challenge, title, author) in found.items():
         home = homes.get(case_id, case_id)
         created = str(challenge.get("raised_at") or "")
@@ -3349,7 +3349,8 @@ def _challenge_entries(
             "created_at": created,
             "reversibility": REVERSIBLE,
             "case_id": home,
-            "case_ids": [home] if home == case_id else [home, case_id],
+            # The surviving case only, so it counts once (as #6970's alarms).
+            "case_ids": [home],
             "finding_id": None,
             "run_id": challenge.get("run_id"),
             "checkpoint_id": None,
@@ -3359,7 +3360,7 @@ def _challenge_entries(
         }
         if case_id in hidden or home in hidden:
             # The line a hidden ask gets: no case, run, group or words.
-            hidden_homes.add(home)
+            hidden_ids.update(c for c in (case_id, home) if c in hidden)
             item.update(
                 group=None,
                 source_id=f"restricted-challenge-{len(items)}",
@@ -3382,7 +3383,7 @@ def _challenge_entries(
             f"Challenged{merged}: {who}'s {was}. An agent would conclude {would}"
         )
         items.append(item)
-    return items, hidden_homes
+    return items, hidden_ids
 
 
 def carried_challenges(session, case_id: str) -> List[Dict[str, Any]]:
