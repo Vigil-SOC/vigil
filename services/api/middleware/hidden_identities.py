@@ -1,0 +1,81 @@
+"""The reply edge for hidden identities (#6994).
+
+The hidden-identity gate marks a request whose reply is to be hidden: a route
+covered with ``hides=True``, a caller without ``entities.clear``. Here the
+finished body of such a reply is held, rewritten once by
+``core.auth.hidden_identities.hide`` and sent. It fails closed: a body that is
+not JSON, or any error while hiding, is answered 500 "hidden: couldn't be
+checked" and the original body is never sent.
+"""
+
+import json
+import logging
+
+from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from core.auth.hidden_identities import UNCHECKED, hide
+from core.auth.permissions import HIDE_SCOPE_KEY
+
+logger = logging.getLogger(__name__)
+
+
+def _hidden_body(body: bytes, content_type: str) -> bytes:
+    if "json" not in content_type:
+        raise ValueError(f"not JSON: {content_type or 'no content type'}")
+    return json.dumps(hide(json.loads(body)), separators=(",", ":")).encode()
+
+
+class HiddenIdentitiesMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        start: Message = {}
+        chunks: list[bytes] = []
+
+        async def edge(message: Message) -> None:
+            nonlocal start
+            # The gate has run by the time a reply starts.
+            if not scope.get(HIDE_SCOPE_KEY):
+                await send(message)
+                return
+            if message["type"] == "http.response.start":
+                start = message
+                return
+            if message["type"] != "http.response.body":
+                return
+            chunks.append(message.get("body", b""))
+            if message.get("more_body"):
+                return
+            headers = [
+                (k, v)
+                for k, v in start.get("headers", [])
+                if k.lower() != b"content-length"
+            ]
+            content_type = next(
+                (
+                    v.decode("latin-1")
+                    for k, v in headers
+                    if k.lower() == b"content-type"
+                ),
+                "",
+            )
+            status = start.get("status", 200)
+            try:
+                body = await run_in_threadpool(
+                    _hidden_body, b"".join(chunks), content_type
+                )
+            except Exception as exc:  # noqa: BLE001 - fail closed, whatever it was
+                logger.error("hidden identities: reply refused: %s", type(exc).__name__)
+                status, body = 500, json.dumps({"detail": UNCHECKED}).encode()
+                headers = [(k, v) for k, v in headers if k.lower() != b"content-type"]
+                headers.append((b"content-type", b"application/json"))
+            headers.append((b"content-length", str(len(body)).encode()))
+            await send({**start, "status": status, "headers": headers})
+            await send({"type": "http.response.body", "body": body})
+
+        await self.app(scope, receive, edge)

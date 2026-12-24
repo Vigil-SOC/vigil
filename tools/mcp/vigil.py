@@ -1093,6 +1093,85 @@ def set_case_ioc_false_positive(
         return jdump({"error": str(e)})
 
 
+@tool("Confirm case feed indicator", destructive=True)
+@requires("cases.write")
+def confirm_case_indicator(case_id: str, stix_id: str, seen: bool = True) -> str:
+    """
+    Confirm that an OpenCTI feed indicator this case matched was really seen, or
+    withdraw that confirmation.
+
+    Confirm only when the case's evidence shows the indicator was seen, never
+    because the case closed or was resolved: a real case can hold a chance
+    match, and a pattern may need more than the one value matched.
+    ``get_case_indicators`` lists what the case matched and the STIX id to name.
+    A STIX id the case did not match is refused. A run no person started is
+    held to the autonomy ceiling, as a reversible act.
+
+    Args:
+        case_id: The case ID
+        stix_id: The indicator's STIX id, e.g. "indicator--0d0c..."
+        seen: True to confirm, False to withdraw
+
+    Example:
+        confirm_case_indicator("case-123", "indicator--0d0c5e5d-...")
+    """
+    if (refused := _not_found(case_id)) is not None:
+        return refused
+    try:
+        from core.cases import indicator_confirmations as ic
+        from core.cases.agent_closure import run_agent
+
+        agent = run_agent()[0]
+        by = agent or actor()
+        with service_session() as session:
+            if seen:
+                _row, changed = ic.confirm(
+                    session,
+                    case_id,
+                    stix_id,
+                    by=by,
+                    kind=ic.AGENT if agent else ic.PERSON,
+                )
+            else:
+                changed = ic.withdraw(session, case_id, stix_id, by=by)
+            listing = ic.listing(session, case_id)
+        verb = "Confirmed" if seen else "Withdrew the confirmation of"
+        return jdump(
+            {
+                "success": True,
+                "changed": changed,
+                "message": f"{verb} {stix_id} on {case_id}"
+                + ("" if changed else " (nothing to change)"),
+                **listing,
+            }
+        )
+    except Exception as e:
+        return jdump({"error": str(e)})
+
+
+@tool("Get case feed indicators", reads=True)
+@requires("cases.read")
+def get_case_indicators(case_id: str) -> str:
+    """
+    The OpenCTI feed indicators this case's findings matched, with each one's
+    value, pattern and STIX id, whether it is confirmed as really seen, and for a
+    confirmed one the figures Vigil holds: distinct findings, first and last
+    seen, and findings left out for having no time.
+
+    Args:
+        case_id: The case ID
+    """
+    if (refused := _not_found(case_id)) is not None:
+        return refused
+    try:
+        from core.cases import indicator_confirmations as ic
+
+        with service_session() as session:
+            return jdump(ic.listing(session, case_id))
+    except Exception as e:
+        return jdump({"error": str(e)})
+
+
 @tool("Add case IOCs")
 @requires("cases.write")
 def bulk_add_iocs(case_id: str, iocs: list) -> str:

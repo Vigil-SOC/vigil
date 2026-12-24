@@ -6,6 +6,7 @@ import { Popup, Select } from '../../shared/ui'
 import { inputCls } from './CaseSections'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, type CaseConflict } from './CaseConflicts'
+import { FeedIndicators } from './FeedIndicators'
 import { caseConflicts, errorDetail } from './caseFormat'
 import { CLOSURE_CATEGORIES } from './useCases'
 
@@ -149,10 +150,12 @@ export function ClosureFields({ category, reason, cause, onCategory, onReason, o
  *  Calls only the close endpoint, which sets the status itself.
  *  `evidenceOpened` is sent only when the caller passes it. The list's close goes through `closurePayload` and leaves the field off.
  *  `expected` is what the person was looking at; if it moved, the close is refused and "Go ahead anyway" sends it without. */
-export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, expected, onClose, onClosed, onStale }: {
+export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, expected, onClose, onClosed, onStale, onIndicatorsWritten }: {
   open: boolean
   id: string
   title?: string
+  /** A "really seen" box was ticked or unticked here; it is written at once, closed or not. */
+  onIndicatorsWritten?: () => void
   /** This session opened the Evidence section before the close. Omitted, the body does not carry the flag. */
   evidenceOpened?: boolean
   expected?: Schema<'CaseExpected'>
@@ -216,6 +219,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
           </CaseConflicts>
         )}
         {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
+        {open && <FeedIndicators caseId={id} variant="dialog" onWritten={onIndicatorsWritten} />}
         <ClosureDispositionNote caseId={id} active={open} />
         <div className="flex justify-end gap-2.5">
           <button className="btn ghost" onClick={onClose}>Cancel</button>

@@ -105,6 +105,10 @@ PURPOSES: dict[str, Purpose] = {
     "sso": Purpose(timedelta(minutes=5), _hmac("vigil-sso-state")),
     # An erased person's username and email, kept as a keyed hash (identity.py).
     "identifier": Purpose(None, None, matches=True),
+    # Pseudonyms a hidden-identity person reads (core/auth/hidden_identities.py).
+    # Random, and nothing keeps it: rotating gives every value a new pseudonym,
+    # so the old key is retired at once.
+    "pseudonym": Purpose(timedelta(0), None),
 }
 
 

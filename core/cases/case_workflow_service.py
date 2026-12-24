@@ -560,6 +560,9 @@ class CaseWorkflowService:
                     continue
                 for row in rows:
                     row.case_id = target_case_id
+            from core.cases.indicator_confirmations import move_confirmations
+
+            move_confirmations(session, source_case_id, target_case_id)
 
             session.add(
                 CaseRelationship(

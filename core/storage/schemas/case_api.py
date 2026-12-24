@@ -363,6 +363,38 @@ class CaseIOCListResponse(BaseModel):
     iocs: list[CaseIOCSchema]
 
 
+class IndicatorFigures(BaseModel):
+    """What Vigil holds for one confirmed indicator (core/cases/indicator_confirmations.py)."""
+
+    count: int
+    first_seen: Optional[str] = None
+    last_seen: Optional[str] = None
+    # Findings left out of the count for having no timestamp.
+    no_time: int
+
+
+class CaseIndicatorConfirmationItem(BaseModel):
+    stix_id: str
+    source: str
+    pattern: Optional[str] = None
+    indicator_type: Optional[str] = None
+    value: Optional[str] = None
+    # False: confirmed earlier, but no finding on the case matches it now.
+    offered: bool
+    confirmed: bool
+    confirmed_by: Optional[str] = None
+    confirmed_by_kind: Optional[Literal["person", "agent"]] = None
+    confirmed_at: Optional[str] = None
+    # Set only while confirmed.
+    figures: Optional[IndicatorFigures] = None
+
+
+class CaseIndicatorConfirmationsResponse(BaseModel):
+    # A restricted case's confirmations are not counted.
+    restricted: bool
+    indicators: list[CaseIndicatorConfirmationItem]
+
+
 class CaseIOCBulkResponse(BaseModel):
     added: int
 

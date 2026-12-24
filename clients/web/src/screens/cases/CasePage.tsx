@@ -46,6 +46,7 @@ import { EvidenceTrail, MergedEvidenceTrail } from './EvidenceTrail'
 import { RunNotes, RunTag } from './RunTag'
 import { BlindSpots, CheckedList, blindSpotsOf } from './RunChecks'
 import { EvidenceCard, IOCsCard } from './CaseSections'
+import { FeedIndicators } from './FeedIndicators'
 import { CloseCaseDialog, type ClosureCategory } from './ClosureFields'
 import { CaseSide } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
@@ -1429,6 +1430,9 @@ export function CasePage({
   const recStatusTicket = useRef(0)
   const [busy, setBusy] = useState(false)
   const [closing, setClosing] = useState(false)
+  // Bumped when the close dialog's feed indicator boxes write, so the side card reads again.
+  const [feedWrites, setFeedWrites] = useState(0)
+  const onFeedWrite = useCallback(() => setFeedWrites((n) => n + 1), [])
   const [disagreeing, setDisagreeing] = useState(false)
   // This session's review of an agent's closure; the re-close makes the person the closer, so the buttons go.
   const [assessed, setAssessed] = useState<'Agreed' | 'Disagreed' | null>(null)
@@ -2501,6 +2505,7 @@ export function CasePage({
             id={id}
             evidenceOpened={evidenceOpened}
             expected={c ? { status: c.stored.status } : undefined}
+            onIndicatorsWritten={onFeedWrite}
             onClose={() => setClosing(false)}
             onClosed={() => { void loadNeeds(); afterClose(); onChanged() }}
             onStale={onChanged}
@@ -2512,6 +2517,7 @@ export function CasePage({
             expected={seenClose}
             onStale={onChanged}
             title="Disagree · close it as"
+            onIndicatorsWritten={onFeedWrite}
             onClose={() => setDisagreeing(false)}
             onClosed={() => { setAssessed('Disagreed'); afterClose(); onChanged() }}
           />
@@ -2527,6 +2533,7 @@ export function CasePage({
             <summary>IOCs</summary>
             <IOCsCard caseId={id} onWritten={onSideWrite} />
           </details>
+          <FeedIndicators key={id} caseId={id} variant="side" onWritten={onSideWrite} refresh={feedWrites} />
         </aside>
       </div>
 
