@@ -233,7 +233,11 @@ class CaseClosureInfoSchema(ORMSchema):
     """CaseClosureInfo."""
 
     case_id: Optional[str] = None
+    # The old word (resolved, false_positive, unable_to_resolve, ...) callers
+    # have always read; ``outcome`` is the exact one of the six, null on an
+    # older close (#7007). Readers fill both through ``closure.api_closure``.
     closure_category: Optional[str] = None
+    outcome: Optional[str] = None
     root_cause: Optional[str] = None
     contributing_factors: StrList = Field(default_factory=list)
     lessons_learned: Optional[str] = None

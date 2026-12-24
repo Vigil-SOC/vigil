@@ -381,7 +381,11 @@ class NeedsYouJiraClose(BaseModel):
     reason: Optional[str] = None
     note: Optional[str] = Field(
         default=None,
-        description="Why nothing is prepared: an issue unresolved, unmapped, or disagreeing.",
+        description=(
+            "Why nothing is prepared: an issue unresolved, unmapped, or disagreeing; "
+            "or, beside a category in an older word (resolved, false_positive, "
+            "unable_to_resolve), that the person picks the outcome."
+        ),
     )
 
 

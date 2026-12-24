@@ -2,11 +2,11 @@ import type { ReactNode } from 'react'
 import type { CaseRow } from '../../data/data'
 import type { Schema } from '../../services/apiTypes'
 import { utcDayClock } from '../../shared/utc'
-import { CLOSURE_CATEGORIES, type CaseClosureView } from './useCases'
+import { closureLabel, storedCategory, type CaseClosureView } from './useCases'
 
 export type CaseConflict = Schema<'CaseFieldConflict'>
 type ConflictField = CaseConflict['field']
-type ShownClose = Pick<CaseClosureView, 'closure_category' | 'closed_by' | 'closed_by_kind'> & { closed_at?: string | null }
+type ShownClose = Pick<CaseClosureView, 'closure_category' | 'closed_by' | 'closed_by_kind'> & { closed_at?: string | null; outcome?: string | null }
 
 export const CASE_STATUS_OPTIONS = [
   { value: 'open', label: 'Open' },
@@ -38,7 +38,7 @@ function closedBy(closure: ShownClose | null): string {
 /** The whole Closed line, shared by the case page and a refused close: time, closer, category, closer kind. */
 export function closedLine(closure: ShownClose | null): string {
   const kind = closure?.closed_by_kind === 'agent' ? 'agent · awaiting your review' : closure?.closed_by_kind === 'jira' ? '' : closure?.closed_by_kind
-  return [closedBy(closure), CLOSURE_CATEGORIES.find((item) => item.value === closure?.closure_category)?.label ?? closure?.closure_category, kind]
+  return [closedBy(closure), closureLabel(storedCategory(closure)), kind]
     .filter(Boolean)
     .join(' · ')
 }
