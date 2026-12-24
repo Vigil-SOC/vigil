@@ -73,6 +73,19 @@ button.aim-model-chip:hover { border-color: var(--ac); color: var(--tx0); }
 .aim-muted { color: var(--tx2); }
 .aim-who { font-weight: 650; color: var(--tx0); }
 .aim-note { font-size: 11px; color: var(--tx2); }
+.aim-confirm-body { display: flex; flex-direction: column; gap: 10px; }
+.aim-confirm-body p { margin: 0; }
+.aim-confirm-overrides {
+  list-style: none; margin: 0; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--ln0); background: var(--bg2);
+  display: flex; flex-direction: column; gap: 4px;
+}
+.aim-confirm-overrides li { font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.aim-confirm-check {
+  display: flex; align-items: flex-start; gap: 8px; cursor: pointer;
+  color: var(--tx0); font-size: 13px; line-height: 1.45;
+}
+.aim-confirm-check input { margin-top: 3px; flex: 0 0 auto; }
 .aim-table tbody td.aim-nowrap { white-space: nowrap; }
 
 /* The investigation replay sits under that row and stays inside the visible card
