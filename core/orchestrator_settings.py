@@ -13,6 +13,10 @@ from pydantic import BaseModel, Field
 # unheld. Two minutes, on the setting's 60 s step.
 STALE_THRESHOLD_FLOOR = 120
 
+# The unclaimed alarm timer (#7018): minutes a new owner has to acknowledge a
+# handover before its hander (or the team) is told. 0 turns the reminder off.
+ALARM_MINUTES_DEFAULT = 30
+
 
 class OrchestratorSettingsConfig(BaseModel):
     """Orchestrator configuration for autonomous investigations.
@@ -48,4 +52,23 @@ class OrchestratorSettingsConfig(BaseModel):
     # Alerts since a Case's last run that, once the Case has doubled, queue
     # another look; 0 turns it off.
     case_review_threshold: int = Field(50, ge=0, le=1000, json_schema_extra={"step": 1})
+    # Up to a week; a change applies to handovers already waiting.
+    unclaimed_alarm_minutes: int = Field(
+        ALARM_MINUTES_DEFAULT, ge=0, le=10080, json_schema_extra={"step": 1}
+    )
     workdir_base: str = Field("data/investigations", min_length=1)
+
+
+def unclaimed_alarm_minutes(session) -> int:
+    """The saved unclaimed alarm timer in minutes, else its default."""
+    from core.storage.models import SystemConfig
+
+    row = session.get(SystemConfig, "orchestrator.settings")
+    value = (
+        row.value.get("unclaimed_alarm_minutes")
+        if row and isinstance(row.value, dict)
+        else None
+    )
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return ALARM_MINUTES_DEFAULT

@@ -273,7 +273,8 @@ class TaskScheduler:
             )
         )
 
-        # Fixed, no setting (#6750): each tick reads the open cases with a handoff.
+        # Fixed interval (#6750): each tick reads the open cases with a handoff; when
+        # one is due is the unclaimed_alarm_minutes setting (#7018).
         self._tasks.append(
             ScheduledTask(
                 name="handoff_overdue",
@@ -662,12 +663,31 @@ class TaskScheduler:
             logger.info("Read back %d Jira issue(s)", read)
 
     async def _run_handoff_overdue(self):
-        """Tell each hander, once, of a handoff not acknowledged in time (#6750)."""
-        from core.cases.case_handoff import escalate_overdue_handoffs
+        """Tell each hander, once, of a handoff not acknowledged in time (#6750),
+        and post each new handoff's one chat message, without the title (#7018)."""
+        from core.cases.case_handoff import (
+            claim_handoff_chats,
+            escalate_overdue_handoffs,
+            record_handoff_chat,
+        )
+        from services.daemon.orchestrator import send_chat
 
-        told = await asyncio.to_thread(escalate_overdue_handoffs)
-        if told:
-            logger.info("Recorded %d overdue handoff(s)", told)
+        try:
+            told = await asyncio.to_thread(escalate_overdue_handoffs)
+            if told:
+                logger.info("Recorded %d overdue handoff(s)", told)
+        except Exception:  # noqa: BLE001 - the chat half still runs
+            logger.exception("overdue handoffs not read this tick")
+        for case_id, message in await asyncio.to_thread(claim_handoff_chats):
+            outcome = await send_chat(
+                None, "Case assigned", message, case_id=case_id, with_title=False
+            )
+            try:
+                await asyncio.to_thread(record_handoff_chat, case_id, outcome)
+            except (
+                Exception
+            ):  # noqa: BLE001 - the message went or did not; the tick goes on
+                logger.exception("handoff chat on case %s not recorded", case_id)
 
     async def _run_fix_confirm(self):
         """Confirm delivered cloud fixes: cleared, reopened or rejected (#6589)."""
