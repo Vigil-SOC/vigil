@@ -45,6 +45,7 @@ import { falseCloseText } from '../../shared/autonomy'
 import { withDrawer } from '../../shell/drawerCase'
 import { NeedsYouGroup, needsYouGroupWord } from '../../shared/NeedsYouGroup'
 import { SavedViews } from '../../shared/SavedViews'
+import { ENTITIES_CLEAR } from '../../shell/landing'
 
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
@@ -394,7 +395,10 @@ function CasesTable({
 }) {
   const { kinds, names: workflowNames } = useWorkflowCatalog()
   const owners = useCaseOwners()
-  const me = useAuth().user?.username ?? ''
+  const { user, hasPermission } = useAuth()
+  const me = user?.username ?? ''
+  // Free-text search is refused a role that hides identities (#6997): no box to type into.
+  const clear = hasPermission(ENTITIES_CLEAR)
   const { people, failed: peopleFailed, loaded: peopleLoaded } = usePeople()
   const { names: readerNames } = useReaderNames()
   const myTeams = people.find((person) => person.username === me)?.teams ?? []
@@ -419,7 +423,9 @@ function CasesTable({
     if (peopleFailed || !mineKey) return []
     return mineKey.split('\n')
   }, [peopleLoaded, teamPick, peopleFailed, mineKey])
-  const { rows, total, hidden, strip, phase, error, reload } = useCases(filters, teamIds)
+  // A query carried in from a link is not sent for a role that hides identities: it is refused.
+  const sent = useMemo(() => (clear || !filters.query ? filters : { ...filters, query: '' }), [clear, filters])
+  const { rows, total, hidden, strip, phase, error, reload } = useCases(sent, teamIds)
   const [overall, setOverall] = useState<AgreementTally | undefined>()
   const [rateReady, setRateReady] = useState(false)
   useEffect(() => {
@@ -563,15 +569,17 @@ function CasesTable({
           description="Every open case, who owns it and what it is waiting on."
           actions={
             <>
-              <div className="search">
-                <span><Icon name="search" /></span>
-                <UrlInput
-                  aria-label="Search cases"
-                  placeholder="Search cases by title, ID, owner…"
-                  value={filters.query}
-                  onValue={(query) => setFilters({ query })}
-                />
-              </div>
+              {clear && (
+                <div className="search">
+                  <span><Icon name="search" /></span>
+                  <UrlInput
+                    aria-label="Search cases"
+                    placeholder="Search cases by title, ID, owner…"
+                    value={filters.query}
+                    onValue={(query) => setFilters({ query })}
+                  />
+                </div>
+              )}
               <FilterButton
                 activeCount={panelFilters}
                 onClearAll={clearAll}
@@ -715,7 +723,7 @@ function CasesTable({
           )}
         </div>
       </div>
-      {showAdvanced && <AdvancedSearchPanel onResults={setResults} rows={rows} owners={owners} me={me} />}
+      {showAdvanced && <AdvancedSearchPanel onResults={setResults} rows={rows} owners={owners} me={me} clear={clear} />}
       {results && (
         <div className="adv-results-bar">
           <span>Showing <b>{results.length}</b> search result{results.length === 1 ? '' : 's'}</span>
@@ -908,11 +916,13 @@ function DeleteCaseDialog({
   )
 }
 
-function AdvancedSearchPanel({ onResults, rows, owners, me }: {
+function AdvancedSearchPanel({ onResults, rows, owners, me, clear }: {
   onResults: (r: CaseRow[] | null) => void
   rows: CaseRow[]
   owners: { owners: CaseOwner[]; failed: boolean }
   me: string
+  /** false: the role hides identities, so the full-text query is not offered */
+  clear: boolean
 }) {
   const [query, setQuery] = useState('')
   const [priority, setPriority] = useState('')
@@ -982,7 +992,7 @@ function AdvancedSearchPanel({ onResults, rows, owners, me }: {
 
   return (
     <div className="adv-search">
-      <label className="af span-all"><span>Full-text query</span>
+      {clear && <label className="af span-all"><span>Full-text query</span>
         <div className="sug-wrap">
           <input
             className={inputCls}
@@ -1010,7 +1020,7 @@ function AdvancedSearchPanel({ onResults, rows, owners, me }: {
             </div>
           )}
         </div>
-      </label>
+      </label>}
       <label className="af"><span>Priority</span>
         <Select
           value={priority}

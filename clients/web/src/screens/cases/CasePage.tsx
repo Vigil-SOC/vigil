@@ -1443,7 +1443,7 @@ export function CasePage({
   const [agreement, setAgreement] = useState<WorkflowAgreement[]>([])
   const [agreementKey, setAgreementKey] = useState(0)
   const [ceiling, setCeiling] = useState<Ceiling | null>(null)
-  const { user, hasPermission } = useAuth()
+  const { user, hasPermission, can } = useAuth()
   const canReadAudit = hasPermission('audit.read')
   const canAssign = hasPermission('cases.assign')
   const me = user?.username ?? ''
@@ -2143,7 +2143,10 @@ export function CasePage({
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
-  const containBlock = <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} />
+  // Not offered when its read is refused (a role that hides identities, #6997).
+  const containBlock = can('get /api/approvals') ? (
+    <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} />
+  ) : null
 
   return (
     <div className="detail-pane case-page">
