@@ -172,6 +172,14 @@ def _count_queued_intake_rows() -> int:
 # Proactive hunts (nightly, intel) never hold more than this many slots, so a
 # detection arriving on a quiet fleet still finds one free.
 SCHEDULE_RUN_CEILING = 1
+# A queued request the daemon dropped because its Case closed after it was queued.
+CASE_CLOSED_REASON = "case_closed"
+NOT_RUN_ALERTS_NAMED = 10
+_NOT_RUN_KINDS = {
+    "case_review": "A review",
+    "human_ask": "A request",
+    "schedule": "A scheduled run",
+}
 
 # Seconds between looks for runs whose start job was lost: the look scans the runs table.
 LOST_CHECK_EVERY = 60
@@ -1237,6 +1245,34 @@ def _record_failure(case_id: str, description: str, details: Dict) -> None:
         logger.exception("Could not record on case %s: %s", case_id, description)
 
 
+def _record_not_run(case_id: str, kind: Optional[str], finding_ids: List[str]) -> None:
+    """Note on the Case that a request queued before its close was not run, naming
+    the alerts it did not review. Never raises: a failed note is a failure note."""
+    names = []
+    for finding_id in finding_ids[:NOT_RUN_ALERTS_NAMED]:
+        title = (_load_finding(finding_id) or {}).get("title")
+        names.append(f"`{title}` ({finding_id})" if title else f"`{finding_id}`")
+    more = len(finding_ids) - len(names)
+    alerts = (
+        "; alerts not reviewed: "
+        + ", ".join(names)
+        + (f" and {more} more" if more > 0 else "")
+        if names
+        else ""
+    )
+    what = _NOT_RUN_KINDS.get(kind or "", "A request")
+    description = (
+        f"{what} queued before this case was closed did not run, because the "
+        f"case closed first{alerts}. Start a run on the case if they matter."
+    )
+    details = {"kind": kind, "finding_ids": finding_ids}
+    try:
+        _record_case_activity(case_id, "request_not_run", description, details)
+    except Exception:
+        logger.exception("Could not note unrun request on case %s", case_id)
+        _record_failure(case_id, description, details)
+
+
 def _notify_joined(case_id: str, finding: Dict, match: CaseMatch) -> None:
     """Tell the Case's assignee and watchers an alert joined it. Raises on failure.
 
@@ -1750,6 +1786,66 @@ class Orchestrator:
         depth = self._queued_intake_depth()
         if depth is not None:
             await self._record_intake_depth(depth)
+
+    def _closed_after_queued(self, trigger_id: Optional[int], case_id: str) -> bool:
+        """Whether the Case is closed now and this row was queued before that close.
+        A reopened Case keeps its closure row, so the status is what says closed.
+        Raises when unread."""
+        from core.auth.permissions import builtin_reader
+        from core.storage.models import Case, CaseClosureInfo
+        from core.storage.service import in_database
+
+        with builtin_reader(), get_db_manager().session_scope() as session:
+            in_database(session)
+            closed_at = (
+                session.query(CaseClosureInfo.closed_at)
+                .join(Case, Case.case_id == CaseClosureInfo.case_id)
+                .filter(Case.case_id == case_id, Case.status == "closed")
+                .scalar()
+            )
+            queued_at = (
+                session.query(IntakeTrigger.created_at)
+                .filter(IntakeTrigger.id == trigger_id)
+                .scalar()
+            )
+        return closed_at is not None and queued_at is not None and queued_at < closed_at
+
+    async def _dropped_for_closed_case(self, row: Dict) -> bool:
+        """Decide a queued request that names a Case closed since it was queued, and
+        note the alerts it did not review on the Case once. A request made after the
+        close, or a Case reopened since, starts as before. Unread stays queued."""
+        trigger_id = row.get("id")
+        case_id = (row.get("payload") or {}).get("case_id")
+        if not case_id:
+            return False
+        try:
+            closed = await asyncio.to_thread(
+                self._closed_after_queued, trigger_id, case_id
+            )
+        except Exception:
+            logger.exception(
+                "intake row %s stays queued: case %s could not be read",
+                trigger_id,
+                case_id,
+            )
+            return True
+        if not closed:
+            return False
+        # Read fresh: this drain's merges may have added alerts to a review.
+        payload = _intake_payload(trigger_id)
+        if payload is None:
+            return True
+        decided = await asyncio.to_thread(
+            self._decide_trigger, trigger_id, state="expired", reason=CASE_CLOSED_REASON
+        )
+        if decided:
+            await asyncio.to_thread(
+                _record_not_run,
+                case_id,
+                row.get("kind"),
+                payload.get("finding_ids") or [],
+            )
+        return True
 
     def _case_run_live(self, case_id: Optional[str]) -> bool:
         """Whether a run on the Case is live, as ``run_liveness`` reads it. Read
@@ -2414,6 +2510,10 @@ class Orchestrator:
     async def _process_intake(self, row: Dict, shutdown_event: asyncio.Event):
         kind = row.get("kind")
         trigger_id = row.get("id")
+        if kind in ("case_review", "human_ask", "schedule") and (
+            await self._dropped_for_closed_case(row)
+        ):
+            return
         if kind == "detection":
             finding = (
                 row["_finding"]
@@ -4544,9 +4644,10 @@ class Orchestrator:
         state: str,
         reason: Optional[str] = None,
         merged_into: Optional[str] = None,
-    ) -> None:
+    ) -> bool:
+        """Move a queued row to a decided state; True only when this call moved it."""
         if trigger_id is None:
-            return
+            return False
         try:
             from sqlalchemy import update
 
@@ -4556,7 +4657,7 @@ class Orchestrator:
             with get_db_manager().session_scope() as session:
                 row = session.get(IntakeTrigger, trigger_id)
                 if row is None or row.state != "queued":
-                    return
+                    return False
                 reason = _lead_note(row.payload, reason)
                 # Record a merge only while this transaction still sees the
                 # alert on that Case. The removal locks the same link row, so
@@ -4577,8 +4678,8 @@ class Orchestrator:
                             row.finding_id,
                             merged_into,
                         )
-                        return
-                session.execute(
+                        return False
+                moved = session.execute(
                     update(IntakeTrigger)
                     .where(
                         IntakeTrigger.id == trigger_id,
@@ -4591,8 +4692,10 @@ class Orchestrator:
                         decided_at=utcnow(),
                     )
                 )
+                return moved.rowcount == 1
         except Exception as e:
             logger.error(f"Failed to decide intake row {trigger_id}: {e}")
+            return False
 
     def _get_investigations_by_status(self, status: str) -> List[Dict]:
         """Query investigations by status from the database."""
