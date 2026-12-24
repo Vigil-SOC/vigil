@@ -6741,6 +6741,29 @@ export interface paths {
         patch: operations["patch_api_findings_finding_id"];
         trace?: never;
     };
+    "/api/findings/{finding_id}/agree-noise": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Agree Noise
+         * @description Say the agent was right to dismiss this alert, which was drawn for a check.
+         *
+         *     Answers the sample ``noise``. It is not a noise mark: no noise field is
+         *     written, and the precedent never sees it. Only a signed-in person answers.
+         */
+        post: operations["post_api_findings_finding_id_agree-noise"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/findings/{finding_id}/feed-links": {
         parameters: {
             query?: never;
@@ -13727,6 +13750,18 @@ export interface components {
             saved_via?: string | null;
             /** Version */
             version: number;
+        };
+        /** AgreeNoiseResponse */
+        AgreeNoiseResponse: {
+            /** Answer */
+            answer: string;
+            /**
+             * Answered At
+             * Format: date-time
+             */
+            answered_at: string;
+            /** Finding Id */
+            finding_id: string;
         };
         /** AlertOut */
         AlertOut: {
@@ -37938,6 +37973,39 @@ export interface operations {
             };
         };
     };
+    "post_api_findings_finding_id_agree-noise": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                finding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgreeNoiseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "get_api_findings_finding_id_feed-links": {
         parameters: {
             query: {
@@ -43853,6 +43921,8 @@ export interface operations {
                 source?: string | null;
                 state?: string | null;
                 range?: "today" | "24h" | "all";
+                /** @description Only alerts whose dismissal was drawn for a check on this UTC day (#7061). */
+                drawn?: string | null;
             };
             header?: {
                 authorization?: string | null;

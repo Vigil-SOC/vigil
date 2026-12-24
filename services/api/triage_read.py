@@ -35,6 +35,7 @@ from core.agents.projections import run_id_for
 from core.auth.permissions import case_read_clause
 from core.daemon_config import OrchestratorConfig
 from core.federation.lag import source_collection_lag
+from core.findings import dismissal_samples
 from core.findings.alert_outcomes import _cases_for, alert_group
 from core.findings.arrival_counts import (
     Window,
@@ -45,7 +46,6 @@ from core.findings.arrival_counts import (
     utc_day_bounds,
     window_fields,
 )
-from core.findings import dismissal_samples
 from core.findings.source_evidence import project_finding_source_evidence_for_list
 from core.findings.source_link import resolve_source_link
 from core.storage.connection import get_db_manager

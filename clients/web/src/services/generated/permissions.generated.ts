@@ -444,6 +444,7 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "post /api/exclusions": [["findings.read"], ["findings.write"]],
   "post /api/exclusions/{exclusion_id}/remove": [["findings.read"], ["findings.write"]],
   "post /api/federation/sources/{source_id}/poll-now": [["integrations.read"], ["integrations.write"]],
+  "post /api/findings/{finding_id}/agree-noise": [["findings.read"], ["findings.write"]],
   "post /api/findings/{finding_id}/intake": [["findings.read"], ["findings.write"]],
   "post /api/findings/{finding_id}/noise": [["findings.read"], ["findings.write"]],
   "post /api/findings/{finding_id}/rescue": [["findings.read"], ["findings.write"]],
