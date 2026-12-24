@@ -50,6 +50,36 @@ class CaseBusy(SOCError):
         self.case_id = case_id
 
 
+class CaseClosed(SOCError):
+    """A write the seal refuses on a closed case (#6967). Final: nothing retries
+    it. Reopening the case is the way to change it; ``body`` is the 409's own
+    fields beside ``detail`` and ``code`` (``CaseClosedResponse``)."""
+
+    status_code = 409
+
+    def __init__(
+        self,
+        case_id: str,
+        closed_by: "str | None" = None,
+        closed_by_kind: "str | None" = None,
+        closed_at: "str | None" = None,
+    ):
+        by = f" by {closed_by}" if closed_by else ""
+        when = f" at {closed_at}" if closed_at else ""
+        super().__init__(
+            f"This case was closed{by}{when}. Reopen it to change it.",
+            "CASE_CLOSED",
+        )
+        self.case_id = case_id
+        self.body = {
+            "case_id": case_id,
+            "closed_by": closed_by,
+            "closed_by_kind": closed_by_kind,
+            "closed_at": closed_at,
+            "reopen": True,
+        }
+
+
 class TeamRefused(SOCError):
     """A team change the caller can correct.
 

@@ -50,7 +50,10 @@ async def soc_error_handler(request: Request, exc: SOCError) -> JSONResponse:
     # and user included. Same rule as an unhandled exception: log it, hand back
     # the trace id.
     detail = exc.message if status < 500 else "Internal server error"
-    body: dict[str, str] = {"detail": detail, "code": exc.code}
+    body: dict = {"detail": detail, "code": exc.code}
+    # A refusal's own fields (a closed case's who and when), never on a 5xx.
+    if status < 500 and isinstance(extra := getattr(exc, "body", None), dict):
+        body.update(extra)
 
     trace_id, _ = current_trace_ids()
     if trace_id:

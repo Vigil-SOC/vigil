@@ -14014,6 +14014,35 @@ export interface components {
             success: boolean;
         };
         /**
+         * CaseClosedResponse
+         * @description A write refused because the case is closed (#6967). Nothing was written,
+         *     and nothing retries it: reopening the case is the way to change it.
+         */
+        CaseClosedResponse: {
+            /** Case Id */
+            case_id: string;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Closed By */
+            closed_by?: string | null;
+            /** Closed By Kind */
+            closed_by_kind?: string | null;
+            /**
+             * Code
+             * @constant
+             */
+            code: "CASE_CLOSED";
+            /** Detail */
+            detail: string;
+            /**
+             * Reopen
+             * @default true
+             */
+            reopen: boolean;
+            /** Trace Id */
+            trace_id?: string | null;
+        };
+        /**
          * CaseClosureInfoSchema
          * @description CaseClosureInfo.
          */
@@ -15297,6 +15326,8 @@ export interface components {
          * @description Mutation that only reports whether it landed.
          */
         CaseSuccessResponse: {
+            /** After Close */
+            after_close?: string | null;
             /** Success */
             success: boolean;
         };
@@ -15443,6 +15474,8 @@ export interface components {
          * @description A case edit. ``reason_note`` says a sent reason was not recorded, and why.
          */
         CaseUpdateResponse: {
+            /** After Close */
+            after_close?: string | null;
             /** Reason Note */
             reason_note?: string | null;
             /** Success */
@@ -29773,13 +29806,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseUpdateResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -29850,6 +29883,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSchema"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -29959,13 +30001,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseCloseResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -30071,6 +30113,15 @@ export interface operations {
                     "application/json": components["schemas"]["CaseCommentSchema"];
                 };
             };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -30109,6 +30160,15 @@ export interface operations {
                     "application/json": components["schemas"]["CaseSuccessResponse"];
                 };
             };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -30141,6 +30201,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSuccessResponse"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -30317,6 +30386,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSuccessResponse"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -30776,6 +30854,15 @@ export interface operations {
                     "application/json": components["schemas"]["CaseMergeResponse"];
                 };
             };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -30953,6 +31040,15 @@ export interface operations {
                     "application/json": components["schemas"]["CaseRelationshipSchema"];
                 };
             };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -30988,6 +31084,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSchema"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -31299,6 +31404,15 @@ export interface operations {
                     "application/json": components["schemas"]["CaseTaskSchema"];
                 };
             };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -31335,6 +31449,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseTaskSchema"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45545,13 +45668,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseUpdateResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45657,13 +45780,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseCloseResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -46156,6 +46279,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseMergeResponse"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */

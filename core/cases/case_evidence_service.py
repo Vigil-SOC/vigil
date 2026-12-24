@@ -17,8 +17,12 @@ from core.cases.case_records_service import case_to_read, case_to_write
 from core.config import vigil_path
 from core.exceptions import NotFoundError
 from core.storage.models import CaseAuditLog, CaseEvidence, CaseRelationship
+from core.storage.service import OPEN
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
+
+# A custody entry that only records the evidence was looked at.
+ACCESSED = "accessed"
 
 logger = logging.getLogger(__name__)
 
@@ -257,8 +261,11 @@ class CaseEvidenceService:
         try:
             with unit_of_work(session) as session:
                 # The custody list is read under the case's lock, so an entry
-                # added at the same moment is not written away.
-                case_to_write(session, case_id)
+                # added at the same moment is not written away. An access
+                # entry is not sealed on a closed case; any other is (#6967).
+                case_to_write(
+                    session, case_id, write=OPEN if action == ACCESSED else None
+                )
                 evidence = (
                     session.query(CaseEvidence)
                     .filter(

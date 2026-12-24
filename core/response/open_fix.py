@@ -466,6 +466,7 @@ _SAID = {
 
 def _note(action: PendingAction, result: Dict[str, Any]) -> None:
     """Say on each case what the fix did. Never raises."""
+    from core.storage.service import OPEN
     from core.workflows.run_bridge_router import _add_activity
 
     state = result.get("state") or "failed"
@@ -481,6 +482,7 @@ def _note(action: PendingAction, result: Dict[str, Any]) -> None:
                 f"fix_{state}",
                 f"{action.title}: {said}",
                 {"action_id": action.action_id, **result},
+                write=OPEN,  # an action's own result or decision: lands marked (#6967)
             )
     except Exception:  # noqa: BLE001 — the row records it either way
         logger.exception("fix %s not noted on its case", action.action_id)
@@ -773,6 +775,7 @@ def _confirm_one(
     action_id: str, loop: Optional[asyncio.AbstractEventLoop] = None
 ) -> Optional[str]:
     """Read one fix and record it; its new outcome when that changed."""
+    from core.storage.service import OPEN
     from core.workflows.run_bridge_router import _add_activity
 
     action = ApprovalService().get_action(action_id)
@@ -799,6 +802,7 @@ def _confirm_one(
                 f"fix_{outcome}",
                 f"{action.title} ({where}): {said}",
                 {"action_id": action_id, "control_id": fix.get("control_id"), **new},
+                write=OPEN,  # an action's own result or decision: lands marked (#6967)
             )
         except Exception:  # noqa: BLE001 — the row records it either way
             logger.exception("fix %s outcome not noted on case %s", action_id, case_id)

@@ -281,8 +281,12 @@ class DemoDataService:
     def update_case(self, case_id: str, **updates) -> bool:
         for c in DemoDataService._cases:
             if c.get("case_id") == case_id:
+                now = datetime.now(timezone.utc).isoformat()
+                # When a close happened, for the seal's refusal and mark (#6967).
+                if updates.get("status") == "closed" != c.get("status"):
+                    c["closed_at"] = now
                 c.update(updates)
-                c["updated_at"] = datetime.now(timezone.utc).isoformat()
+                c["updated_at"] = now
                 return True
         return False
 

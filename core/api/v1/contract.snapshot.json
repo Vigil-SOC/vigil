@@ -1141,6 +1141,80 @@
         "title": "CaseCloseResponse",
         "type": "object"
       },
+      "CaseClosedResponse": {
+        "description": "A write refused because the case is closed (#6967). Nothing was written,\nand nothing retries it: reopening the case is the way to change it.",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "closed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed By"
+          },
+          "closed_by_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed By Kind"
+          },
+          "code": {
+            "const": "CASE_CLOSED",
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "reopen": {
+            "default": true,
+            "title": "Reopen",
+            "type": "boolean"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          }
+        },
+        "required": [
+          "detail",
+          "code",
+          "case_id"
+        ],
+        "title": "CaseClosedResponse",
+        "type": "object"
+      },
       "CaseClosureInfoSchema": {
         "description": "CaseClosureInfo.",
         "properties": {
@@ -3948,6 +4022,17 @@
       "CaseUpdateResponse": {
         "description": "A case edit. ``reason_note`` says a sent reason was not recorded, and why.",
         "properties": {
+          "after_close": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Close"
+          },
           "reason_note": {
             "anyOf": [
               {
@@ -11082,11 +11167,19 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CaseConflictResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CaseConflictResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CaseClosedResponse"
+                    }
+                  ],
+                  "title": "Response 409 Update Case Api V1 Cases  Case Id  Patch"
                 }
               }
             },
-            "description": "A field in `expected` no longer holds that value."
+            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it."
           },
           "422": {
             "content": {
@@ -11160,11 +11253,19 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CaseConflictResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CaseConflictResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CaseClosedResponse"
+                    }
+                  ],
+                  "title": "Response 409 Close Case Api V1 Cases  Case Id  Close Post"
                 }
               }
             },
-            "description": "A field in `expected` no longer holds that value."
+            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it."
           },
           "422": {
             "content": {
@@ -11849,6 +11950,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseClosedResponse"
+                }
+              }
+            },
+            "description": "The case is closed (`CASE_CLOSED`): reopen it to change it."
           },
           "422": {
             "content": {
