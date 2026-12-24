@@ -1561,8 +1561,8 @@ class Orchestrator:
                 promote_fraction=self.config.intake_ttl_promote_fraction,
             )
         )
-        # Rows stay queued while the hour is at the cap; they launch once old
-        # spend rolls out of the window.
+        # While the hour is at the cap, rows wait here; any that reach the TTL
+        # expire above, and the rest launch once old spend rolls out of the window.
         if self._enabled and not self._hourly_budget_exhausted():
             schedule_runs = self._schedule_runs_in_flight()
             for row in launchable:
