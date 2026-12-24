@@ -149,7 +149,7 @@ def never_github(url: str) -> bool:
 
 
 def deploy_host_refused(source: Dict[str, Any]) -> str:
-    """Why Vigil's GitHub token may not go to this target's host; '' when it may.
+    """Why Vigil's GitHub credential may not go to this target's host; '' when it may.
 
     A deploy opens its pull request with the github integration's token, so the
     host must be github.com, or one the person marked as GitHub Enterprise
@@ -160,7 +160,10 @@ def deploy_host_refused(source: Dict[str, Any]) -> str:
     if is_github_com(url):
         return ""
     if source.get("github_enterprise") is True and not never_github(url):
-        return ""
+        from core.detections import github_auth
+
+        # A GitHub App's token is for api.github.com alone.
+        return github_auth.ENTERPRISE_REFUSED if github_auth.app_mode() else ""
     return GITHUB_ONLY
 
 
