@@ -874,6 +874,11 @@ def stop_ceiling(user_id: str) -> Ceiling:
     return _locked_update(change, user_id, after=hold, gated=False)
 
 
+# The change reason a resume's trail entry gives; the Stop's caseless runs are named
+# from the last one on (#7021).
+RESUMED = "Autonomy resumed"
+
+
 def resume_ceiling(*, user_id: str, caller_is_service: bool) -> Ceiling:
     """Clear ``stopped``. Act flags already lowered during the stop stay off.
 
@@ -884,10 +889,10 @@ def resume_ceiling(*, user_id: str, caller_is_service: bool) -> Ceiling:
 
     def change(current: Ceiling) -> tuple[Ceiling, str]:
         if not current.stopped:
-            return current, "Autonomy resumed"
+            return current, RESUMED
         return (
             replace(current, stopped=False, stopped_by=None, stopped_at=None),
-            "Autonomy resumed",
+            RESUMED,
         )
 
     return _locked_update(change, user_id)

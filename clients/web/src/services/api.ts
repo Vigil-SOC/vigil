@@ -3028,6 +3028,8 @@ export const workflowApi = {
 
 // The autonomy ceiling (#2918). Stop is orchestratorApi.kill; PUT has no stopped field.
 export type Ceiling = Schema<'CeilingResponse'>
+export type ResumeResult = Schema<'ResumeResponse'>
+export type Interrupted = Schema<'InterruptedResponse'>
 export type ToolClass = Schema<'ToolClassEntry'>
 export type EffectClass = NonNullable<ToolClass['effect_class']>
 export type ToolBindingBody = Schema<'BindingBody'>
@@ -3050,7 +3052,10 @@ export const autonomyApi = {
     api.put<RolloutLimits>('/autonomy/rollout-limits', body),
   get: () => api.get<Ceiling>('/autonomy'),
   update: (body: Schema<'CeilingBody'>) => api.put<Ceiling>('/autonomy', body),
-  resume: () => api.post<Ceiling>('/autonomy/resume'),
+  // restart_interrupted starts again each case's run the emergency Stop interrupted (#7021)
+  resume: (body?: Schema<'ResumeBody'>) => api.post<ResumeResult>('/autonomy/resume', body ?? {}),
+  // What that offer covers: the cases Needs you lists from the Stop, and its runs with no case
+  interrupted: () => api.get<Interrupted>('/autonomy/interrupted'),
   tools: () => api.get<ToolClass[]>('/autonomy/tools'),
   // definition_hash is the definition the person was shown; a changed one answers 409 (#5300)
   classifyTool: (name: string, effect_class: EffectClass, definition_hash?: string | null) =>
@@ -3092,6 +3097,9 @@ export const orchestratorApi = {
   // The gentler turn-down: automatic investigation off, nothing else stopped. Its own gate, not the config save's.
   disable: () => api.post('/orchestrator/disable'),
   purgeAll: () => api.post('/orchestrator/investigations/purge'),
+  // Run again: a new investigation on the same case, as the person asking.
+  wake: (investigationId: string) =>
+    api.post<{ success: boolean; message: string }>(`/orchestrator/investigations/${encodeURIComponent(investigationId)}/wake`),
   // Queues a run as a Human Ask. no_case is only for the MITRE analyst (Emulate).
   investigate: (body: { workflow_id: string; hypothesis: string; no_case?: boolean }) =>
     api.post<{ success: boolean; message: string }>('/orchestrator/investigations', body),

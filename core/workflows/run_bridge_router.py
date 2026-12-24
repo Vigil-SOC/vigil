@@ -46,6 +46,7 @@ from core.workflows.handoff_cases import (
     handoff_keys,
     resolve_cases,
 )
+from core.workflows.run_cancel import EMERGENCY_STOP_MARK, emergency_stopper
 from core.workflows.run_status import LIVE_RUN_STATUSES, STOPPED_RUN_STATUSES
 from core.workflows.workflow_run_service import WorkflowRunService
 
@@ -429,6 +430,23 @@ def deliver_terminal(
         return True
 
 
+# The terminal's ending, marked when the emergency Stop ended the run (#7021): read from
+# the abort on its record, for the worker's terminal and a forced one alike.
+def _ending(run_id: str, update: TerminalUpdate) -> Optional[Dict[str, str]]:
+    ending = update.ending() or {}
+    if update.outcome == "completed":
+        return ending or None
+    try:
+        who = emergency_stopper(run_id, update.reason, ending.get("stopped_by"))
+    except Exception:  # noqa: BLE001 - the ending lands unmarked rather than not at all
+        logger.exception("could not read how run %s was stopped", run_id)
+        who = None
+    if who:
+        ending = {**ending, "stopped_by": ending.get("stopped_by") or who[:200]}
+        ending[EMERGENCY_STOP_MARK] = "true"
+    return ending or None
+
+
 def _deliver(
     run_id: str,
     update: TerminalUpdate,
@@ -462,7 +480,7 @@ def _deliver(
         outcome=update.outcome,
         reason=update.reason or None,
         stop_cause=update.stop_cause,
-        ending=update.ending(),
+        ending=_ending(run_id, update),
         finished_at=_parse_finished_at(update.finished_at),
         facts=update.facts(),
     )

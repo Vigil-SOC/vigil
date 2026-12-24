@@ -5414,6 +5414,99 @@
         "title": "IOCMark",
         "type": "object"
       },
+      "InterruptedCase": {
+        "description": "An open case Needs you lists as interrupted by the emergency Stop.",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Investigation Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id"
+        ],
+        "title": "InterruptedCase",
+        "type": "object"
+      },
+      "InterruptedCaseless": {
+        "description": "A run with no case the Stop interrupted. Named, never started again.",
+        "properties": {
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "InterruptedCaseless",
+        "type": "object"
+      },
+      "InterruptedResponse": {
+        "properties": {
+          "caseless": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/InterruptedCaseless"
+            },
+            "title": "Caseless",
+            "type": "array"
+          },
+          "cases": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/InterruptedCase"
+            },
+            "title": "Cases",
+            "type": "array"
+          }
+        },
+        "title": "InterruptedResponse",
+        "type": "object"
+      },
       "MergeRequest": {
         "description": "Merge another case into this one.",
         "properties": {
@@ -5747,6 +5840,24 @@
             },
             "title": "Hypotheses",
             "type": "array"
+          },
+          "interrupted": {
+            "default": false,
+            "description": "open_case: the emergency Stop interrupted the case's run, and it waits to be started again.",
+            "title": "Interrupted",
+            "type": "boolean"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An interrupted open_case's investigation, which POST /api/orchestrator/investigations/{id}/wake runs again.",
+            "title": "Investigation Id"
           },
           "kind": {
             "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.",
@@ -6257,6 +6368,239 @@
           "reason"
         ],
         "title": "RejectRequest",
+        "type": "object"
+      },
+      "RestartedRun": {
+        "properties": {
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Investigation Id"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "RestartedRun",
+        "type": "object"
+      },
+      "ResumeBody": {
+        "properties": {
+          "case_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Ids"
+          },
+          "restart_interrupted": {
+            "default": false,
+            "title": "Restart Interrupted",
+            "type": "boolean"
+          }
+        },
+        "title": "ResumeBody",
+        "type": "object"
+      },
+      "ResumeResponse": {
+        "properties": {
+          "act_irreversible": {
+            "title": "Act Irreversible",
+            "type": "boolean"
+          },
+          "act_reversible": {
+            "title": "Act Reversible",
+            "type": "boolean"
+          },
+          "auto_model_changes": {
+            "title": "Auto Model Changes",
+            "type": "boolean"
+          },
+          "confidence_blind_spots": {
+            "title": "Confidence Blind Spots",
+            "type": "boolean"
+          },
+          "confidence_detector_score": {
+            "title": "Confidence Detector Score",
+            "type": "boolean"
+          },
+          "confidence_precedent": {
+            "title": "Confidence Precedent",
+            "type": "boolean"
+          },
+          "confidence_proven_detection": {
+            "title": "Confidence Proven Detection",
+            "type": "boolean"
+          },
+          "confidence_rule_guide": {
+            "title": "Confidence Rule Guide",
+            "type": "boolean"
+          },
+          "confidence_run_quality": {
+            "title": "Confidence Run Quality",
+            "type": "boolean"
+          },
+          "confidence_seen_before": {
+            "title": "Confidence Seen Before",
+            "type": "boolean"
+          },
+          "crown_jewels": {
+            "title": "Crown Jewels",
+            "type": "integer"
+          },
+          "environment_locked": {
+            "title": "Environment Locked",
+            "type": "boolean"
+          },
+          "four_eyes": {
+            "title": "Four Eyes",
+            "type": "boolean"
+          },
+          "held": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/HeldAction"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "hold_crown_jewels": {
+            "title": "Hold Crown Jewels",
+            "type": "boolean"
+          },
+          "not_started": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RestartedRun"
+            },
+            "title": "Not Started",
+            "type": "array"
+          },
+          "propose": {
+            "title": "Propose",
+            "type": "boolean"
+          },
+          "read": {
+            "title": "Read",
+            "type": "boolean"
+          },
+          "released_per_hour": {
+            "title": "Released Per Hour",
+            "type": "integer"
+          },
+          "started": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RestartedRun"
+            },
+            "title": "Started",
+            "type": "array"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "boolean"
+          },
+          "stopped_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped At"
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped By"
+          },
+          "stopped_by_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped By Label"
+          },
+          "workflows": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "default": {},
+            "title": "Workflows",
+            "type": "object"
+          },
+          "write": {
+            "title": "Write",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "act_reversible",
+          "act_irreversible",
+          "stopped",
+          "read",
+          "write",
+          "propose",
+          "environment_locked",
+          "four_eyes",
+          "hold_crown_jewels",
+          "crown_jewels",
+          "confidence_precedent",
+          "confidence_blind_spots",
+          "confidence_run_quality",
+          "confidence_proven_detection",
+          "confidence_detector_score",
+          "confidence_seen_before",
+          "confidence_rule_guide",
+          "released_per_hour",
+          "auto_model_changes"
+        ],
+        "title": "ResumeResponse",
         "type": "object"
       },
       "RunListItem": {
@@ -9321,9 +9665,9 @@
         ]
       }
     },
-    "/api/v1/autonomy/resume": {
-      "post": {
-        "operationId": "post_api_v1_autonomy_resume",
+    "/api/v1/autonomy/interrupted": {
+      "get": {
+        "operationId": "get_api_v1_autonomy_interrupted",
         "parameters": [
           {
             "in": "header",
@@ -9347,7 +9691,73 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CeilingResponse"
+                  "$ref": "#/components/schemas/InterruptedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Interrupted",
+        "tags": [
+          "autonomy"
+        ]
+      }
+    },
+    "/api/v1/autonomy/resume": {
+      "post": {
+        "operationId": "post_api_v1_autonomy_resume",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ResumeBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeResponse"
                 }
               }
             },
