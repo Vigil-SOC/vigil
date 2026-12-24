@@ -42,7 +42,7 @@ from core.cases import (
     case_records_service,
     elastic_alert_sync,
 )
-from core.cases.agent_closure import title_edited_activity
+from core.cases.agent_closure import closer_is_person, title_edited_activity
 from core.cases.assignee import (
     owner_states,
     require_current_owner,
@@ -69,7 +69,13 @@ from core.cases.case_handoff import (
 )
 from core.cases.case_ioc_service import CaseIOCService
 from core.cases.case_sla_service import open_case
-from core.cases.case_state import closure_view, detail_fields, run_ids
+from core.cases.case_state import (
+    carried_challenges,
+    challenge_view,
+    closure_view,
+    detail_fields,
+    run_ids,
+)
 from core.cases.case_status import (
     CLOSED,
     CaseStatus,
@@ -78,7 +84,15 @@ from core.cases.case_status import (
     record_status_change,
     status_change,
 )
-from core.cases.closure import PERSON_CHANNELS, ClosureCategory, FalsePositiveCause
+from core.cases.closure import (
+    ANSWER_CHANGE,
+    ANSWER_KEEP,
+    PERSON_CHANNELS,
+    ChallengeAnswerRefused,
+    ClosureCategory,
+    FalsePositiveCause,
+    open_challenge,
+)
 from core.cases.closure_block import preview_closure_block
 from core.cases.combined_state import queue_item
 from core.cases.linked_entities import finding_entities
@@ -104,6 +118,7 @@ from core.storage.schemas.case_api import (
     CLOSED_RESPONSE,
     CaseClosedResponse,
     CaseCloseResponse,
+    CaseCloseStopsResponse,
     CaseConflictResponse,
     CaseDetailResponse,
     CaseEvidenceListResponse,
@@ -120,6 +135,8 @@ from core.storage.schemas.case_api import (
     CaseSearchResponse,
     CaseSummaryResponse,
     CaseUpdateResponse,
+    ChallengeAnswerRefusal,
+    ChallengeAnswerResponse,
     ClosureDispositionsResponse,
 )
 from core.storage.service import (
@@ -327,6 +344,35 @@ class ClosureInfo(BaseModel):
     # False when the same save already named an owner: the close then leaves
     # it. Can only narrow (#4983).
     take_ownership: bool = True
+    answers_challenge: Optional[str] = Field(
+        default=None,
+        description="The `raised_at` of the open challenge this person's close "
+        "answers (#7006): Keep when it states the challenged conclusion, Change "
+        "otherwise, with this close's reason. A person's close that states a "
+        "conclusion over an open challenge must name it.",
+    )
+
+
+class ChallengeAnswer(BaseModel):
+    """A person's answer to the challenge on a case's conclusion (#7006)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    raised_at: str = Field(
+        min_length=1,
+        description="The challenge answered, as the case read gives it: an "
+        "answer to any other, or a second answer, is refused.",
+    )
+    answer: Literal["keep", "change"]
+    reason: str = Field(min_length=1, max_length=4000)
+    conclusion: Optional[ClosureCategory] = Field(
+        default=None, description="Change only: the conclusion that replaces it."
+    )
+    keep_open: bool = Field(
+        default=False,
+        description="Change only: the case stays, or becomes, open with the new "
+        "conclusion standing, rather than closing.",
+    )
 
 
 class MergeRequest(BaseModel):
@@ -729,6 +775,8 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     case["opened_from"] = (
         first_finding_id(session, case_id) if session is not None else None
     )
+    case["challenge"] = challenge_view(session, closure)
+    case["carried_challenges"] = carried_challenges(session, case_id)
     if session is not None:
         case.update(case_recheck(session, case_id))
     else:
@@ -1058,6 +1106,19 @@ def update_case(
     )
 
     change = status_change(case.get("status"), case_data.status)
+    # A person's "no longer holds" answers an open challenge, which needs a reason.
+    if (
+        change is StatusChange.REOPEN
+        and case_data.conclusion_no_longer_holds
+        and not reason
+        and closer_is_person()
+        and open_challenge(session.get(CaseClosureInfo, case_id))
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="A challenge to this conclusion is open, and saying it no "
+            "longer holds answers it: give a reason. Nothing was changed.",
+        )
     # A close needs cases.close; a reopen or any other edit stays on cases.write.
     if change is StatusChange.CLOSE:
         deny_unless(current_user.user_id, "cases.close", session)
@@ -1558,11 +1619,117 @@ def closure_dispositions(
     }
 
 
+def _answer_refused(exc: ChallengeAnswerRefused) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status,
+        content={"detail": exc.message, "code": exc.code, "answered": exc.answered},
+    )
+
+
+_ANSWER_RESPONSES = {
+    403: {
+        "model": ChallengeAnswerRefusal,
+        "description": "Not a person in the console: answer on the case page.",
+    },
+    409: {
+        "model": ChallengeAnswerRefusal,
+        "description": "Already answered (`answered` is the first answer), "
+        "another challenge is open now, or none is.",
+    },
+    422: {
+        "model": ChallengeAnswerRefusal,
+        "description": "No reason, or no new " "conclusion for Change.",
+    },
+}
+
+
+@router.post(
+    "/{case_id}/challenge/answer",
+    dependencies=_CASES_WRITE,
+    response_model=ChallengeAnswerResponse,
+    responses=_ANSWER_RESPONSES,
+    openapi_extra=_BETA["openapi_extra"],
+)
+def answer_challenge(
+    case_id: str,
+    data: ChallengeAnswer,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
+    """Answer the challenge to a case's conclusion (#7006): Keep or Change.
+
+    Only a person signed in to the console (or the dev-mode local account): a
+    bearer session, an API token, /mcp and chat are refused with 403. Keep
+    closes an open case with the challenged conclusion; Change names the new
+    one, and closes the case unless ``keep_open``. A closed case answered with
+    Keep stays closed. A case merged into another is answered on its own row and
+    never touches the surviving case.
+    """
+    from core.cases.case_workflow_service import CaseWorkflowService
+
+    if data_service.is_demo_mode():
+        raise HTTPException(status_code=422, detail="Demo cases have no challenges")
+    if not closer_is_person():
+        return _answer_refused(
+            ChallengeAnswerRefused(
+                "Only a person signed in to the console answers a challenge: "
+                "answer it on the case page. Nothing was changed.",
+                "not_a_person",
+                403,
+            )
+        )
+    # An answer that closes an open case is a close, which needs cases.close.
+    row = session.get(Case, case_id)
+    if row is not None and row.status != CLOSED and not data.keep_open:
+        deny_unless(current_user.user_id, "cases.close", session)
+    if data.answer == ANSWER_KEEP and (data.conclusion or data.keep_open):
+        raise HTTPException(
+            status_code=422,
+            detail="Keep takes no conclusion and closes an open case: to "
+            "conclude otherwise, answer Change",
+        )
+    try:
+        done = CaseWorkflowService().answer_challenge(
+            session,
+            case_id,
+            raised_at=data.raised_at,
+            answer=data.answer,
+            reason=data.reason,
+            closed_by=current_user.username,
+            conclusion=data.conclusion,
+            keep_open=data.keep_open,
+        )
+    except ChallengeAnswerRefused as exc:
+        return _answer_refused(exc)
+    if done is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    return {"success": True, **done}
+
+
+@router.get(
+    "/{case_id}/close-stops",
+    response_model=CaseCloseStopsResponse,
+    openapi_extra=_BETA["openapi_extra"],
+)
+def close_stops(case_id: str, session: UnitOfWorkSession):
+    """The runs a person's close of this case now would stop, from the same
+    read the close stops them by (``sign_in_runs.case_runs``)."""
+    from core.auth import sign_in_runs
+
+    case = session.get(Case, case_id)
+    if case is None or not may_read_case(case):
+        raise HTTPException(status_code=404, detail="Case not found")
+    if case.status == CLOSED:
+        return {"runs": []}
+    runs = sign_in_runs.case_runs(case_id)
+    return {"runs": [{"run_id": rid, "label": label} for rid, label in runs.items()]}
+
+
 @router.post(
     "/{case_id}/close",
     dependencies=_CASES_CLOSE,
     response_model=CaseCloseResponse,
-    responses=_STALE_RESPONSE,
+    responses={**_STALE_RESPONSE, 403: _ANSWER_RESPONSES[403]},
 )
 def close_case(
     case_id: str,
@@ -1586,20 +1753,15 @@ def close_case(
     if data.expected and (conflicts := _stale_fields(session, case, data.expected)):
         return _conflict_response(conflicts)
 
-    closure = CaseWorkflowService().close_case(
-        session,
-        case_id,
-        closure_category=data.closure_category,
-        closed_by=current_user.username,
-        root_cause=data.root_cause,
-        lessons_learned=data.lessons_learned,
-        recommendations=data.recommendations,
-        executive_summary=data.executive_summary,
-        false_positive_reason=data.false_positive_reason,
-        closure_notes=data.closure_notes,
-        evidence_opened=data.evidence_opened,
-        take_ownership=data.take_ownership,
-        reason=data.reason,
+    fields = {
+        "root_cause": data.root_cause,
+        "lessons_learned": data.lessons_learned,
+        "recommendations": data.recommendations,
+        "executive_summary": data.executive_summary,
+        "false_positive_reason": data.false_positive_reason,
+        "closure_notes": data.closure_notes,
+        "evidence_opened": data.evidence_opened,
+        "take_ownership": data.take_ownership,
         **(
             {
                 "false_positive_cause": (
@@ -1611,7 +1773,87 @@ def close_case(
             if "false_positive_cause" in data.model_fields_set
             else {}
         ),
-    )
+    }
+    answered = None
+    person = closer_is_person() and not data_service.is_demo_mode()
+    if data.answers_challenge is not None and not person:
+        return _answer_refused(
+            ChallengeAnswerRefused(
+                "Only a person signed in to the console answers a challenge. "
+                "Nothing was changed.",
+                "not_a_person",
+                403,
+            )
+        )
+    challenge = open_challenge(session.get(CaseClosureInfo, case_id))
+    stating = data.closure_category is not ClosureCategory.UNSPECIFIED
+    if person and stating and (challenge or data.answers_challenge is not None):
+        # A person's close that states a conclusion answers the open challenge.
+        if challenge and data.answers_challenge is None:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": "A challenge to this case's conclusion is open, and "
+                    "closing answers it. Read it on the case page, then close "
+                    "naming it. Nothing was changed.",
+                    "code": "challenge_open",
+                    "raised_at": challenge.get("raised_at"),
+                },
+            )
+        stood = ((challenge or {}).get("stood") or {}).get("category")
+        said = next(
+            (
+                text.strip()
+                for text in (
+                    data.reason,
+                    data.false_positive_reason,
+                    data.root_cause,
+                    data.executive_summary,
+                    data.closure_notes,
+                )
+                if text and text.strip()
+            ),
+            "",
+        )
+        if not said:
+            return _answer_refused(
+                ChallengeAnswerRefused(
+                    "A challenge to this case's conclusion is open, and closing "
+                    "answers it: give a reason. Nothing was changed.",
+                    "reason_required",
+                )
+            )
+        try:
+            done = CaseWorkflowService().answer_challenge(
+                session,
+                case_id,
+                raised_at=data.answers_challenge,
+                answer=(
+                    ANSWER_KEEP
+                    if data.closure_category.value == stood
+                    else ANSWER_CHANGE
+                ),
+                reason=said,
+                closed_by=current_user.username,
+                conclusion=data.closure_category,
+                by_close=True,
+                close_fields=fields,
+            )
+        except ChallengeAnswerRefused as exc:
+            return _answer_refused(exc)
+        if done is None:
+            raise HTTPException(status_code=404, detail="Case not found")
+        answered = done["answered"]
+        closure = session.get(CaseClosureInfo, case_id)
+    else:
+        closure = CaseWorkflowService().close_case(
+            session,
+            case_id,
+            closure_category=data.closure_category,
+            closed_by=current_user.username,
+            reason=data.reason,
+            **fields,
+        )
     if not closure:
         raise HTTPException(status_code=404, detail="Case not found")
 
@@ -1630,6 +1872,7 @@ def close_case(
             if stood
             else {}
         ),
+        **({"answered": answered} if answered else {}),
     }
 
 

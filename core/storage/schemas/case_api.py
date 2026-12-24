@@ -314,6 +314,72 @@ class RecheckMarkView(BaseModel):
     run_id: str
 
 
+class ChallengeEvidenceView(BaseModel):
+    """One piece of an agent's evidence against a person's conclusion."""
+
+    text: str
+    finding_ids: list[str] = []
+    run_id: Optional[str] = None
+    at: Optional[str] = None
+
+
+class ChallengeRunView(BaseModel):
+    run_id: str
+    name: str = ""
+
+
+class ChallengeAnswerView(BaseModel):
+    """A person's answer to a challenge (#7006). ``by`` is a principal;
+    ``by_name`` is read from it live. ``via`` is ``console`` or ``dev_mode``."""
+
+    by: Optional[str] = None
+    by_name: str
+    via: str
+    at: str
+    answer: Literal["keep", "change", "no_longer_holds"]
+    reason: str = ""
+    # The conclusion that stands after it; null when it no longer holds.
+    conclusion: Optional[str] = None
+    # The conclusion it replaced: Change and no longer holds.
+    replaced: Optional[str] = None
+    then: Literal["open", "closed"]
+    by_close: bool = False
+
+
+class CaseChallengeView(BaseModel):
+    """An agent's challenge to a person's conclusion on this case's row, open
+    or answered (#7005, #7006). ``raised_at`` names it in an answer."""
+
+    case_id: str
+    raised_at: str
+    conclusion: str
+    stood_category: str
+    stood_by: str
+    evidence: list[ChallengeEvidenceView] = []
+    finding_ids: list[str] = []
+    runs: list[ChallengeRunView] = []
+    open: bool
+    answered: Optional[ChallengeAnswerView] = None
+
+
+class CarriedChallengeView(BaseModel):
+    """A challenge on a case merged into this one, open or answered (D32). It
+    is answered on its source's row. ``restricted``: the caller can't read the source, and
+    every other field is absent."""
+
+    restricted: bool = False
+    case_id: Optional[str] = None
+    raised_at: Optional[str] = None
+    conclusion: Optional[str] = None
+    stood_category: Optional[str] = None
+    stood_by: Optional[str] = None
+    evidence: list[ChallengeEvidenceView] = []
+    finding_ids: list[str] = []
+    runs: list[ChallengeRunView] = []
+    open: bool = True
+    answered: Optional[ChallengeAnswerView] = None
+
+
 class CaseDetailResponse(CaseSchema):
     """``GET /cases/{id}`` — the case, its combined state, and the runs on it."""
 
@@ -336,6 +402,10 @@ class CaseDetailResponse(CaseSchema):
     owner_cannot_read: Optional[bool] = None
     handoff: Optional[CaseHandoffView] = None
     alarm: Optional[CaseAlarmView] = None
+    # The challenge on this case's conclusion, open or last answered (#7006).
+    challenge: Optional[CaseChallengeView] = None
+    # Challenges on cases merged into this one, answered on their own rows (D32).
+    carried_challenges: list[CarriedChallengeView] = []
 
 
 class CaseRuleCard(BaseModel):
@@ -521,6 +591,38 @@ class CaseCloseResponse(BaseModel):
     closure: CaseClosureInfoSchema
     # Set when this close's conclusion did not stand: a person's stands (#7004).
     standing_conclusion: Optional[StandingConclusion] = None
+    # Set when this person's close answered an open challenge (#7006).
+    answered: Optional[ChallengeAnswerView] = None
+
+
+class ChallengeAnswerResponse(BaseModel):
+    """A challenge answered (#7006): the answer, and the case's status now."""
+
+    success: bool
+    answered: ChallengeAnswerView
+    status: str
+
+
+class ChallengeAnswerRefusal(BaseModel):
+    """An answer refused; nothing was written. ``answered`` is the answer
+    already given, on a second answer to the same challenge."""
+
+    detail: str
+    code: str
+    answered: Optional[ChallengeAnswerView] = None
+    # The open challenge a close would answer, when the close did not name it.
+    raised_at: Optional[str] = None
+
+
+class CloseStopRun(BaseModel):
+    run_id: str
+    label: str
+
+
+class CaseCloseStopsResponse(BaseModel):
+    """The runs a person's close of this case now would stop (#7006)."""
+
+    runs: list[CloseStopRun] = []
 
 
 class CaseEscalationsResponse(BaseModel):

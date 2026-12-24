@@ -17,7 +17,11 @@ from core.cases.case_record import headline
 from core.cases.closure import (
     CHANNEL_AGENT,
     REASON_NONE,
+    answer_view,
+    conclusion_author,
+    open_challenge,
     person_concluded,
+    principal_name,
     trust_word,
 )
 from core.cases.combined_state import budget_health as _budget_health
@@ -152,6 +156,80 @@ def closure_view(closure: Optional[CaseClosureInfo]) -> Optional[dict]:
         # A person's conclusion, which stands through a reopen (#7004).
         "person_conclusion": session is not None and person_concluded(session, closure),
     }
+
+
+def challenge_view(session, closure: Optional[CaseClosureInfo]) -> Optional[dict]:
+    """The challenge on the closure row, open or answered, as the case page shows
+    it (#7006): the agent's conclusion, its evidence, its runs by name, and who
+    answered, named live."""
+    challenge = getattr(closure, "challenge", None)
+    if session is None or not isinstance(challenge, dict):
+        return None
+    stood = challenge.get("stood") or {}
+    runs = [str(run) for run in challenge.get("runs") or [] if run]
+    return {
+        "case_id": closure.case_id,
+        "raised_at": str(challenge.get("raised_at") or ""),
+        "conclusion": challenge.get("conclusion") or "",
+        "stood_category": stood.get("category") or "",
+        # Who made the challenged conclusion, from its stored principal: an
+        # answer may since have made someone else the closer.
+        "stood_by": (
+            principal_name(session, stood["closed_by"])
+            if stood.get("closed_by")
+            else conclusion_author(closure)
+        ),
+        "evidence": [
+            {
+                "text": str(piece.get("text") or ""),
+                "finding_ids": list(piece.get("finding_ids") or []),
+                "run_id": piece.get("run_id"),
+                "at": piece.get("at"),
+            }
+            for piece in challenge.get("evidence") or []
+            if isinstance(piece, dict)
+        ],
+        "finding_ids": list(challenge.get("finding_ids") or []),
+        "runs": [
+            {"run_id": run, "name": _run_name(session, closure.case_id, run) or ""}
+            for run in runs
+        ],
+        "open": open_challenge(closure) is not None,
+        "answered": answer_view(session, challenge.get("answered")),
+    }
+
+
+def carried_challenges(session, case_id: str) -> list[dict]:
+    """Challenges on the cases merged into this one, at any depth, open or
+    answered (#7006, D32): each stays on its source's row. A source the caller
+    can't read is a placeholder naming nothing."""
+    from core.auth.permissions import may_read_case
+    from core.storage.models import Case, CaseRelationship
+
+    if session is None:
+        return []
+    found, seen, frontier = [], {case_id}, [case_id]
+    while frontier:
+        sources = [
+            source
+            for (source,) in session.query(CaseRelationship.case_id).filter(
+                CaseRelationship.related_case_id.in_(frontier),
+                CaseRelationship.relationship_type == "merged_into",
+            )
+            if source not in seen
+        ]
+        seen.update(sources)
+        frontier = sources
+        for source in sources:
+            closure = session.get(CaseClosureInfo, source)
+            if not isinstance(getattr(closure, "challenge", None), dict):
+                continue
+            case = session.get(Case, source)
+            if case is None or not may_read_case(case):
+                found.append({"restricted": True})
+                continue
+            found.append({**challenge_view(session, closure), "restricted": False})
+    return found
 
 
 def run_cap(run: WorkflowRun) -> float:

@@ -50,6 +50,7 @@ import { BlindSpots, CheckedList, blindSpotsOf } from './RunChecks'
 import { EvidenceCard, IOCsCard } from './CaseSections'
 import { FeedIndicators } from './FeedIndicators'
 import { CloseCaseDialog, type ClosureCategory } from './ClosureFields'
+import { ChallengeCard, RestrictedChallenge, type CarriedChallenge, type CaseChallenge } from './ChallengeCard'
 import { CaseSide } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
@@ -1358,6 +1359,8 @@ export function CasePage({
   openedFrom = null,
   recheck = null,
   reviewersDiffer = false,
+  challenge = null,
+  carriedChallenges = [],
   phase,
   error,
   pageKey,
@@ -1397,6 +1400,10 @@ export function CasePage({
   recheck?: { source: string; closed_at: string; run_id: string } | null
   /** A later review disagreed. Names nobody. */
   reviewersDiffer?: boolean
+  /** The challenge on this case's conclusion, open or last answered (#7006). */
+  challenge?: CaseChallenge | null
+  /** Challenges on cases merged into this one, open or answered, answered on their own rows. */
+  carriedChallenges?: CarriedChallenge[]
   phase: Phase
   error: string | null
   /** Route key stored as page_context. Cases passes `cases`; the drawer passes SocConsole's current. */
@@ -2236,6 +2243,17 @@ export function CasePage({
       </button>
     </div>
   )
+  // The challenge beside the conclusion it questions, and any carried from a merged case (#7006).
+  const challengeBlock = (
+    <>
+      {challenge && (challenge.open || challenge.answered) && (
+        <ChallengeCard key={`${challenge.case_id}:${challenge.raised_at}`} challenge={challenge} caseClosed={closed} canAnswer={canWrite} canClose={canClose} onAnswered={() => { onChanged(); void loadNeeds() }} />
+      )}
+      {carriedChallenges.map((one, n) => one.restricted || !one.case_id
+        ? <RestrictedChallenge key={`restricted-${n}`} />
+        : <ChallengeCard key={`${one.case_id}:${one.raised_at}`} challenge={one} caseClosed={closed} canAnswer={canWrite} canClose={canClose} carriedFrom={one.case_id} onAnswered={() => { onChanged(); void loadNeeds() }} />)}
+    </>
+  )
   const needsBlock = (
     <CaseNeeds
       key={id} // Show all is per case
@@ -2485,6 +2503,7 @@ export function CasePage({
                     </div>
                   )}
                 </section>
+                {challengeBlock}
                 {report && <ReportCard key={runId} report={report} />}
                 <GuideCard fold={fold} runId={runId} linked={linkedFindings} />
                 {startedCard}
@@ -2503,6 +2522,7 @@ export function CasePage({
                     {closure.verdict && reasonSource(closure) && <span className="case-closed-line">{reasonSource(closure)}</span>}
                   </section>
                 )}
+                {challengeBlock}
                 {verdict && <VerdictBlock verdict={verdict} card />}
                 {startedCard}
                 {running && <NowCard fold={fold} phase={foldPhase} watch={watch} />}
@@ -2685,6 +2705,7 @@ export function CasePage({
             id={id}
             evidenceOpened={evidenceOpened}
             expected={c ? { status: c.stored.status } : undefined}
+            challenge={challenge}
             onIndicatorsWritten={onFeedWrite}
             onClose={() => setClosing(false)}
             onClosed={() => { void loadNeeds(); afterClose(); onChanged() }}

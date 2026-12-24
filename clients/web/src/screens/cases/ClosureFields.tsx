@@ -9,6 +9,7 @@ import { CaseConflicts, type CaseConflict } from './CaseConflicts'
 import { FeedIndicators } from './FeedIndicators'
 import { caseConflicts, errorDetail } from './caseFormat'
 import { CLOSURE_CATEGORIES } from './useCases'
+import { AnswerLine, CloseStops, conclusionLabel, firstAnswer, type CaseChallenge, type ChallengeAnswered } from './ChallengeCard'
 
 /** What a closer says a Case turned out to be. `duplicate` is bookkeeping rather
  *  than a determination, so it records a category and mints no verdict. */
@@ -93,10 +94,12 @@ export function ClosureDispositionNote({ caseId, active }: { caseId: string; act
 }
 
 /** The category and reason a Case is closed with; shared by Edit and Close so the rule has one home. */
-export function ClosureFields({ category, reason, cause, onCategory, onReason, onCause }: {
+export function ClosureFields({ category, reason, cause, reasonRequired = false, onCategory, onReason, onCause }: {
   category: ClosureChoice
   reason: string
   cause: string
+  /** The close answers a challenge, so a reason is needed whatever the category. */
+  reasonRequired?: boolean
   onCategory: (c: ClosureCategory) => void
   onReason: (r: string) => void
   onCause: (c: string) => void
@@ -133,7 +136,7 @@ export function ClosureFields({ category, reason, cause, onCategory, onReason, o
           onChange={(e) => onReason(e.target.value)}
           placeholder={category === 'false_positive'
             ? 'The scanner runs from that host every Sunday…'
-            : 'Optional — what a reader should know about how this ended.'}
+            : reasonRequired ? 'Required — why, against the agent’s evidence.' : 'Optional — what a reader should know about how this ended.'}
           style={{ resize: 'vertical' }}
         />
         <span className="text-[11.5px] font-normal normal-case tracking-normal text-tx-3 leading-[1.45]">
@@ -150,10 +153,12 @@ export function ClosureFields({ category, reason, cause, onCategory, onReason, o
  *  Calls only the close endpoint, which sets the status itself.
  *  `evidenceOpened` is sent only when the caller passes it. The list's close goes through `closurePayload` and leaves the field off.
  *  `expected` is what the person was looking at; if it moved, the close is refused and "Go ahead anyway" sends it without. */
-export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, expected, onClose, onClosed, onStale, onIndicatorsWritten }: {
+export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, expected, challenge, onClose, onClosed, onStale, onIndicatorsWritten }: {
   open: boolean
   id: string
   title?: string
+  /** An open challenge to the conclusion: this close answers it, so it needs a reason (#7006). */
+  challenge?: CaseChallenge | null
   /** A "really seen" box was ticked or unticked here; it is written at once, closed or not. */
   onIndicatorsWritten?: () => void
   /** This session opened the Evidence section before the close. Omitted, the body does not carry the flag. */
@@ -170,6 +175,8 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [conflicts, setConflicts] = useState<CaseConflict[]>([])
+  const [first, setFirst] = useState<ChallengeAnswered | null>(null)
+  const answering = challenge?.open ? challenge : null
 
   useEffect(() => {
     if (open) {
@@ -178,12 +185,14 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
       setCause('')
       setErr('')
       setConflicts([])
+      setFirst(null)
     }
   }, [open])
 
   const submit = async (compare: boolean) => {
     if (!category) return
     const problem = closureProblem(category, reason)
+      ?? (answering && !reason.trim() ? 'A challenge is open, and closing answers it: say why.' : null)
     if (problem) { setErr(problem); return }
     setBusy(true)
     setErr('')
@@ -193,13 +202,18 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
         ...closurePayload(category, reason, cause),
         ...(evidenceOpened === undefined ? {} : { evidence_opened: evidenceOpened }),
         ...(compare && expected ? { expected } : {}),
+        ...(answering ? { answers_challenge: answering.raised_at } : {}),
       })
       onClosed()
       onClose()
     } catch (e) {
       const moved = caseConflicts(e)
+      const prior = firstAnswer(e)
       if (moved) {
         setConflicts(moved)
+        onStale?.()
+      } else if (prior) {
+        setFirst(prior)
         onStale?.()
       } else {
         setErr(errorDetail(e, 'Couldn’t close the case'))
@@ -212,7 +226,14 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
   return (
     <Popup open={open} onClose={onClose} title={title} width={480}>
       <div className="flex flex-col gap-3.5">
-        <ClosureFields category={category} reason={reason} cause={cause} onCategory={setCategory} onReason={setReason} onCause={setCause} />
+        {answering && (
+          <div className="text-[13px] leading-[1.45]" style={{ color: 'var(--tx1)' }}>
+            An agent challenged {answering.stood_by}’s {conclusionLabel(answering.stood_category)}: it would conclude {conclusionLabel(answering.conclusion)}.
+            {' '}Closing answers it — {conclusionLabel(answering.stood_category)} keeps the conclusion, anything else changes it — and your reason goes on the record with the answer.
+          </div>
+        )}
+        {first && <div className="case-page"><AnswerLine answered={first} /></div>}
+        <ClosureFields category={category} reason={reason} cause={cause} reasonRequired={!!answering} onCategory={setCategory} onReason={setReason} onCause={setCause} />
         {conflicts.length > 0 && (
           <CaseConflicts conflicts={conflicts} lead="This case changed after you looked. Nothing was saved, and what you typed is still here.">
             <button className="btn" onClick={() => void submit(false)} disabled={busy}>Go ahead anyway</button>
@@ -221,6 +242,7 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
         {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
         {open && <FeedIndicators caseId={id} variant="dialog" onWritten={onIndicatorsWritten} />}
         <ClosureDispositionNote caseId={id} active={open} />
+        {answering && <div className="case-page"><CloseStops caseId={id} active={open} /></div>}
         <div className="flex justify-end gap-2.5">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
           <button className="btn primary" onClick={() => void submit(true)} disabled={busy || !category || conflicts.length > 0}>{busy ? 'Closing…' : 'Close case'}</button>

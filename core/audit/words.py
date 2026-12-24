@@ -329,6 +329,21 @@ def _need(p: Mapping[str, Any]) -> str:
 
 def _challenge(p: Mapping[str, Any]) -> str:
     """An agent's challenge to a person's conclusion (#7005); its evidence is beside the hash."""
+    if p.get("event") == "answered":
+        # A person's answer (#7006); who is the entry's actor, the reason beside the hash.
+        now, was = _word(str(p.get("conclusion") or "")), _word(
+            str(p.get("replaced") or "")
+        )
+        then = (
+            ", and kept working"
+            if p.get("then") == "open"
+            else ", by closing the case" if p.get("by_close") else ""
+        )
+        if p.get("answer") == "keep":
+            return f"Answered a challenge: kept {now or 'the conclusion'}{then}"
+        if p.get("answer") == "no_longer_holds":
+            return f"Answered a challenge: {was or 'the conclusion'} no longer holds"
+        return f"Answered a challenge: changed {was or 'the conclusion'} to {now}{then}"
     would = _word(str(p.get("conclusion") or "")) or "otherwise"
     if p.get("event") == "evidence":
         return f"Added evidence to the challenge: it would conclude {would}" + (

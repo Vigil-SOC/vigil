@@ -3286,9 +3286,13 @@ CHALLENGE_GROUP = "challenge"
 def _challenge_entries(
     wanted: Optional[str],
 ) -> tuple[List[Dict[str, Any]], set[str]]:
-    """One open_case item per case with an open challenge, whatever runs or asks
-    it holds, and the ids of those the caller can't read: each of those gives
-    the placeholder line instead. Nothing ends one yet: answering is #7006's."""
+    """One open_case item per open challenge, whatever runs or asks its case
+    holds, and the ids of the cases the caller can't read: each of those gives
+    the placeholder line instead. A person's answer ends one (#7006).
+
+    A challenge on a case merged into another stays on its source's row and is
+    listed against the surviving case, naming the source (D32), as a merged
+    run's wait is (#6970). Asked for one case, an unreadable one is left out."""
     from core.cases.closure import conclusion_author, open_challenge
     from core.storage.models import CaseClosureInfo
 
@@ -3297,22 +3301,44 @@ def _challenge_entries(
             Case, Case.case_id == CaseClosureInfo.case_id
         )
         query = query.filter(CaseClosureInfo.challenge.isnot(None))
-        if wanted:
-            query = query.filter(CaseClosureInfo.case_id == wanted)
         found = {
             closure.case_id: (challenge, title, conclusion_author(closure))
             for closure, title in query
             if (challenge := open_challenge(closure)) is not None
         }
-    hidden, _readers = _restricted_cases(set(found))
+    merges = _merges() if found else {}
+
+    def surviving(case_id: str) -> str:
+        seen = {case_id}
+        while moves := merges.get(case_id):
+            case_id = moves[-1][1]
+            if case_id in seen:
+                break
+            seen.add(case_id)
+        return case_id
+
+    listed = {case_id: surviving(case_id) for case_id in found}
+    if wanted:
+        found = {c: v for c, v in found.items() if listed[c] == wanted}
+    # A carried challenge is listed under the surviving case's title.
+    moved = {listed[c] for c in found if listed[c] != c}
+    titles: Dict[str, str] = {}
+    if moved:
+        with get_db_manager().session_scope() as session:
+            titles = dict(
+                session.query(Case.case_id, Case.title).filter(Case.case_id.in_(moved))
+            )
+    hidden, _readers = _restricted_cases(set(found) | {listed[c] for c in found})
     items: List[Dict[str, Any]] = []
-    for case_id, (challenge, title, author) in found.items():
+    unreadable: set[str] = set()
+    for source, (challenge, title, author) in found.items():
+        case_id = listed[source]
         created = str(challenge.get("raised_at") or "")
         item: Dict[str, Any] = {
             "kind": "open_case",
             "group": CHALLENGE_GROUP,
             "source_id": case_id,
-            "title": title or case_id,
+            "title": titles.get(case_id, title) or case_id,
             "reason": "",
             "created_at": created,
             "reversibility": REVERSIBLE,
@@ -3323,9 +3349,12 @@ def _challenge_entries(
             "checkpoint_id": None,
             "checkpoint_class": None,
             "hypotheses": [],
-            "_ord": (_CHALLENGE_RANK, created or "\uffff", case_id),
+            "_ord": (_CHALLENGE_RANK, created or "\uffff", source),
         }
-        if case_id in hidden:
+        if source in hidden or case_id in hidden:
+            if wanted:
+                continue
+            unreadable.add(source if source in hidden else case_id)
             # The line a hidden ask gets: no case, run, group or words.
             item.update(
                 group=None,
@@ -3345,8 +3374,11 @@ def _challenge_entries(
         would = str(challenge.get("conclusion") or "").replace("_", " ")
         # Short enough for a Home card's two lines; the evidence is on the case.
         item["reason"] = f"Challenged: {who}'s {was}. An agent would conclude {would}"
+        if source != case_id:
+            # Last, so a Home card's two lines keep the challenge itself.
+            item["reason"] += f". From merged case {source}"
         items.append(item)
-    return items, set(found) & hidden
+    return items, unreadable
 
 
 def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:

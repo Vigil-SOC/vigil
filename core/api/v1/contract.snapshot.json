@@ -1124,6 +1124,112 @@
         "title": "ByStatusResponse",
         "type": "object"
       },
+      "CarriedChallengeView": {
+        "description": "A challenge on a case merged into this one, open or answered (D32). It\nis answered on its source's row. ``restricted``: the caller can't read the source, and\nevery other field is absent.",
+        "properties": {
+          "answered": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeAnswerView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ChallengeEvidenceView"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "finding_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Finding Ids",
+            "type": "array"
+          },
+          "open": {
+            "default": true,
+            "title": "Open",
+            "type": "boolean"
+          },
+          "raised_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raised At"
+          },
+          "restricted": {
+            "default": false,
+            "title": "Restricted",
+            "type": "boolean"
+          },
+          "runs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ChallengeRunView"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "stood_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stood By"
+          },
+          "stood_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stood Category"
+          }
+        },
+        "title": "CarriedChallengeView",
+        "type": "object"
+      },
       "CaseAlarmView": {
         "description": "A confirmed attack's alarm on the case (#7019). Read only.\n\n``owed``: its owner has yet to acknowledge it. ``unclaimed``: nobody current\nhas it. ``held``: ``holder`` has it. ``ended``: closed or cleared, with how.",
         "properties": {
@@ -1287,8 +1393,91 @@
         "title": "CaseAlarmView",
         "type": "object"
       },
+      "CaseChallengeView": {
+        "description": "An agent's challenge to a person's conclusion on this case's row, open\nor answered (#7005, #7006). ``raised_at`` names it in an answer.",
+        "properties": {
+          "answered": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeAnswerView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "conclusion": {
+            "title": "Conclusion",
+            "type": "string"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ChallengeEvidenceView"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "finding_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Finding Ids",
+            "type": "array"
+          },
+          "open": {
+            "title": "Open",
+            "type": "boolean"
+          },
+          "raised_at": {
+            "title": "Raised At",
+            "type": "string"
+          },
+          "runs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ChallengeRunView"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "stood_by": {
+            "title": "Stood By",
+            "type": "string"
+          },
+          "stood_category": {
+            "title": "Stood Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "raised_at",
+          "conclusion",
+          "stood_category",
+          "stood_by",
+          "open"
+        ],
+        "title": "CaseChallengeView",
+        "type": "object"
+      },
       "CaseCloseResponse": {
         "properties": {
+          "answered": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeAnswerView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "closure": {
             "$ref": "#/components/schemas/CaseClosureInfoSchema"
           },
@@ -1794,6 +1983,14 @@
             ],
             "title": "Assignee"
           },
+          "carried_challenges": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CarriedChallengeView"
+            },
+            "title": "Carried Challenges",
+            "type": "array"
+          },
           "case_id": {
             "anyOf": [
               {
@@ -1804,6 +2001,16 @@
               }
             ],
             "title": "Case Id"
+          },
+          "challenge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseChallengeView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "closure": {
             "anyOf": [
@@ -4592,6 +4799,194 @@
         "title": "CeilingResponse",
         "type": "object"
       },
+      "ChallengeAnswerRefusal": {
+        "description": "An answer refused; nothing was written. ``answered`` is the answer\nalready given, on a second answer to the same challenge.",
+        "properties": {
+          "answered": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeAnswerView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "raised_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raised At"
+          }
+        },
+        "required": [
+          "detail",
+          "code"
+        ],
+        "title": "ChallengeAnswerRefusal",
+        "type": "object"
+      },
+      "ChallengeAnswerView": {
+        "description": "A person's answer to a challenge (#7006). ``by`` is a principal;\n``by_name`` is read from it live. ``via`` is ``console`` or ``dev_mode``.",
+        "properties": {
+          "answer": {
+            "enum": [
+              "keep",
+              "change",
+              "no_longer_holds"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "by_close": {
+            "default": false,
+            "title": "By Close",
+            "type": "boolean"
+          },
+          "by_name": {
+            "title": "By Name",
+            "type": "string"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "replaced": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaced"
+          },
+          "then": {
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "title": "Then",
+            "type": "string"
+          },
+          "via": {
+            "title": "Via",
+            "type": "string"
+          }
+        },
+        "required": [
+          "by_name",
+          "via",
+          "at",
+          "answer",
+          "then"
+        ],
+        "title": "ChallengeAnswerView",
+        "type": "object"
+      },
+      "ChallengeEvidenceView": {
+        "description": "One piece of an agent's evidence against a person's conclusion.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "finding_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Finding Ids",
+            "type": "array"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ChallengeEvidenceView",
+        "type": "object"
+      },
+      "ChallengeRunView": {
+        "properties": {
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "ChallengeRunView",
+        "type": "object"
+      },
       "ClosureCategory": {
         "description": "What closing the Case determined.\n\n``UNSPECIFIED`` is the one that is not a determination. It exists because\nthe console closes a Case by setting its status and asks for no category,\nand the alternative to recording that plainly is either dropping the close\nfrom memory or picking a determination on the analyst's behalf. Recorded, it\nreads as what it is \u2014 closed, no reason stated \u2014 and becomes an inconclusive\nVerdict rather than a claim nobody made.",
         "enum": [
@@ -4607,6 +5002,18 @@
       "ClosureInfo": {
         "description": "Close case with metadata.\n\nNo ``closed_by`` and no channel: who closed it, and whether that was the\nconsole cookie, come from the session. A client-supplied name or kind\nwould let any caller claim an analyst concluded.",
         "properties": {
+          "answers_challenge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `raised_at` of the open challenge this person's close answers (#7006): Keep when it states the challenged conclusion, Change otherwise, with this close's reason. A person's close that states a conclusion over an open challenge must name it.",
+            "title": "Answers Challenge"
+          },
           "closure_category": {
             "$ref": "#/components/schemas/ClosureCategory"
           },
@@ -11500,6 +11907,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeAnswerRefusal"
+                }
+              }
+            },
+            "description": "Not a person in the console: answer on the case page."
           },
           "409": {
             "content": {

@@ -2417,3 +2417,44 @@ p.reader-pick-note { padding: 0; }
 .feed-ind-figures { color: var(--tx2); }
 .feed-ind-note { margin: 4px 0 0; font-size: 11.5px; line-height: 1.45; color: var(--tx3); }
 .case-side .feed-ind-note { color: var(--tx3); }
+
+/* An agent's challenge to a person's conclusion, beside it (#7006). */
+.case-page .case-challenge {
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-gap);
+  min-width: 0;
+  padding: var(--card-pad);
+  background: var(--card-bg);
+  border: 1px solid var(--card-ln);
+  border-radius: var(--card-radius);
+}
+.case-page .case-challenge p { margin: 0; }
+.case-page .challenge-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+.case-page .challenge-title { font-size: 15px; font-weight: 600; line-height: 1.45; color: var(--tx0); overflow-wrap: anywhere; max-width: var(--text-max); }
+.case-page .challenge-evidence {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--stack-gap);
+  background: var(--stack-bg);
+  border-radius: var(--stack-radius);
+  overflow: hidden;
+}
+.case-page .challenge-evidence li { display: flex; flex-direction: column; gap: 6px; padding: 9px 12px; background: var(--stack-row-bg); font-size: 13px; min-width: 0; }
+.case-page .challenge-evidence li p { white-space: pre-line; overflow-wrap: anywhere; max-width: var(--text-max); }
+.case-page .challenge-ids { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; color: var(--tx2); min-width: 0; }
+.case-page .challenge-ids .mono { font-size: 11px; color: var(--tx1); overflow-wrap: anywhere; }
+.case-page .challenge-answer { display: flex; flex-direction: column; gap: 4px; padding-left: 10px; border-left: 2px solid var(--vio); }
+.case-page .challenge-reason { font-size: 13px; color: var(--tx0); white-space: pre-line; overflow-wrap: anywhere; max-width: var(--text-max); }
+.case-page .challenge-form { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.case-page .challenge-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--tx3); max-width: 560px; }
+.case-page .challenge-hint { font-size: 11.5px; font-weight: 400; text-transform: none; letter-spacing: normal; line-height: 1.45; }
+.case-page .challenge-then { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; color: var(--tx1); }
+.case-page .challenge-then label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.case-page .challenge-stops { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.case-page .challenge-stops ul { margin: 0; padding-left: 18px; }
+.case-page .challenge-stops li { overflow-wrap: anywhere; }
+.case-page .challenge-submit { justify-content: flex-end; max-width: 560px; }

@@ -191,8 +191,8 @@ class ChallengeOpen(ConclusionStands):
             author,
             message=f"A challenge to a person's conclusion on this case ({category}, "
             f"by {author}) is open, so no agent may close the case until a person "
-            f"answers it. Add any new evidence with {CHALLENGE_TOOL}. Nothing was "
-            "changed.",
+            f"answers it in the console. Add any new evidence with {CHALLENGE_TOOL}. "
+            "Nothing was changed.",
         )
 
 
@@ -204,12 +204,59 @@ class ChallengeRefused(Exception):
         self.message, self.code = message, code
 
 
+# How a person answers a challenge (#7006).
+ANSWER_KEEP = "keep"
+ANSWER_CHANGE = "change"
+ANSWER_NO_LONGER_HOLDS = "no_longer_holds"
+
+
+class ChallengeAnswerRefused(Exception):
+    """An answer refused before anything is written. ``status`` is the HTTP
+    code; ``answered`` the answer already given, on a second answer."""
+
+    def __init__(
+        self,
+        message: str,
+        code: str,
+        status: int = 422,
+        answered: Optional[dict] = None,
+    ):
+        super().__init__(message)
+        self.message, self.code, self.status, self.answered = (
+            message,
+            code,
+            status,
+            answered,
+        )
+
+
 def open_challenge(closure) -> Optional[dict]:
     """The challenge on this closure row while no person has answered it (#7005)."""
     challenge = getattr(closure, "challenge", None)
     if not isinstance(challenge, dict) or challenge.get("answered"):
         return None
     return challenge
+
+
+def principal_name(session, principal_id: Optional[str]) -> str:
+    """A person's name read live from their principal, so an erasure reaches it."""
+    from core.storage.models import Principal, User
+
+    if not principal_id:
+        return "a person"
+    principal = session.get(Principal, principal_id)
+    if principal is not None and (principal.label or "").strip():
+        return principal.label.strip()
+    user = session.query(User.username).filter(User.principal_id == principal_id)
+    row = user.first()
+    return row[0] if row else "a person"
+
+
+def answer_view(session, answered: Optional[dict]) -> Optional[dict]:
+    """A stored answer as callers show it: the answerer named live (#7006)."""
+    if not isinstance(answered, dict):
+        return None
+    return {**answered, "by_name": principal_name(session, answered.get("by"))}
 
 
 def closure_says_real(category: str | None) -> bool | None:
@@ -230,10 +277,16 @@ __all__: Sequence[str] = (
     "CHANNEL_COOKIE",
     "CHANNEL_JIRA",
     "CHALLENGE_TOOL",
+    "ANSWER_CHANGE",
+    "ANSWER_KEEP",
+    "ANSWER_NO_LONGER_HOLDS",
     "CLOSURE_OUTCOMES",
+    "ChallengeAnswerRefused",
     "ChallengeOpen",
     "ChallengeRefused",
     "ClosedByKind",
+    "answer_view",
+    "principal_name",
     "ClosureCategory",
     "ConclusionStands",
     "FalsePositiveCause",

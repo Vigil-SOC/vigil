@@ -661,6 +661,11 @@ def _detail(entry: Mapping[str, Any], text: str) -> str:
         return _closing_detail(entry, text)
     beside = _short(entry.get("operator_text"))
     if action == "case.challenge":
+        payload = entry.get("payload") or {}
+        if payload.get("event") == "answered":
+            # The person's reason, and how they signed in (#7006).
+            via = "Dev-mode local account" if payload.get("via") == "dev_mode" else None
+            return _join(text, f"Reason: {beside}" if beside else None, via)
         # The evidence, and the alerts it cites (#7005).
         ids = (entry.get("payload") or {}).get("finding_ids")
         n = len(ids) if isinstance(ids, list) else 0
