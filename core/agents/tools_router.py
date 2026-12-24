@@ -43,8 +43,7 @@ from core.integrations import bindings
 from core.integrations.mcp.registry import MCPRegistry
 from core.integrations.mcp.surface import acting_as
 from core.llm.tool_schemas import CALL_INTEGRATION_TOOL
-from core.response import emulation
-from core.response import containment
+from core.response import containment, emulation
 from core.response.approval_service import (
     ActionStatus,
     ApprovalService,

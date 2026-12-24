@@ -1637,8 +1637,8 @@ def _executed_act(entry: Dict[str, Any], vendor_id: str, field: Optional[str], k
 def _direct_row(tool: str, args: Dict[str, Any], claims) -> Optional[PendingAction]:
     from core.cases.case_access import run_case_id
     from core.response.approval_service import case_ids_for
-    from core.response.checkpoints import proposer_principal_id
     from core.response.ceiling import autonomy_permit, read_ceiling
+    from core.response.checkpoints import proposer_principal_id
     from core.storage.unit_of_work import unit_of_work
 
     found = _direct_carrier(tool)
