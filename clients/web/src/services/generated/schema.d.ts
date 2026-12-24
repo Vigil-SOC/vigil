@@ -23741,8 +23741,12 @@ export interface components {
         TeamDetail: {
             /** Archived */
             archived: boolean;
+            /** Can Invite */
+            can_invite?: boolean | null;
             /** Id */
             id: string;
+            /** Invite Blocked */
+            invite_blocked?: ("permission" | "archived" | "grant") | null;
             /** Is Default */
             is_default: boolean;
             /** Members */
@@ -23795,8 +23799,12 @@ export interface components {
         TeamOut: {
             /** Archived */
             archived: boolean;
+            /** Can Invite */
+            can_invite?: boolean | null;
             /** Id */
             id: string;
+            /** Invite Blocked */
+            invite_blocked?: ("permission" | "archived" | "grant") | null;
             /** Is Default */
             is_default: boolean;
             /** Name */
