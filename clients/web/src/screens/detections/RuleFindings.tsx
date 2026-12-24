@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { format } from 'date-fns'
 import { detectionRulesApi } from '../../services/api'
 
@@ -34,7 +35,7 @@ export default function RuleFindings({ ruleId, onOpen }: { ruleId: number; onOpe
     let live = true
     detectionRulesApi.ruleFindings(ruleId)
       .then((res) => { if (live) { setData(res.data as Listing); setError(null) } })
-      .catch((e) => { if (live) setError(errorText(e, 'Findings did not load.')) })
+      .catch((e) => { if (live) setError(refusalOf(e) === 'permission' ? 'Findings not shown: your role can’t read them.' : errorText(e, 'Findings did not load.')) })
     return () => { live = false }
   }, [ruleId])
 
