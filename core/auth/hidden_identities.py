@@ -28,6 +28,7 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import json
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -389,11 +390,56 @@ def hidden_evidence(evidence: Any) -> Dict[str, Any]:
     }
 
 
-def hide(body: Any) -> Any:
+def hide(body: Any, known: Iterable[Any] = ()) -> Any:
     """``body`` with every identity value a hidden-identity person may not see
-    replaced. Raises on any error; the caller refuses the reply."""
+    replaced. Raises on any error; the caller refuses the reply.
+
+    ``known`` is more of the body's world, read for known values only and never
+    rewritten or returned: a chat block or stored message names no entity
+    fields, so its run's tool results (:func:`call_results`) are passed here."""
     hider = _Hider()
+    for extra in known:
+        hider.collect(extra)
     hider.collect(body)
     hider.link()
     hider.compile()
     return hider.rewrite(body)
+
+
+# A ledger call's result as the model read it (services/agent/core/security.ts):
+# the wrapper, a "N row(s) from …" line, then the rows as JSON, perhaps cut.
+_WRAPPER = re.compile(r"^\s*<vigil:tool_result[^>]*>\s*|\s*</vigil:tool_result>\s*$")
+_ROWS_LINE = re.compile(r"^\d+ rows?\b[^\n]*\n")
+_STRING = r'"((?:[^"\\]|\\.){1,256})"'
+# A field and its string, or its list of strings (usernames: [...]).
+_PAIR = re.compile(
+    rf'"([A-Za-z_ ]{{2,40}})"\s*:\s*(?:{_STRING}|\[((?:\s*{_STRING}\s*,?)*))'
+)
+_ITEM = re.compile(_STRING)
+
+
+def call_results(events: Optional[Iterable[Dict[str, Any]]]) -> List[Any]:
+    """What each call of a run's ledger returned, as values for ``hide(known=)``.
+    A result that is not whole JSON (cut at its cap) still gives its
+    ``"field": "value"`` pairs, so a cut list's names are known too."""
+    out: List[Any] = []
+    for event in events or ():
+        result = (event.get("payload") or {}).get("result")
+        if event.get("kind") != "call" or not isinstance(result, str):
+            continue
+        body = _ROWS_LINE.sub("", _WRAPPER.sub("", result), count=1)
+        try:
+            out.append(json.loads(body))
+        except ValueError:
+            pairs: Dict[str, List[str]] = {}
+            for m in _PAIR.finditer(body):
+                items = [m.group(2)] if m.group(2) is not None else []
+                items += _ITEM.findall(m.group(3) or "")
+                for value in items:
+                    try:
+                        value = json.loads(f'"{value}"')
+                    except ValueError:
+                        pass
+                    pairs.setdefault(m.group(1), []).append(value)
+            out += [pairs, body]
+    return out

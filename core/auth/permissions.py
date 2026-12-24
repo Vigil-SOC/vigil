@@ -515,8 +515,10 @@ SEARCH_HIDDEN = (
     "address would confirm it. Filter by severity, source or state instead"
 )
 # Set on the request scope when this reply is to be hidden; read by the reply
-# edge (services/api/middleware/hidden_identities.py), never by a handler.
+# edge (services/api/middleware/hidden_identities.py). A handler may read it
+# only to put the reply's extra known values (hide(known=)) under KNOWN_SCOPE_KEY.
 HIDE_SCOPE_KEY = "vigil.hide_identities"
+KNOWN_SCOPE_KEY = "vigil.hide_known"
 
 
 def covered(endpoint: Optional[Callable] = None, *, hides: bool = False) -> Callable:
