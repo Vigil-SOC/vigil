@@ -54,6 +54,7 @@ from core.auth.medic_notices import register as register_medic_notices
 from core.auth.permissions import hidden_identity_gate
 from core.cases.indicator_notices import register as register_indicator_notices
 from core.cases.run_retry import register as register_budget_notice
+from core.cases.slack_thread import register as register_chat_delivery
 from core.kev import register as register_kev_notice
 from core.platform.monitoring import (
     get_metrics_response,
@@ -61,7 +62,6 @@ from core.platform.monitoring import (
     require_metrics_token,
 )
 from core.response.containment import register as register_ceiling_cap
-from core.cases.slack_thread import register as register_chat_delivery
 from core.storage.connection import MissingPostgresPasswordError
 from core.telemetry import configure_logging, init_telemetry
 from core.version import __version__
