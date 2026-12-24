@@ -784,6 +784,61 @@ class ApprovalService:
             logger.error("DB error listing actions: %s", e)
             return []
 
+    def list_on_case(
+        self,
+        case_id: str,
+        statuses: Optional[Sequence[ActionStatus]] = None,
+        workflow_run_id: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> List[PendingAction]:
+        """The actions on ``case_id``, newest first, as the caller may see them.
+
+        Which actions are on a case is ``_case_ids_for_action``'s rule, as
+        ``needs_you`` applies it. SQL keeps the rows that could link to the case
+        by any of its links, and the rule decides among them in Python. The
+        case, the other filters and the caller's visibility all apply before
+        ``limit``, which counts returned actions only. A database error raises:
+        unlike ``list_actions``, an unreadable list is not an empty one.
+        """
+        stmt = select(ApprovalActionRow)
+        if statuses:
+            stmt = stmt.where(ApprovalActionRow.status.in_([s.value for s in statuses]))
+        if workflow_run_id:
+            stmt = stmt.where(ApprovalActionRow.workflow_run_id == workflow_run_id)
+        params = ApprovalActionRow.parameters
+        stmt = stmt.where(
+            or_(
+                params["case_ids"].contains([case_id]),
+                params["case_id"].astext == case_id,
+                ApprovalActionRow.workflow_run_id.in_(
+                    select(WorkflowRun.run_id).where(
+                        WorkflowRun.trigger_context["case_id"].astext == case_id
+                    )
+                ),
+                params["investigation_id"].astext.in_(
+                    select(Investigation.investigation_id).where(
+                        Investigation.case_id == case_id
+                    )
+                ),
+                # An alert of the action's is on this case.
+                text(
+                    "EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+                    "CASE WHEN jsonb_typeof(approval_actions.evidence) = 'array' "
+                    "THEN approval_actions.evidence ELSE '[]'::jsonb END) AS e(v) "
+                    "JOIN case_findings cf ON cf.finding_id = e.v "
+                    "WHERE cf.case_id = :case_id)"
+                ).bindparams(case_id=case_id),
+            )
+        ).order_by(ApprovalActionRow.created_at.desc())
+        with get_db_manager().session_scope() as session:
+            candidates = [
+                _row_to_pending(r) for r in session.execute(stmt).scalars().all()
+            ]
+        actions = on_case(candidates, case_id)
+        # Asked by case, a case the caller can't read has nothing to show.
+        actions = [a for a in screen_actions(actions) if not a.restricted]
+        return actions[:limit] if limit else actions
+
     def list_stale_pending(self, cutoff: datetime) -> List[str]:
         """Ids of pending actions created before ``cutoff``, oldest first.
 
