@@ -9,6 +9,8 @@ const FINDING_IP_KEYS = [
 
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
 const IPV6ISH = /^[0-9a-f:.]+$/i
+// an internal address as a hidden-identity person reads it: `internal · servers · IP-7KQ2M9XD`
+const PSEUDONYM = /(^|\s)IP-[A-Z2-7]{8}$/
 
 /** a loose shape check; the backend does the real validation */
 export function looksLikeIp(value: string): boolean {
@@ -27,7 +29,7 @@ export function findingIps(ec: Record<string, unknown> | null | undefined): stri
     for (const v of values) {
       if (typeof v !== 'string') continue
       const ip = v.trim()
-      if (!ip || !looksLikeIp(ip) || seen.has(ip.toLowerCase())) continue
+      if (!ip || !(looksLikeIp(ip) || PSEUDONYM.test(ip)) || seen.has(ip.toLowerCase())) continue
       seen.add(ip.toLowerCase())
       out.push(ip)
     }

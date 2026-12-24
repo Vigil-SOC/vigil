@@ -1762,13 +1762,16 @@ def asks_first(names: Iterable[str]) -> frozenset[str]:
 STOPPED = "Stopped"
 
 
-# Own tools that change what Vigil detects: held to the ceiling as reversible
-# (#3949). Fixed here, not a stored class an operator could loosen to read.
+# Own tools that change what Vigil detects (#3949), or confirm a feed indicator
+# was seen (#6969): held to the ceiling as reversible. Fixed here, not a stored
+# class an operator could loosen to read.
 def _own_reversible(tool: str, args: Optional[Mapping[str, Any]]) -> Optional[str]:
     """Why the call is refused unless the run may act, or None for an ordinary write."""
     held = "and the autonomy ceiling does not let a run no person started make it"
     if tool == "detection_rule_exception":
         return f"{tool} changes what a rule detects, {held}"
+    if tool == "confirm_case_indicator":
+        return f"{tool} changes what Vigil reports an indicator was seen, {held}"
     exceptions = (args or {}).get("exceptions")
     if tool == "save_detection_rule" and isinstance(exceptions, Mapping):
         if any(exceptions.values()):

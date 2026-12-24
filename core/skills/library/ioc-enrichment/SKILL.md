@@ -63,7 +63,10 @@ fed it in `source`: cite it with that `source` and the STIX `confidence` it
 carries. Cloudforce One hits (`source='cloudforce_one'`) are ground-truth
 indicators observed at the edge. OpenCTI hits (`source='opencti'`) come from
 the operator's own TAXII collections: give their `collection_id` too, and
-weigh them as that collection's curation deserves. When
+weigh them as that collection's curation deserves. Confirm an OpenCTI hit
+on its case with `confirm_case_indicator` only when the evidence shows that
+indicator was really seen, as its own explicit act: never because the case
+closed or was resolved. When
 `finding.evidence.cloudy_summary` is present, it is premium per-event
 context: quote it with its provenance, do not paraphrase it as your own
 analysis.

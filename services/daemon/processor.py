@@ -1630,12 +1630,13 @@ REASONING: one sentence summing up the verdict
                 failed(indicator_type, e)
 
         if hits:
-            # The indicator's name, STIX/OpenCTI ids and clipped description, read
-            # now: a later feed update can replace the row's raw_stix.
+            # The indicator's name, STIX/OpenCTI ids and clipped description, and
+            # every feed row holding the value (feeds), read now: a later feed
+            # update can replace a row's raw_stix.
             try:
                 from core.threat_intel.threat_feed_service import match_details
 
-                details = match_details([h.get("id") for h in hits.values()])
+                details = match_details(list(hits.values()))
                 for hit in hits.values():
                     hit.update(details.get(hit.get("id")) or {})
             except Exception as e:  # noqa: BLE001

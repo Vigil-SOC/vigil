@@ -37,6 +37,7 @@ import { MoveCaseDialog, type MoveTeam } from './MoveCaseDialog'
 import { ReaderPicker, RestrictCaseDialog, RestrictHelp, RestrictedMark, useNamedTeams, useReaderNames } from './RestrictCase'
 import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue } from './CaseConflicts'
 import { caseConflicts, errorDetail, OWNER_CANNOT_READ_NOTE, STALE_OWNER_NOTE } from './caseFormat'
+import { FeedIndicators } from './FeedIndicators'
 import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, type ClosureCategory, type ClosureChoice } from './ClosureFields'
 import { LATER_RELEASE } from '../../shared/later'
 import { NotMeasured } from '../../shared/NotMeasured'
@@ -1356,6 +1357,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe }:
         />
       )}
       {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
+      {closing && <FeedIndicators caseId={c.id} variant="dialog" />}
       {closing && <ClosureDispositionNote caseId={c.id} active={closing} />}
       <div className="flex justify-end gap-2.5">
         <button className="btn ghost" onClick={onClose}>Cancel</button>
