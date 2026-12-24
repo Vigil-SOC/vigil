@@ -464,6 +464,10 @@ class PendingAction:
     can_carry_out: bool = True
     # ``attempt_of``, set at read: interrupted, and what is known of its attempts.
     attempt: Optional[Dict[str, Any]] = None
+    # Set at read (#7012), never stored: whether the act holds now (``standing_of``:
+    # state, words, at, by) and what permitted it, in words. None on a placeholder.
+    in_force: Optional[Dict[str, Any]] = None
+    permitted_by: Optional[str] = None
     # How the calls behind this request were reviewed, set at read. None on a
     # placeholder: a restricted case carries none of this.
     review: Optional[Dict[str, Any]] = None
@@ -571,7 +575,36 @@ def _row_to_pending(row: ApprovalActionRow) -> PendingAction:
         attempt=attempt_of(row),
     )
     action.can_carry_out = _kind_for_action(action) != "recommendation"
+    from core.response.containment import standing_of
+
+    action.in_force = standing_of(action)
+    action.permitted_by = _permitted_by(row)
     return action
+
+
+NOT_RECORDED = "not recorded"
+_UNDECIDED = (
+    ActionStatus.PENDING.value,
+    ActionStatus.REJECTED.value,
+    ActionStatus.NOT_TAKEN.value,
+)
+
+
+def accepted_by(name: Optional[str]) -> Dict[str, str]:
+    """What a person's acceptance records as the permission (#7012)."""
+    return {"text": f"{name or 'a person'}'s acceptance"}
+
+
+def _permitted_by(row: ApprovalActionRow) -> Optional[str]:
+    """What permitted the act, as recorded when it was accepted or carried out;
+    None before a decision permits anything, ``not recorded`` on an older row."""
+    if row.status in _UNDECIDED:
+        return None
+    for source in (row.execution_result, row.parameters):
+        permitted = source.get("permitted") if isinstance(source, dict) else None
+        if isinstance(permitted, dict) and permitted.get("text"):
+            return str(permitted["text"])
+    return NOT_RECORDED
 
 
 def _nonfailed_by_key(session, key: str) -> Optional[ApprovalActionRow]:
@@ -1022,6 +1055,7 @@ class ApprovalService:
         approved_by_principal_id: Optional[str] = None,
         call: Optional[tuple[str, str]] = None,
         record_only: bool = False,
+        permitted: Optional[Dict[str, Any]] = None,
     ) -> Optional[PendingAction]:
         """Approve a pending action. Raises ``AlreadyDecided`` if it is not pending.
 
@@ -1036,7 +1070,8 @@ class ApprovalService:
         With the ceiling's ``four_eyes`` on, raises ``FourEyesRefused`` when the
         approver created the action or is the person its run acted for. Checked
         here, at approve time, so rows already pending are covered. An approval
-        while stopped holds a row the backend would run.
+        while stopped holds a row the backend would run. ``permitted`` is what lets
+        it go (#7012): the ceiling's reading for a release, else the approver's acceptance.
         """
         try:
             db = get_db_manager()
@@ -1089,6 +1124,10 @@ class ApprovalService:
                     row.approved_at = utcnow()
                     row.approved_by = approved_by
                     row.approved_by_principal_id = approved_by_principal_id
+                    row.parameters = {
+                        **(row.parameters or {}),
+                        "permitted": permitted or accepted_by(approved_by),
+                    }
                     session.flush()
                     case_trail.append_approval(
                         session,
@@ -1118,13 +1157,12 @@ class ApprovalService:
                         if approved_by_principal_id is not None
                         else ("system" if approved_by == "system" else None)
                     )
-                    if call is not None:
-                        # A new dict: an in-place change to a JSON column is not flushed.
-                        row.parameters = {
-                            **(row.parameters or {}),
-                            "tool": call[0],
-                            "args": call[1],
-                        }
+                    # A new dict: an in-place change to a JSON column is not flushed.
+                    row.parameters = {
+                        **(row.parameters or {}),
+                        **({"tool": call[0], "args": call[1]} if call else {}),
+                        "permitted": permitted or accepted_by(approved_by),
+                    }
                     if stopped and runs_here(row.parameters):
                         row.held = True
                     session.flush()
@@ -1474,6 +1512,13 @@ class ApprovalService:
                         **parameters,
                         "undoes": action_id,
                         "case_ids": case_ids,
+                        "permitted": (
+                            {
+                                "text": f"Vigil's own undo: {reason or 'no reason recorded'}"
+                            }
+                            if approved_by == "system"
+                            else accepted_by(approved_by)
+                        ),
                     },
                     reversibility=row.reversibility,
                     # A stop holds it, as it holds any approval that carries a call.
@@ -1534,6 +1579,7 @@ class ApprovalService:
                         **(original.execution_result or {}),
                         "state": state,
                         "undone_by": action_id,
+                        "undone_who": row.approved_by,
                         "undone_at": now.isoformat(),
                     }
                 session.flush()

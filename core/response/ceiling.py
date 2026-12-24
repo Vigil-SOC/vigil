@@ -265,6 +265,34 @@ def try_read_stored_ceiling() -> Optional[tuple[Ceiling, bool]]:
         return None
 
 
+def autonomy_permit(stored: Ceiling, run_id: Optional[str] = None) -> dict:
+    """What lets a run no person started act, read now (#7012): a short string
+    plus the limits that act. Kept on the action it released; never read back to
+    decide anything."""
+    workflow, read = _workflow_held(run_id)
+    tier = workflow_tier(stored, workflow) if read else None
+    limits = {
+        "act_reversible": stored.act_reversible,
+        "act_irreversible": stored.act_irreversible,
+        "four_eyes": stored.four_eyes,
+        "released_per_hour": stored.released_per_hour,
+    }
+    acts = [
+        w
+        for w, on in (
+            ("reversible", limits["act_reversible"]),
+            ("irreversible", limits["act_irreversible"]),
+        )
+        if on
+    ]
+    text = (
+        f"Autonomy ceiling ({tier + ' tier' if tier else 'fleet setting'}): acts on "
+        f"{' and '.join(acts) or 'nothing'}; four-eyes {'on' if stored.four_eyes else 'off'}; "
+        f"up to {stored.released_per_hour} released per hour"
+    )
+    return {"text": text, "limits": limits}
+
+
 def workflow_tier(stored: Ceiling, workflow_id: Optional[str]) -> Optional[str]:
     entry = stored.workflows.get(workflow_id) if workflow_id else None
     return entry.get("tier") if entry else None
