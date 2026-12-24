@@ -504,6 +504,10 @@ export const casesApi = {
   closeCase: (id: string, data: Omit<Schema<'ClosureInfo'>, 'take_ownership'> & { take_ownership?: boolean }) =>
     api.post<Schema<'CaseCloseResponse'>>(`/cases/${id}/close`, data),
 
+  /** Keep the case open against Jira's resolution: clears its Jira entry in Needs you until Jira has a new resolution. */
+  keepJiraOpen: (id: string) =>
+    api.post<Schema<'CaseKeepOpenResponse'>>(`/cases/${encodeURIComponent(id)}/jira/keep-open`),
+
   /** The disposition block a close now would append. Read-only; not a reason. */
   closureDispositions: (id: string) =>
     api.get<Schema<'ClosureDispositionsResponse'>>(`/cases/${encodeURIComponent(id)}/closure-dispositions`),

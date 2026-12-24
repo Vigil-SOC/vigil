@@ -140,7 +140,7 @@ export interface CaseRow {
   /** The most urgent Needs you item's reason, when the row needs you. */
   needsReason?: string
   /** That item's group, when it is a run ending. Absent on an ask and in demo mode. */
-  needsGroup?: 'alarm' | 'not_settled' | 'held_dismissal' | 'challenge'
+  needsGroup?: 'alarm' | 'not_settled' | 'held_dismissal' | 'challenge' | 'jira_resolution'
 }
 
 /** A case read, not a queue row. `stored` is unformatted, so a display default is never taken for someone's change. */

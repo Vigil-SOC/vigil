@@ -1931,6 +1931,9 @@
   color: var(--tx2);
 }
 
+/* A Jira entry's "a close leaves" lines. */
+.case-needs .needs-list { margin: 0; padding-left: 16px; }
+
 /* What a hypothesis approval approves: each explanation in full, the benign one labelled. */
 .case-needs .needs-approving {
   margin: 0;
