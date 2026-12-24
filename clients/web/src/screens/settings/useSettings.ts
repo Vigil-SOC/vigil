@@ -354,6 +354,8 @@ export interface User {
   username: string
   email: string
   full_name: string
+  /** the Slack member ID an admin bound to the account (#7102) */
+  slack_user_id?: string | null
   role_id: string
   is_active: boolean
   is_verified: boolean
@@ -443,6 +445,7 @@ export interface UserPayload {
   email: string
   full_name: string
   role_id: string
+  slack_user_id?: string
 }
 
 export interface UsersQuery {

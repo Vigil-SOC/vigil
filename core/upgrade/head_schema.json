@@ -6041,6 +6041,11 @@
   "nullable": false,
   "type": "boolean"
  },
+ "column users.slack_user_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
  "column users.updated_at": {
   "default": "now()",
   "nullable": false,
@@ -6544,6 +6549,7 @@
  "constraint users.users_principal_id_fkey": "FOREIGN KEY (principal_id) REFERENCES principals(principal_id) ON DELETE RESTRICT",
  "constraint users.users_principal_id_key": "UNIQUE (principal_id)",
  "constraint users.users_role_id_fkey": "FOREIGN KEY (role_id) REFERENCES roles(role_id)",
+ "constraint users.users_slack_user_id_key": "UNIQUE (slack_user_id)",
  "constraint users.users_username_key": "UNIQUE (username)",
  "constraint workflow_run_phases.workflow_run_phases_pkey": "PRIMARY KEY (run_id, phase_id)",
  "constraint workflow_run_phases.workflow_run_phases_run_id_fkey": "FOREIGN KEY (run_id) REFERENCES workflow_runs(run_id) ON DELETE CASCADE",
@@ -7037,6 +7043,7 @@
  "index users_email_key": "CREATE UNIQUE INDEX users_email_key ON public.users USING btree (email)",
  "index users_pkey": "CREATE UNIQUE INDEX users_pkey ON public.users USING btree (user_id)",
  "index users_principal_id_key": "CREATE UNIQUE INDEX users_principal_id_key ON public.users USING btree (principal_id)",
+ "index users_slack_user_id_key": "CREATE UNIQUE INDEX users_slack_user_id_key ON public.users USING btree (slack_user_id)",
  "index users_username_key": "CREATE UNIQUE INDEX users_username_key ON public.users USING btree (username)",
  "index workflow_run_phases_pkey": "CREATE UNIQUE INDEX workflow_run_phases_pkey ON public.workflow_run_phases USING btree (run_id, phase_id)",
  "index workflow_runs_pkey": "CREATE UNIQUE INDEX workflow_runs_pkey ON public.workflow_runs USING btree (run_id)",

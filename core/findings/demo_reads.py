@@ -726,4 +726,24 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
                     "can_answer": False,
                 },
             )
-    return {"count": len(items), "items": items}
+    if items:
+        # One failed step, on the newest open case: the sample's own, no row behind it.
+        case = items[-1]
+        items.append(
+            {
+                "kind": "failed_step",
+                "step": "failed",
+                "source_id": f"demo-step-{case['case_id']}",
+                "title": "Disable account j.rivera",
+                "reason": "Failed: the identity provider answered 503 and the account is still active",
+                "created_at": case["created_at"],
+                "reversibility": "reversible",
+                "case_id": case["case_id"],
+                "case_ids": [case["case_id"]],
+                "case_title": case.get("case_title") or case.get("title"),
+                "run_id": None,
+                "closed_case": False,
+            }
+        )
+    # A case counts once, whatever it holds.
+    return {"count": len({c for i in items for c in i["case_ids"]}), "items": items}

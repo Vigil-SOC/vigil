@@ -1,11 +1,11 @@
-"""Containment with no end time gets a first review date (#7015).
+"""A Slack member ID bound to an account (#7102).
 
 Chains after ``0204_trust_jira``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0205_containment_review"
+revision = "0205_user_slack_id"
 down_revision = "0204_trust_jira"
 
 

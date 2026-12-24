@@ -616,7 +616,7 @@ From this release no bundled integration tool server is on until someone turns i
 
 A containment carried out with no end time (an isolation, a block, an account disable and the rest of the acts that have an undo) now gets a review date a week later. Once it is due, it is listed in Needs you as **Containment to review** until a person keeps it with a later date, gives it an end time or releases it. Vigil never ends it by itself.
 
-Revision `0205_containment_review` gives each containment already in force with no end time a first review date, so months of old items do not arrive at once. It reads executed acts that have an undo, are not yet undone and have no `until`, and sets `parameters.review_at` between 7 and 30 days after the upgrade: the oldest first, spread evenly. The revision changes data only, no table or column. Running it again changes nothing, as a row that has a `review_at` is skipped. It writes nothing to the audit trail.
+Revision `0206_containment_review` gives each containment already in force with no end time a first review date, so months of old items do not arrive at once. It reads executed acts that have an undo, are not yet undone and have no `until`, and sets `parameters.review_at` between 7 and 30 days after the upgrade: the oldest first, spread evenly. The revision changes data only, no table or column. Running it again changes nothing, as a row that has a `review_at` is skipped. It writes nothing to the audit trail.
 
 To roll back, restore as for any revision. The `review_at` and `review_answers` keys an older release does not read stay in `approval_actions.parameters` and do no harm.
 

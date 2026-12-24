@@ -35,10 +35,14 @@ from core.response.approval_service import (
     ApprovalService,
     CarrierMismatch,
     FourEyesRefused,
+    NotAFailedStep,
     NotUndoable,
     ReviewNotDue,
     add_decision_answers,
     answer_review,
+    StepAnswered,
+    add_decision_answers,
+    deal_with_step,
     needs_you,
     screen_action,
     screen_actions,
@@ -113,6 +117,27 @@ class UndoRequest(BaseModel):
             "once the tool confirms the undo, on targets Vigil keeps notes on (not a "
             "network, or a tool block for every caller)."
         ),
+    )
+
+
+class DealtWithRequest(BaseModel):
+    why: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="Why the step is dealt with. Required, and kept with who and when.",
+    )
+
+
+class StepAnswer(BaseModel):
+    by: str
+    at: str
+    why: str
+
+
+class DealtWithResponse(BaseModel):
+    answer: StepAnswer
+    recorded: bool = Field(
+        description="False when another person answered first: answer is theirs, the one that stands."
     )
 
 
@@ -416,6 +441,7 @@ class NeedsYouItem(BaseModel):
         "blocked",
         "open_case",
         "containment_review",
+        "failed_step",
     ] = Field(
         description=(
             "recommendation: a pending action nothing in Vigil executes, answered by "
@@ -431,6 +457,10 @@ class NeedsYouItem(BaseModel):
             "containment_review: a containment carried out with no end time, due for "
             "review; its source_id is the action id. Answered with "
             "POST /approvals/{action_id}/review: can_approve says whether the caller may."
+            "failed_step: a containment or drafted fix that failed, a release owed for "
+            "an hour, or an act the tool never confirmed for a day; its source_id is "
+            "the action. Answered with Run again (run_again_id) or Mark dealt with "
+            "(POST /approvals/{source_id}/dealt-with)."
         )
     )
     source_id: str
@@ -543,6 +573,26 @@ class NeedsYouItem(BaseModel):
         ),
     )
 
+    step: Optional[Literal["failed", "owed", "unconfirmed", "interrupted"]] = Field(
+        default=None,
+        description="failed_step: what went wrong: it failed; its release is owed; the tool never confirmed it; or it was set going and never answered.",
+    )
+    run_again_id: Optional[str] = Field(
+        default=None,
+        description="failed_step: the action Run again acts on, None for an unconfirmed act, which only a person's answer or the tool's confirmation ends.",
+    )
+    run_again_via: Optional[Literal["approve", "undo"]] = Field(
+        default=None,
+        description="failed_step: Run again is POST /approvals/{run_again_id}/approve or /undo.",
+    )
+    closed_case: bool = Field(
+        default=False,
+        description="failed_step: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.",
+    )
+    can_decide: Optional[bool] = Field(
+        default=None,
+        description="failed_step: whether the caller may Run again or Mark dealt with it (the decide permission, a person). Absent on a closed case's item.",
+    )
     can_approve: Optional[bool] = Field(
         default=None,
         description="A proposal: whether the caller may approve (or accept) it now. False under four-eyes for who proposed it, or without the permission.",
@@ -689,6 +739,52 @@ async def list_needs_you(
         getattr(current_user, "principal_id", None) or current_user.user_id,
     )
     return found
+
+
+@router.post(
+    "/approvals/{action_id}/dealt-with",
+    dependencies=_DECIDE,
+    response_model=DealtWithResponse,
+    responses={
+        403: {
+            "description": "Not a person in the console: an agent or MCP client cannot answer."
+        },
+        409: {"description": "Not a step waiting on a person, or its case is closed."},
+    },
+)
+async def mark_dealt_with(
+    action_id: str,
+    request: DealtWithRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """A person marks a failed step dealt with, with a reason (#7013).
+
+    Appends who, when and why to the action's own answers and leaves its result as
+    it was: a failed step still reads failed. The first answer stands: a second
+    one is not recorded and returns the first, with ``recorded`` false. Only a
+    person signed in to the console answers; an agent or MCP client reads the item.
+    """
+    from core.cases.agent_closure import closer_is_person
+
+    if not closer_is_person():
+        raise HTTPException(
+            status_code=403,
+            detail="Only a person signed in to the console marks a step dealt with",
+        )
+    why = request.why.strip()
+    if not why:
+        raise HTTPException(status_code=422, detail="Say why: an answer needs a reason")
+    try:
+        answer = await asyncio.to_thread(
+            deal_with_step, action_id, current_user.username, why
+        )
+    except StepAnswered as first:
+        return {"answer": first.answer, "recorded": False}
+    except ActionNotFound:
+        raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
+    except NotAFailedStep as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"answer": answer, "recorded": True}
 
 
 @router.get("/approvals/{action_id}", response_model=PendingActionResponse)

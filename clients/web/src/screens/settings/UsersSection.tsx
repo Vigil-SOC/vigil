@@ -56,7 +56,14 @@ const EMPTY_FORM: UserPayload = {
   email: '',
   full_name: '',
   role_id: '',
+  slack_user_id: '',
 }
+
+// A Slack member ID, as the server checks it (users.py SLACK_ID_FORMAT).
+const SLACK_ID = /^[UW][A-Z0-9]+$/
+const SLACK_ID_TAKEN = 'This Slack user ID is already linked to another account'
+const SLACK_ID_HINT =
+  'Find it in Slack: profile → ⋯ → Copy member ID. Questions this person asks Vigil in a case\'s Slack thread are answered under this account.'
 
 function mfaTypeLabel(type: MfaMethodType): string {
   switch (type) {
@@ -161,6 +168,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
   const [editing, setEditing] = useState<User | null>(null)
   const [form, setForm] = useState<UserPayload>(EMPTY_FORM)
   const [dialogError, setDialogError] = useState('')
+  const [slackError, setSlackError] = useState('')
   const [saving, setSaving] = useState(false)
   const [removeOf, setRemoveOf] = useState<User | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -288,8 +296,10 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
       email: u.email,
       full_name: u.full_name,
       role_id: u.role_id,
+      slack_user_id: u.slack_user_id ?? '',
     })
     setDialogError('')
+    setSlackError('')
     setDialogOpen(true)
   }
 
@@ -299,26 +309,39 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
     return null
   }
 
+  const slackId = (form.slack_user_id ?? '').trim()
+
   const handleSave = async () => {
     const v = validate()
+    setSlackError('')
     if (v) {
       setDialogError(v)
       return
     }
-    setSaving(true)
     setDialogError('')
+    if (slackId && !SLACK_ID.test(slackId)) {
+      setSlackError('A Slack user ID is U or W followed by capital letters and digits, like U01ABC2DEF.')
+      return
+    }
+    if (!editing) return
+    // Email is the holder's to change; send only the name, Slack ID and role that moved.
+    const patch: Partial<UserPayload> = {}
+    if (form.full_name !== editing.full_name) patch.full_name = form.full_name
+    // An empty field clears the binding.
+    if (slackId !== (editing.slack_user_id ?? '')) patch.slack_user_id = slackId
+    // Medic's account is not reassigned; the server refuses it too.
+    if (!editingMedic && form.role_id !== editing.role_id) patch.role_id = form.role_id
+    setSaving(true)
     try {
-      if (!editing) return
-      // Email is the holder's to change; send only the name and role that moved.
-      const patch: Partial<UserPayload> = {}
-      if (form.full_name !== editing.full_name) patch.full_name = form.full_name
-      // Medic's account is not reassigned; the server refuses it too.
-      if (!editingMedic && form.role_id !== editing.role_id) patch.role_id = form.role_id
       if (Object.keys(patch).length) await updateUser(editing.user_id, patch)
       notify('ok', `Updated ${form.username || editing.username}.`)
       setDialogOpen(false)
     } catch (e) {
-      if (!stepUpDetailOf(e)) setDialogError(failText(e, 'Failed to save user'))
+      if (stepUpDetailOf(e)) return
+      const text = failText(e, 'Failed to save user')
+      // The ID is taken or malformed (users.py _check_slack_id): said under the field.
+      if (text === SLACK_ID_TAKEN || text.startsWith('A Slack user ID')) setSlackError(text)
+      else setDialogError(text)
     } finally {
       setSaving(false)
     }
@@ -563,6 +586,18 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
                 value={form.email}
                 disabled={!!editing}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
+              />
+            </Field>
+            <Field label="Slack user ID" hint={SLACK_ID_HINT} error={slackError}>
+              <TextInput
+                value={form.slack_user_id ?? ''}
+                placeholder="U01ABC2DEF"
+                spellCheck={false}
+                autoComplete="off"
+                onChange={(e) => {
+                  setForm({ ...form, slack_user_id: e.target.value })
+                  setSlackError('')
+                }}
               />
             </Field>
             <Field

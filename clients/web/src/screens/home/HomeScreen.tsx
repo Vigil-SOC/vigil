@@ -40,6 +40,7 @@ import { RECORD_ACCEPT_BODY, recordAcceptTitle } from '../../shared/disposition'
 import { reviewWords } from '../../shared/review'
 import './home.css'
 import { caseLabel } from '../../shared/caseLabel'
+import { FailedStepControls } from '../../shared/FailedStepControls'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
 import { rangeWhen } from '../../shared/countRange'
 import { fmtPercent } from '../../shared/percent'
@@ -294,6 +295,7 @@ const KIND_LABEL: Record<NeedsYouItem['kind'], string> = {
   blocked: 'Blocked',
   open_case: 'Case',
   containment_review: 'Containment to review',
+  failed_step: 'Failed step',
 }
 
 // A parked hunt, a blocked run and an open case are answered on the case, not approved from this card.
@@ -316,7 +318,7 @@ const SETUP_TIP = {
 }
 
 const NEEDS_TIP = {
-  source: 'Open cases waiting on a person, pending approvals, checkpoints, hunts stopped at a limit and blocked runs',
+  source: 'Open cases waiting on a person, pending approvals, checkpoints, hunts stopped at a limit, blocked runs and failed steps',
   calculation: 'Counted by case, plus one for an item with no case. The server orders them; Home shows the top four.',
 }
 
@@ -368,10 +370,13 @@ function DecisionCard({
   onApprove,
   onReject,
   onOpenCase,
+  onChanged,
   notice,
 }: {
   item: NeedsYouItem
   busy: boolean
+  /** A failed step was run again or dealt with: read the list again. */
+  onChanged: () => void
   onApprove: (item: NeedsYouItem, fused: boolean, candidate?: string, recordOnly?: boolean) => void
   onReject: (item: NeedsYouItem, reason: string) => void
   onOpenCase: (id: string) => void
@@ -385,6 +390,7 @@ function DecisionCard({
   const caseId = item.case_id
   const asking = item.case_ids?.length ?? 0
   const openCase = item.kind === 'open_case'
+  const failedStep = item.kind === 'failed_step'
   const caseWait = answersOnCase(item)
   const group = openCase && isNeedsYouGroup(item.group) ? item.group : null
   // On a restricted case you can't read: only its readers see it or decide it.
@@ -406,14 +412,14 @@ function DecisionCard({
           : ''
   const meta = restricted
     ? 'Only the readers of its case can see or decide it'
-    : [caseId && caseLabel(caseId), asking > 1 && `requested by ${asking} cases`, caseWait && waitReason ? item.waiting : item.waiting || item.reason]
+    : [caseId && caseLabel(caseId), asking > 1 && `requested by ${asking} cases`, (caseWait && waitReason) || failedStep ? item.waiting : item.waiting || item.reason]
         .filter(Boolean)
         .join(' · ')
   // An isolation or disable acts on a resolved vendor record: none, and there is nothing to approve.
   // A step Vigil can't carry out is recorded instead: Accept stays available with no carrier.
   const containment = restricted ? null : containmentOf(item.containment)
   const recording = item.can_carry_out === false && (item.kind === 'approval' || item.kind === 'recommendation')
-  const decidable = !restricted && !caseWait
+  const decidable = !restricted && !caseWait && !failedStep
   const approvable = decidable && (recording || !(containment && containment.candidates.length === 0))
   const ready = !busy && (recording || canApprove(containment, picked))
   const candidate = recording ? undefined : chosenCandidate(containment, picked)
@@ -448,6 +454,7 @@ function DecisionCard({
         </p>
       )}
       {review && <p className="home-card-note">{review}</p>}
+      {failedStep && !restricted && item.reason && <p className="home-card-note">{item.reason}</p>}
       {notice && <p className="home-card-note" role="alert">{notice}</p>}
       <div className="home-actions">
         {/* A hunt stopped at a limit is answered with Keep going on its case, not approved here. */}
@@ -489,6 +496,7 @@ function DecisionCard({
             Reject
           </button>
         )}
+        {failedStep && !restricted && <FailedStepControls item={item} variant="home" onChanged={onChanged} />}
         {caseId && (
           <Link
             className={linkClass}
@@ -1207,6 +1215,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                     onApprove={approve}
                     onReject={fused.reject}
                     onOpenCase={openCase}
+                    onChanged={() => void load()}
                     notice={notices[item.source_id]}
                   />
                 ),

@@ -200,6 +200,10 @@ export const approvalsApi = {
    *  A second answer to the same review changes nothing and comes back with the first. */
   review: (actionId: string, body: Schema<'ReviewAnswerRequest'>) =>
     afterWrite('needs-you', api.post<Schema<'ReviewAnswerResult'>>(`/approvals/${actionId}/review`, body)),
+  /** A person marks a failed step dealt with, with a reason (#7013). The first answer stands:
+   *  a second returns it with `recorded` false. */
+  dealtWith: (actionId: string, why: string) =>
+    afterWrite('needs-you', api.post<Schema<'DealtWithResponse'>>(`/approvals/${actionId}/dealt-with`, { why })),
 }
 
 /** how a findings read treats findings naming an analyst-excluded IP */
