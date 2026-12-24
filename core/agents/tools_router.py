@@ -30,6 +30,7 @@ from core.agents.tool_registry import (
     MANIFEST,
     READ_PERMISSION_WRITES,
     execute_backend_tool,
+    read_tools,
     required_permission,
 )
 from core.auth import sign_ins, tool_principal
@@ -131,20 +132,13 @@ def _not_in_try(body: InvokeRequest, registry: MCPRegistry) -> bool:
     Vigil's own tools gated by more than a read permission, or an outside tool
     whose stored class is not a read. An integration call is judged as the tool
     it names; one that names nothing reachable is refused."""
-    from core.response.ceiling import is_read, own_tool_names, tool_classes
-
     tool = body.tool
     if tool == CALL_INTEGRATION_TOOL:
         try:
             tool, _ = resolve_integration_call(registry, body.args)
         except MCPFailure:
             return True
-    if tool in own_tool_names():
-        return (
-            not (required_permission(tool) or "").endswith(".read")
-            or tool in READ_PERMISSION_WRITES
-        )
-    return not is_read(tool_classes([tool]).get(tool))
+    return tool not in read_tools([tool])
 
 
 async def _note_skill_read(body: InvokeRequest) -> None:
