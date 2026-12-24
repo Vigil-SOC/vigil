@@ -3368,7 +3368,9 @@ export interface paths {
          *
          *     While marked, no alert joins the case or links to it on that value. It
          *     covers the value under any spelling, and a value a linked alert names gets
-         *     a recorded, marked row.
+         *     a recorded, marked row. Unless the case is closed as a false positive, its
+         *     Verdict in memory won't list a marked value, and hunts count it as already
+         *     checked for a time. Clearing may list it again.
          */
         put: operations["put_api_cases_case_id_iocs_false-positive"];
         post?: never;
@@ -11845,7 +11847,9 @@ export interface paths {
          *
          *     While marked, no alert joins the case or links to it on that value. It
          *     covers the value under any spelling, and a value a linked alert names gets
-         *     a recorded, marked row.
+         *     a recorded, marked row. Unless the case is closed as a false positive, its
+         *     Verdict in memory won't list a marked value, and hunts count it as already
+         *     checked for a time. Clearing may list it again.
          */
         put: operations["put_api_v1_cases_case_id_iocs_false-positive"];
         post?: never;
@@ -26143,9 +26147,10 @@ export interface operations {
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;
-                /** @description Only actions on this case, among the newest ``limit``. Requested containments are read from the vendor again first. */
+                /** @description Only actions on this case that the caller may see, newest first, however old; ``limit`` counts only those. Its pending containments are resolved and its requested ones read again first, for a bounded wait: a slow vendor's answer is recorded for a later read. */
                 case_id?: string | null;
-                limit?: number;
+                /** @description At most this many, newest first. Default 100, or with ``case_id`` all of the case's. */
+                limit?: number | null;
             };
             header?: {
                 authorization?: string | null;
@@ -44018,9 +44023,10 @@ export interface operations {
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;
-                /** @description Only actions on this case, among the newest ``limit``. Requested containments are read from the vendor again first. */
+                /** @description Only actions on this case that the caller may see, newest first, however old; ``limit`` counts only those. Its pending containments are resolved and its requested ones read again first, for a bounded wait: a slow vendor's answer is recorded for a later read. */
                 case_id?: string | null;
-                limit?: number;
+                /** @description At most this many, newest first. Default 100, or with ``case_id`` all of the case's. */
+                limit?: number | null;
             };
             header?: {
                 authorization?: string | null;

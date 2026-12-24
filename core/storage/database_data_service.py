@@ -568,6 +568,7 @@ class DatabaseDataService:
         *,
         session=None,
         wait=False,
+        once=False,
         **updates,
     ) -> Optional[bool]:
         """Add one entry to each list in ``entries`` (column -> entry) under the
@@ -584,7 +585,7 @@ class DatabaseDataService:
         if self._db_available:
             try:
                 return self._db_service.append_to_case(
-                    case_id, entries, session=session, wait=wait, **updates
+                    case_id, entries, session=session, wait=wait, once=once, **updates
                 )
             except case_trail_hook.RAISED:
                 raise

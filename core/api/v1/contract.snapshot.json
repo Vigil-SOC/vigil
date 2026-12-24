@@ -7814,7 +7814,7 @@
             }
           },
           {
-            "description": "Only actions on this case, among the newest ``limit``. Requested containments are read from the vendor again first.",
+            "description": "Only actions on this case that the caller may see, newest first, however old; ``limit`` counts only those. Its pending containments are resolved and its requested ones read again first, for a bounded wait: a slow vendor's answer is recorded for a later read.",
             "in": "query",
             "name": "case_id",
             "required": false,
@@ -7827,20 +7827,28 @@
                   "type": "null"
                 }
               ],
-              "description": "Only actions on this case, among the newest ``limit``. Requested containments are read from the vendor again first.",
+              "description": "Only actions on this case that the caller may see, newest first, however old; ``limit`` counts only those. Its pending containments are resolved and its requested ones read again first, for a bounded wait: a slow vendor's answer is recorded for a later read.",
               "title": "Case Id"
             }
           },
           {
+            "description": "At most this many, newest first. Default 100, or with ``case_id`` all of the case's.",
             "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
-              "default": 100,
-              "maximum": 500,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "maximum": 500,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "At most this many, newest first. Default 100, or with ``case_id`` all of the case's.",
+              "title": "Limit"
             }
           },
           {
