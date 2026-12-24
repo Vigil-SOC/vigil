@@ -406,6 +406,7 @@ services:
       SPLUNK_URL: ${SPLUNK_URL:-}
       SPLUNK_USERNAME: ${SPLUNK_USERNAME:-}
       SPLUNK_PASSWORD: ${SPLUNK_PASSWORD:-}
+      SPLUNK_TOKEN: ${SPLUNK_TOKEN:-}
       # Splunk's official MCP server, reached from here over HTTPS (no runner).
       SPLUNK_MCP_URL: ${SPLUNK_MCP_URL:-}
       SPLUNK_MCP_TOKEN: ${SPLUNK_MCP_TOKEN:-}
@@ -650,6 +651,7 @@ services:
       SPLUNK_URL: ${SPLUNK_URL}
       SPLUNK_USERNAME: ${SPLUNK_USERNAME}
       SPLUNK_PASSWORD: ${SPLUNK_PASSWORD}
+      SPLUNK_TOKEN: ${SPLUNK_TOKEN:-}
       # Official Splunk MCP server, as for backend.
       SPLUNK_MCP_URL: ${SPLUNK_MCP_URL:-}
       SPLUNK_MCP_TOKEN: ${SPLUNK_MCP_TOKEN:-}

@@ -736,12 +736,12 @@ def sweep_splunk(config: Mapping[str, Any]) -> QuietReport:
         reports: set = set()
         # No events from an unreadable index would read as a pass.
         scheduler_unreadable = (
-            f"{service.username} cannot search index=_internal"
+            f"{service.who} cannot search index=_internal"
             if service.can_search_index("_internal") is False
             else None
         )
         if service.can_search_index("_audit") is False:
-            why = f"{service.username} cannot search index=_audit"
+            why = f"{service.who} cannot search index=_audit"
             results = {key: _unknown(why) for key, _, _, _ in rules}
             noisy = {key: _history_unknown(why) for key, _, _, _ in rules}
             silent = dict(noisy)

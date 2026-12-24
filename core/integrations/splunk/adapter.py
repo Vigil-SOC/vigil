@@ -70,19 +70,13 @@ class SplunkAdapter:
             return self._service
         if not self.is_configured():
             return None
-        from core.integrations.splunk.client import SplunkService
+        from core.integrations.splunk.client import service_from
 
         # A configured source whose service cannot be built is failing, not
         # empty: let the error reach the runner so the cursor is kept.
         # resolve() reads the password from the secrets store; unset fields are None.
         cfg = resolve(SPLUNK)
-        self._service = SplunkService(
-            server_url=cfg["server_url"] or "",
-            username=cfg["username"] or "",
-            password=cfg["password"] or "",
-            verify_ssl=cfg["verify_ssl"],
-            ca_cert_path=cfg["ca_cert_path"],
-        )
+        self._service = service_from(cfg)
         return self._service
 
     async def fetch(

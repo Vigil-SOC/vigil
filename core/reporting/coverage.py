@@ -13,7 +13,7 @@ import logging
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional, Union
 
 from sqlalchemy import and_, func, select
 
@@ -33,7 +33,7 @@ from core.detections.inventory.coverage import coverage as technique_coverage
 from core.detections.inventory.sync import SYNC_LOCK_KEY
 from core.integrations._base.config import missing, resolve
 from core.integrations.elastic.descriptor import ELASTIC
-from core.integrations.splunk.descriptor import SPLUNK, SPLUNK_SELFHOSTED_REQUIRED
+from core.integrations.splunk.descriptor import SPLUNK, splunk_missing
 from core.reporting.checks import spec_for
 from core.storage.connection import get_db_manager
 from core.storage.models import DetectionRule, DetectionRuleVersion
@@ -110,7 +110,7 @@ def _refresh() -> None:
     if elastic is not None:
         _call("elastic quiet", lambda: quiet.sweep_elastic(elastic))
         _call("elastic sees", lambda: sees.sweep_elastic(elastic))
-    splunk_config = _config(SPLUNK, SPLUNK_SELFHOSTED_REQUIRED)
+    splunk_config = _config(SPLUNK, splunk_missing)
     if splunk_config is not None:
         _call("splunk quiet", lambda: quiet.sweep_splunk(splunk_config))
         _call("splunk sees", lambda: splunk_sees.sweep(splunk_config))
@@ -123,7 +123,9 @@ def _call(label: str, fn: Callable[[], Any]) -> None:
         logger.warning("Day 1 Report did not refresh %s: %s", label, type(exc).__name__)
 
 
-def _config(descriptor: Any, required: tuple[str, ...]) -> Optional[dict[str, Any]]:
+def _config(
+    descriptor: Any, required: Union[tuple[str, ...], Callable[[Any], Any]]
+) -> Optional[dict[str, Any]]:
     """The integration's config when it is on and complete enough to sweep."""
     try:
         integrations = load_integrations_config()
@@ -132,7 +134,8 @@ def _config(descriptor: Any, required: tuple[str, ...]) -> Optional[dict[str, An
         if descriptor.id not in integrations["enabled_integrations"]:
             return None
         config = resolve(descriptor)
-        if missing(config, *required):
+        absent = required(config) if callable(required) else missing(config, *required)
+        if absent:
             return None
         return config
     except Exception as exc:  # noqa: BLE001 - that SIEM's sweep is skipped

@@ -136,21 +136,18 @@ def _half_set(config: Mapping[str, Any], *names: str) -> Tuple[str, ...]:
 
 
 async def _splunk(iid: Optional[str] = None) -> Outcome:
-    from core.integrations.splunk.client import SplunkService
+    from core.integrations.splunk.client import service_from
+    from core.integrations.splunk.descriptor import splunk_missing
 
     config = resolve(SPLUNK, iid)
-    absent = missing(config, "server_url", "username", "password")
+    absent = splunk_missing(config)
+    if {"username", "password"} <= set(absent):
+        return False, f"Missing {', '.join(absent)} (or a token)"
     if absent:
         return _absent(absent)
-    service = SplunkService(
-        server_url=config["server_url"],
-        username=config["username"],
-        password=config["password"],
-        verify_ssl=config["verify_ssl"],
-        ca_cert_path=config.get("ca_cert_path"),
-    )
+    service = service_from(config)
     try:
-        # sync client: login, then GET /services/server/info
+        # sync client: login (none with a token), then GET /services/server/info
         return await asyncio.to_thread(service.test_connection)
     finally:
         if service._session is not None:
