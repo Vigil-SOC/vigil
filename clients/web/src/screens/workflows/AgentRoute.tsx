@@ -5,6 +5,8 @@ import { Toggle } from '../../shared/ui'
 import { useAuth } from '../../contexts/AuthContext'
 import { agentsApi, casesApi, workflowApi, type AgentRoute, type RoutePreview, type RoutePreviewFinding } from '../../services/api'
 import { errMsg, fmtDuration, verdictOf, type WfRunDetail } from './runRead'
+import { refusalOf } from '../../shared/decisionOffer'
+import { readRefused } from './refused'
 import { rulesOf, type Preview, type RouteDraft } from './routeDraft'
 import { CLOSURE_CATEGORIES } from '../cases/useCases'
 import { words } from './agentText'
@@ -83,10 +85,9 @@ export function RoutePermission({ saved }: { saved: AgentRoute | null | undefine
   }
   return (
     <span className="vg-side-hint">
-      The route is on. A change that narrows it needs the permission to lower autonomy (<span className="mono">ai_autonomy.stop</span>);
-      one that widens it, or can’t be shown to narrow it, needs the permission to raise it (<span className="mono">ai_autonomy.write</span>).
-      The server decides when you save.{' '}
-      {canRaise ? 'You have both.' : canLower ? 'You can only lower it, so a widening change saves the agent but not the route.' : 'You have neither, so only the agent would save.'}
+      The route is on. A change that narrows it needs a role that can lower autonomy; one that widens it, or can’t be shown
+      to narrow it, needs a role that can raise autonomy. The server decides when you save.{' '}
+      {canRaise ? 'Your role can do both.' : canLower ? 'Your role can only lower it, so a widening change saves the agent but not the route.' : 'Your role can do neither, so only the agent would save.'}
     </span>
   )
 }
@@ -100,7 +101,7 @@ const RULE_ROWS: { key: Exclude<keyof RouteDraft, 'command'>; name: string; hint
 const split = (raw: string) => raw.split(',').map((v) => v.trim()).filter(Boolean)
 
 /** The Route step: the saved agent's switches, the rules as chips, then what they would have taken and the order. */
-export function RouteStep({ agentId, savedId, draft, onDraft, saved, onRoute, onMoved, pv, readOnly, stopped }: {
+export function RouteStep({ agentId, savedId, draft, onDraft, saved, onRoute, onMoved, pv, readOnly, canPreview, stopped }: {
   /** the id the preview runs under; null until the id is set */
   agentId: string | null
   /** the saved agent's id: its switches and place in the order show; null for a new agent */
@@ -112,14 +113,19 @@ export function RouteStep({ agentId, savedId, draft, onDraft, saved, onRoute, on
   /** the order changed: the preview is tried again */
   onMoved: () => void
   pv: Preview
+  /** the rules show as plain values */
   readOnly: boolean
+  /** the person may preview the route */
+  canPreview: boolean
   /** autonomy is stopped; undefined when it can't be read */
   stopped: boolean | undefined
 }) {
   const [order, setOrder] = useState<AgentRoute[] | null>(null)
+  // the order read refused for a missing permission, in words; other failures leave it reading
+  const [orderNo, setOrderNo] = useState<string | null>(null)
   useEffect(() => {
     let cancelled = false
-    agentsApi.listRoutes().then((r) => !cancelled && setOrder(r.data.routes)).catch(() => {})
+    agentsApi.listRoutes().then((r) => !cancelled && setOrder(r.data.routes)).catch((e) => !cancelled && setOrderNo(readRefused(e, 'agent routes')))
     return () => { cancelled = true }
   }, [saved])
 
@@ -143,9 +149,12 @@ export function RouteStep({ agentId, savedId, draft, onDraft, saved, onRoute, on
         {RULE_ROWS.map(({ key, name, hint }) => (
           <div key={key} className="vg-ab-frow">
             <span className="vg-ab-flabel"><span className="mono">{name}</span><span>{hint}</span></span>
-            <Chips label={name} mono={key !== 'title_words'} values={split(draft[key])} disabled={readOnly} onChange={(next) => onDraft({ ...draft, [key]: next.join(', ') })} />
+            {readOnly
+              ? <span className={key !== 'title_words' ? 'mono' : undefined}>{split(draft[key]).join(', ') || 'any'}</span>
+              : <Chips label={name} mono={key !== 'title_words'} values={split(draft[key])} onChange={(next) => onDraft({ ...draft, [key]: next.join(', ') })} />}
           </div>
         ))}
+        {readOnly && <span className="vg-side-hint vg-ab-pad-x vg-ab-pad-b">Changing the rules needs a role that can edit workflows and agents.</span>}
       </div>
       {noAnchor && <span className="vg-side-note">No source or technique: it takes no alerts as it stands, and turning it on needs a source or a technique.</span>}
       {pv.refused && <div className="vg-side-err" role="alert">Refused as entered: {pv.refused}</div>}
@@ -155,13 +164,14 @@ export function RouteStep({ agentId, savedId, draft, onDraft, saved, onRoute, on
         <div className="vg-ab-card vg-ab-pad" aria-label="Preview">
           <div className="vg-ab-card-head">
             <span className="vg-ab-card-title">
-              What it would have taken over the last{' '}
-              <input className="vg-ab-days" aria-label="Days" type="number" min={1} max={90} value={pv.days} disabled={readOnly} onChange={(e) => pv.setDays(e.target.value)} /> days
+              {canPreview
+                ? <>What it would have taken over the last <input className="vg-ab-days" aria-label="Days" type="number" min={1} max={90} value={pv.days} onChange={(e) => pv.setDays(e.target.value)} /> days</>
+                : 'What it would have taken'}
             </span>
-            <span className="vg-side-hint">{pv.previewing ? 'previewing…' : 'nothing runs'}</span>
+            {canPreview && <span className="vg-side-hint">{pv.previewing ? 'previewing…' : 'nothing runs'}</span>}
           </div>
-          {readOnly
-            ? <span className="vg-side-hint">The route preview needs <span className="mono">automation.write</span>.</span>
+          {!canPreview
+            ? <span className="vg-side-hint">Previewing a route needs a role that can edit workflows and agents.</span>
             : (
               <>
                 {!pv.daysOk && <span className="vg-side-err">Days is 1 to 90.</span>}
@@ -173,7 +183,7 @@ export function RouteStep({ agentId, savedId, draft, onDraft, saved, onRoute, on
         </div>
         <div className="vg-ab-card vg-ab-pad" aria-label="Order">
           <span className="vg-ab-card-title">Order</span>
-          {!rows && <span className="vg-side-hint">Reading the order…</span>}
+          {!rows && <span className="vg-side-hint">{orderNo ? `The order is not shown. ${orderNo}` : 'Reading the order…'}</span>}
           {rows && (
             <ol className="vg-ab-order">
               {rows.map((r, i) => (
@@ -210,10 +220,17 @@ function RouteSwitches({ agentId, route, order, onOrder, onRoute, readOnly, stop
   const canLower = canRaise || can('post /api/orchestrator/kill')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const { refreshUser } = useAuth()
+  // the server decides by direction; a missing permission is said in words and re-reads the person
+  const fail = (e: unknown) => {
+    if (refusalOf(e) !== 'permission') return setErr(errMsg(e))
+    void refreshUser()
+    setErr('Your role can’t make this change to the route.')
+  }
   const change = (req: Promise<{ data: AgentRoute }>) => {
     setBusy(true)
     setErr(null)
-    req.then((r) => onRoute(r.data)).catch((e) => setErr(errMsg(e))).finally(() => setBusy(false))
+    req.then((r) => onRoute(r.data)).catch(fail).finally(() => setBusy(false))
   }
   const place = order ? order.findIndex((r) => r.agent_id === agentId) : -1
   const neighbour = (d: -1 | 1) => (place >= 0 ? order![place + d] ?? null : null)
@@ -223,27 +240,30 @@ function RouteSwitches({ agentId, route, order, onOrder, onRoute, readOnly, stop
     ;[ids[place + d], ids[place]] = [ids[place], ids[place + d]]
     setBusy(true)
     setErr(null)
-    agentsApi.setRouteOrder(ids).then((r) => onOrder(r.data.routes)).catch((e) => setErr(errMsg(e))).finally(() => setBusy(false))
+    agentsApi.setRouteOrder(ids).then((r) => onOrder(r.data.routes)).catch(fail).finally(() => setBusy(false))
   }
   // As the server gates them: a widening needs raise autonomy and is refused while stopped; a change to a route that is
   // on and narrows it needs lower autonomy; any other change to a route that is off needs the permission to edit agents.
-  const RAISE = 'raise autonomy (ai_autonomy.write)'
-  const offGate = readOnly ? 'Needs automation.write, which you do not have.' : null
-  const raiseBlocked = !canRaise ? `Needs ${RAISE}, which you do not have.` : stopped ? 'Autonomy is stopped: a widening is refused until it is resumed.' : null
-  const lowerBlocked = canLower ? null : 'Needs lower autonomy (ai_autonomy.stop), which you do not have.'
+  // `role` marks a block the person's role makes, so the control goes; anything else leaves it there, off.
+  type Block = { why: string; role: boolean } | null
+  const offGate: Block = readOnly ? { why: 'Changing it while the route is off needs a role that can edit workflows and agents.', role: true } : null
+  const raiseBlocked: Block = !canRaise ? { why: 'Turning it on needs a role that can raise autonomy.', role: true }
+    : stopped ? { why: 'Autonomy is stopped: a widening is refused until it is resumed.', role: false } : null
+  const lowerBlocked: Block = canLower ? null : { why: 'Turning it off needs a role that can lower autonomy.', role: true }
   const onBlocked = route.on ? lowerBlocked : raiseBlocked
   const critBlocked = !route.on ? offGate : route.take_critical ? lowerBlocked : raiseBlocked
   // the same rule for either way, checked against the route it would pass
-  const moveBlocked = (d: -1 | 1): string | null => {
+  const moveBlocked = (d: -1 | 1): Block => {
     const other = neighbour(d)
-    if (!other) return d < 0 ? 'It is tried first.' : 'It is tried last.'
-    if (!route.on && !other.on) return offGate && `Moving it ${offGate.toLowerCase()}`
-    if (!canRaise) return `Moving past ${route.on ? 'a' : 'another'} route that is on needs ${RAISE}, which you do not have.`
-    if (stopped) return 'Autonomy is stopped: a move past a route that is on is refused until it is resumed.'
+    if (!other) return { why: d < 0 ? 'It is tried first.' : 'It is tried last.', role: false }
+    if (!route.on && !other.on) return offGate && { why: 'Moving it needs a role that can edit workflows and agents.', role: true }
+    if (!canRaise) return { why: `Moving past ${route.on ? 'a' : 'another'} route that is on needs a role that can raise autonomy.`, role: true }
+    if (stopped) return { why: 'Autonomy is stopped: a move past a route that is on is refused until it is resumed.', role: false }
     return null
   }
   const earlier = moveBlocked(-1)
   const later = moveBlocked(1)
+  const moveWhy = [earlier, later].find((b) => b && !/^It is tried/.test(b.why))?.why
 
   return (
     <div className="vg-ab-card vg-ab-pad" aria-label="Route">
@@ -255,29 +275,34 @@ function RouteSwitches({ agentId, route, order, onOrder, onRoute, readOnly, stop
         <div className="vg-ab-switch">
           <span className="vg-ab-switch-head">
             <span className="vg-ab-card-title">Route on</span>
-            <Toggle checked={route.on} label="Route on" disabled={busy || !!onBlocked} title={onBlocked ?? undefined} onChange={(v) => change(agentsApi.switchRoute(agentId, v))} />
+            {onBlocked?.role
+              ? <span className="vg-ab-place">{route.on ? 'on' : 'off'}</span>
+              : <Toggle checked={route.on} label="Route on" disabled={busy || !!onBlocked} title={onBlocked?.why} onChange={(v) => change(agentsApi.switchRoute(agentId, v))} />}
           </span>
-          <span className="vg-side-hint">{onBlocked ?? 'Turning on needs raise autonomy. Turning off needs lower autonomy.'}</span>
+          <span className="vg-side-hint">{onBlocked?.why ?? 'Turning on needs a role that can raise autonomy. Turning off needs one that can lower it.'}</span>
         </div>
         <div className="vg-ab-switch">
           <span className="vg-ab-switch-head">
             <span className="vg-ab-card-title">Take critical</span>
-            <Toggle checked={route.take_critical} label="Take critical" disabled={busy || !!critBlocked} title={critBlocked ?? undefined} onChange={(v) => change(agentsApi.setTakeCritical(agentId, v))} />
+            {critBlocked?.role
+              ? <span className="vg-ab-place">{route.take_critical ? 'on' : 'off'}</span>
+              : <Toggle checked={route.take_critical} label="Take critical" disabled={busy || !!critBlocked} title={critBlocked?.why} onChange={(v) => change(agentsApi.setTakeCritical(agentId, v))} />}
           </span>
-          <span className="vg-side-hint">{critBlocked ?? 'Critical and isolate or block alerts. Turning on needs raise autonomy; off needs lower autonomy.'}</span>
+          <span className="vg-side-hint">{critBlocked?.why ?? 'Critical and isolate or block alerts. Turning on needs a role that can raise autonomy; off, one that can lower it.'}</span>
         </div>
         <div className="vg-ab-switch">
           <span className="vg-ab-switch-head">
             <span className="vg-ab-card-title">Place in order</span>
             <span className="mono vg-ab-place">{order && place >= 0 ? `#${place + 1} of ${order.length}` : '…'}</span>
           </span>
-          <span className="flex gap-2 flex-wrap">
-            <button type="button" className="vg-side-btn small line" disabled={busy || !!earlier} title={earlier ?? undefined} onClick={() => move(-1)}><Icon name="arrowUp" size={12} /> Earlier</button>
-            <button type="button" className="vg-side-btn small line" disabled={busy || !!later} title={later ?? undefined} onClick={() => move(1)}><Icon name="arrowDn" size={12} /> Later</button>
-          </span>
+          {!(earlier?.role && later?.role) && (
+            <span className="flex gap-2 flex-wrap">
+              {!earlier?.role && <button type="button" className="vg-side-btn small line" disabled={busy || !!earlier} title={earlier?.why} onClick={() => move(-1)}><Icon name="arrowUp" size={12} /> Earlier</button>}
+              {!later?.role && <button type="button" className="vg-side-btn small line" disabled={busy || !!later} title={later?.why} onClick={() => move(1)}><Icon name="arrowDn" size={12} /> Later</button>}
+            </span>
+          )}
           <span className="vg-side-hint">
-            {[earlier, later].filter((r) => r && !/^It is tried/.test(r))[0]
-              ?? 'A move past a route that is on needs raise autonomy: the one that ends up ahead wins the alerts they share.'}
+            {moveWhy ?? 'A move past a route that is on needs a role that can raise autonomy: the one that ends up ahead wins the alerts they share.'}
           </span>
         </div>
       </div>
@@ -471,6 +496,7 @@ export function TryCompare({ manifest, agentId, blocked, onTried }: { manifest: 
   const [picked, setPicked] = useState<string | null>(null)
   const [target, setTarget] = useState<Target | null>(null)
   const [runs, setRuns] = useState<{ mine: { runId: string } | { err: string } | null; theirs: { runId: string } | { err: string } | null } | null>(null)
+  const { refreshUser } = useAuth()
 
   useEffect(() => {
     if (blocked) return
@@ -489,7 +515,12 @@ export function TryCompare({ manifest, agentId, blocked, onTried }: { manifest: 
     onTried(t.id)
     setRuns({ mine: null, theirs: null })
     const on = t.kind === 'case_id' ? { case_id: t.id } : { finding_id: t.id }
-    const started = (p: Promise<{ data: { run_id: string } }>) => p.then((r) => ({ runId: r.data.run_id }), (e) => ({ err: errMsg(e) }))
+    // a refusal re-reads the person, so the try goes once this answer is said
+    const started = (p: Promise<{ data: { run_id: string } }>) => p.then((r) => ({ runId: r.data.run_id }), (e) => {
+      if (refusalOf(e) !== 'permission') return { err: errMsg(e) }
+      void refreshUser()
+      return { err: 'your role can no longer try agents.' }
+    })
     started(agentsApi.tryManifest(manifest, on)).then((mine) => setRuns((r) => r && { ...r, mine }))
     started(agentsApi.starterManifest().then((s) => agentsApi.tryManifest(s.data.manifest, on))).then((theirs) => setRuns((r) => r && { ...r, theirs }))
   }
