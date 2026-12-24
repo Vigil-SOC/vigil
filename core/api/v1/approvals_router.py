@@ -325,6 +325,10 @@ class NeedsYouItem(BaseModel):
     case_id: Optional[str] = Field(
         default=None, description="The first of case_ids: the case that asked."
     )
+    case_title: Optional[str] = Field(
+        default=None,
+        description="The title of case_id, when readable. Absent on caseless items and restricted placeholders.",
+    )
     case_ids: List[str] = Field(
         default_factory=list,
         description="Every case this item is on. A proposal several cases made is one item listing them all.",

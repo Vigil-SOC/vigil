@@ -3861,6 +3861,41 @@ def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:
     return pending, tracked
 
 
+def _attach_case_titles(items: List[Dict[str, Any]]) -> None:
+    """Attach ``case_title`` to each non-restricted item that names a case.
+
+    ``open_case`` items already carry the case title in ``title``; approvals,
+    checkpoints, recommendations, parked hunts and blocked runs carry the ask
+    or block state in ``title``, so Home needs ``case_title`` to identify the
+    case on the card. Restricted placeholders never receive a case title.
+    """
+    need: set[str] = set()
+    for item in items:
+        if item.get("restricted") or not item.get("case_id"):
+            item["case_title"] = None
+            continue
+        if item.get("case_title"):
+            continue
+        if item.get("kind") == "open_case" and item.get("title"):
+            item["case_title"] = item["title"]
+            continue
+        need.add(item["case_id"])
+    if not need:
+        return
+    with get_db_manager().session_scope() as session:
+        titles = {
+            cid: title
+            for cid, title in session.query(Case.case_id, Case.title).filter(
+                Case.case_id.in_(need)
+            )
+            if title
+        }
+    for item in items:
+        if "case_title" in item:
+            continue
+        item["case_title"] = titles.get(item["case_id"])
+
+
 def _case_count(items: List[Dict[str, Any]], unreadable: set[str]) -> int:
     """Distinct cases, plus one per caseless item, plus one placeholder per
     case the caller cannot read however many asks and entries it holds."""
@@ -4005,6 +4040,7 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     items.sort(key=lambda item: item["_ord"])
     for item in items:
         item.pop("_ord", None)
+    _attach_case_titles(items)
     if wanted is not None:
         return {"count": 1 if items else 0, "items": items}
     return {"count": _case_count(items, unreadable), "items": items}

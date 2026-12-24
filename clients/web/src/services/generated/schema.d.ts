@@ -20145,6 +20145,11 @@ export interface components {
              * @description Every case this item is on. A proposal several cases made is one item listing them all.
              */
             case_ids?: string[];
+            /**
+             * Case Title
+             * @description The title of case_id, when readable. Absent on caseless items and restricted placeholders.
+             */
+            case_title?: string | null;
             /** Checkpoint Class */
             checkpoint_class?: string | null;
             /**
