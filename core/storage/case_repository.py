@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from core.shared_facts import RUN_STATUS_PROPS
 from core.storage.case_read_hook import read_clause as case_read_clause
+from core.storage.case_read_hook import reader_principal_id
 from core.storage.models import (
     Case,
     CaseClosureInfo,
@@ -37,6 +38,7 @@ from core.storage.models import (
     Finding,
     Investigation,
     Team,
+    TeamMembership,
     WorkflowRun,
     WorkflowRunPhase,
     case_findings,
@@ -670,6 +672,38 @@ class CaseRepository:
             self._grouped_counts(Case.priority, readable),
             self.hidden_count(),
         )
+
+    def open_count(self) -> Tuple[int, bool]:
+        """``(count, limited)``: the open cases the Cases list opens on for the caller.
+
+        Open and team ownership are the queue strip's own tests, over what the
+        caller may read. The caller's teams are those ``/users/people`` lists
+        (archived ones left out); on none, or for Vigil's own work, no team
+        limit applies and ``limited`` is false.
+        """
+        principal = reader_principal_id()
+        teams = (
+            list(
+                self.session.scalars(
+                    select(TeamMembership.team_id)
+                    .join(Team, Team.team_id == TeamMembership.team_id)
+                    .where(
+                        TeamMembership.principal_id == principal,
+                        Team.archived_at.is_(None),
+                    )
+                )
+            )
+            if principal
+            else []
+        )
+        stmt = (
+            select(func.count())
+            .select_from(Case)
+            .where(Case.status != "closed", case_read_clause())
+        )
+        if teams:
+            stmt = stmt.where(Case.team_id.in_(teams))
+        return int(self.session.execute(stmt).scalar() or 0), bool(teams)
 
     def hidden_count(self) -> int:
         """Restricted cases the reader may not read: "N restricted not counted".

@@ -417,6 +417,13 @@ class CaseSummaryResponse(BaseModel):
     by_priority: dict[str, int]
     # Restricted cases the caller may not read, left out of every count above.
     restricted_not_counted: int = 0
+    # Open cases in the list Cases opens on for the caller: their teams' open cases,
+    # or every readable open case on no team and in demo mode. Null: not readable.
+    open_cases: Optional[int] = None
+    # Whether that count is limited to the caller's teams.
+    limited_to_teams: bool = False
+    # Sample data: Cases opens on every case, whatever the caller's teams.
+    demo_mode: bool = False
 
 
 class CaseCommentsResponse(BaseModel):

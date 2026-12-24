@@ -15397,6 +15397,18 @@ export interface components {
                 [key: string]: number;
             };
             /**
+             * Demo Mode
+             * @default false
+             */
+            demo_mode: boolean;
+            /**
+             * Limited To Teams
+             * @default false
+             */
+            limited_to_teams: boolean;
+            /** Open Cases */
+            open_cases?: number | null;
+            /**
              * Restricted Not Counted
              * @default 0
              */
