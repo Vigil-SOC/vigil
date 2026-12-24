@@ -330,6 +330,7 @@ def record_close(
     ``closed_as`` is ``model`` when the close passed the autonomy check
     (``by_model``), ``person`` for a console or mapped Jira close, else ``api``.
     ``step_score`` is an investigation dismissal's quoted score (#5275).
+    A close also ends the case's alarm for good (#7019).
 
     #7003: ``channel`` is the stored ``close_channel``. ``reason`` sits beside
     the hash; the payload says only whether one was given. ``replaces`` is the
@@ -339,6 +340,9 @@ def record_close(
     ``run_id`` is a run's own close; otherwise the bound run's.
     ``no_conclusion`` marks a case created closed.
     """
+    from core.cases import case_alarm
+
+    case_alarm.on_close(session, case_id, actor_text)
     if not _trail_ready(session):
         return
     reason = (reason or "").strip() or None

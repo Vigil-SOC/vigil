@@ -2613,6 +2613,12 @@ def _person_stop(run: "_GroupedRun", people: set[str]) -> bool:
     return bool(stopped_by and stopped_by != _SYSTEM_STOP and stopped_by in people)
 
 
+def _listed_alarm(state: Optional[str]) -> bool:
+    from core.cases import case_alarm
+
+    return case_alarm.listed(state)
+
+
 def _clears_case(run: "_GroupedRun", people: set[str]) -> bool:
     """A newer investigate run moves the case on when it completes with a
     disposition and closes the case, or ends outside every group.
@@ -2895,6 +2901,66 @@ def _person_names(runs: List[_GroupedRun]) -> set[str]:
         return {name for (name,) in session.query(User.username)}
 
 
+def _alarms(wanted: Optional[str]) -> Dict[str, Dict[str, Any]]:
+    """Open cases with a live stored alarm (#7019): its record, state and title."""
+    from core.cases import case_alarm
+
+    with get_db_manager().session_scope() as session:
+        query = session.query(Case).filter(
+            Case.alarm.isnot(None), Case.status != CLOSED
+        )
+        if wanted:
+            query = query.filter(Case.case_id == wanted)
+        found = {}
+        for case in query:
+            alarm = case_alarm.live(case.alarm)
+            if alarm is None:
+                continue
+            found[case.case_id] = {
+                "alarm": alarm,
+                "state": case_alarm.alarm_state(
+                    session, alarm, case.assignee, case.status, case.team_id
+                ),
+                "title": case.title or case.case_id,
+                "owner": (case.assignee or "").strip() or None,
+            }
+    return found
+
+
+def _alarm_opened(alarm: Dict[str, Any]) -> Optional[datetime]:
+    try:
+        return _naive(datetime.fromisoformat(str(alarm.get("opened_at"))))
+    except ValueError:
+        return None
+
+
+def _clears_alarm(run: "_GroupedRun", alarm: Dict[str, Any], people: set[str]) -> bool:
+    """A run started after the alarm opened, not one it rests on, that clears the case."""
+    opened = _alarm_opened(alarm)
+    return (
+        run.run_id not in (alarm.get("runs") or [])
+        and opened is not None
+        and run.started_at is not None
+        and run.started_at > opened
+        and _clears_case(run, people)
+    )
+
+
+def cleared_by(case_id: str, run_id: str, alarm: Dict[str, Any]) -> bool:
+    """Whether ``run_id`` on ``case_id`` is a later investigation that clears its alarm."""
+    runs = [run for run in _case_runs(case_id) if run.run_id == run_id]
+    return bool(runs) and _clears_alarm(runs[0], alarm, _person_names(runs))
+
+
+def _alarm_reason(record: Dict[str, Any]) -> str:
+    alarm, state = record["alarm"], record["state"]
+    lead = f"Confirmed attack. {alarm.get('conclusion') or 'An attack was confirmed'}"
+    owes = alarm.get("owes")
+    if state == "owed" and owes == record["owner"]:
+        return f"{lead}. Waiting for {owes} to acknowledge it"
+    return f"{lead}. Nobody has claimed it"
+
+
 def _group_entries(
     outstanding: set[str], wanted: Optional[str], blocked: Iterable[str] = ()
 ) -> tuple[List[Dict[str, Any]], set[str]]:
@@ -2909,18 +2975,58 @@ def _group_entries(
     end.
     """
     blocked = set(blocked)
-    runs = [run for run in _case_runs(wanted) if run.run_id not in blocked]
-    if not runs:
+    alarms = _alarms(wanted)
+    # Runs a stored alarm rests on make no derived entry of their own (#7019).
+    resting = {one for record in alarms.values() for one in record["alarm"]["runs"]}
+    every = _case_runs(wanted)
+    runs = [
+        run for run in every if run.run_id not in blocked and run.run_id not in resting
+    ]
+    if not runs and not alarms:
         return [], set()
     by_case: Dict[str, List[_GroupedRun]] = {}
     for run in runs:
         by_case.setdefault(run.case_id, []).append(run)
-    people = _person_names(runs)
-    seen = set(by_case) | {c for run in runs for c, *_ in run.hops}
+    people = _person_names(every)
+    seen = set(by_case) | {c for run in runs for c, *_ in run.hops} | set(alarms)
     took, closed = _trail_dates(seen)
     hidden, _readers = _restricted_cases(seen)
     items: List[Dict[str, Any]] = []
     unreadable: set[str] = set()
+    for case_id, record in alarms.items():
+        # A confirmed attack stays listed while a run works or an action waits,
+        # until a current person has it or a later investigation clears it.
+        if not _listed_alarm(record["state"]) or any(
+            _clears_alarm(run, record["alarm"], people)
+            for run in every
+            if run.case_id == case_id
+        ):
+            continue
+        by_case.pop(case_id, None)
+        if case_id in hidden:
+            unreadable.add(case_id)
+            continue
+        opened = _alarm_opened(record["alarm"])
+        created = _iso_utc(opened) if opened else ""
+        items.append(
+            {
+                "kind": "open_case",
+                "group": "alarm",
+                "source_id": case_id,
+                "title": record["title"],
+                "reason": _alarm_reason(record),
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": case_id,
+                "case_ids": [case_id],
+                "finding_id": None,
+                "run_id": (record["alarm"].get("runs") or [None])[-1],
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "_ord": (_KIND_RANK["alarm_upheld"], created or "\uffff", case_id),
+            }
+        )
     for case_id, group in by_case.items():
         # A run live on a merged-away case doesn't hide this one.
         if any(run.status in LIVE_RUN_STATUSES and not run.origin for run in group):

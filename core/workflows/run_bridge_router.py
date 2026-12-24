@@ -19,6 +19,7 @@ from core.agents.internal_auth import authorise_run
 from core.auth import tool_principal
 from core.auth.permissions import builtin_reader_request
 from core.auth.tool_principal import Claims
+from core.cases import case_alarm
 from core.cases.agent_closure import TITLE_EDITED, activity_actor
 from core.cases.closure import ClosureCategory, FalsePositiveCause
 from core.deps import provide_approvals, provide_mcp_registry, provide_workflow_runs
@@ -27,6 +28,7 @@ from core.integrations.mcp.registry import MCPRegistry
 from core.integrations.pagerduty.page import page_proposed_containment
 from core.response.approval_service import (
     ApprovalService,
+    cleared_by,
     proposal_case_ids,
     review_of_run_id,
 )
@@ -505,10 +507,10 @@ def _deliver(
 
     sealed: List[str] = []
 
-    def step(name: str, fn: Any, *args: Any) -> Any:
+    def step(name: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
         # One step failing leaves the delivery pending and does not stop the rest.
         try:
-            return fn(*args)
+            return fn(*args, **kwargs)
         except CaseClosed:
             # The case closed under the delivery (#6967): final, never retried.
             logger.info("run %s: step %s refused, the case is closed", run_id, name)
@@ -584,10 +586,30 @@ def _deliver(
                 ),
                 update.standing(),
             )
+        # An upheld malicious call is a confirmed attack: its case's alarm (#7019).
+        if (
+            update.outcome == "completed"
+            and (update.disposition or "").strip().lower() == "malicious"
+            and review_of_run_id(run_id) == "upheld"
+        ):
+            step(
+                "alarm",
+                case_alarm.confirm,
+                origin,
+                run_id,
+                conclusion=case_alarm.INVESTIGATED,
+            )
         # Only a run that reached its conclusion can dismiss its case.
         if update.outcome == "completed":
             step("retitle", _retitle_case, origin, run_id, update.title)
             step("close", _close_dismissed, origin, run_id, update)
+            step(
+                "alarm_cleared",
+                case_alarm.clear_if_cleared,
+                origin,
+                run_id,
+                lambda alarm: cleared_by(origin, run_id, alarm),
+            )
         # Closed after the read above: the one note a late run leaves, as if late.
         if sealed:
             step("after_close", _note_after_close, origin, run_id, update)
@@ -2152,6 +2174,8 @@ def _open_case(run_id: str, handoff: TerminalHandoff) -> Optional[str]:
     case_id = _handoff_case_id(run_id, handoff)
     data = DatabaseDataService()
     if _case_exists(data, case_id):
+        # Again on a second arrival: each half is idempotent, and the alarm may not have landed.
+        _record_handoff(case_id, run_id, handoff)
         return case_id
 
     try:
@@ -2354,13 +2378,21 @@ def _filed(
 # False when it could not be written, for a delivery to try again.
 def _record_handoff(case_id: str, run_id: str, handoff: TerminalHandoff) -> bool:
     try:
-        if _filed(case_id, "agent_run_handoff", run_id, handoff):
-            return True
-        _add_activity(
+        if not _filed(case_id, "agent_run_handoff", run_id, handoff):
+            _add_activity(
+                case_id,
+                "agent_run_handoff",
+                f"Handed off to incident response: {handoff.title}",
+                {"run_id": run_id, "handoff_id": handoff.case_id},
+            )
+        # A handoff to incident response is a confirmed attack (#7019). Each
+        # handoff is its own evidence; one already told sends nothing.
+        case_alarm.confirm(
             case_id,
-            "agent_run_handoff",
-            f"Handed off to incident response: {handoff.title}",
-            {"run_id": run_id, "handoff_id": handoff.case_id},
+            run_id,
+            conclusion=case_alarm.HANDED_OFF,
+            evidence=[_triggered_by(run_id, handoff)],
+            key=_triggered_by(run_id, handoff),
         )
         return True
     except Exception:  # noqa: BLE001 — the handoff is filed either way

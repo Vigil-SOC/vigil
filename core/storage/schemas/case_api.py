@@ -127,6 +127,22 @@ class CaseHandoffView(BaseModel):
     outcome: Optional[Literal["notified", "no_recipient"]] = None
 
 
+class CaseAlarmView(BaseModel):
+    """A confirmed attack's alarm on the case (#7019). Read only.
+
+    ``owed``: its owner has yet to acknowledge it. ``unclaimed``: nobody current
+    has it. ``held``: ``holder`` has it. ``ended``: closed or cleared, with how.
+    """
+
+    state: Literal["owed", "unclaimed", "held", "ended"]
+    opened_at: OptDateTime = None
+    conclusion: Optional[str] = None
+    owes: Optional[str] = None
+    holder: Optional[str] = None
+    ended_how: Optional[Literal["claimed", "acknowledged", "closed", "cleared"]] = None
+    ended_by: Optional[str] = None
+
+
 class CaseQueueItem(BaseModel):
     """One row of the case queue.
 
@@ -293,6 +309,7 @@ class CaseDetailResponse(CaseSchema):
     owner_on_team: Optional[bool] = None
     owner_cannot_read: Optional[bool] = None
     handoff: Optional[CaseHandoffView] = None
+    alarm: Optional[CaseAlarmView] = None
 
 
 class CaseRuleCard(BaseModel):

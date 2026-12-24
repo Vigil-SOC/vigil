@@ -2932,8 +2932,8 @@ export interface paths {
          * Acknowledge Case Route
          * @description Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
          *
-         *     Only the owner may, while the handoff that gave it to them is waiting; a
-         *     case with nothing waiting is a 409.
+         *     Only the owner may, while the handoff that gave it to them, or a confirmed
+         *     attack, waits on them; a case with nothing waiting is a 409.
          */
         post: operations["post_api_cases_case_id_acknowledge"];
         delete?: never;
@@ -3008,8 +3008,9 @@ export interface paths {
          * Claim Case Route
          * @description Assign to me. Beta, and left out of the frozen snapshot.
          *
-         *     A current member of the case's team takes it when it is unowned or the
-         *     stored owner is not a current account.
+         *     A current member of the case's team takes it when it is unowned, the stored
+         *     owner is not a current account, or (with cases.assign) the owner has not
+         *     acknowledged its confirmed attack. That claim ends the case's alarm.
          */
         post: operations["post_api_cases_case_id_claim"];
         delete?: never;
@@ -11649,8 +11650,8 @@ export interface paths {
          * Acknowledge Case Route
          * @description Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
          *
-         *     Only the owner may, while the handoff that gave it to them is waiting; a
-         *     case with nothing waiting is a 409.
+         *     Only the owner may, while the handoff that gave it to them, or a confirmed
+         *     attack, waits on them; a case with nothing waiting is a 409.
          */
         post: operations["post_api_v1_cases_case_id_acknowledge"];
         delete?: never;
@@ -11672,8 +11673,9 @@ export interface paths {
          * Claim Case Route
          * @description Assign to me. Beta, and left out of the frozen snapshot.
          *
-         *     A current member of the case's team takes it when it is unowned or the
-         *     stored owner is not a current account.
+         *     A current member of the case's team takes it when it is unowned, the stored
+         *     owner is not a current account, or (with cases.assign) the owner has not
+         *     acknowledged its confirmed attack. That claim ends the case's alarm.
          */
         post: operations["post_api_v1_cases_case_id_claim"];
         delete?: never;
@@ -13998,6 +14000,32 @@ export interface components {
             /** Title */
             title?: string | null;
         };
+        /**
+         * CaseAlarmView
+         * @description A confirmed attack's alarm on the case (#7019). Read only.
+         *
+         *     ``owed``: its owner has yet to acknowledge it. ``unclaimed``: nobody current
+         *     has it. ``held``: ``holder`` has it. ``ended``: closed or cleared, with how.
+         */
+        CaseAlarmView: {
+            /** Conclusion */
+            conclusion?: string | null;
+            /** Ended By */
+            ended_by?: string | null;
+            /** Ended How */
+            ended_how?: ("claimed" | "acknowledged" | "closed" | "cleared") | null;
+            /** Holder */
+            holder?: string | null;
+            /** Opened At */
+            opened_at?: string | null;
+            /** Owes */
+            owes?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "owed" | "unclaimed" | "held" | "ended";
+        };
         /** CaseAnswer */
         CaseAnswer: {
             /** Disposition */
@@ -14216,6 +14244,7 @@ export interface components {
              * @default []
              */
             activities: unknown[];
+            alarm?: components["schemas"]["CaseAlarmView"] | null;
             /**
              * Alerts Since Last Run
              * @default 0
