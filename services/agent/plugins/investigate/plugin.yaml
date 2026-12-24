@@ -24,7 +24,9 @@ finish_with: tool
 # entity_facts is the entity lookup (#6475), held for an address at a time only: its engine
 # eval (eval/REPORT.md) blocked the rest, so the binding says so and the backend refuses it.
 # add_case_ioc is Vigil's own case write (#6686), held to the run's own case by the backend.
+# challenge_conclusion disputes a person's conclusion on any case the run reads (#7005).
 needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup, add_case_ioc,
+        challenge_conclusion,
         intel_observable, intel_indicator, intel_entities, intel_relationships, identity_lookup]
 # Held when OpenCTI or an identity provider is connected; when not, the run goes without and records no gap.
 # Mirrors OPTIONAL_CAPABILITIES.
@@ -90,6 +92,12 @@ system: |
   with add_case_ioc. An address's ioc_type is its role, src_ip or dst_ip, never
   ip. Set source and context to what you learned of it, such as the reputation
   answer. Do not attach shared infrastructure the evidence does not implicate.
+
+  When what you found shows a person's conclusion on a case is wrong, this
+  run's case or any other you can read, call challenge_conclusion with the
+  conclusion your evidence supports, the evidence, and the alerts it rests on.
+  It is the only way to dispute a person's conclusion: you may not reopen or
+  close over it, and a person answers the challenge.
 
   A malicious answer is held to the same standard from the other side. Before
   you give one, put the most likely benign explanation that fits this activity
@@ -241,9 +249,9 @@ guard:
   # OpenCTI is uncounted too: its four capabilities could otherwise supply both
   # sources alone, and anyone who can publish to a feed can shape what it says.
   # entity_facts is uncounted as entity_recall is: a fact read is context, not a source.
-  # add_case_ioc is a write, so citing one can't stand in for a source.
+  # add_case_ioc and challenge_conclusion are writes, so citing one can't stand in for a source.
   uncounted: [shell, get_finding, entity_recall, entity_facts, intel_observable, intel_indicator,
-              intel_entities, intel_relationships, add_case_ioc]
+              intel_entities, intel_relationships, add_case_ioc, challenge_conclusion]
   reviewer_prompt: |
     The agent wants to close this case as benign, a false positive, or a
     blocked attempt; the answer under review says which.
@@ -365,4 +373,5 @@ escalation_guard:
 roles:
   lead:
     needs: [shell, entity_recall, entity_facts, get_finding, telemetry_search, findings_search, indicator_lookup, add_case_ioc,
+            challenge_conclusion,
             intel_observable, intel_indicator, intel_entities, intel_relationships, identity_lookup]

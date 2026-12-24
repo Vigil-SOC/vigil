@@ -17,6 +17,7 @@ from core.cases.agent_closure import (
     own_agent,
     record_close,
 )
+from core.cases.case_challenge import challenge_of, challenge_stood
 from core.cases.case_collaboration_service import remove_watchers_who_cannot_read
 from core.cases.case_handoff import (
     owner_on_team,
@@ -29,6 +30,7 @@ from core.cases.closure import (
     CHANNEL_JIRA,
     REASON_GIVEN,
     REASON_NONE,
+    ChallengeOpen,
     ClosureCategory,
     ConclusionStands,
     closed_by_person,
@@ -314,6 +316,10 @@ class CaseWorkflowService:
         # every field this call did not state, so a re-close would erase the
         # root cause and lessons learned of the close before it.
         closure = session.get(CaseClosureInfo, case_id, populate_existing=True)
+        # While a challenge is open no agent closes the case, whatever its
+        # conclusion (#7005); an outside caller's close is left as it was (D31).
+        if own_agent(run_id) and (open_challenge := challenge_of(closure)):
+            raise ChallengeOpen(*challenge_stood(open_challenge))
         # A person's conclusion stands until a person changes it (#7004). Read
         # under the case's lock. Jira's closes are left as they were (#6941).
         kept = (
@@ -547,6 +553,7 @@ class CaseWorkflowService:
         reason: Optional[str] = None,
         *,
         no_longer_holds: bool = False,
+        challenge: bool = False,
     ) -> None:
         """Retract what closing the Case determined, keeping what it wrote.
 
@@ -568,6 +575,9 @@ class CaseWorkflowService:
         it ``no_longer_holds``. Vigil's own agent may not reopen over one
         (``ConclusionStands``, before anything is written). The entry says
         whether it was kept.
+
+        ``challenge`` is ``challenge_conclusion``'s reopen alone (#7005): Vigil's
+        own agent reopens over a person's conclusion, which is always kept.
         """
         from core.storage.models import CaseClosureInfo
 
@@ -575,7 +585,9 @@ class CaseWorkflowService:
         case_for_write(session, case_id, wait=True, write=OPEN)
         closure = session.get(CaseClosureInfo, case_id)
         stands = person_concluded(session, closure)
-        if stands and own_agent():
+        if challenge:
+            no_longer_holds = False
+        elif stands and own_agent():
             raise ConclusionStands(
                 closure.closure_category, conclusion_author(closure), reopen=True
             )

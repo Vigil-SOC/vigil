@@ -269,6 +269,22 @@ def _alarm(p: Mapping[str, Any]) -> str:
     return "Updated the alarm"
 
 
+def _challenge(p: Mapping[str, Any]) -> str:
+    """An agent's challenge to a person's conclusion (#7005); its evidence is
+    beside the hash."""
+    said = str(p.get("conclusion") or "another conclusion").replace("_", " ")
+    stood = str(p.get("stood") or "conclusion").replace("_", " ")
+    ids = p.get("finding_ids") or []
+    cites = f", citing {len(ids)} alert{'s' if len(ids) != 1 else ''}" if ids else ""
+    reopened = ", reopening the case" if p.get("reopened") else ""
+    if p.get("event") == "evidence":
+        return f"Added evidence to the challenge of a person's {stood}{cites}{reopened}"
+    return (
+        f"Challenged a person's {stood}: an agent would conclude {said}"
+        f"{cites}{reopened}"
+    )
+
+
 def _findings(verb: str, key: str) -> Callable[[Mapping[str, Any]], str]:
     def said(p: Mapping[str, Any]) -> str:
         ids = p.get(key)
@@ -764,6 +780,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
         else ": the person who handed it over could not be told"
     ),
     "case.alarm": _alarm,
+    "case.challenge": _challenge,
     "case.reopen": _reopen_team,
     "case.edit": lambda p: "Edited the case" + _fields(p.get("changed")),
     "case.findings.link": _findings("Linked", "linked"),

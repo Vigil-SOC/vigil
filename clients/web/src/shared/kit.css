@@ -381,6 +381,11 @@
   transform: rotate(45deg);
 }
 
+.ny-group.challenge .ny-mark {
+  width: 3px;
+  height: 10px;
+}
+
 .tab-strip {
   display: flex;
   flex-wrap: wrap;

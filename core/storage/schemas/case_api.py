@@ -183,7 +183,9 @@ class CaseQueueItem(BaseModel):
     # The most urgent Needs you item on this case, from the same read as needs_you.
     # group is absent when that item is an ask.
     needs_you_reason: Optional[str] = None
-    needs_you_group: Optional[Literal["alarm", "not_settled", "held_dismissal"]] = None
+    needs_you_group: Optional[
+        Literal["alarm", "not_settled", "held_dismissal", "challenge"]
+    ] = None
     description: Optional[str] = None
     sla_paused: bool = False
     owner_state: OwnerStateField

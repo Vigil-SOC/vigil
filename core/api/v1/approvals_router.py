@@ -297,12 +297,15 @@ class NeedsYouItem(BaseModel):
             "lowest factor, the line on what would raise it, and the factors."
         ),
     )
-    group: Optional[Literal["alarm", "not_settled", "held_dismissal"]] = Field(
-        default=None,
-        description=(
-            "Which wait an open_case run ending is: an alarm, a run that did not "
-            "settle, or a held dismissal. Absent on an ask and on a demo case."
-        ),
+    group: Optional[Literal["alarm", "not_settled", "held_dismissal", "challenge"]] = (
+        Field(
+            default=None,
+            description=(
+                "Which wait an open_case run ending is: an alarm, a run that did not "
+                "settle, or a held dismissal; or challenge, an agent's open challenge "
+                "to a person's conclusion. Absent on an ask and on a demo case."
+            ),
+        )
     )
     restricted: bool = Field(
         default=False,

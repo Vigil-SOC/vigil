@@ -1734,6 +1734,8 @@ def close_case(
     Where a person's conclusion stands, Vigil's own agent may close only with
     the same category; another is refused. Any other caller's close is accepted
     and the person's conclusion stands, named in ``standing_conclusion``.
+    While an agent's challenge to that conclusion is open, any close by
+    Vigil's own agent is refused (``challenge_open``).
 
     Example:
         close_case("case-123", "resolved",

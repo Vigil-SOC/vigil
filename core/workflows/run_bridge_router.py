@@ -1805,16 +1805,27 @@ def _conclusion_held(
     case_id: str, category: ClosureCategory
 ) -> Optional[Dict[str, Any]]:
     """A person's conclusion standing on the case that this close's differs
-    from; None when none, or unread: the close checks again under the lock."""
+    from, or any open challenge (``challenged``, #7005); None when none, or
+    unread: the close checks again under the lock."""
     from core.cases.agent_closure import service_session
+    from core.cases.case_challenge import challenge_of, challenge_stood
     from core.cases.case_workflow_service import standing_conclusion
+    from core.storage.models import CaseClosureInfo
 
     try:
         with service_session() as session:
             stands = standing_conclusion(session, case_id)
+            challenge = challenge_of(session.get(CaseClosureInfo, case_id))
     except Exception:  # noqa: BLE001
         logger.exception("could not read the conclusion of case %s", case_id)
         return None
+    if challenge is not None:
+        category_was, author = challenge_stood(challenge)
+        return {
+            "closure_category": category_was,
+            "closed_by": author,
+            "challenged": True,
+        }
     if stands and stands["closure_category"] != category.value:
         return stands
     return None
@@ -1827,18 +1838,33 @@ def _left_open_by_conclusion(
     stands: Dict[str, Any],
     quoted: Optional[Dict[str, Any]],
 ) -> None:
+    from core.cases.closure import CHALLENGE_TOOL
+
     standing = stands["closure_category"].replace("_", " ")
+    challenged = bool(stands.get("challenged"))
+    said = (
+        f"a challenge to a person's conclusion ({standing}, by "
+        f"{stands['closed_by']}) is open, and no agent closes the case until a "
+        "person answers it"
+        if challenged
+        else f"a person's conclusion stands: {standing}, by {stands['closed_by']}. "
+        f"A run disputes it with {CHALLENGE_TOOL}"
+    )
     _add_activity(
         case_id,
         "agent_run_left_open",
         f"Left open for a person: the investigation concluded {disposition}, "
-        f"and a person's conclusion stands: {standing}, by {stands['closed_by']}",
+        f"and {said}",
         {
             "run_id": run_id,
             "disposition": disposition,
             "closure_category": CLOSES[disposition][0].value,
-            "reason": "a person's conclusion stands",
-            "standing_conclusion": stands,
+            "reason": (
+                "a challenge is open" if challenged else "a person's conclusion stands"
+            ),
+            "standing_conclusion": {
+                k: v for k, v in stands.items() if k != "challenged"
+            },
             "step_score": quoted,
         },
     )
@@ -1882,7 +1908,7 @@ def _close_by_run(
     from core.cases import person_edits
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import CaseWorkflowService
-    from core.cases.closure import ConclusionStands
+    from core.cases.closure import ChallengeOpen, ConclusionStands
     from core.storage.models import Case
     from core.storage.service import OPEN, case_for_write
 
@@ -1911,8 +1937,13 @@ def _close_by_run(
                     **({"false_positive_cause": cause.value} if cause else {}),
                 )
             except ConclusionStands as exc:
-                # A person's differing conclusion stands (#7004): nothing written.
-                stood = {"closure_category": exc.category, "closed_by": exc.author}
+                # A person's differing conclusion stands (#7004), or a challenge
+                # is open (#7005): nothing written.
+                stood = {
+                    "closure_category": exc.category,
+                    "closed_by": exc.author,
+                    "challenged": isinstance(exc, ChallengeOpen),
+                }
             else:
                 # In the close's own transaction: an entry of the close, not after it.
                 _add_activity(

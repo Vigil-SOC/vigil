@@ -2961,6 +2961,29 @@ def _alarm_reason(record: Dict[str, Any]) -> str:
     return f"{lead}. Nobody has claimed it"
 
 
+def _challenges(wanted: Optional[str]) -> Dict[str, Dict[str, Any]]:
+    """Open cases with an open challenge to a person's conclusion (#7005)."""
+    from core.cases.case_challenge import open_challenges
+
+    with get_db_manager().session_scope() as session:
+        return open_challenges(session, wanted)
+
+
+def _challenge_reason(challenge: Dict[str, Any], withheld: bool = False) -> str:
+    from core.cases.case_challenge import challenge_stood
+
+    category, author = challenge_stood(challenge)
+    evidence = challenge.get("evidence") or []
+    first = " ".join(str((evidence[0] if evidence else {}).get("text") or "").split())
+    more = f" ({len(evidence)} pieces of evidence)" if len(evidence) > 1 else ""
+    theirs = str(challenge.get("conclusion")).replace("_", " ")
+    lead = (
+        f"Challenged: an agent would conclude {theirs}, "
+        f"not {author}'s {category.replace('_', ' ')}{more}"
+    )
+    return f"{lead}. {first[:200]}" if first and not withheld else lead
+
+
 def _group_entries(
     outstanding: set[str], wanted: Optional[str], blocked: Iterable[str] = ()
 ) -> tuple[List[Dict[str, Any]], set[str]]:
@@ -2976,13 +2999,14 @@ def _group_entries(
     """
     blocked = set(blocked)
     alarms = _alarms(wanted)
+    challenges = _challenges(wanted)
     # Runs a stored alarm rests on make no derived entry of their own (#7019).
     resting = {one for record in alarms.values() for one in record["alarm"]["runs"]}
     every = _case_runs(wanted)
     runs = [
         run for run in every if run.run_id not in blocked and run.run_id not in resting
     ]
-    if not runs and not alarms:
+    if not runs and not alarms and not challenges:
         return [], set()
     by_case: Dict[str, List[_GroupedRun]] = {}
     for run in runs:
@@ -2990,9 +3014,51 @@ def _group_entries(
     people = _person_names(every)
     seen = set(by_case) | {c for run in runs for c, *_ in run.hops} | set(alarms)
     took, closed = _trail_dates(seen)
-    hidden, _readers = _restricted_cases(seen)
+    # The cases the challenging runs were started on, for whose words to withhold.
+    sources = {
+        one.get("from_case")
+        for record in challenges.values()
+        for one in record["challenge"].get("evidence") or []
+        if one.get("from_case")
+    }
+    hidden, _readers = _restricted_cases(seen | set(challenges) | sources)
     items: List[Dict[str, Any]] = []
     unreadable: set[str] = set()
+    for case_id, record in challenges.items():
+        # Listed whatever else the case holds, a run working it included, until
+        # a person answers it (#7006).
+        if case_id in hidden:
+            unreadable.add(case_id)
+            continue
+        challenge = record["challenge"]
+        # Nobody gains a run's words from a case they can't read.
+        withheld = any(
+            one.get("from_case") in hidden for one in challenge.get("evidence") or []
+        )
+        created = str(challenge.get("raised_at") or "")
+        try:
+            created = _iso_utc(_naive(datetime.fromisoformat(created)))
+        except ValueError:
+            created = ""
+        items.append(
+            {
+                "kind": "open_case",
+                "group": "challenge",
+                "source_id": case_id,
+                "title": record["title"],
+                "reason": _challenge_reason(challenge, withheld),
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": case_id,
+                "case_ids": [case_id],
+                "finding_id": None,
+                "run_id": None if withheld else challenge.get("run_id"),
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "_ord": (_ASK_RANK, created or "\uffff", case_id),
+            }
+        )
     for case_id, record in alarms.items():
         # A confirmed attack stays listed while a run works or an action waits,
         # until a current person has it or a later investigation clears it.
@@ -3224,7 +3290,7 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
 
     Pending asks, oldest first, then hunts stopped at a limit, and one entry
     per open case whose run since it last moved on ended in an alarm, unsettled
-    or held-dismissal group. ``count`` is cases, not items: one per distinct
+    or held-dismissal group, and one per open case with an open challenge. ``count`` is cases, not items: one per distinct
     case, one per item with no case, and one placeholder per case the caller
     cannot read. Asked for one case, a readable case returns its items and an
     unreadable one returns nothing.

@@ -107,6 +107,8 @@ INVESTIGATE_CAPABILITIES = (
     "indicator_lookup",
     # Vigil's own case write, held to the run's own case (#6686).
     "add_case_ioc",
+    # The one case write on any case the run reads: a challenge (#7005).
+    "challenge_conclusion",
     # OpenCTI's graph, held when it is connected (OPTIONAL_CAPABILITIES).
     "intel_observable",
     "intel_indicator",
@@ -693,6 +695,8 @@ HUNT_CAPABILITIES = (
     "identity_lookup",
     # The host or address a hunt is about, from an EDR or a system of record.
     "host_record",
+    # A challenge to a person's conclusion the hunt's evidence disputes (#7005).
+    "challenge_conclusion",
 )
 
 # Needs a run of any kind holds when the deployment answers them and goes without

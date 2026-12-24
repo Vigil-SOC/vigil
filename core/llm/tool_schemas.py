@@ -7,6 +7,7 @@ Defines all tools available to Claude via function calling
 # (#729) rather than transcribed here: a schema that drifts from the handler's
 # arguments fails as "no history", which reads as an entity nobody has looked at.
 from core.cases.case_status import CASE_STATUSES
+from core.cases.closure import CHALLENGE_TOOL, ClosureCategory
 from core.llm.agent_schema import closed
 from core.memory.recall_contract import RECALL_PARAMETERS, RECALL_TOOL
 from core.skills.skill_library import READ_SKILL_TOOL
@@ -847,6 +848,44 @@ DEEPTEMPO_FINDING_TOOLS = [
                 },
             },
             "required": ["case_id"],
+        },
+    },
+    {
+        "name": CHALLENGE_TOOL,
+        "description": (
+            "Challenge a person's conclusion on a case when your evidence says it "
+            "is wrong. Works on any case you can read, not only your run's own. "
+            "It reopens a closed case, keeps the person's conclusion, and puts "
+            "your conclusion and evidence before a person in Needs you; while "
+            "the challenge is open no agent may close the case. Calling again "
+            "adds your evidence to the open challenge. Refused where no person's "
+            "conclusion stands."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "case_id": {"type": "string", "description": "The case ID"},
+                "conclusion": {
+                    "type": "string",
+                    "enum": [
+                        c.value
+                        for c in ClosureCategory
+                        if c is not ClosureCategory.UNSPECIFIED
+                    ],
+                    "description": "The conclusion your evidence supports",
+                },
+                "evidence": {
+                    "type": "string",
+                    "description": "What you found that the person's conclusion "
+                    "does not account for",
+                },
+                "finding_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "The alerts (finding ids) the evidence rests on",
+                },
+            },
+            "required": ["case_id", "conclusion", "evidence"],
         },
     },
     {

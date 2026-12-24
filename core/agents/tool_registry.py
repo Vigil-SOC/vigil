@@ -47,6 +47,8 @@ from core.cases.case_status import (
     status_change,
 )
 from core.cases.closure import (
+    CHALLENGE_TOOL,
+    ChallengeOpen,
     ClosedByKind,
     ConclusionStands,
     FalsePositiveCause,
@@ -113,6 +115,8 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "create_case": "cases.write",
     "add_finding_to_case": "cases.write",
     "update_case": "cases.write",
+    # Any run that reads the case, not only its own (#7005); see _execute_backend_tool.
+    CHALLENGE_TOOL: "cases.write",
     "restrict_case": "cases.restrict",
     "change_case_readers": "cases.restrict",
     "add_resolution_step": "cases.write",
@@ -824,15 +828,21 @@ def held_close(
 
 def conclusion_refusal(case_id: str, category: Optional[str] = None) -> Optional[Args]:
     """Vigil's own agent refused where a person's conclusion stands (#7004): a
-    reopen (no ``category``), or a close naming another conclusion. Read before
+    reopen (no ``category``), or a close naming another conclusion. Any close,
+    ``unspecified`` included, while a challenge is open (#7005). Read before
     anything is written; ``close_case``/``reopen_case`` check again under the lock.
     """
     if current_claims() is None or not _data().is_using_database():
         return None
+    from core.cases.case_challenge import challenge_of, challenge_stood
     from core.cases.case_workflow_service import standing_conclusion
+    from core.storage.models import CaseClosureInfo
 
     with service_session() as session:
         stands = standing_conclusion(session, case_id)
+        challenge = challenge_of(session.get(CaseClosureInfo, case_id))
+    if challenge is not None and category is not None:
+        return conclusion_stands(ChallengeOpen(*challenge_stood(challenge)))
     if not stands or category in ("unspecified", stands["closure_category"]):
         return None
     return conclusion_stands(
@@ -846,7 +856,9 @@ def conclusion_stands(exc: ConclusionStands) -> Args:
     """The refusal as a tool answers it."""
     return {
         "error": str(exc),
-        "code": "conclusion_stands",
+        "code": (
+            "challenge_open" if isinstance(exc, ChallengeOpen) else "conclusion_stands"
+        ),
         "standing_conclusion": {
             "closure_category": exc.category,
             "closed_by": exc.author,
@@ -1049,6 +1061,11 @@ def update_case(
     # A close needs cases.close; a reopen stays on cases.write (#6996).
     if change is StatusChange.CLOSE and (refusal := permission_refusal("cases.close")):
         return refusal
+    # No agent closes a case while a challenge is open on it (#7005).
+    if change is StatusChange.CLOSE and (
+        refusal := conclusion_refusal(case_id, "unspecified")
+    ):
+        return refusal
     # Only a person reopens over a person's conclusion (#7004).
     if change is StatusChange.REOPEN and (refusal := conclusion_refusal(case_id)):
         return refusal
@@ -1234,6 +1251,81 @@ def update_case(
             else f"the title was not applied: {why}"
         )
     return result
+
+
+def challenge_conclusion(
+    *,
+    case_id: str,
+    conclusion: Optional[str] = None,
+    evidence: Optional[str] = None,
+    finding_ids: Optional[list] = None,
+) -> Args:
+    """Challenge a person's standing conclusion on any case this run reads (#7005).
+
+    Reopens a closed case keeping that conclusion, and holds the challenge for a
+    person in Needs you; a second call adds its evidence to the open challenge.
+    Not gated on autonomy; a run no person started is refused while stopped, at
+    invoke, as its other writes are.
+    """
+    from core.cases.case_challenge import (
+        CONCLUSIONS,
+        ChallengeRefused,
+        missing,
+        raise_challenge,
+    )
+
+    if refusal := permission_refusal("cases.write"):
+        return refusal
+    claims = current_claims()
+    if claims is None or not claims.run_id:
+        return {
+            "error": f"{CHALLENGE_TOOL} is for an agent's run; a person reopens the case"
+        }
+    conclusion = (conclusion or "").strip().lower()
+    if said := missing(conclusion, evidence):
+        return {
+            "error": f"Missing {' and '.join(said)}. Nothing was changed.",
+            "code": "challenge_incomplete",
+        }
+    if conclusion not in CONCLUSIONS:
+        return {
+            "error": f"conclusion {conclusion!r} is not one of {', '.join(CONCLUSIONS)}. "
+            "Nothing was changed.",
+            "code": "challenge_incomplete",
+        }
+    data = _reached()
+    if not data.is_using_database():
+        return {"error": "Challenges need Vigil's database; demo mode has none"}
+    try:
+        with service_session() as session:
+            raised = raise_challenge(
+                session,
+                case_id,
+                conclusion=conclusion,
+                evidence=str(evidence),
+                finding_ids=finding_ids or (),
+                run_id=claims.run_id,
+            )
+    except ChallengeRefused as exc:
+        return {"error": str(exc), "code": "challenge_refused"}
+    if raised is None:
+        raise case_gone(case_id)
+    stood = raised["stood"]
+    lead = (
+        "Added your evidence to the open challenge"
+        if raised["event"] == "evidence"
+        else "Raised a challenge"
+    )
+    return {
+        "success": True,
+        "case_id": case_id,
+        **raised,
+        "message": f"{lead} to {stood['closed_by']}'s {stood['closure_category']} "
+        f"on {case_id}"
+        + ("; the case is reopened" if raised["reopened"] else "")
+        + ". It waits in Needs you for a person to answer; no agent closes the "
+        "case until then.",
+    }
 
 
 def closed_refusal(exc: Any) -> Args:
@@ -2033,6 +2125,7 @@ _OWNED = frozenset(
         "create_case",
         "add_finding_to_case",
         "update_case",
+        CHALLENGE_TOOL,
         "add_resolution_step",
         "restrict_case",
         "change_case_readers",
@@ -2116,7 +2209,8 @@ async def _execute_backend_tool(
     permission = TOOL_PERMISSIONS.get(tool_name)
     if permission and (refusal := permission_refusal(permission)):
         return refusal, True
-    if permission in CASE_WRITES and "case_id" in args:
+    # A challenge is the one write a run makes on a case not its own (#7005).
+    if permission in CASE_WRITES and "case_id" in args and tool_name != CHALLENGE_TOOL:
         failure = await asyncio.to_thread(not_own_case, args["case_id"])
         if failure is not None:
             raise failure

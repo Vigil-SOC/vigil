@@ -151,6 +151,10 @@ def conclusion_author(closure) -> str:
     return (closure.closed_by_text or closure.closed_by or "a person").strip()
 
 
+# The one tool an agent disputes a person's conclusion with (#7005).
+CHALLENGE_TOOL = "challenge_conclusion"
+
+
 class ConclusionStands(Exception):
     """A close or reopen by Vigil's own agent refused: a person's conclusion stands."""
 
@@ -159,8 +163,23 @@ class ConclusionStands(Exception):
         act = "reopen the case or change it" if reopen else "change it"
         super().__init__(
             f"A person's conclusion stands on this case: {category}, by {author}. "
-            f"Only a person can {act}. Nothing was changed."
+            f"Only a person can {act}. To dispute it, call {CHALLENGE_TOOL} with "
+            "your conclusion and evidence: it reopens the case and puts the "
+            "challenge before a person. Nothing was changed."
         )
+
+
+class ChallengeOpen(ConclusionStands):
+    """Any close by Vigil's own agent refused while a challenge is open (#7005)."""
+
+    def __init__(self, category: str, author: str):
+        Exception.__init__(
+            self,
+            f"A challenge to a person's conclusion ({category}, by {author}) is "
+            "open on this case. No agent closes the case until a person answers "
+            f"it; add evidence with {CHALLENGE_TOOL}. Nothing was changed.",
+        )
+        self.category, self.author = category, author
 
 
 def closure_says_real(category: str | None) -> bool | None:
@@ -180,7 +199,9 @@ __all__: Sequence[str] = (
     "CHANNEL_AGENT",
     "CHANNEL_COOKIE",
     "CHANNEL_JIRA",
+    "CHALLENGE_TOOL",
     "CLOSURE_OUTCOMES",
+    "ChallengeOpen",
     "ClosedByKind",
     "ClosureCategory",
     "ConclusionStands",
