@@ -113,6 +113,24 @@ def _vigil_account(url: str, auth: tuple[str, str]) -> Optional[str]:
     return _account[1] if _account else None
 
 
+def fetch_issue(url: str, auth: tuple[str, str], key: str) -> dict[str, Any]:
+    """One issue with its changelog, as the export's REST call reads it. Raises
+    when Jira can't be read."""
+    response = httpx.get(
+        f"{url}/rest/api/2/issue/{key}",
+        params={
+            "fields": "status,resolution,resolutiondate,comment,updated",
+            "expand": "changelog",
+        },
+        auth=auth,
+        # Short: the scheduler waits for this task before any other.
+        timeout=10,
+        follow_redirects=True,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
 def poll() -> int:
     """Read every open case's link once; returns how many were read. A failed read waits for the next tick."""
     jira = resolve(JIRA)
@@ -135,19 +153,7 @@ def poll() -> int:
                 key = link.external_ref
             try:
                 # Outside any transaction: a slow Jira holds no row.
-                response = httpx.get(
-                    f"{url}/rest/api/2/issue/{key}",
-                    params={
-                        "fields": "status,resolution,resolutiondate,comment,updated",
-                        "expand": "changelog",
-                    },
-                    auth=auth,
-                    # Short: the scheduler waits for this task before any other.
-                    timeout=10,
-                    follow_redirects=True,
-                )
-                response.raise_for_status()
-                issue = response.json()
+                issue = fetch_issue(url, auth, key)
             except Exception as exc:  # noqa: BLE001
                 _mark_unreadable(link_id, key, exc)
                 continue
@@ -287,16 +293,45 @@ def _apply(
     send_notices(notices)  # the comments have committed
 
 
+def resolved_as(
+    fields: dict, histories: list[dict], account: Optional[str]
+) -> Optional[dict[str, Any]]:
+    """What one read of an issue says about its resolution, in the cursor's keys
+    (``resolver_account_type`` only where Jira names one); None when it is not
+    resolved. Resolved is a resolution on a status that is done: a status moved
+    back reads as a reopen even where Jira kept the resolution. Changes nothing."""
+    resolution = (fields.get("resolution") or {}).get("name")
+    category = ((fields.get("status") or {}).get("statusCategory") or {}).get("key")
+    if not resolution or category not in (None, "done"):
+        return None
+    # The resolver is whoever set the resolution last.
+    latest = _latest_resolution(histories)
+    author = (latest or {}).get("author") or {}
+    at = when((latest or {}).get("created") or fields.get("resolutiondate"))
+    return {
+        "resolution": str(resolution),
+        "resolution_history_id": None if latest is None else str(latest.get("id")),
+        "resolver": _person(latest) if latest else "unknown",
+        "resolved_at": _stamp(at) if at else None,
+        "resolver_is_vigil": (
+            None
+            if account is None or not author
+            else (author.get("accountId") or author.get("name") or author.get("key"))
+            == account
+        ),
+        **(
+            {"resolver_account_type": author["accountType"]}
+            if author.get("accountType")
+            else {}
+        ),
+    }
+
+
 def _record_resolution(
     session, cursor, case_id, key, fields, histories, mapping, account
 ) -> None:
-    """Keep the issue's resolution in ``cursor``, and note a new or withdrawn one.
-
-    Resolved is a resolution on a status that is done: a status moved back reads
-    as a reopen even where Jira kept the resolution.
-    """
-    resolution = (fields.get("resolution") or {}).get("name")
-    category = ((fields.get("status") or {}).get("statusCategory") or {}).get("key")
+    """Keep the issue's resolution in ``cursor``, and note a new or withdrawn one."""
+    found = resolved_as(fields, histories, account)
     was = cursor.get("resolution")
 
     def note(outcome: str, name: str, who: str, at: Optional[str], **extra) -> None:
@@ -315,7 +350,7 @@ def _record_resolution(
             },
         )
 
-    if not resolution or category not in (None, "done"):
+    if found is None:
         if was:
             # A person reading this later sees why the prepared close went.
             for k in _RESOLVED_KEYS:
@@ -324,12 +359,8 @@ def _record_resolution(
             note("reopened", str(was), "jira", cursor["reopened_at"])
         return
 
-    # The resolver is whoever set the resolution last.
-    latest = _latest_resolution(histories)
-    author = (latest or {}).get("author") or {}
-    history_id = None if latest is None else str(latest.get("id"))
-    resolver = _person(latest) if latest else "unknown"
-    at = when((latest or {}).get("created") or fields.get("resolutiondate"))
+    resolution = found["resolution"]
+    history_id, resolver = found["resolution_history_id"], found["resolver"]
     # Before this read, a cursor held only the name: fill it in, note nothing again.
     legacy = bool(was) and "resolution_history_id" not in cursor
     new = not was or (
@@ -340,22 +371,8 @@ def _record_resolution(
             else resolution != was
         )
     )
-    cursor.update(
-        resolution=str(resolution),
-        resolution_history_id=history_id,
-        resolver=resolver,
-        resolved_at=_stamp(at) if at else None,
-        resolver_is_vigil=(
-            None
-            if account is None or not author
-            else (author.get("accountId") or author.get("name") or author.get("key"))
-            == account
-        ),
-    )
-    if author.get("accountType"):
-        cursor["resolver_account_type"] = author["accountType"]
-    else:
-        cursor.pop("resolver_account_type", None)
+    cursor.pop("resolver_account_type", None)
+    cursor.update(found)
     if new:
         # A different resolution is a new answer to what a person said before.
         cursor.pop("kept_open", None)
