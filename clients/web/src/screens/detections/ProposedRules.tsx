@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent, type KeyboardEvent } 
 import { Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { utcDayClock } from '../../shared/utc'
 import {
   detectionEngineeringApi,
@@ -112,7 +113,7 @@ export default function ProposedRules() {
         setListed(new Map(reads.flatMap((res) => (res.data as { rules: Listed[] }).rules.map((r) => [r.rule_id, r] as const))))
         setRulesError(null)
       })
-      .catch((e) => { setListed(null); setRulesError(errorText(e, 'no answer from the server')) })
+      .catch((e) => { setListed(null); setRulesError(refusalOf(e) === 'permission' ? REFUSED_RULES : errorText(e, 'no answer from the server')) })
   }, [])
 
   useEffect(() => {
@@ -130,10 +131,11 @@ export default function ProposedRules() {
         setError(null)
         readRules(mine)
       })
-      .catch((e) => { if (live) setError(errorText(e, 'Proposed rules did not load.')) })
+      .catch((e) => { if (live) setError(refusalOf(e) === 'permission' ? REFUSED : errorText(e, 'Proposed rules did not load.')) })
     return () => { live = false }
   }, [readRules])
 
+  if (error === REFUSED) return <Empty title="Proposed rules not shown">{REFUSED}</Empty>
   if (error) return <Failure>{error}</Failure>
   if (!rows) return <p className="x1-muted de-note">Reading proposed rules…</p>
   if (!rows.length) {
@@ -185,7 +187,9 @@ export default function ProposedRules() {
             <p>Vigil’s drafts after a proven miss, and inventory rules proposed to prove</p>
           </div>
         </div>
-        {rulesError && (
+        {rulesError === REFUSED_RULES ? (
+          <p className="de-card-sub">Where each rule stands is not shown: {REFUSED_RULES}</p>
+        ) : rulesError && (
           <p className="de-card-sub">
             <span className="de-x-err" role="alert">Where each rule stands did not load: {rulesError}</span>{' '}
             <button type="button" className="x1-link" onClick={() => readRules(rows)}>Try again</button>
@@ -237,24 +241,27 @@ function copyName(r: RuleDetail, all: RuleDetail[]): string {
 
 type Decision = 'switch-off' | 'revert' | 'dismiss'
 
+const REFUSED = 'Your role can’t read proposed rules.'
+const REFUSED_RULES = 'your role can’t read detection rules.'
+
 /** What a person can decide about the rule, and what happens without them. ``ended`` is
  * how the run ended when it saved no rule for the proposal. */
-function decisionLine(main: RuleDetail | null, row: Listed | null, canWrite: boolean, ended: string | null): string {
+function decisionLine(main: RuleDetail | null, row: Listed | null, may: Record<Decision, boolean>, ended: string | null): string {
   if (ended) {
     const what = `The run ${ended} without saving a rule, so nothing runs for this gap, and a later gaps run can raise it again.`
-    return canWrite
+    return may.dismiss
       ? `${what} Dismiss it to take it off this list; it stays on the record with your reason.`
       : `${what} A person who can edit detections can dismiss it.`
   }
   if (!main) return 'Its rule is no longer listed, so there is nothing left to decide here.'
   if (main.stage === 'live') {
-    return canWrite
+    return may.revert
       ? 'Live: analysts get its alerts. Revert to shadow takes it out of production and holds it there until a person releases it on the Rules tab.'
       : 'Live: analysts get its alerts. A person who can edit detections can move it back to shadow.'
   }
   if (main.stage === 'off') return 'Switched off: it no longer runs, and a new version of it waits in shadow until a person releases it.'
   if (main.stage !== 'shadow') return 'Saved, with no rollout stage yet.'
-  const stop = canWrite ? ' Switch it off to stop it.' : ' A person who can edit detections can switch it off.'
+  const stop = may['switch-off'] ? ' Switch it off to stop it.' : ' A person who can edit detections can switch it off.'
   if (row?.held) return `Held in shadow: it runs but alerts nobody, and stays there until a person releases it on the Rules tab.${stop}`
   const unproven = row ? unprovenNote(row) : null
   return `Rollout is automatic: in shadow it runs but alerts nobody${unproven
@@ -265,7 +272,13 @@ function decisionLine(main: RuleDetail | null, row: Listed | null, canWrite: boo
 /** The picked proposal and the rule copies attached to it; a copy no longer listed is null.
  * ``row`` is the followed copy's rule listing row (its hold and why it stays in shadow). */
 function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: Listed | null; onChanged: () => void; onDismissed: () => void }) {
-  const canWrite = useAuth().hasPermission('detections.write')
+  const { can } = useAuth()
+  // Each decision is offered only where its own route is allowed.
+  const may: Record<Decision, boolean> = {
+    dismiss: can('post /api/detection-engineering/proposals/{proposal_id}/reject'),
+    'switch-off': can('post /api/detection-rules/rules/{rule_id}/switch-off'),
+    revert: can('post /api/detection-rules/rules/{rule_id}/revert'),
+  }
   const [proposal, setProposal] = useState<Proposal | null>(null)
   const [rules, setRules] = useState<(RuleDetail | null)[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -282,7 +295,7 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
         setRules(reads.map((r) => (r.status === 'fulfilled' ? r.value.data : null)))
         setError(null)
       })
-      .catch((e) => { if (live) setError(errorText(e, 'This proposal did not load.')) })
+      .catch((e) => { if (live) setError(refusalOf(e) === 'permission' ? 'This proposal is not shown: your role can’t read proposed rules.' : errorText(e, 'This proposal did not load.')) })
     return () => { live = false }
   }, [id])
   useEffect(load, [load])
@@ -307,9 +320,8 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
   const ended = endedBare(proposal)
   // Dismiss only once the run ended with no rule: a working run could still attach one, and
   // a reject does not stop a rule that is attached.
-  const decision: Decision | null = !canWrite
-    ? null
-    : ended ? 'dismiss' : !main ? null : main.stage === 'shadow' ? 'switch-off' : main.stage === 'live' ? 'revert' : null
+  const due: Decision | null = ended ? 'dismiss' : !main ? null : main.stage === 'shadow' ? 'switch-off' : main.stage === 'live' ? 'revert' : null
+  const decision = due && may[due] ? due : null
   const bare = proposal.run_id
     ? ended ? `The run ${ended} without saving a rule for this gap` : 'The run has not saved a rule for this gap yet'
     : 'No rule until a run drafts one'
@@ -344,14 +356,14 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
             </div>
           )}
         </div>
-        {(proposal.rule_ids.length > 0 || ended) && <p className="de-card-sub">{decisionLine(main, row, canWrite, ended)}</p>}
-        {decision === 'dismiss' && asking && (
-          <Decide action={decision} act={(reason) => detectionEngineeringApi.reject(proposal.proposal_id, reason)} onDone={(done) => (done ? onDismissed() : setAsking(false))} />
+        {(proposal.rule_ids.length > 0 || ended) && <p className="de-card-sub">{decisionLine(main, row, may, ended)}</p>}
+        {due === 'dismiss' && asking && (
+          <Decide action={due} act={(reason) => detectionEngineeringApi.reject(proposal.proposal_id, reason)} onDone={(done) => (done ? onDismissed() : setAsking(false))} />
         )}
-        {decision && decision !== 'dismiss' && asking && main && (
+        {due && due !== 'dismiss' && asking && main && (
           <Decide
-            action={decision}
-            act={(reason) => (decision === 'switch-off' ? detectionRulesApi.switchOffRule : detectionRulesApi.revertRule)(main.rule_id, reason)}
+            action={due}
+            act={(reason) => (due === 'switch-off' ? detectionRulesApi.switchOffRule : detectionRulesApi.revertRule)(main.rule_id, reason)}
             onDone={(done) => (done ? changed() : setAsking(false))}
           />
         )}
@@ -594,12 +606,13 @@ function Group({ title, rows }: { title: string; rows: { what: string; said: str
 }
 
 /** Each decision's words: its button, what follows it, the reason's prompt and its failure. */
-const ASK: Record<Decision, { button: string; note: string; ask: string; failed: string; tone: string }> = {
+const ASK: Record<Decision, { button: string; note: string; ask: string; failed: string; refused: string; tone: string }> = {
   'switch-off': {
     button: 'Switch off',
     note: 'Vigil stops running it, and a later version waits in shadow for a person.',
     ask: 'Why switch it off (required)',
     failed: 'Could not switch it off.',
+    refused: 'Your role can no longer switch rules off.',
     tone: 'danger',
   },
   revert: {
@@ -607,6 +620,7 @@ const ASK: Record<Decision, { button: string; note: string; ask: string; failed:
     note: 'Analysts stop getting its alerts; it keeps running in shadow until a person releases it.',
     ask: 'Why move it back to shadow (required)',
     failed: 'Could not revert it.',
+    refused: 'Your role can no longer revert rules.',
     tone: 'primary',
   },
   dismiss: {
@@ -614,19 +628,16 @@ const ASK: Record<Decision, { button: string; note: string; ask: string; failed:
     note: 'It leaves this list as rejected; your reason stays on its record.',
     ask: 'Why dismiss it (required)',
     failed: 'Could not dismiss it.',
+    refused: 'Your role can no longer dismiss proposed rules.',
     tone: 'danger',
   },
-}
-
-/** A refusal's message (a 422 sends it under ``detail.message``), else the usual text. */
-function refusal(err: unknown, fallback: string): string {
-  const detail = (err as { response?: { data?: { detail?: { message?: unknown } } } })?.response?.data?.detail
-  return typeof detail?.message === 'string' && detail.message ? detail.message : errorText(err, fallback)
 }
 
 /** Switch off (shadow), Revert to shadow (live) or Dismiss (a proposal whose run ended with
  * no rule): the reason is required and stays on the record; ``ASK`` says what follows each. */
 function Decide({ action, act, onDone }: { action: Decision; act: (reason: string) => Promise<unknown>; onDone: (changed: boolean) => void }) {
+  const { refreshUser } = useAuth()
+  const [refused, setRefused] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -637,7 +648,13 @@ function Decide({ action, act, onDone }: { action: Decision; act: (reason: strin
     setBusy(true)
     act(reason.trim())
       .then(() => onDone(true))
-      .catch((err) => { setError(refusal(err, ask.failed)); setBusy(false) })
+      .catch((err) => {
+        // A missing permission re-reads who the person is; the typed reason stays, with no retry.
+        // Any other refusal (a 422's detail.message) reads as the server said it.
+        if (refusalOf(err) === 'permission') { void refreshUser(); setRefused(true); setError(ask.refused) }
+        else setError(errorText(err, ask.failed))
+        setBusy(false)
+      })
   }
   return (
     <form className="de-x-form de-prop-ask" onSubmit={submit}>
@@ -645,7 +662,7 @@ function Decide({ action, act, onDone }: { action: Decision; act: (reason: strin
       <input className="de-x-in" aria-label="Reason" placeholder={ask.ask} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
       {error && <span className="de-x-err" role="alert">{error}</span>}
       <div className="de-x-actions">
-        <button type="submit" className={`btn de-x-btn ${ask.tone}`} disabled={busy}>{busy ? 'Saving…' : ask.button}</button>
+        <button type="submit" className={`btn de-x-btn ${ask.tone}`} disabled={busy || refused}>{busy ? 'Saving…' : ask.button}</button>
         <button type="button" className="btn ghost de-x-btn" onClick={() => onDone(false)}>Cancel</button>
       </div>
     </form>

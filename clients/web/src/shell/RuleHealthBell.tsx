@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { detectionRulesApi, noticesApi, type HealthEntry, type HealthGroup, type HealthItem, type HealthInbox, type Notice, type Notices } from '../services/api'
 import { Icon } from '../shared/icons'
 import { errorText } from '../shared/errorText'
+import { refusalOf } from '../shared/decisionOffer'
 import { relativeTime } from '../screens/settings/integrationHealth'
 import { NEW_VERSION } from '../screens/detections/ruleStage'
 import type { ConsoleScreenGoOptions } from '../shared/types'
@@ -39,14 +40,17 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   const [box, setBox] = useState<HealthInbox | null>(null)
   const [notes, setNotes] = useState<Notices | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // A refused rule health read, kept apart so a notices read can't clear it.
+  const [healthRefused, setHealthRefused] = useState(false)
   const [open, setOpen] = useState(false)
   // Read entries sit under a closed "Earlier" row; it closes again with the panel.
   const [earlierOpen, setEarlierOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   // Rule health narrowed to the source and field items the person's teams own.
   const [mine, setMine] = useState(false)
-  const { hasPermission, can } = useAuth()
-  const canWrite = hasPermission('detections.write')
+  const { can, refreshUser } = useAuth()
+  const mayRevert = can('post /api/detection-rules/rules/{rule_id}/revert')
+  const mayMark = can('post /api/detection-rules/health-inbox/read')
   // Rule health is for those who may read detections; notices and conditions are for everyone.
   // can(), not the permission alone: a role without entities.clear is refused rule health (#6999).
   const canHealth = can('get /api/detection-rules/health-inbox')
@@ -66,8 +70,12 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
     if (canHealth) {
       const seq = ++healthSeq.current
       detectionRulesApi.healthInbox(mine)
-        .then((res) => { if (seq === healthSeq.current) { setBox(res.data); setError(null) } })
-        .catch((e) => setError(errorText(e, 'Rule health did not load.')))
+        .then((res) => { if (seq === healthSeq.current) { setBox(res.data); setHealthRefused(false); setError(null) } })
+        .catch((e) => {
+          if (refusalOf(e) !== 'permission') return setError(errorText(e, 'Rule health did not load.'))
+          setBox(null)
+          setHealthRefused(true)
+        })
     }
     noticesApi.list()
       .then((res) => { setNotes(res.data); setError(null) })
@@ -116,7 +124,11 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
     const seq = ++healthSeq.current
     detectionRulesApi.markHealthRead(ids, mine)
       .then((res) => { if (seq === healthSeq.current) { setBox(res.data); setError(null) } })
-      .catch((e) => setError(errorText(e, 'Could not mark it read.')))
+      .catch((e) => {
+        if (refusalOf(e) !== 'permission') return setError(errorText(e, 'Could not mark it read.'))
+        void refreshUser()
+        setError('Your role can no longer mark rule health read.')
+      })
       .finally(() => setBusy(false))
   }
 
@@ -130,7 +142,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   }
   const markAll = () => {
     // My teams: only the items listed, not every open flag.
-    if (canHealth && (box?.unread ?? 0) > 0) markRead(mine ? (box?.entries ?? []).flatMap((e) => e.change_ids) : 'all')
+    if (mayMark && (box?.unread ?? 0) > 0) markRead(mine ? (box?.entries ?? []).flatMap((e) => e.change_ids) : 'all')
     if ((notes?.unread ?? 0) > 0) markNotices('all')
   }
 
@@ -147,7 +159,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   }
 
   const openEntry = (entry: HealthItem) => {
-    if (!entry.read) markRead(entry.change_ids)
+    if (!entry.read && mayMark) markRead(entry.change_ids)
     openRules(isGroup(entry) ? entry.rule_ids : [entry.rule_id])
   }
 
@@ -201,7 +213,8 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
     const k = kindOf(e.check)
     const done = reverted.has(e.change_id)
     // Vigil's own rules only; the server refuses one that isn't live, and says so.
-    const canRevert = canWrite && e.tool === 'overlay' && e.check !== 'revert' && e.check !== 'off' && !done
+    const revertable = e.tool === 'overlay' && e.check !== 'revert' && e.check !== 'off' && !done
+    const canRevert = mayRevert && revertable
     const why = done
       ? 'You moved it back to shadow just now. Analysts no longer get its alerts.'
       : e.check === 'revert' && e.reason === NEW_VERSION
@@ -225,11 +238,12 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
             {canRevert && asking !== e.change_id && (
               <button type="button" className="rh-link" onClick={() => setAsking(e.change_id)}>Revert to shadow</button>
             )}
-            {!e.read && (
+            {!e.read && mayMark && (
               <button type="button" className="rh-link" disabled={busy} onClick={() => markRead([e.change_id])}>Mark read</button>
             )}
           </div>
-          {canRevert && asking === e.change_id && (
+          {/* an open ask stays when a refusal takes Revert away, so its reason is kept */}
+          {revertable && asking === e.change_id && (
             <RevertAsk ruleId={e.rule_id} onDone={(ok) => { setAsking(null); if (ok) setReverted((r) => new Set(r).add(e.change_id)) }} />
           )}
         </div>
@@ -259,7 +273,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
             <button type="button" className="rh-link" aria-expanded={isOpen} onClick={() => toggle(g.key)}>
               {isOpen ? 'Hide flags' : `Show ${g.flags.length.toLocaleString()} ${g.flags.length === 1 ? 'flag' : 'flags'}`}
             </button>
-            {!g.read && (
+            {!g.read && mayMark && (
               <button type="button" className="rh-link" disabled={busy} onClick={() => markRead(g.change_ids)}>Mark read</button>
             )}
           </div>
@@ -307,6 +321,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
         </span>
       </div>
       {error && <p className="rh-error" role="alert">{error}</p>}
+      {healthRefused && <p className="rh-empty">Rule health is not shown: your role can’t read detection rules.</p>}
       {!notes && !(canHealth && box) && !error && <p className="rh-empty">Reading notifications…</p>}
       {mine && box && box.total === 0 && <p className="rh-empty">No data source your teams own has rules blind.</p>}
       {!mine && notes && (box || !canHealth) && total === 0 && (
@@ -344,7 +359,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
                 <button type="button" className="rh-link strong" onClick={() => openRules(summary.rule_ids)}>
                   {summary.rule_ids.length < summary.rules ? `Open the newest ${summary.rule_ids.length} on Rules` : 'Open them on Rules'}
                 </button>
-                <button type="button" className="rh-link" disabled={busy} onClick={() => markRead(summary.change_ids)}>Mark all read</button>
+                {mayMark && <button type="button" className="rh-link" disabled={busy} onClick={() => markRead(summary.change_ids)}>Mark all read</button>}
               </div>
             </div>
           </li>
@@ -422,6 +437,8 @@ function Owners({ g }: { g: HealthGroup }) {
 
 /** Why a person moves a live Vigil rule back to shadow, asked in the notification itself. */
 function RevertAsk({ ruleId, onDone }: { ruleId: number; onDone: (ok: boolean) => void }) {
+  const { refreshUser } = useAuth()
+  const [refused, setRefused] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -431,12 +448,17 @@ function RevertAsk({ ruleId, onDone }: { ruleId: number; onDone: (ok: boolean) =
     setBusy(true)
     detectionRulesApi.revertRule(ruleId, reason.trim())
       .then(() => onDone(true))
-      .catch((err) => { setError(errorText(err, 'Could not revert it.')); setBusy(false) })
+      .catch((err) => {
+        // A missing permission re-reads who the person is; the typed reason stays, with no retry.
+        if (refusalOf(err) === 'permission') { void refreshUser(); setRefused(true); setError('Your role can no longer revert rules.') }
+        else setError(errorText(err, 'Could not revert it.'))
+        setBusy(false)
+      })
   }
   return (
     <form className="rh-ask" onSubmit={submit}>
       <input aria-label="Why move it back to shadow" placeholder="Why (required)" value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
-      <button type="submit" className="rh-ask-go" disabled={busy}>{busy ? 'Reverting…' : 'Revert'}</button>
+      <button type="submit" className="rh-ask-go" disabled={busy || refused}>{busy ? 'Reverting…' : 'Revert'}</button>
       <button type="button" className="rh-link" onClick={() => onDone(false)}>Cancel</button>
       {error && <p className="rh-error" role="alert">{error}</p>}
     </form>
