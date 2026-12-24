@@ -24,8 +24,11 @@ from typing import Any, Dict, Iterable, List, Optional, Union
 
 import ijson
 
+from core.audit import trail
 from core.auth.permissions import builtin_reader
+from core.cases.agent_closure import record_close
 from core.cases.assignee import AssigneeRefused, resolve_assignee
+from core.cases.closure import CHANNEL_AGENT
 from core.findings import netflow_describe
 from core.findings.source_evidence import (
     loglm_row_evidence,
@@ -716,6 +719,24 @@ class IngestionService:
                     mitre_techniques=case_data.get("mitre_techniques"),
                 )
 
+                if case and case_data.get("status") == "closed":
+                    # Imported closed: its close entry says it concluded
+                    # nothing (#7003). The case stays imported either way.
+                    try:
+                        with unit_of_work() as session:
+                            record_close(
+                                session,
+                                principal_id=trail.SYSTEM,
+                                case_id=case_id,
+                                actor_text=trail.SYSTEM,
+                                category="unspecified",
+                                channel=CHANNEL_AGENT,
+                                no_conclusion=True,
+                            )
+                    except Exception:
+                        logger.exception(
+                            "close of imported case %s not recorded", case_id
+                        )
                 if case:
                     self.stats["cases_imported"] += 1
                     logger.debug(f"Imported case: {case_id}")

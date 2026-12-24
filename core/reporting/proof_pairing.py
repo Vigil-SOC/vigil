@@ -111,8 +111,8 @@ _INDEPENDENCE = ("stored_copy", "live_search", "write_back")
 _SENTINEL_STATUS = Finding.entity_context["source_evidence"]["records"][0][
     "status"
 ].astext
-# The first time Vigil itself recorded a status change on a Case: its close, or a
-# ``case.status`` entry where the trail is in use. Never ``cases.updated_at``,
+# The first time Vigil itself recorded a status change on a Case: its close, its
+# reopen (#7003), or a ``case.status`` entry where the trail is in use. Never ``cases.updated_at``,
 # which moves on any edit.
 _STATUS_TIMES = text("""
     SELECT case_id, min(at) FROM (
@@ -122,7 +122,7 @@ _STATUS_TIMES = text("""
         SELECT payload->>'case_id', occurred_at AT TIME ZONE 'UTC'
         FROM audit_trail
         WHERE payload->>'case_id' = ANY(:ids)
-          AND (payload->>'action' = 'case.close'
+          AND (payload->>'action' IN ('case.close', 'case.reopen')
                OR (payload->>'action' IN ('case.status', 'case.edit')
                    AND payload->>'status' IS NOT NULL))
     ) t GROUP BY case_id

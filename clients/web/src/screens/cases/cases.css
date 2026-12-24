@@ -2275,25 +2275,20 @@
 .task-meta .field-select, .task-meta .person-pick-input { padding: 3px 8px; font-size: 12px; }
 
 /* Reopen: the owner the case reopens with, beside the button. */
-/* Five cards: five across, then three, then two. A fifth card must not leave the others on the four-column grid. */
-.stat-cards.cases-strip { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* Four cards on the kit's own grid. */
 .stat-cards.cases-strip .stat-card-sub {
   display: flex;
   flex-direction: column;
   gap: 2px;
   overflow-wrap: anywhere;
 }
-@container main (max-width: 1099px) {
-  .stat-cards.cases-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@container main (max-width: 699px) {
-  .stat-cards.cases-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .stat-cards.cases-strip > :last-child { grid-column: 1 / -1; }
-}
 
 .case-page .case-reopen { align-items: center; }
 .case-page .case-reopen-owner { display: flex; width: 220px; max-width: 100%; }
 .case-page .case-assess .owner-fix { flex: 1 1 100%; margin-top: 0; }
+/* Reopen asks why on its own full-width row (#7003). */
+.case-page .case-assess .case-reopen-why { flex: 1 1 100%; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.case-page .case-assess .case-reopen-why .case-actions { justify-content: flex-end; margin-left: 0; }
 
 /* Restricted cases (#4361): the marker, the reader picker and the help text. */
 .restricted-mark { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; vertical-align: middle; }
