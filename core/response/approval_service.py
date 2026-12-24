@@ -38,6 +38,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from core.cases import agent_closure, case_trail
 from core.cases.case_status import CLOSED
+from core.cases.closure import CLOSE_CHOICES
 from core.response.ceiling import (
     CEILING_KEY,
     IRREVERSIBLE,
@@ -3665,10 +3666,17 @@ def _prepared_close(links: List[tuple], mapping: Dict[str, str]) -> Dict[str, An
         f"{k} as {c.get('resolution')} by {c.get('resolver') or 'unknown'}"
         for k, c in links
     )
+    category = next(iter(categories.values()))
     return {
-        "category": next(iter(categories.values())),
+        "category": category,
         "reason": f"Resolved in Jira: {said}.",
-        "note": None,
+        # An older word names no one outcome: the person picks it (#7007).
+        "note": (
+            None
+            if category in CLOSE_CHOICES
+            else f"Jira's mapping says {category.replace('_', ' ')}, which names "
+            "no one outcome: pick what was found."
+        ),
     }
 
 

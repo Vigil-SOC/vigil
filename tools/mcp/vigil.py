@@ -40,6 +40,7 @@ from core.cases.case_status import CaseStatus
 from core.cases.closure import (
     ConclusionStands,
     FalsePositiveCause,
+    api_closure,
     false_positive_cause_value,
 )
 from core.integrations.mcp.surface import surface_user
@@ -1730,6 +1731,7 @@ def close_case(
     closure_notes: Optional[str] = None,
     false_positive_cause: Optional[str] = None,
     reason: Optional[str] = None,
+    outcome: Optional[str] = None,
 ) -> str:
     """
     Properly close a case with closure metadata.
@@ -1748,6 +1750,11 @@ def close_case(
             A valid cause on any other category is dropped.
         reason: Why you close it, for the case's Record. Left out, the first of
             the false-positive reason, root cause, executive summary and notes.
+        outcome: Optional exact outcome, stored in place of the category, which
+            it must agree with: attack_confirmed or attack_blocked (resolved),
+            expected_activity or false_alarm (false_positive), no_attack_found
+            or not_determined (unable_to_resolve). The returned closure carries
+            the old word in ``closure_category`` and this in ``outcome``.
 
     Where a person's conclusion stands, Vigil's own agent may close only with
     the same category; another is refused, as is any close of its while a
@@ -1765,7 +1772,7 @@ def close_case(
         return refused
     try:
         from core.cases.case_workflow_service import CaseWorkflowService
-        from core.cases.closure import ClosureCategory
+        from core.cases.closure import OUTCOMES, ClosureCategory, requested_category
 
         # Stated here rather than left to the mapping. An unknown category
         # closes the Case and then reaches memory as nothing -- the Distil has
@@ -1780,6 +1787,16 @@ def close_case(
                     "categories": [member.value for member in ClosureCategory],
                 }
             )
+        if outcome is not None:
+            try:
+                category = requested_category(category, str(outcome).strip().lower())
+            except ValueError as exc:
+                return jdump(
+                    {
+                        "error": str(exc),
+                        "outcomes": [member.value for member in OUTCOMES],
+                    }
+                )
 
         cause_arg: dict = {}
         if false_positive_cause is not None:
@@ -1839,7 +1856,7 @@ def close_case(
             if closure is None:
                 raise tool_registry.no_such_case(case_id)
 
-            payload = CaseClosureInfoSchema.dump(closure)
+            payload = api_closure(CaseClosureInfoSchema.dump(closure))
             # An outside caller's close is accepted; a person's conclusion stood.
             stood = (
                 standing_conclusion(session, case_id)

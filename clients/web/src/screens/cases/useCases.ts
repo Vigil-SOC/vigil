@@ -30,7 +30,10 @@ export interface CaseInvestigationRef {
 }
 
 export interface CaseClosureView {
+  /** The old word the API still returns (resolved, false_positive, unable_to_resolve, duplicate, unspecified). */
   closure_category: string
+  /** The exact one of the six outcomes; null on an older close (#7007). Shown first. */
+  outcome: string | null
   closed_by: string
   closed_by_kind: string
   closed_at: string | null
@@ -52,12 +55,43 @@ const CASE_STATUSES: Record<CaseStatus, true> = { new: true, open: true, investi
 export const isCaseStatus = (value: string): value is CaseStatus =>
   Object.prototype.hasOwnProperty.call(CASE_STATUSES, value)
 
+/** What a close is made with: the six outcomes, then Duplicate (#7007). Feeds every close picker. */
 export const CLOSURE_CATEGORIES = [
-  { value: 'resolved', label: 'Resolved' },
-  { value: 'false_positive', label: 'False positive' },
+  { value: 'attack_confirmed', label: 'Attack confirmed' },
+  { value: 'attack_blocked', label: 'Attack blocked' },
+  { value: 'expected_activity', label: 'Expected activity' },
+  { value: 'false_alarm', label: 'False alarm' },
+  { value: 'no_attack_found', label: 'No attack found' },
+  { value: 'not_determined', label: 'Not determined' },
   { value: 'duplicate', label: 'Duplicate' },
-  { value: 'unable_to_resolve', label: 'Unable to resolve' },
 ] as const
+
+/** The word the API takes beside each outcome (`api_category` in core/cases/closure.py). */
+export const API_CATEGORY: Record<string, string> = {
+  attack_confirmed: 'resolved',
+  attack_blocked: 'resolved',
+  expected_activity: 'false_positive',
+  false_alarm: 'false_positive',
+  no_attack_found: 'unable_to_resolve',
+  not_determined: 'unable_to_resolve',
+}
+
+/** Older closes keep their own word on screen: none is translated. */
+const OLDER_LABELS: Record<string, string> = {
+  resolved: 'Resolved',
+  false_positive: 'False positive',
+  unable_to_resolve: 'Unable to resolve',
+}
+
+/** A stored category's label, any word: an outcome's, Duplicate, or an older close's. */
+export function closureLabel(value?: string | null): string {
+  if (!value) return ''
+  return CLOSURE_CATEGORIES.find((item) => item.value === value)?.label ?? OLDER_LABELS[value] ?? value.replace(/_/g, ' ')
+}
+
+/** The word a closure was stored with: its exact outcome, else the old word. */
+export const storedCategory = (closure?: { closure_category: string; outcome?: string | null } | null): string =>
+  closure?.outcome || closure?.closure_category || ''
 
 export interface CaseLinkedFinding {
   finding_id: string
@@ -278,6 +312,7 @@ function asClosure(raw: unknown): CaseClosureView | null {
   if (typeof o.closure_category !== 'string') return null
   return {
     closure_category: o.closure_category,
+    outcome: typeof o.outcome === 'string' && o.outcome ? o.outcome : null,
     closed_by: typeof o.closed_by === 'string' ? o.closed_by : '',
     closed_by_kind: typeof o.closed_by_kind === 'string' ? o.closed_by_kind : '',
     closed_at: typeof o.closed_at === 'string' && o.closed_at ? o.closed_at : null,

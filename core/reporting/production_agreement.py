@@ -15,6 +15,7 @@ from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from core.agents.run_record import FIRST_TERMINAL
+from core.cases.closure import api_category
 from core.detections.inventory.accurate import MIN_JUDGED
 from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
 from core.reporting.analytics_service import (
@@ -337,8 +338,10 @@ def _since(session: Session, start: datetime, end: datetime) -> list[dict[str, A
     for data_source, category, count in rows:
         if not isinstance(data_source, str) or not data_source:
             continue
+        # An outcome counts under its old word's label (#7007).
         label = _CLOSURE_LABEL.get(
-            category, category if isinstance(category, str) else "unspecified"
+            api_category(category),
+            category if isinstance(category, str) else "unspecified",
         )
         bucket = counts.setdefault(data_source, {})
         bucket[label] = bucket.get(label, 0) + int(count)

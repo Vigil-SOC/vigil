@@ -14332,6 +14332,8 @@ export interface components {
             false_positive_reason?: string | null;
             /** Lessons Learned */
             lessons_learned?: string | null;
+            /** Outcome */
+            outcome?: string | null;
             /** Recommendations */
             recommendations?: string | null;
             /** Recurrence Prevention */
@@ -14350,6 +14352,8 @@ export interface components {
         /**
          * CaseClosureView
          * @description What the closed summary shows. ``verdict`` is the stated reason.
+         *     ``closure_category`` is the old word; ``outcome`` the exact one of the six,
+         *     null on an older close (#7007).
          */
         CaseClosureView: {
             challenge?: components["schemas"]["ChallengeView"] | null;
@@ -14363,6 +14367,8 @@ export interface components {
             closure_category: string;
             /** False Positive Cause */
             false_positive_cause?: string | null;
+            /** Outcome */
+            outcome?: string | null;
             /**
              * Person Conclusion
              * @default false
@@ -16199,7 +16205,7 @@ export interface components {
          *     Verdict rather than a claim nobody made.
          * @enum {string}
          */
-        ClosureCategory: "resolved" | "false_positive" | "duplicate" | "unable_to_resolve" | "unspecified";
+        ClosureCategory: "attack_confirmed" | "attack_blocked" | "expected_activity" | "false_alarm" | "no_attack_found" | "not_determined" | "duplicate" | "unspecified" | "resolved" | "false_positive" | "unable_to_resolve";
         /**
          * ClosureDispositionsResponse
          * @description The disposition block closing this case now would append. Empty when
@@ -16233,6 +16239,7 @@ export interface components {
             false_positive_reason?: string | null;
             /** Lessons Learned */
             lessons_learned?: string | null;
+            outcome?: components["schemas"]["ClosureCategory"] | null;
             /** Reason */
             reason?: string | null;
             /** Recommendations */
@@ -17583,8 +17590,10 @@ export interface components {
          * FalsePositiveCause
          * @description Which kind of fix a false-positive determination is.
          *
-         *     It refines a ``false_positive`` close and a noise mark. Absence is a null
-         *     column, not a member: ``not_given`` is not stored.
+         *     It refines a ``false_alarm`` (or older ``false_positive``) close and a noise
+         *     mark. Absence is a null column, not a member: ``not_given`` is not stored.
+         *     An ``expected_activity`` close stores no cause: the outcome says it, and
+         *     readers that bucket by cause read it as ``expected`` (``false_cause``).
          * @enum {string}
          */
         FalsePositiveCause: "expected" | "too_broad" | "data" | "other";
@@ -20262,7 +20271,7 @@ export interface components {
             category?: string | null;
             /**
              * Note
-             * @description Why nothing is prepared: an issue unresolved, unmapped, or disagreeing.
+             * @description Why nothing is prepared: an issue unresolved, unmapped, or disagreeing; or, beside a category in an older word (resolved, false_positive, unable_to_resolve), that the person picks the outcome.
              */
             note?: string | null;
             /** Reason */

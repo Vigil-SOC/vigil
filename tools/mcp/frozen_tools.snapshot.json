@@ -275,6 +275,18 @@
         "default": null,
         "title": "Lessons Learned"
       },
+      "outcome": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Outcome"
+      },
       "reason": {
         "anyOf": [
           {
