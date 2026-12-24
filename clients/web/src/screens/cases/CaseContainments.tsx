@@ -87,7 +87,7 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
   const load = useCallback(async () => {
     const mine = ++ticket.current
     try {
-      const res = await approvalsApi.list({ case_id: caseId, limit: 500 })
+      const res = await approvalsApi.list({ case_id: caseId })
       if (mine !== ticket.current) return
       const actions = res.data.actions
       setRows(actions)
@@ -202,6 +202,7 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
     <section className="case-needs case-recs" aria-label="Recommendations">
       <div className="needs-more">
         <h3>Recommendations · {asks.length}</h3>
+        {failed && <p role="alert" className="needs-error">Could not refresh recommendations; this list may be out of date</p>}
         {error && <p role="alert" className="needs-error">{error}</p>}
         <ul aria-label="Recommendations">
           {asks.map((a) => {
@@ -440,7 +441,7 @@ function Execution({
       {candidate && own(candidate) && <p className="contain-own">This is your own account.</p>}
       {liftable && (
         <div className="contain-why">
-          <label htmlFor={`undo-why-${id}`}>Why? Optional; the next run reads it. For 7 days only a person may redo this act here.</label>
+          <label htmlFor={`undo-why-${id}`}>Why? Optional; later runs read it once the release is confirmed, where Vigil keeps notes on the target. For 7 days only a person may redo this act here.</label>
           <textarea
             id={`undo-why-${id}`}
             className="feedback-box"

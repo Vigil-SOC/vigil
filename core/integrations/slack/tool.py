@@ -16,6 +16,7 @@ import httpx
 import mcp.types as types
 
 from core.integrations._base.config import resolve
+from core.integrations._base.delivery import unsent
 from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.slack.descriptor import SLACK
 
@@ -137,7 +138,7 @@ async def handle_call_tool(name: str, arguments: dict | None):
     config = get_config()
     token = config.get("bot_token")
     if not token:
-        return result({"error": "Slack not configured"})
+        return result({"error": "Slack not configured", "delivery": "failed"})
 
     args = arguments or {}
 
@@ -167,7 +168,7 @@ async def handle_call_tool(name: str, arguments: dict | None):
         channel = args.get("channel") or config.get("default_channel") or "#soc-alerts"
         msg = args.get("message")
         if not msg:
-            return result({"error": "message required"})
+            return result({"error": "message required", "delivery": "failed"})
 
         sev = args.get("severity", "medium")
         colors = {
@@ -202,19 +203,33 @@ async def handle_call_tool(name: str, arguments: dict | None):
                 },
                 timeout=30,
             )
-            data = resp.json()
-            if data.get("ok"):
-                # Slack's channel ID, not the name given: a thread is addressed by it.
-                return result(
-                    {
-                        "success": True,
-                        "channel": data.get("channel") or channel,
-                        "ts": data.get("ts"),
-                    }
-                )
-            return result({"error": data.get("error", "Unknown error")})
         except Exception as e:
-            return result({"error": str(e)})
+            return result(unsent(e, "Slack"))
+        # "delivery" says whether the message may have gone out: failed, it did
+        # not; unknown, it may have.
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return result(
+                {"error": "Slack's answer was not JSON", "delivery": "unknown"}
+            )
+        if data.get("ok"):
+            # Slack's channel ID, not the name given: a thread is addressed by it.
+            return result(
+                {
+                    "success": True,
+                    "channel": data.get("channel") or channel,
+                    "ts": data.get("ts"),
+                }
+            )
+        return result(
+            {
+                "error": f"Slack refused the message: {data.get('error') or 'unknown error'}",
+                "delivery": "failed",
+            }
+        )
 
     if name == "slack_thread_replies":
         if not args.get("channel") or not args.get("thread_ts"):

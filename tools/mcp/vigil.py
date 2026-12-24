@@ -552,7 +552,7 @@ def update_case(
 
 
 @tool("Restrict case", destructive=True)
-@requires("cases.write")
+@requires("cases.write", "cases.restrict")
 def restrict_case(
     case_id: str, readers: Optional[list] = None, reader_teams: Optional[list] = None
 ) -> str:
@@ -568,7 +568,7 @@ def restrict_case(
 
 
 @tool("Remove case readers", destructive=True)
-@requires("cases.write")
+@requires("cases.write", "cases.restrict")
 def change_case_readers(
     case_id: str,
     remove: Optional[list] = None,
@@ -1176,6 +1176,12 @@ def set_case_ioc_false_positive(
     An indicator only a linked alert names gets a recorded, marked row. Name
     it by type and value as ``get_case_iocs`` lists it.
 
+    Unless the case is closed as a false positive, its Verdict in memory will
+    not list a marked value as a subject, and hunts count the value as already
+    checked for a time. Clearing may list it again. On a closed case the
+    operator's autonomy ceiling applies, as for closing it again: where it holds
+    a close, this refuses and writes nothing.
+
     Args:
         case_id: The case ID
         ioc_type: The indicator's type, e.g. "ip", "domain", "hash"
@@ -1190,6 +1196,16 @@ def set_case_ioc_false_positive(
         return refused
     try:
         from core.cases.case_ioc_service import CaseIOCService
+        from core.storage.models import Case
+
+        # A mark on a closed case reaches memory and hunts, so it passes the
+        # check a re-close does, before anything is written.
+        with service_session() as session:
+            closed = session.query(Case.status).filter_by(case_id=case_id).scalar()
+        if closed == "closed" and (
+            held := tool_registry.held_close(case_id, left_open=False)
+        ):
+            return jdump(held)
 
         with service_session() as session:
             rows, changed = CaseIOCService().set_false_positive(
@@ -1673,7 +1689,7 @@ def escalate_case(
 
 
 @tool("Close case", destructive=True)
-@requires("cases.write")
+@requires("cases.write", "cases.close")
 def close_case(
     case_id: str,
     closure_category: str,

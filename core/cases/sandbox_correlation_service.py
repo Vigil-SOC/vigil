@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from core.cases.case_ioc_service import is_marked
+from core.cases.case_ioc_service import mark_fields
 from core.integrations.cape_sandbox.report import extract_iocs
 from core.storage.models import CaseEvidence, CaseIOC, case_findings
 from core.storage.shared_ioc_repository import reconcile_case_safely
@@ -181,7 +181,7 @@ class SandboxCorrelationService:
             reputation_score=float(score) if score is not None else None,
             tags=["sandbox", source],
             is_active=True,
-            is_false_positive=is_marked(session, case_id, ioc_type, value),
+            **mark_fields(session, case_id, ioc_type, value),
         )
         session.add(ioc)
         return True

@@ -7,6 +7,7 @@ reason. Approving an isolation or account disable runs it on the vendor's
 own ID at once (#5059); Release or Enable on an executed one undoes it (#5060).
 """
 
+import asyncio
 import logging
 from dataclasses import asdict
 from typing import Any, Dict, List, Literal, Optional
@@ -36,7 +37,6 @@ from core.response.approval_service import (
     NotUndoable,
     add_decision_answers,
     needs_you,
-    on_case,
     screen_action,
     screen_actions,
 )
@@ -103,7 +103,11 @@ class UndoRequest(BaseModel):
     reason: Optional[str] = Field(
         default=None,
         max_length=2000,
-        description="Why the containment is being undone; the next run reads it.",
+        description=(
+            "Why the containment is being undone. Later runs read it in an analyst note "
+            "once the tool confirms the undo, on targets Vigil keeps notes on (not a "
+            "network, or a tool block for every caller)."
+        ),
     )
 
 
@@ -370,11 +374,21 @@ async def list_approvals(
     case_id: Optional[str] = Query(
         default=None,
         description=(
-            "Only actions on this case, among the newest ``limit``. Requested "
-            "containments are read from the vendor again first."
+            "Only actions on this case that the caller may see, newest first, "
+            "however old; ``limit`` counts only those. Its pending containments "
+            "are resolved and its requested ones read again first, for a "
+            "bounded wait: a slow vendor's answer is recorded for a later read."
         ),
     ),
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: Optional[int] = Query(
+        default=None,
+        ge=1,
+        le=500,
+        description=(
+            "At most this many, newest first. Default 100, or with ``case_id`` "
+            "all of the case's."
+        ),
+    ),
     service: ApprovalService = Depends(provide_approvals),
     registry: MCPRegistry = Depends(provide_mcp_registry),
 ):
@@ -389,18 +403,29 @@ async def list_approvals(
             raise HTTPException(status_code=400, detail=f"Invalid status: {status}")
 
     if case_id:
-        await containment.refresh_open(await containment.live_registry(registry))
-    listed = service.list_actions(
-        status=status_enum,
-        workflow_run_id=workflow_run_id,
-        limit=limit,
-    )
-    if case_id:
-        listed = on_case(listed, case_id)
-    actions = screen_actions(listed)
-    if case_id:
-        # Asked by case, a case the caller can't read has nothing to show.
-        actions = [a for a in actions if not a.restricted]
+        # The case's own read: filters and visibility apply before any limit, and
+        # a failed read raises. Its open containments are checked with the vendor
+        # for at most a bounded wait, then the list is read again to show it.
+        open_ = await asyncio.to_thread(
+            service.list_on_case,
+            case_id,
+            [ActionStatus.PENDING, ActionStatus.EXECUTED],
+        )
+        await containment.refresh_case(case_id, open_, registry)
+        actions = await asyncio.to_thread(
+            service.list_on_case,
+            case_id,
+            [status_enum] if status_enum else None,
+            workflow_run_id,
+            limit,
+        )
+    else:
+        listed = service.list_actions(
+            status=status_enum,
+            workflow_run_id=workflow_run_id,
+            limit=limit or 100,
+        )
+        actions = screen_actions(listed)
     return {
         "count": len(actions),
         "actions": [asdict(a) for a in actions],
@@ -574,8 +599,10 @@ async def undo_action(
     involved. The action returned is that row. The original records ``released``
     or ``enabled`` once the vendor reports it. 409 when the original is not
     executed and contained or disabled, or a lift of it is still open. An
-    optional ``reason`` goes on the row and into an analyst note on the target,
-    and the undo holds that act there for runs no person started (#5273).
+    optional ``reason`` goes on the row, and into an analyst note on the target
+    once the vendor confirms the undo, never before (#6884); a refused, failed,
+    held or unconfirmed undo writes none. The undo holds that act there for runs
+    no person started, from the decision (#5273).
     """
     action = service.get_action(action_id)
     if action is None or screen_action(action).restricted:

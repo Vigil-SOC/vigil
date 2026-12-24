@@ -256,7 +256,9 @@ def _rows(read: dict, shown: int) -> List[str]:
 async def _read(ref: dict, workflows: Any) -> dict:
     """One run's projection and row; a failed read is that run's alone."""
     try:
-        hunt = catalog.is_hunt(workflows, ref.get("workflow_id"))
+        hunt = workflows is not None and catalog.is_hunt(
+            workflows, ref.get("workflow_id")
+        )
         view, row = await asyncio.gather(
             read_projection(ref["run_id"]),
             asyncio.to_thread(WorkflowRunService().get_run, ref["run_id"]),
@@ -317,6 +319,19 @@ def _case_reads(case_id: str) -> tuple:
         )
         refs = case_run_refs(investigations, runs, facts=facts)
     return case, alerts, refs
+
+
+async def case_values(case_id: str, run_content: bool = True) -> List[Any]:
+    """What the brief puts before the model without a tool call, as a hidden
+    reader's known values (#6999): the case, its alerts and, when the brief
+    carries runs, each run's projection and row. A run the brief could not
+    read is not in the brief either."""
+    case, alerts, refs = await asyncio.to_thread(_case_reads, case_id)
+    values: List[Any] = [case or {}, alerts]
+    for ref, _ in refs if run_content else []:
+        read = await _read(ref, None)
+        values += [read["view"] or {}, read["row"]]
+    return values
 
 
 # What a reader without the run-content reads is told in place of the runs.

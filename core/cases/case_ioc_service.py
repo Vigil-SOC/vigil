@@ -20,6 +20,7 @@ from core.cases import case_trail
 from core.cases.case_records_service import readable_case
 from core.cases.linked_entities import LINKED_SOURCE
 from core.exceptions import NotFoundError
+from core.memory.case_distil import flag_mark
 from core.storage.case_indicators import context_indicators, intake_use
 from core.storage.defang import defang, trim_edges
 from core.storage.models import (
@@ -29,6 +30,7 @@ from core.storage.models import (
     case_findings,
 )
 from core.storage.schemas import CaseIOCSchema
+from core.storage.service import case_for_write
 from core.storage.shared_ioc_repository import (
     fold_key,
     make_key,
@@ -43,10 +45,47 @@ from core.time import utcnow
 logger = logging.getLogger(__name__)
 
 
-def is_marked(session: Session, case_id: str, ioc_type: str, value: str) -> bool:
-    """Whether the Case holds a false-positive mark on this value, under any spelling or IP role."""
+def mark_fields(session: Session, case_id: str, ioc_type: str, value: str) -> dict:
+    """What a row for this value starts with: the Case's false-positive mark on it, if any.
+
+    The mark covers the value under any spelling or IP role. A value recorded
+    again takes the original mark's maker, channel and time; of several marks,
+    the newest one, whole.
+    """
     key = mark_key(ioc_type, value)
-    return key is not None and key in marked_keys(session, [case_id]).get(case_id, ())
+    rows = (
+        session.query(CaseIOC)
+        .filter(CaseIOC.case_id == case_id, CaseIOC.is_false_positive.is_(True))
+        .all()
+        if key is not None
+        else []
+    )
+    rows = [r for r in rows if mark_key(r.ioc_type, r.value) == key]
+    if not rows:
+        return {"is_false_positive": False}
+    newest = max(rows, key=lambda r: r.marked_at or datetime.min)
+    return {
+        "is_false_positive": True,
+        "marked_by": newest.marked_by,
+        "marked_channel": newest.marked_channel,
+        "marked_at": newest.marked_at,
+    }
+
+
+def _marker(session: Session, signed_in: Optional[str]) -> Tuple[Optional[str], str]:
+    """``(name, channel)`` of whoever is marking now, by a close's rule.
+
+    The channel is ``cookie`` only for a person on the console; an API token, an
+    MCP credential or an agent is ``agent``. No one bound names nobody.
+    """
+    from core.cases.agent_closure import (
+        CALLER_UNAUTHENTICATED,
+        actor_identity,
+        close_channel,
+    )
+
+    _, name = actor_identity(session, signed_in)
+    return (None if name == CALLER_UNAUTHENTICATED else name[:100]), close_channel()
 
 
 # Fixed namespace so a recorded IOC keeps one STIX id across exports.
@@ -171,16 +210,22 @@ class CaseIOCService:
             raise ValueError("ioc_type and value must be set and not oversized")
         with unit_of_work(session) as session:
             readable_case(session, case_id)
+            # Before any indicator row is written: that insert share-locks the Case.
+            case = case_for_write(session, case_id)
             rows = [
                 r
                 for r in session.query(CaseIOC).filter(CaseIOC.case_id == case_id)
                 if mark_key(r.ioc_type, r.value) == key
             ]
             stale = [r for r in rows if bool(r.is_false_positive) != marked]
+            by, channel = _marker(session, added_by) if marked else (None, None)
+            now = utcnow()
             for r in stale:
                 r.is_false_positive = marked
+                # A clear forgets the maker: the closure's own entry comes back.
+                r.marked_by, r.marked_channel = by, channel
+                r.marked_at = now if marked else None
             if marked and not rows:
-                now = utcnow()
                 row = CaseIOC(
                     case_id=case_id,
                     ioc_type=ioc_type,
@@ -191,11 +236,15 @@ class CaseIOCService:
                     tags=[],
                     is_active=True,
                     is_false_positive=True,
+                    marked_by=by,
+                    marked_channel=channel,
+                    marked_at=now,
                 )
                 session.add(row)
                 rows, stale = [row], [row]
             if stale:
                 reconcile_case_safely(session, case_id, [ioc_type])
+                flag_mark(session, case)
                 case_trail.append_or_legacy(
                     session,
                     action=(
@@ -335,7 +384,7 @@ class CaseIOCService:
             context=context,
             is_active=True,
             # A value a person marked stays marked when it is recorded again.
-            is_false_positive=is_marked(session, case_id, ioc_type, value),
+            **mark_fields(session, case_id, ioc_type, value),
         )
 
         session.add(ioc)

@@ -37,6 +37,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session, noload
+from sqlalchemy.orm.attributes import flag_modified
 
 from core.cases.closure import CLOSURE_OUTCOMES, ClosureCategory, trust_word
 from core.memory.distil import (
@@ -73,6 +74,7 @@ from core.storage.models import (
 )
 from core.storage.shared_ioc_repository import TYPE_ALIASES
 from core.storage.unit_of_work import unit_of_work
+from core.time import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +96,16 @@ _COVERAGE_OUTCOMES: Dict[ClosureCategory, str] = {
     ClosureCategory.UNABLE_TO_RESOLVE: "inconclusive",
     ClosureCategory.UNSPECIFIED: "inconclusive",
 }
+
+# The closures whose Verdict a mark contradicts (see ``flag_mark``).
+_MARKED_VERDICTS = frozenset(
+    c.value
+    for c in (
+        ClosureCategory.RESOLVED,
+        ClosureCategory.UNABLE_TO_RESOLVE,
+        ClosureCategory.UNSPECIFIED,
+    )
+)
 
 # Cases whose episodic rows disagree with their current state, in both
 # directions: closed ones whose Verdict is missing, stale, or derived at another
@@ -131,6 +143,11 @@ _COVERAGE_OUTCOMES: Dict[ClosureCategory, str] = {
 # later edit that fixed it, and the staleness test above would be unreachable
 # behind the failure predicate. Cast for the same reason that test is: these
 # columns are naive UTC and ``last_failed_at`` is timestamptz.
+#
+# A false-positive mark or clear on a closed Case (``flag_mark``) moves neither
+# of those, so it has its own signal: ``cases.ioc_marks_at``, offered until the
+# marker has seen that value. It counts as the Case moving for the failure test
+# too, so a write that failed before the mark does not hide the Case.
 _CANDIDATES = text("""
     SELECT c.case_id AS case_id
     FROM cases c
@@ -142,7 +159,9 @@ _CANDIDATES = text("""
            ON f.investigation_kind = 'case'
           AND f.failure_key = c.case_id
           AND f.distil_version = :version
-          AND f.last_failed_at >= (GREATEST(i.closed_at, c.updated_at) AT TIME ZONE 'UTC')
+          AND f.last_failed_at >= (
+                GREATEST(i.closed_at, c.updated_at, c.ioc_marks_at) AT TIME ZONE 'UTC'
+              )
     WHERE (f.failure_key IS NULL OR f.next_attempt_at <= now())
       AND (
         (
@@ -151,11 +170,15 @@ _CANDIDATES = text("""
             m.investigation_id IS NULL
             OR m.distil_version <> :version
             OR m.concluded_at < (GREATEST(i.closed_at, c.updated_at) AT TIME ZONE 'UTC')
+            OR (
+              c.ioc_marks_at IS NOT NULL
+              AND m.ioc_marks_at IS DISTINCT FROM c.ioc_marks_at
+            )
           )
         )
         OR (c.status <> 'closed' AND m.investigation_id IS NOT NULL)
       )
-    ORDER BY GREATEST(i.closed_at, c.updated_at) DESC, c.case_id
+    ORDER BY GREATEST(i.closed_at, c.updated_at, c.ioc_marks_at) DESC, c.case_id
     LIMIT :limit
     """)
 
@@ -217,6 +240,9 @@ class ClosedCase:
         return Trust.ANALYST if trust_word(channel) == "analyst" else Trust.AGENT
 
 
+_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+
+
 def _utc(value: Optional[datetime]) -> Optional[datetime]:
     """A naive column value read as the UTC it was written as.
 
@@ -229,20 +255,42 @@ def _utc(value: Optional[datetime]) -> Optional[datetime]:
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
-def _ioc_keys(session: Session, case_id: str) -> List[Tuple[str, bool]]:
-    """Every Entity Key the Case's IOCs name, uncapped, with its false-positive flag.
+@dataclass(frozen=True)
+class _IocKey:
+    """One Entity Key the Case's IOCs name, and the mark on it if there is one.
+
+    The mark is the newest one taken whole (maker, channel, time), never a mix.
+    ``channel`` is None for a mark made before it was recorded.
+    """
+
+    key: str
+    marked: bool = False
+    by: Optional[str] = None
+    channel: Optional[str] = None
+    at: Optional[datetime] = None
+
+
+def _ioc_keys(session: Session, case_id: str) -> List[_IocKey]:
+    """Every Entity Key the Case's IOCs name, uncapped, with its false-positive mark.
 
     How IOC types are folded is stated on ``_subjects``. A key named by several
-    IOCs is a false positive if any of them is marked one.
+    IOCs is marked if any of them is; its mark is the newest of theirs.
     """
     rows = (
-        session.query(CaseIOC.ioc_type, CaseIOC.value, CaseIOC.is_false_positive)
+        session.query(
+            CaseIOC.ioc_type,
+            CaseIOC.value,
+            CaseIOC.is_false_positive,
+            CaseIOC.marked_by,
+            CaseIOC.marked_channel,
+            CaseIOC.marked_at,
+        )
         .filter(CaseIOC.case_id == case_id)
         .order_by(CaseIOC.ioc_id)
         .all()
     )
-    keys: Dict[str, bool] = {}
-    for ioc_type, value, false_positive in rows:
+    keys: Dict[str, _IocKey] = {}
+    for ioc_type, value, false_positive, by, channel, at in rows:
         kind = str(ioc_type or "").strip().lower()
         kind = TYPE_ALIASES.get(kind, kind)
         if kind == "hostname":  # correlation's spelling; memory's is `host`
@@ -250,9 +298,15 @@ def _ioc_keys(session: Session, case_id: str) -> List[Tuple[str, bool]]:
         if kind not in ENTITY_KEY_TYPES:
             continue
         key = entity_key(kind, str(value or ""))
-        if key:
-            keys[key] = keys.get(key, False) or bool(false_positive)
-    return list(keys.items())
+        if not key:
+            continue
+        held = keys.get(key) or _IocKey(key)
+        if false_positive and (
+            not held.marked or (_utc(at) or _EPOCH) > (_utc(held.at) or _EPOCH)
+        ):
+            held = _IocKey(key, True, by, channel, _utc(at))
+        keys[key] = held
+    return list(keys.values())
 
 
 def _agent_keys(session: Session, case_id: str) -> List[str]:
@@ -277,7 +331,7 @@ def _agent_keys(session: Session, case_id: str) -> List[str]:
 
 
 def _subjects(
-    case_id: str, keys: List[Tuple[str, bool]], agents: Sequence[str] = ()
+    case_id: str, keys: List[_IocKey], agents: Sequence[str] = ()
 ) -> List[str]:
     """The entities the Case names, from its IOCs and its Findings' agents.
 
@@ -315,9 +369,14 @@ def _subjects(
     arrives this way. That is what lets a Case closed on an undeclared agent be
     recalled on the agent's key. How a Case names its other subjects is an open
     question with its own issue.
+
+    **A marked key is not a subject** (#6890), the agents' included: a Verdict
+    that says the activity was real or left it open must not send a later run
+    to a value someone has corrected. The caller passes only the keys that
+    apply; a false-positive closure keeps them, where Verdict and mark agree.
     """
     # Agents first: the cap must not drop the key such a Case is about.
-    subjects = list(dict.fromkeys(list(agents) + [key for key, _ in keys]))
+    subjects = list(dict.fromkeys(list(agents) + [k.key for k in keys]))
     if len(subjects) > VERDICT_SUBJECT_CAP:
         logger.warning(
             "Case Distil: %s names %s entities, keeping the first %s (ADR 0016)",
@@ -329,28 +388,48 @@ def _subjects(
 
 
 def _coverage_rows(
-    closed: ClosedCase, category: ClosureCategory, keys: List[Tuple[str, bool]]
+    closed: ClosedCase, category: ClosureCategory, keys: List[_IocKey]
 ) -> List[Dict[str, object]]:
     """One ``case`` entry per IOC key; an IOC marked false positive is disproven.
 
     Only the Case's own IOCs: keys a hunt on the Case checked carry that hunt's
     entries, and the closure is not spread onto them.
+
+    A marked key's entry is its marker's, not the closer's: their name, the trust
+    their sign-in earns (none recorded reads ``agent``), and the later of the
+    mark and the close. On a false-positive closure the mark agrees with the
+    closure and the entry stays the closer's.
     """
     closure = closed.closure
     closer = (closure.closed_by_text or closure.closed_by) if closure else None
-    return [
-        {
-            "key": key,
-            "investigation_kind": InvestigationKind.CASE.value,
-            "investigation_id": closed.case.case_id,
-            "method": "case",
-            "outcome": "disproven" if false_positive else _COVERAGE_OUTCOMES[category],
-            "trust": closed.trust.value,
-            "concluded_by": closer,
-            "concluded_at": closed.concluded_at,
-        }
-        for key, false_positive in keys
-    ]
+    rows = []
+    for k in keys:
+        own = k.marked and category is not ClosureCategory.FALSE_POSITIVE
+        rows.append(
+            {
+                "key": k.key,
+                "investigation_kind": InvestigationKind.CASE.value,
+                "investigation_id": closed.case.case_id,
+                "method": "case",
+                "outcome": "disproven" if k.marked else _COVERAGE_OUTCOMES[category],
+                "trust": (
+                    (
+                        Trust.ANALYST
+                        if trust_word(k.channel) == "analyst"
+                        else Trust.AGENT
+                    )
+                    if own
+                    else closed.trust
+                ).value,
+                "concluded_by": k.by if own else closer,
+                "concluded_at": (
+                    max(k.at, closed.concluded_at)
+                    if own and k.at
+                    else closed.concluded_at
+                ),
+            }
+        )
+    return rows
 
 
 def _window(
@@ -504,6 +583,12 @@ def write_case_distil(session: Session, case_id: str) -> Dict[str, int]:
         counts = {"verdicts": 0}
     else:
         keys = _ioc_keys(session, case_id)
+        # What a mark hides: not a false-positive closure's, which it agrees with.
+        hidden = (
+            set()
+            if category is ClosureCategory.FALSE_POSITIVE
+            else {k.key for k in keys if k.marked}
+        )
         first, last, window_source = _window(session, closed)
         verdict = EpisodicVerdict(
             investigation_kind=kind.value,
@@ -517,7 +602,11 @@ def write_case_distil(session: Session, case_id: str) -> Dict[str, int]:
             rationale=bounded_prose(
                 (closed.closure.standing_reason or "").strip() if closed.closure else ""
             ),
-            subject_entities=_subjects(case_id, keys, _agent_keys(session, case_id)),
+            subject_entities=_subjects(
+                case_id,
+                [k for k in keys if k.key not in hidden],
+                [a for a in _agent_keys(session, case_id) if a not in hidden],
+            ),
             # A Case's evidence is its Findings, which are our own telemetry,
             # and a Case with none stands on an analyst's assertion. Neither is
             # adversary-authored, which is the thing this flag exists to mark.
@@ -546,8 +635,31 @@ def write_case_distil(session: Session, case_id: str) -> Dict[str, int]:
         version=CASE_DISTIL_MAPPING_VERSION,
         counts=counts,
         concluded_at=closed.concluded_at,
+        ioc_marks_at=case.ioc_marks_at,
     )
     return counts | {"derived": 1, "withdrawn": 0}
+
+
+def flag_mark(session: Session, case: object) -> None:
+    """Offer a closed Case to the job again, because a mark or clear reached it.
+
+    ``case`` is the row the caller took through ``case_for_write``, before it
+    wrote any indicator row: that insert share-locks the Case.
+
+    Only where the Verdict is affected: a Case closed as resolved, unable to
+    resolve or with no category. Not the Case's closed or updated time, which a
+    mark must not move; ``cases.ioc_marks_at`` is the signal, and the job's
+    regular pass does the rewrite from the Case as it is then.
+    """
+    if not isinstance(case, Case) or (case.status or "").strip() != "closed":
+        return
+    closure = session.get(CaseClosureInfo, case.case_id)
+    recorded = ((closure.closure_category if closure else None) or "").strip()
+    if recorded and recorded not in _MARKED_VERDICTS:
+        return
+    case.ioc_marks_at = utcnow()
+    # Stated as it stands, so the column's onupdate does not move it.
+    flag_modified(case, "updated_at")
 
 
 def pending(session: Session, limit: int = DEFAULT_BATCH) -> List[str]:
@@ -612,6 +724,7 @@ __all__: Sequence[str] = (
     "CaseDistilRefused",
     "ClosedCase",
     "case_distil_once",
+    "flag_mark",
     "pending",
     "write_case_distil",
 )

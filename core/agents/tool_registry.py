@@ -23,6 +23,8 @@ from core.auth.permissions import (
     permission_refusal,
     run_content_refusal,
 )
+from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
+from core.cases import person_edits
 from core.cases.agent_closure import actor, service_session, title_edited_activity
 from core.cases.assignee import OwnerNotReader, require_owner_reads
 from core.cases.case_handoff import (
@@ -109,8 +111,8 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "create_case": "cases.write",
     "add_finding_to_case": "cases.write",
     "update_case": "cases.write",
-    "restrict_case": "cases.write",
-    "change_case_readers": "cases.write",
+    "restrict_case": "cases.restrict",
+    "change_case_readers": "cases.restrict",
     "add_resolution_step": "cases.write",
     "list_completed_hunts": "automation.read",
     "replay_hunt": "automation.read",
@@ -131,6 +133,10 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     READ_SKILL_TOOL: "automation.read",
     FIND_INTEGRATION_TOOLS: "integrations.read",
 }
+
+
+# Permissions that write to a case: a run may name only its own case (#6686).
+CASE_WRITES = frozenset({"cases.write", "cases.restrict"})
 
 
 # Linking a finding to a case puts its summary on the case page, so it takes
@@ -890,6 +896,8 @@ def create_case(
         return refusal
     if finding_ids and (refusal := permission_refusal(LINK_FINDINGS)):
         return refusal
+    if status == CLOSED and (refusal := permission_refusal("cases.close")):
+        return refusal
     _check_status(status)
     # Under a cap the case opens at no lower than its findings, and unrated stays
     # unrated, so a later close is judged on what the run could not pick (#5793).
@@ -985,6 +993,9 @@ def update_case(
     if not case:
         raise case_gone(case_id)
     change = status_change(case.get("status"), status)
+    # A close needs cases.close; a reopen stays on cases.write (#6996).
+    if change is StatusChange.CLOSE and (refusal := permission_refusal("cases.close")):
+        return refusal
     # Before anything is written, so a held close leaves the case as it was.
     if change is StatusChange.CLOSE and (
         refusal := held_close(
@@ -1065,9 +1076,39 @@ def update_case(
         except OwnerNotCurrent as exc:
             return {"error": exc.message, "code": exc.code}
 
+    # A run's own call (not chat, not /mcp) leaves a field a person set since the
+    # run began, unless it names the value standing (#6966).
+    guarded = (
+        claims.run_id
+        if claims
+        and claims.run_id
+        and claims.agent_id != agent_principal_id(CHAT_PLUGIN_ID)
+        and data.is_using_database()
+        else None
+    )
+    held: Args = {}
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
-    with service_session() if change else nullcontext() as session:
+    with service_session() if change or guarded else nullcontext() as session:
+        if guarded and updates:
+            from core.storage.models import Case
+            from core.storage.service import case_for_write
+
+            # Read under the lock the write below takes again in this session.
+            row = case_for_write(session, case_id)
+            if isinstance(row, Case):
+                held = person_edits.refused(session, row, guarded, updates)
+            for field in held:
+                updates.pop(field)
+            # From the locked row: the case may have moved since the read above.
+            if isinstance(row, Case):
+                change = status_change(row.status, updates.get("status"))
+            if held and not (updates or entries or run_title):
+                return {
+                    "error": person_edits.refusal_text(held),
+                    "code": "edited_by_person",
+                    "refused": held,
+                }
         if (updates or entries) and not data.append_to_case(
             case_id, entries, session=session, **updates
         ):
@@ -1082,6 +1123,9 @@ def update_case(
                 take_ownership=assignee is None,
             )
     result: Args = {"success": True, "case_id": case_id}
+    if held:
+        result["refused"] = held
+        result["refused_note"] = person_edits.refusal_text(held)
     if run_title:
         from core.workflows.run_bridge_router import _retitle_case
 
@@ -1100,7 +1144,7 @@ def update_case(
 
 
 # Restricting a case and removing readers (#4358). Both narrow, so any caller
-# holding cases.write may; widening (adding a reader, lifting) is a person's own
+# holding cases.restrict may; widening (adding a reader, lifting) is a person's own
 # act in the console and is refused here by case_readers itself. A case the
 # caller can't read is not found.
 PERSON_IN_CONSOLE = "A person must do this in the console"
@@ -1175,8 +1219,9 @@ def _change_readers(case_id: str, change: Callable[[Any, Any, Any], Any]) -> Arg
 def restrict_case(
     *, case_id: str, readers: Optional[list] = None, reader_teams: Optional[list] = None
 ) -> Args:
-    if refusal := permission_refusal("cases.write"):
-        return refusal
+    for permission in ("cases.write", "cases.restrict"):
+        if refusal := permission_refusal(permission):
+            return refusal
     from core.cases import case_readers
 
     def change(session: Any, case: Any, actor: Any) -> Any:
@@ -1201,8 +1246,9 @@ def change_case_readers(
     remove_teams: Optional[list] = None,
     add_teams: Optional[list] = None,
 ) -> Args:
-    if refusal := permission_refusal("cases.write"):
-        return refusal
+    for permission in ("cases.write", "cases.restrict"):
+        if refusal := permission_refusal(permission):
+            return refusal
     from core.cases import case_readers
 
     return _change_readers(
@@ -1887,7 +1933,7 @@ async def _execute_backend_tool(
     permission = TOOL_PERMISSIONS.get(tool_name)
     if permission and (refusal := permission_refusal(permission)):
         return refusal, True
-    if permission == "cases.write" and "case_id" in args:
+    if permission in CASE_WRITES and "case_id" in args:
         failure = await asyncio.to_thread(not_own_case, args["case_id"])
         if failure is not None:
             raise failure
