@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
@@ -223,28 +224,151 @@ def _mask_text(text: str) -> str:
     return text
 
 
-def redact_credentials(value: Any, _field: Optional[str] = None) -> Any:
+# ---------------------------------------------------------------------------
+# Personal-data masking (#7002): off unless the install-wide setting is on
+# ---------------------------------------------------------------------------
+
+# The one list, shared with the agent layer like credentials.json. A candidate the
+# pattern finds is masked only if it passes its type's check.
+_PERSONAL = json.loads((Path(__file__).parent / "personal_data.json").read_text("utf8"))
+PERSONAL_DATA_SETTING: str = _PERSONAL["setting"]
+_CARD_BRANDS = _PERSONAL["card_brands"]
+_IBAN_LENGTHS = _PERSONAL["iban_lengths"]
+
+
+def _luhn(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch) * (2 if i % 2 else 1)
+        total += d - 9 if d > 9 else d
+    return total % 10 == 0
+
+
+def _card(text: str) -> int:
+    """Characters of *text* that are a card number (Luhn and a brand's prefix at
+    its length), else 0."""
+    digits = re.sub(r"[ -]", "", text)
+    branded = any(
+        b["from"] <= digits[: len(b["from"])] <= b["to"] and len(digits) in b["lengths"]
+        for b in _CARD_BRANDS
+    )
+    return len(text) if branded and _luhn(digits) else 0
+
+
+def _iban(text: str) -> int:
+    """Characters of *text* that are an IBAN (the country's length and ISO 7064
+    mod 97), else 0. A match that ran on into a following word is cut back at a space."""
+    length = _IBAN_LENGTHS.get(text[:2])
+    if length is None:
+        return 0
+    end, seen = 0, 0
+    while end < len(text) and seen < length:
+        seen += text[end] != " "
+        end += 1
+    if seen < length or (end < len(text) and text[end] != " "):
+        return 0
+    compact = text[:end].replace(" ", "")
+    moved = compact[4:] + compact[:4]
+    number = "".join(str(int(ch, 36)) for ch in moved)
+    return end if int(number) % 97 == 1 else 0
+
+
+_CHECKS = {"card": _card, "iban": _iban, "": len}
+_PERSONAL_TYPES = [
+    (re.compile(t["pattern"], re.ASCII), t["marker"], _CHECKS[t["check"]])
+    for t in _PERSONAL["types"]
+]
+
+
+def _mask_type(text: str, pattern: re.Pattern[str], marker: str, check) -> str:
+    """A match can run on into the next value (two IBANs side by side), so the search
+    resumes where the masked value ends, or one character on from a refused candidate."""
+    out, start, at = [], 0, 0
+    while (m := pattern.search(text, at)) is not None:
+        kept = check(m[0])
+        if not kept:
+            at = m.start() + 1
+            continue
+        out += [text[start : m.start()], marker]
+        start = at = m.start() + kept
+    return "".join(out) + text[start:]
+
+
+def _mask_personal(text: str) -> str:
+    for pattern, marker, check in _PERSONAL_TYPES:
+        text = _mask_type(text, pattern, marker, check)
+    return text
+
+
+# Read from system_config at most this often, so a change reaches the next model call
+# without a restart. A failed read keeps the last value read; never read is off.
+_SETTING_TTL_S = 10.0
+_setting_cache: Tuple[float, bool] = (float("-inf"), False)
+
+
+def personal_data_masking() -> bool:
+    """Whether the install-wide personal-data masking setting is on."""
+    global _setting_cache
+    read_at, on = _setting_cache
+    now = time.monotonic()
+    if now - read_at < _SETTING_TTL_S:
+        return on
+    try:
+        from core.storage.config_service import get_config_service
+
+        stored = get_config_service().read_system_config(PERSONAL_DATA_SETTING)
+        on = bool((stored or {}).get("enabled", False))
+    except Exception as exc:  # noqa: BLE001
+        # Never read: mask, since "could not read" must not look like "off".
+        on = on if read_at > float("-inf") else True
+        logger.warning("personal-data masking setting unreadable, using %s: %s", on, exc)
+    _setting_cache = (now, on)
+    return on
+
+
+def forget_personal_data_setting() -> None:
+    """Re-read the setting on the next model call (this process just changed it)."""
+    global _setting_cache
+    _setting_cache = (float("-inf"), _setting_cache[1])
+
+
+def redact_credentials(
+    value: Any, _field: Optional[str] = None, *, personal: Optional[bool] = None
+) -> Any:
     """*value* with every sign-in value replaced by ``[redacted credential]``.
 
     Strings, and the strings in lists and dicts, are masked: a value under a
     credential's name, the same names written inside text, and values by shape
     (keys, tokens, JWTs, ``Bearer`` values, private keys, ``user:pass@host``).
+    When the personal-data setting is on (or ``personal`` says so), payment
+    cards, IBANs and dashed US SSNs become their typed placeholder too.
     Nothing else changes, so addresses, hosts, accounts, hashes and ARNs
     stay readable. Masking twice, or masking text the agent layer masked,
     changes nothing.
     """
+    if personal is None:
+        personal = personal_data_masking()
+
+    def text(one: str) -> str:
+        masked = _mask_text(one)
+        return _mask_personal(masked) if personal else masked
+
     if isinstance(value, str):
         if _field is not None and _holds_credential(_field, value):
             return _MARKER
-        return _mask_text(value)
+        return text(value)
+    # A card number held as a JSON number is text once the model reads it.
+    if personal and isinstance(value, int) and not isinstance(value, bool):
+        shown = text(str(value))
+        return value if shown == str(value) else shown
     # A list under a credential's name is the credential's (Set-Cookie arrives as one);
     # an object is not.
     if isinstance(value, (list, tuple)):
-        return [redact_credentials(one, _field) for one in value]
+        return [redact_credentials(one, _field, personal=personal) for one in value]
     if isinstance(value, dict):
         return {
-            (_mask_text(k) if isinstance(k, str) else k): redact_credentials(
-                one, k if isinstance(k, str) else None
+            (text(k) if isinstance(k, str) else k): redact_credentials(
+                one, k if isinstance(k, str) else None, personal=personal
             )
             for k, one in value.items()
         }

@@ -9,6 +9,7 @@ import { LedgerRepository } from "./ledger/repository.js";
 import { verifyLedger, type VerifyResult } from "./ledger/verify.js";
 import { poolConfig } from "./core/db.js";
 import { setStepDownStore } from "./core/wire.js";
+import { personalDataSetting, setPersonalDataStore, withPersonalData } from "./core/security.js";
 import { errorFields, logger } from "./core/log.js";
 import { failed, initTracing, shutdownTracing, traced } from "./core/tracing.js";
 import type { ToolPrincipal } from "./contracts/tool.js";
@@ -174,29 +175,9 @@ export async function streamChat(state: State, request: ChatRequest, res: Server
   // Assembling the spec is inside the try because it is the likeliest thing to
   // refuse: the headers are already sent, so a refusal is a frame or it is nothing.
   try {
-    const spec = chatSpec(request);
-    const harness = build(spec, state, await memoryFor(state, request.parent_run_id), FRESH, request.principal);
-    const stream = runChat(harness, {
-      run_id: request.run_id,
-      spec,
-      turns: request.turns,
-      signal: reader.signal,
-      ...(request.principal === undefined ? {} : { principal: request.principal }),
-      ...(request.actor === undefined ? {} : { started_by: request.actor }),
-      ...(request.origin === undefined ? {} : { origin: request.origin }),
-      ...(request.agent_id === undefined ? {} : { agent_id: request.agent_id }),
-    });
-
-    for (;;) {
-      const next = await stream.next();
-      if (next.done) {
-        if (reader.signal.aborted) log.info("chat turn stopped by its reader", { run_id: request.run_id, reason: next.value.reason });
-        break;
-      }
-      // Drained even once the reader is gone: the abort ends the turn within the
-      // call in flight, and return() here would abandon a step before its spend.
-      for (const event of chatEvents(next.value)) write(sse(event));
-    }
+    // Read per turn, so a change to the personal-data setting reaches the next question.
+    const personal = await personalDataSetting();
+    await withPersonalData(personal, () => turn(state, request, reader, write, build));
   } catch (error) {
     log.error("chat turn failed", { run_id: request.run_id, ...errorFields(error) });
     failed(error);
@@ -206,6 +187,32 @@ export async function streamChat(state: State, request: ChatRequest, res: Server
     res.off("close", leave);
   }
   res.end();
+}
+
+async function turn(state: State, request: ChatRequest, reader: AbortController, write: (frame: string) => void, build: HarnessFactory): Promise<void> {
+  const spec = chatSpec(request);
+  const harness = build(spec, state, await memoryFor(state, request.parent_run_id), FRESH, request.principal);
+  const stream = runChat(harness, {
+    run_id: request.run_id,
+    spec,
+    turns: request.turns,
+    signal: reader.signal,
+    ...(request.principal === undefined ? {} : { principal: request.principal }),
+    ...(request.actor === undefined ? {} : { started_by: request.actor }),
+    ...(request.origin === undefined ? {} : { origin: request.origin }),
+    ...(request.agent_id === undefined ? {} : { agent_id: request.agent_id }),
+  });
+
+  for (;;) {
+    const next = await stream.next();
+    if (next.done) {
+      if (reader.signal.aborted) log.info("chat turn stopped by its reader", { run_id: request.run_id, reason: next.value.reason });
+      break;
+    }
+    // Drained even once the reader is gone: the abort ends the turn within the
+    // call in flight, and return() here would abandon a step before its spend.
+    for (const event of chatEvents(next.value)) write(sse(event));
+  }
 }
 
 // The token alone, since ADR 0014, and the same trade Python's authorise makes --
@@ -615,7 +622,12 @@ export function chatServer(state: State, ready: Ready, build: HarnessFactory = h
       if (asked !== null) {
         const runId = asked[1] as string;
         const attributes = { "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "narrate", "vigil.run_id": runId };
-        return traced("invoke_agent narrate", attributes, () => writeNarrative(state, runId, res, build), { kind: SpanKind.SERVER, parent: req.headers });
+        return traced(
+          "invoke_agent narrate",
+          attributes,
+          async () => withPersonalData(await personalDataSetting(), () => writeNarrative(state, runId, res, build)),
+          { kind: SpanKind.SERVER, parent: req.headers },
+        );
       }
 
       // Parsed rather than matched raw because this route takes a query. Node accepts
@@ -701,6 +713,7 @@ if (process.argv[1] !== undefined && import.meta.url.endsWith(process.argv[1].sp
   const pool = new pg.Pool(poolConfig());
   // Chat surfaces learn a route's refused shapes into the table the workers share.
   setStepDownStore(pool, `${hostname()}:${process.pid}`);
+  setPersonalDataStore(pool);
   // Cached: unauthenticated probes would otherwise take a connection each out of
   // the pool this process serves chat from.
   const serving = chatServer(new LedgerRepository(pool), cachedReady(serveReady(pool)), harnessFor, (runId) =>

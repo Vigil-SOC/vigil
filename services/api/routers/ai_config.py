@@ -13,6 +13,8 @@ Endpoints (registered under /api/ai):
   GET    /model-comparisons/schedule       — the scheduled window and its last outcome
   PUT    /model-comparisons/schedule       — set or clear the window (#6078)
   GET    /model-record           — each model's evidence per function (#6060)
+  GET    /personal-data-masking  — whether model input is masked of personal data (#7002)
+  PUT    /personal-data-masking  — switch it on or off
   GET    /route-profiles         — each served route's request shapes and what was learned (#6334)
   POST   /route-profiles/validate — check site-layer text against the profile format
   PUT    /route-profiles         — replace the site layer from text
@@ -37,7 +39,7 @@ from core.agents.custom_agent_service import request_via
 from core.auth.permissions import permission_gate
 from core.deps import provide_agent_http
 from core.intent import COMPARE_STORE, window_text
-from core.llm import target
+from core.llm import security, target
 from core.llm.providers.registry import (
     COMPONENTS,
     ModelInfo,
@@ -302,6 +304,40 @@ def set_comparison_schedule(
     ):
         raise HTTPException(status_code=500, detail="the window was not saved")
     return scheduled_comparison.status()
+
+
+class PersonalDataMasking(BaseModel):
+    enabled: bool = False
+
+
+@router.get("/personal-data-masking", response_model=PersonalDataMasking)
+def get_personal_data_masking():
+    stored = get_config_service().read_system_config(security.PERSONAL_DATA_SETTING)
+    return PersonalDataMasking(enabled=bool((stored or {}).get("enabled", False)))
+
+
+@router.put(
+    "/personal-data-masking",
+    response_model=PersonalDataMasking,
+    dependencies=_SETTINGS_WRITE,
+)
+def set_personal_data_masking(
+    payload: PersonalDataMasking,
+    request: Request,
+    current_user: User = Depends(get_current_active_user),
+):
+    """Install-wide; agent runs read it as they start, Python model calls within seconds."""
+    if not get_config_service(str(current_user.user_id)).set_system_config(
+        key=security.PERSONAL_DATA_SETTING,
+        value={"enabled": payload.enabled},
+        description="Mask payment cards, IBANs and US SSNs in model input and tool results",
+        config_type="llm",
+        change_reason=f"personal_data_masking={'on' if payload.enabled else 'off'}",
+        via=request_via(request),
+    ):
+        raise HTTPException(status_code=500, detail="the setting was not saved")
+    security.forget_personal_data_setting()
+    return payload
 
 
 # Declared before /{comparison_id} so "side-by-side" is not read as an id.

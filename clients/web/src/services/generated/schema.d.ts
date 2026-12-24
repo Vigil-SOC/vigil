@@ -562,6 +562,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ai/personal-data-masking": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Personal Data Masking */
+        get: operations["get_api_ai_personal-data-masking"];
+        /**
+         * Set Personal Data Masking
+         * @description Install-wide; agent runs read it as they start, Python model calls within seconds.
+         */
+        put: operations["put_api_ai_personal-data-masking"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ai/route-profiles": {
         parameters: {
             query?: never;
@@ -20157,6 +20178,14 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** PersonalDataMasking */
+        PersonalDataMasking: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+        };
         /** PhaseUpdate */
         PhaseUpdate: {
             /** Agent */
@@ -25624,6 +25653,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelInfoResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_ai_personal-data-masking": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalDataMasking"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_ai_personal-data-masking": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PersonalDataMasking"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalDataMasking"];
                 };
             };
             /** @description Validation Error */

@@ -164,7 +164,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // after reads the masked copy: the frame, the fold note, the recall query, the transcript.
     // Tool definitions, the run's spec and the sources of recall and facts stay as written.
     const { cfg } = this;
-    this.cfg = { ...cfg, task: mask(cfg.task), ...(cfg.history === undefined ? {} : { history: cfg.history.map(maskedMessage) }) };
+    this.cfg = { ...cfg, task: mask(cfg.task), ...(cfg.history === undefined ? {} : { history: cfg.history.map((message) => maskedMessage(message)) }) };
     this.transcript.push(...(this.cfg.history ?? []));
 
     // Recalled once and rendered into the opening turn, never re-recalled per
@@ -401,8 +401,9 @@ class Run<T, Kinds extends Record<string, unknown>> {
         }
         // Served from the ledger rather than run again: a resume replays the turn
         // from an empty transcript, and a gated call that acts would act twice.
+        // Masked again, since the personal-data setting may have changed since it ran.
         if (gate.kind === "served") {
-          yield* this.record(call, gate.result, gate.checkpoint_id);
+          yield* this.record(call, redactCredentials(gate.result).value, gate.checkpoint_id);
           continue;
         }
         const measured = await this.invoke(tool, call.args, call.id, gate.checkpoint_id);

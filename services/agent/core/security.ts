@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { FAILURE_KIND_PROPS, isFailureKind } from "../contracts/sharedFacts.generated.js";
@@ -80,9 +81,86 @@ const CREDENTIAL_SHAPES: readonly RegExp[] = LIST.shapes.map((shape) => new RegE
 const isPlain = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
-// Credentials out, and nothing else: an analyst still needs the addresses, accounts, hosts,
-// hashes, ARNs and event text, so this masks a value in place and is no anonymiser.
-export function redactCredentials<T>(value: T): { value: T; redacted: number } {
+// Personal data (#7002), from the one list the Python paths read too, masked only while the
+// install-wide setting is on. A candidate a pattern finds must also pass its type's check.
+const PERSONAL = JSON.parse(readFileSync(LIST_FILE.replace(/credentials\.json$/, "personal_data.json"), "utf8")) as {
+  setting: string;
+  types: { name: string; marker: string; pattern: string; check: "card" | "iban" | "" }[];
+  card_brands: { from: string; to: string; lengths: number[] }[];
+  iban_lengths: Record<string, number>;
+};
+export const PERSONAL_DATA_SETTING = PERSONAL.setting;
+
+function luhn(digits: string): boolean {
+  let total = 0;
+  [...digits].reverse().forEach((ch, i) => {
+    const d = Number(ch) * (i % 2 ? 2 : 1);
+    total += d > 9 ? d - 9 : d;
+  });
+  return total % 10 === 0;
+}
+
+// Each check answers how many leading characters of the match are the value, 0 for none.
+const CHECKS: Record<string, (text: string) => number> = {
+  // Luhn, and a brand's prefix at that brand's length.
+  card: (text) => {
+    const digits = text.replace(/[ -]/g, "");
+    const branded = PERSONAL.card_brands.some((b) => {
+      const head = digits.slice(0, b.from.length);
+      return b.from <= head && head <= b.to && b.lengths.includes(digits.length);
+    });
+    return branded && luhn(digits) ? text.length : 0;
+  },
+  // The country's length and ISO 7064 mod 97; a match that ran on into a following word is
+  // cut back at a space.
+  iban: (text) => {
+    const length = PERSONAL.iban_lengths[text.slice(0, 2)];
+    if (length === undefined) return 0;
+    let end = 0;
+    let seen = 0;
+    while (end < text.length && seen < length) seen += text[end++] === " " ? 0 : 1;
+    if (seen < length || (end < text.length && text[end] !== " ")) return 0;
+    const compact = text.slice(0, end).replace(/ /g, "");
+    const moved = compact.slice(4) + compact.slice(0, 4);
+    const number = [...moved].map((ch) => parseInt(ch, 36).toString()).join("");
+    let rest = 0;
+    for (const ch of number) rest = (rest * 10 + Number(ch)) % 97;
+    return rest === 1 ? end : 0;
+  },
+  "": (text) => text.length,
+};
+const PERSONAL_TYPES = PERSONAL.types.map((type) => ({ pattern: new RegExp(type.pattern, "g"), marker: type.marker, check: CHECKS[type.check]! }));
+
+// Whether the run in progress masks personal data. Read once per run (or chat turn) from the
+// stored setting and held for everything it does, so a change reaches the next run without a
+// restart and a run's frames say which masking they had. Outside a run it is off.
+const PERSONAL_SCOPE = new AsyncLocalStorage<boolean>();
+export function withPersonalData<R>(on: boolean, body: () => R): R {
+  return PERSONAL_SCOPE.run(on, body);
+}
+export function personalDataOn(): boolean {
+  return PERSONAL_SCOPE.getStore() ?? false;
+}
+
+// Where the setting is read, when the process has a database: the worker and serve set it.
+// Read fresh per run, never cached; a failed read fails the run's start like the ledger's would.
+let settingStore: { query(text: string, values: unknown[]): Promise<{ rows: { value: unknown }[] }> } | undefined;
+export function setPersonalDataStore(store: typeof settingStore): void {
+  settingStore = store;
+}
+export async function personalDataSetting(): Promise<boolean> {
+  if (settingStore === undefined) return false;
+  // The one-row view migration 0199 grants vigil_agent, which reads no other install setting.
+  const { rows } = await settingStore.query("SELECT value FROM agent_personal_data_masking", []);
+  const value = rows[0]?.value as { enabled?: unknown } | null | undefined;
+  return value?.enabled === true;
+}
+
+// Credentials out, and personal data when the setting is on, and nothing else: an analyst
+// still needs the addresses, accounts, hosts, hashes, ARNs and event text, so this masks a
+// value in place and is no anonymiser. personal is given only by a replay, which masks as the
+// recorded frame did.
+export function redactCredentials<T>(value: T, personal = personalDataOn()): { value: T; redacted: number } {
   let redacted = 0;
   const masked = (head = "", tail = ""): string => {
     redacted += 1;
@@ -97,15 +175,41 @@ export function redactCredentials<T>(value: T): { value: T; redacted: number } {
         }),
       text,
     );
-    return CREDENTIAL_SHAPES.reduce(
+    const shaped = CREDENTIAL_SHAPES.reduce(
       (out, shape) => out.replace(shape, (_whole, kept: unknown) => masked(typeof kept === "string" ? kept : "")),
       named,
     );
+    return personal ? PERSONAL_TYPES.reduce((out, type) => personalIn(out, type), shaped) : shaped;
+  };
+  // A match can run on into the next value (two IBANs side by side), so the search resumes
+  // where the masked value ends, or one character on from a candidate the check refused.
+  const personalIn = (text: string, type: (typeof PERSONAL_TYPES)[number]): string => {
+    const { pattern, marker, check } = type;
+    let out = "";
+    let from = 0;
+    pattern.lastIndex = 0;
+    for (let found = pattern.exec(text); found !== null; found = pattern.exec(text)) {
+      const kept = check(found[0]);
+      if (kept === 0) {
+        pattern.lastIndex = found.index + 1;
+        continue;
+      }
+      redacted += 1;
+      out += text.slice(from, found.index) + marker;
+      from = pattern.lastIndex = found.index + kept;
+    }
+    return out + text.slice(from);
   };
   // A list under a credential's name is the credential's: Set-Cookie arrives as one. An
   // object is not, since a field called secret may describe one by name and arn.
   const walk = (held: unknown, field?: string): unknown => {
     if (typeof held === "string") return field !== undefined && holdsCredential(field, held) ? masked() : inText(held);
+    // A card number a tool returns as a JSON number is text once the model reads it.
+    if (personal && typeof held === "number" && Number.isSafeInteger(held)) {
+      const text = String(held);
+      const shown = inText(text);
+      return shown === text ? held : shown;
+    }
     if (Array.isArray(held)) return held.map((one) => walk(one, field));
     if (!isPlain(held)) return held;
     return Object.fromEntries(Object.entries(held).map(([key, one]) => [inText(key), walk(one, key)]));

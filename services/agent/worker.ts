@@ -12,6 +12,7 @@ import { httpAnnounce, noAnnounce, type Announce } from "./core/checkpoints.js";
 import { harnessFor, internalToken, type HarnessFactory } from "./harness.js";
 import { poolConfig, redisConfig } from "./core/db.js";
 import { setStepDownStore } from "./core/wire.js";
+import { personalDataSetting, setPersonalDataStore, withPersonalData } from "./core/security.js";
 import { bindHost, healthPort, healthServer } from "./core/health.js";
 import { GatewayExhausted } from "./core/limiter.js";
 import { claimsOf, LIFE_MARGIN_MS, OUTLIVED, REFUSED, RunRefused } from "./core/principal.js";
@@ -383,7 +384,9 @@ export async function advance(
       const denied = blockedOn(events) ? deniedPark(events) : null;
       if (denied !== null && Date.now() - denied.at >= DENIAL_RECHECK_MS) await tell(job.run_id, principal, { status: "running", reason: "", cost_usd: await spentOn(state, job.run_id) });
     }
-    const parked = await drive(state, job, spec, build, halt.signal, directives, principal);
+    // The personal-data setting as it stands now, for everything this run does until it parks.
+    const personal = await personalDataSetting();
+    const parked = await withPersonalData(personal, () => drive(state, job, spec, build, halt.signal, directives, principal));
     await settle(state, leases, job, spec, owner, parked, principal);
   } catch (error) {
     await forget(state, leases, job, owner, error, final || unrecoverable(error), principal);
@@ -842,6 +845,7 @@ export interface Running {
 export function startWorker(build: HarnessFactory = harnessFor): Running {
   const pool = new pg.Pool(poolConfig());
   setStepDownStore(pool, workerName());
+  setPersonalDataStore(pool);
   const ledger = new LedgerRepository(pool);
   const leases = new LeaseRepository(pool);
   const connection = redisConfig();

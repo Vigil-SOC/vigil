@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ContentPayload, FramePayload, NewEvent, RunKind } from "../contracts/events.js";
 import type { SkillSpec } from "../contracts/plugin.js";
 import { canonical } from "./context.js";
+import { personalDataOn } from "./security.js";
 import type { Message } from "./provider.js";
 import { contentHash, type FrameSeen } from "./stream.js";
 
@@ -91,6 +92,7 @@ export class Framer {
       emit: seen.emit === null ? null : hash(stable(seen.emit)),
       input: seen.input,
       masked: true,
+      ...(personalDataOn() ? { personal_data: true as const } : {}),
     };
     return [...content, this.event("frame", payload)];
   }

@@ -81,7 +81,7 @@ COPY services/agent/scenarios/ ./dist/scenarios/
 # with the notices their licences ask to travel with it.
 COPY core/threat_intel/attack_techniques.json core/threat_intel/ATTACK_NOTICE.md core/threat_intel/ATLAS_NOTICE.md ./dist/threat_intel/
 # The list of sign-in values a model call is masked of (core/security.ts), shared with the Python paths.
-COPY core/llm/credentials.json ./dist/llm/
+COPY core/llm/credentials.json core/llm/personal_data.json ./dist/llm/
 
 RUN if [ -n "${VIGIL_VERSION}" ]; then echo "${VIGIL_VERSION}" > /app/VERSION; fi
 

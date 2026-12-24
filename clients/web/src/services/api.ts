@@ -1252,6 +1252,9 @@ export const aiConfigApi = {
   // Scheduled comparisons' daily UTC window, "" for none, and the last window's outcome (#6078).
   getComparisonSchedule: () => api.get<ComparisonSchedule>('/ai/model-comparisons/schedule'),
   setComparisonSchedule: (window: string) => api.put<ComparisonSchedule>('/ai/model-comparisons/schedule', { window }),
+  // Whether model input and agent tool results are masked of personal data (#7002).
+  getPersonalDataMasking: () => api.get<{ enabled: boolean }>('/ai/personal-data-masking'),
+  setPersonalDataMasking: (enabled: boolean) => api.put<{ enabled: boolean }>('/ai/personal-data-masking', { enabled }),
   // Each model's evidence for investigation and triage (#6060).
   getModelRecord: () => api.get<ModelRecord>('/ai/model-record'),
   // Each served route's request shapes, the site layer over the shipped one, and what the

@@ -410,6 +410,9 @@ export interface FramePayload {
   // replay masks what it rebuilds from the journal the same way. Absent on a frame recorded
   // before masking, which rebuilds exactly as it was sent.
   masked?: true;
+  // Personal data (cards, IBANs, US SSNs) was masked too: the install's setting was on for
+  // the run (#7002). Absent when it was off, so a replay leaves those values as they were sent.
+  personal_data?: true;
 }
 
 export interface ContentPayload {
