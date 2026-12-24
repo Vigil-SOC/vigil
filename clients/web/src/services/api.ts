@@ -391,6 +391,10 @@ export const recheckReviewApi = {
   openCase: (id: number) => api.post<{ case_id: string }>(`/recheck-review/${id}/case`),
 }
 
+/** `closed_by` on the case list (core/cases/closer_filter.py): `agent` is run + unrecorded + no closure row. */
+export type ClosedBy =
+  | 'agent' | 'person' | 'jira' | 'draw' | 'run' | 'chat' | 'api_token' | 'mcp' | 'local' | 'unrecorded'
+
 export const casesApi = {
   getAll: (params?: {
     state?: string
@@ -405,7 +409,7 @@ export const casesApi = {
     needs_you?: boolean
     working?: boolean
     idle?: boolean
-    closed_by?: 'agent' | 'person' | 'jira' | 'draw'
+    closed_by?: ClosedBy
     alerts_from?: CountRange
     /** alerts_from's cases, plus those opened in the span that hold no alert */
     alerts_or_new_from?: CountRange
@@ -1400,7 +1404,12 @@ export interface AgreementTally {
   agreement_wilson_high: number | null
   abstained: number
   closed_without_determination: number
+  /** A Vigil run's close; the next four are the other non-person closes, counted apart and never scored. */
   closed_by_agent_alone: number
+  closed_by_chat: number
+  closed_by_api_token: number
+  closed_by_mcp: number
+  closed_by_unrecorded: number
   agreed_unchecked: number
   answered: number
   false_closes: number
@@ -1445,7 +1454,10 @@ export interface AfterHold {
   not_real: number
   real: number
   no_determination: number
+  /** A Vigil run's close. */
   by_agent: number
+  /** Chat, an API token, an outside MCP client, or an agent-channel close that names no run. */
+  by_other: number
 }
 
 /** One workflow's scored runs of one step in the window, from workflow_runs.step_score (#5276). */

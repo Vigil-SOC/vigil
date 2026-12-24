@@ -10,7 +10,15 @@ from typing import Any, Iterator, Optional
 from sqlalchemy.orm import Session
 
 from core.audit import trail
-from core.cases.closure import CHANNEL_AGENT, CHANNEL_COOKIE, closed_by_person
+from core.cases.closure import (
+    CHANNEL_AGENT,
+    CHANNEL_API_TOKEN,
+    CHANNEL_CHAT,
+    CHANNEL_COOKIE,
+    CHANNEL_LOCAL,
+    CHANNEL_MCP,
+    closed_by_person,
+)
 from core.integrations.mcp.surface import current_caller
 from core.storage.connection import get_db_session
 from core.time import utcnow
@@ -95,13 +103,24 @@ def bound_close_channel(channel: str) -> Iterator[None]:
         _bound_channel.reset(token)
 
 
-def close_channel() -> str:
-    """``cookie`` only when the access cookie authenticated a person.
+def _is_chat(claims) -> bool:
+    """Whether these signed claims are console chat's, not a run's."""
+    # Lazy: tool_principal reads the JWT secret on import, which an upgrade lacks.
+    from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
 
-    A bearer token, a credential, a verified tool principal, an unset caller,
-    and the dev-mode bypass are ``agent``. The cookie wins when a bearer is
-    also present, because that is the door ``get_current_user`` already took.
-    A channel bound by ``bound_close_channel`` wins over all of them.
+    return claims.agent_id == agent_principal_id(CHAT_PLUGIN_ID)
+
+
+def close_channel() -> str:
+    """How the closer signed in, the kind of door a close came through (#7056).
+
+    ``cookie`` only when the access cookie authenticated a person; the cookie
+    wins when a bearer is also present, because that is the door
+    ``get_current_user`` already took. Otherwise ``chat`` (console chat's signed
+    claims), ``api_token`` (a token, a bearer or a service account), ``mcp`` (an
+    outside /mcp client), ``local`` (the dev-mode bypass), else ``agent``: a
+    run's tool calls and anything with nobody bound. A channel bound by
+    ``bound_close_channel`` wins over all of them. Only a cookie is a person.
     """
     bound = _bound_channel.get()
     if bound is not None:
@@ -109,7 +128,37 @@ def close_channel() -> str:
     actor = _http.get()
     if actor is not None and actor.via == "cookie" and actor.person:
         return CHANNEL_COOKIE
+    # Lazy: tool_principal reads the JWT secret on import, which an upgrade lacks.
+    from core.auth.tool_principal import current_claims
+
+    if (claims := current_claims()) is not None:
+        return CHANNEL_CHAT if _is_chat(claims) else CHANNEL_AGENT
+    from core.integrations.mcp.surface import surface_user
+
+    if surface_user():
+        return CHANNEL_MCP
+    if actor is not None:
+        return CHANNEL_API_TOKEN
+    from core.auth.current_user import dev_principal
+
+    if dev_principal.get() is not None and not current_caller():
+        return CHANNEL_LOCAL
     return CHANNEL_AGENT
+
+
+def closing_run(run_id: Optional[str] = None) -> Optional[str]:
+    """The Vigil workflow run behind this close, else None.
+
+    ``run_id`` is a run's own close (the run bridge). Otherwise the bound claims'
+    run, unless they are chat's: a chat turn's claims carry a run id too, and chat
+    is not a run (#7056).
+    """
+    from core.auth.tool_principal import current_claims
+
+    claims = current_claims()
+    if run_id or claims is None or _is_chat(claims):
+        return run_id
+    return claims.run_id
 
 
 def closer_is_person() -> bool:
@@ -180,11 +229,10 @@ def closing_person() -> Optional[str]:
         actor = _http.get()
         return actor.username if actor is not None else None
     # Lazy: tool_principal reads the JWT secret on import, which an upgrade lacks.
-    from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
     from core.auth.tool_principal import current_claims
 
     claims = current_claims()
-    if claims is not None and claims.agent_id == agent_principal_id(CHAT_PLUGIN_ID):
+    if claims is not None and _is_chat(claims):
         return claims.username or None
     return None
 

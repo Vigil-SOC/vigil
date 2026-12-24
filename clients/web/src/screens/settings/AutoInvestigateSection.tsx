@@ -535,6 +535,7 @@ const HELD_AFTER: [keyof AfterHold, string][] = [
   ['real', 'closed by a person as real'],
   ['no_determination', 'closed by a person without a determination'],
   ['by_agent', 'closed by an agent'],
+  ['by_other', 'closed by chat, a token or an outside client'],
   ['open', 'still open'],
 ]
 

@@ -18,10 +18,11 @@ from sqlalchemy.orm import Session
 from core.agents.run_record import FIRST_TERMINAL
 from core.auth.permissions import case_read_clause
 from core.cases.closure import (
-    CHANNEL_JIRA,
+    KIND_PERSON,
+    KIND_RUN,
+    NEITHER_KINDS,
     NOT_REAL_CATEGORIES,
-    closed_by_agent,
-    closed_by_person,
+    closer_kind,
     closure_says_real,
 )
 from core.config import get_settings
@@ -1018,7 +1019,7 @@ def _call_row(r: Any) -> Dict[str, Any]:
 # a uuid has no ledger rows, and is cast to NULL rather than failing the query.
 # A Case opened from a re-check carries cases.recheck_mark and is left out.
 _CLOSURE_VERDICTS = text(f"""
-    SELECT ci.case_id, ci.closure_category, ci.close_channel,
+    SELECT ci.case_id, ci.closure_category, ci.close_channel, ci.closed_by_run_id,
            ci.closed_at, ci.sampled_at, ci.evidence_opened,
            t.run_id, t.workflow_id, t.disposition, t.confidence, t.step_score
     FROM case_closure_info ci
@@ -1098,7 +1099,12 @@ def _agreement_tally() -> Dict[str, Any]:
         "agreement_wilson_high": None,
         "abstained": 0,
         "closed_without_determination": 0,
+        # A Vigil run's close; the other non-person kinds are counted apart (#7056).
         "closed_by_agent_alone": 0,
+        "closed_by_chat": 0,
+        "closed_by_api_token": 0,
+        "closed_by_mcp": 0,
+        "closed_by_unrecorded": 0,
         "agreed_unchecked": 0,
         "draws": 0,
         "answered": 0,
@@ -1184,7 +1190,14 @@ def get_agent_agreement(
 
 
 def _after_hold() -> Dict[str, int]:
-    return {"open": 0, "not_real": 0, "real": 0, "no_determination": 0, "by_agent": 0}
+    return {
+        "open": 0,
+        "not_real": 0,
+        "real": 0,
+        "no_determination": 0,
+        "by_agent": 0,
+        "by_other": 0,
+    }
 
 
 def step_score_tally(
@@ -1199,8 +1212,10 @@ def step_score_tally(
     ``held_by_cap``: those a priority cap held (#5770).
     ``held_by_autonomy``: held by the tier, stop, the lock or a crown jewel.
     ``after_hold``: how each kind of hold's cases stand now: still open, or
-    closed by a person as not real, real or neither, or closed by an agent.
-    A case closed in Jira is in none of them.
+    closed by a person as not real, real or neither, by a Vigil run (``by_agent``),
+    or by something else that is neither (``by_other``: chat, a token, an outside
+    client, an older close that names no run). A case closed in Jira, or in dev
+    mode's local account, is in none of them.
     """
     query = (
         select(
@@ -1209,6 +1224,7 @@ def step_score_tally(
             Case.status,
             CaseClosureInfo.closure_category,
             CaseClosureInfo.close_channel,
+            CaseClosureInfo.closed_by_run_id,
         )
         .join(Case, Case.case_id == WorkflowRun.trigger_context["case_id"].astext)
         .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
@@ -1222,7 +1238,7 @@ def step_score_tally(
     if readable is not None:
         query = query.where(readable)
     out: Dict[str, Dict[str, Dict[str, Any]]] = {}
-    for workflow_id, score, status, category, channel in db.execute(query):
+    for workflow_id, score, status, category, channel, closer_run in db.execute(query):
         steps = out.setdefault(workflow_id, {})
         tally = steps.setdefault(
             score.get("step") or "dismissal",
@@ -1248,10 +1264,12 @@ def step_score_tally(
         tally[f"held_by_{kind}"] += 1
         if status != "closed":
             key = "open"
-        elif channel == CHANNEL_JIRA:
-            continue  # neither a person's nor an agent's: in no after-hold figure
-        elif closed_by_agent(channel):
+        elif (who := closer_kind(channel, closer_run)) in NEITHER_KINDS:
+            continue  # Jira's or dev mode's: neither a person's nor an agent's
+        elif who == KIND_RUN:
             key = "by_agent"
+        elif who != KIND_PERSON:
+            key = "by_other"  # chat, a token, an outside client, or not recorded
         else:
             real = closure_says_real(category)
             key = (
@@ -1271,8 +1289,11 @@ def agent_agreement(
     when the agent said inconclusive or needs_review, closed without a
     determination when the closure was neither resolved nor false_positive.
     An agreement with ``evidence_opened`` false is ``agreed_unchecked`` and stays
-    out of ``agreed`` and out of the rate. A closure by the agent's own channel
-    is counted apart and never scored. A close made in Jira is in no figure.
+    out of ``agreed`` and out of the rate. A Vigil run's close is
+    ``closed_by_agent_alone``; chat, a token, an outside /mcp client and an agent
+    close that names no run are counted apart (``closed_by_chat``,
+    ``closed_by_api_token``, ``closed_by_mcp``, ``closed_by_unrecorded``). None is
+    scored. A close made in Jira, or by dev mode's local account, is in no figure.
 
     The sample is the same rows whose ``sampled_at`` falls in the window: draws,
     how many a person answered, and false closes (an answered draw whose
@@ -1301,7 +1322,8 @@ def agent_agreement(
     by_model: Dict[str, Dict[str, Dict[str, Any]]] = {}
     unattributed: Dict[str, int] = {}
     for row in rows:
-        if row.close_channel == CHANNEL_JIRA:
+        who = closer_kind(row.close_channel, row.closed_by_run_id)
+        if who in NEITHER_KINDS:
             continue  # neither a person's close to score nor an agent's alone
         tallies = (overall, by_workflow.setdefault(row.workflow_id, _agreement_tally()))
         models = by_model.setdefault(row.workflow_id, {})
@@ -1311,8 +1333,8 @@ def agent_agreement(
         else:
             tallies += (models.setdefault(model, _agreement_tally()),)
         if _in_window(row.closed_at, start_time, end_time):
-            if not closed_by_person(row.close_channel):
-                key = "closed_by_agent_alone"
+            if who != KIND_PERSON:
+                key = "closed_by_agent_alone" if who == KIND_RUN else f"closed_by_{who}"
             else:
                 disposition = (row.disposition or "").strip().lower()
                 closure = closure_says_real(row.closure_category)
@@ -1344,13 +1366,13 @@ def agent_agreement(
             continue
         disposition = (row.disposition or "").strip().lower()
         false_close = (
-            closed_by_person(row.close_channel)
+            who == KIND_PERSON
             and disposition in _NOT_REAL
             and closure_says_real(row.closure_category) is True
         )
         for tally in tallies:
             tally["draws"] += 1
-            if closed_by_person(row.close_channel):
+            if who == KIND_PERSON:
                 tally["answered"] += 1
                 if false_close:
                     tally["false_closes"] += 1

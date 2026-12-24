@@ -205,8 +205,68 @@ CHANNEL_AGENT = "agent"
 # A Jira resolution the operator mapped, made outside Vigil (#6223): not read as
 # a person's close nor as an agent's (#6941).
 CHANNEL_JIRA = "jira"
+# Closes from an outside door, each its own channel so none reads as an agent's (#7056):
+# console chat, an API token (or any non-person login), an outside /mcp client, and
+# dev mode's local account.
+CHANNEL_CHAT = "chat"
+CHANNEL_API_TOKEN = "api_token"
+CHANNEL_MCP = "mcp"
+CHANNEL_LOCAL = "local"
 # The channels that read as a person; the SQL filters match this same set.
 PERSON_CHANNELS = (CHANNEL_COOKIE,)
+
+# Who closed a case, in one word (#7056). Every count and filter reads this.
+KIND_PERSON = "person"
+KIND_RUN = "run"  # one of Vigil's workflow runs
+KIND_CHAT = "chat"
+KIND_API_TOKEN = "api_token"
+KIND_MCP = "mcp"
+KIND_JIRA = "jira"
+KIND_LOCAL = "local"  # dev mode's local account: neither a person nor an agent
+# The agent channel with no run on the row: nothing says who, so nothing is guessed.
+KIND_UNRECORDED = "unrecorded"
+CLOSER_KINDS = (
+    KIND_PERSON,
+    KIND_RUN,
+    KIND_CHAT,
+    KIND_API_TOKEN,
+    KIND_MCP,
+    KIND_JIRA,
+    KIND_LOCAL,
+    KIND_UNRECORDED,
+)
+# The one channel-to-kind table. The agent channel splits on the run id (below);
+# the SQL filters derive their channel sets from this too.
+_CHANNEL_KINDS: Mapping[str, str] = {
+    CHANNEL_COOKIE: KIND_PERSON,
+    CHANNEL_JIRA: KIND_JIRA,
+    CHANNEL_CHAT: KIND_CHAT,
+    CHANNEL_API_TOKEN: KIND_API_TOKEN,
+    CHANNEL_MCP: KIND_MCP,
+    CHANNEL_LOCAL: KIND_LOCAL,
+}
+# Closes Vigil's own runs made, and the ones that cannot say: what ``agent`` filters.
+AGENT_KINDS = (KIND_RUN, KIND_UNRECORDED)
+# Neither a person nor an agent: in no person or run figure.
+NEITHER_KINDS = (KIND_JIRA, KIND_LOCAL)
+
+
+def closer_kind(channel: str | None, run_id: str | None = None) -> str:
+    """Who closed it: person, run, chat, api_token, mcp, jira, local or unrecorded.
+
+    A run is the agent channel with ``closed_by_run_id`` set. An agent-channel row
+    with none (older closes, and no closure row) is ``unrecorded``.
+    """
+    if channel in _CHANNEL_KINDS:
+        return _CHANNEL_KINDS[channel]
+    return KIND_RUN if run_id else KIND_UNRECORDED
+
+
+def kind_channels(kind: str) -> tuple[str, ...]:
+    """The stored channels a kind is on; a run and unrecorded share ``agent``."""
+    if kind in AGENT_KINDS:
+        return (CHANNEL_AGENT,)
+    return tuple(c for c, k in _CHANNEL_KINDS.items() if k == kind)
 
 
 def trust_word(channel: str | None) -> str:
@@ -250,15 +310,17 @@ def person_concluded(session, closure) -> bool:
     """Whether a person's conclusion stands on this closure row (#7004).
 
     A console close (``cookie``), or one through the dev-mode bypass, whose
-    stored channel is ``agent`` and whose closer is the dev principal. Jira is
+    stored channel is ``local`` (``agent`` before that channel) and whose closer
+    is the dev principal. Jira is
     not a person here. ``unspecified`` concluded nothing, so it never stands.
     """
     if closure is None or closure.closure_category == ClosureCategory.UNSPECIFIED.value:
         return False
     if closure.close_channel == CHANNEL_COOKIE:
         return True
+    # Dev mode's close: the local channel, or ``agent`` on rows from before it had one.
     return (
-        closure.close_channel == CHANNEL_AGENT
+        closure.close_channel in (CHANNEL_AGENT, CHANNEL_LOCAL)
         and bool(closure.closed_by)
         and closure.closed_by == _dev_principal(session)
     )
@@ -355,9 +417,24 @@ NOT_REAL_CATEGORIES = tuple(c.value for c in ClosureCategory if says_false(c.val
 
 
 __all__: Sequence[str] = (
+    "AGENT_KINDS",
     "CHANNEL_AGENT",
+    "CHANNEL_API_TOKEN",
+    "CHANNEL_CHAT",
     "CHANNEL_COOKIE",
     "CHANNEL_JIRA",
+    "CHANNEL_LOCAL",
+    "CHANNEL_MCP",
+    "CLOSER_KINDS",
+    "KIND_API_TOKEN",
+    "KIND_CHAT",
+    "KIND_JIRA",
+    "KIND_LOCAL",
+    "KIND_MCP",
+    "KIND_PERSON",
+    "KIND_RUN",
+    "KIND_UNRECORDED",
+    "NEITHER_KINDS",
     "ANSWER_CHANGE",
     "ANSWER_KEEP",
     "ANSWER_NO_LONGER_HOLDS",
@@ -384,9 +461,11 @@ __all__: Sequence[str] = (
     "PERSON_CHANNELS",
     "closed_by_agent",
     "closed_by_person",
+    "closer_kind",
     "closure_says_real",
     "conclusion_author",
     "false_positive_cause_value",
+    "kind_channels",
     "open_challenge",
     "person_concluded",
     "trust_word",

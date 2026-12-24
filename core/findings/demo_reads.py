@@ -361,7 +361,7 @@ def _matches(
     # Idle is open and not needs-you; every open demo case needs you, so none.
     if idle and (status == _CLOSED or case_id in needs_you_ids):
         return False
-    if closed_by in ("person", "jira", "draw"):
+    if closed_by not in (None, "agent"):
         return False
     if alerts_from_ids is not None and not alerts_from_ids.intersection(
         _ids(case.get("finding_ids"))

@@ -13,6 +13,7 @@ from core.cases.agent_closure import (
     actor_identity,
     close_channel,
     closer_is_person,
+    closing_run,
     closing_person,
     current_credential_id,
     own_agent,
@@ -32,6 +33,7 @@ from core.cases.closure import (
     CHANNEL_AGENT,
     CHANNEL_COOKIE,
     CHANNEL_JIRA,
+    KIND_RUN,
     REASON_GIVEN,
     REASON_NONE,
     ChallengeOpen,
@@ -40,6 +42,7 @@ from core.cases.closure import (
     ConclusionStands,
     api_category,
     closed_by_person,
+    closer_kind,
     conclusion_author,
     exact_outcome,
     false_positive_cause_value,
@@ -288,9 +291,11 @@ class CaseWorkflowService:
 
         The channel is not an argument, and the client cannot send it.
         ``analyst`` is only a person whose access cookie ``get_current_user``
-        accepted -- the cookie wins when a bearer is also present. A bearer
-        token, an MCP credential, a verified tool principal, an unset caller,
-        and the dev-mode bypass are ``agent``.
+        accepted -- the cookie wins when a bearer is also present. Any other
+        door has a channel of its own (``close_channel``): chat, an API token,
+        an outside MCP client, the dev-mode account; a run, and an unset caller,
+        are ``agent``. A run is the agent channel with ``closed_by_run_id`` set
+        (``closing_run``), written on every close a Vigil run makes (#7056).
 
         Once this commits, the case's Elastic alerts are closed too (#6895), when
         the case moved from open to closed. ``moved`` is for a caller that wrote
@@ -310,7 +315,7 @@ class CaseWorkflowService:
         close would inherit Trust ``analyst``, and memory would carry a
         determination no person made.
 
-        An agent close that says not real (false alarm, expected activity,
+        A Vigil run's close that says not real (false alarm, expected activity,
         ``false_positive``) with no ``sampled_at`` is drawn one
         in twenty (``secrets.randbelow(20) == 0``). A hit sets ``sampled_at``.
         A later close does not draw again. ``evidence_opened`` is stored only
@@ -386,6 +391,8 @@ class CaseWorkflowService:
         principal, actor_text = actor_identity(session, closed_by)
         stored_by = principal or actor_text
         channel = close_channel()
+        # The Vigil run behind this close, on the agent channel only (#7056).
+        closer_run = closing_run(run_id) if channel == CHANNEL_AGENT else None
 
         # Updated in place rather than merged over: merging a fresh row nulls
         # every field this call did not state, so a re-close would erase the
@@ -495,12 +502,13 @@ class CaseWorkflowService:
                 closed_by=stored_by,
                 closed_by_text=actor_text,
                 close_channel=channel,
+                closed_by_run_id=closer_run,
             )
             session.add(closure)
         elif determining:
             if (
                 trust_word(closure.close_channel) == "analyst"
-                and channel == CHANNEL_AGENT
+                and trust_word(channel) == "agent"
             ):
                 logger.info(
                     "Case %s was closed by an analyst and is being re-closed by "
@@ -512,6 +520,7 @@ class CaseWorkflowService:
             closure.closed_by = stored_by
             closure.closed_by_text = actor_text
             closure.close_channel = channel
+            closure.closed_by_run_id = closer_run
 
         stated = None
         if determining or overridden:
@@ -537,8 +546,9 @@ class CaseWorkflowService:
                 closure.standing_reason = None
                 closure.standing_reason_by = None
                 closure.standing_reason_state = REASON_NONE
+            # Only a run's dismissal is drawn: chat, token and /mcp closes are not.
             if (
-                channel == CHANNEL_AGENT
+                closer_kind(channel, closer_run) == KIND_RUN
                 and says_false(category.value)
                 and closure.sampled_at is None
             ):
