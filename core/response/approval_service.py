@@ -479,6 +479,10 @@ class PendingAction:
     can_carry_out: bool = True
     # ``attempt_of``, set at read: interrupted, and what is known of its attempts.
     attempt: Optional[Dict[str, Any]] = None
+    # Set at read (#7012), never stored: whether the act holds now (``standing_of``:
+    # state, words, at, by) and what permitted it, in words. None on a placeholder.
+    in_force: Optional[Dict[str, Any]] = None
+    permitted_by: Optional[str] = None
     # How the calls behind this request were reviewed, set at read. None on a
     # placeholder: a restricted case carries none of this.
     review: Optional[Dict[str, Any]] = None
@@ -586,7 +590,36 @@ def _row_to_pending(row: ApprovalActionRow) -> PendingAction:
         attempt=attempt_of(row),
     )
     action.can_carry_out = _kind_for_action(action) != "recommendation"
+    from core.response.containment import standing_of
+
+    action.in_force = standing_of(action)
+    action.permitted_by = _permitted_by(row)
     return action
+
+
+NOT_RECORDED = "not recorded"
+_UNDECIDED = (
+    ActionStatus.PENDING.value,
+    ActionStatus.REJECTED.value,
+    ActionStatus.NOT_TAKEN.value,
+)
+
+
+def accepted_by(name: Optional[str]) -> Dict[str, str]:
+    """What a person's acceptance records as the permission (#7012)."""
+    return {"text": f"{name or 'a person'}'s acceptance"}
+
+
+def _permitted_by(row: ApprovalActionRow) -> Optional[str]:
+    """What permitted the act, as recorded when it was accepted or carried out;
+    None before a decision permits anything, ``not recorded`` on an older row."""
+    if row.status in _UNDECIDED:
+        return None
+    for source in (row.execution_result, row.parameters):
+        permitted = source.get("permitted") if isinstance(source, dict) else None
+        if isinstance(permitted, dict) and permitted.get("text"):
+            return str(permitted["text"])
+    return NOT_RECORDED
 
 
 def _nonfailed_by_key(session, key: str) -> Optional[ApprovalActionRow]:
@@ -1037,6 +1070,7 @@ class ApprovalService:
         approved_by_principal_id: Optional[str] = None,
         call: Optional[tuple[str, str]] = None,
         record_only: bool = False,
+        permitted: Optional[Dict[str, Any]] = None,
     ) -> Optional[PendingAction]:
         """Approve a pending action. Raises ``AlreadyDecided`` if it is not pending.
 
@@ -1051,7 +1085,8 @@ class ApprovalService:
         With the ceiling's ``four_eyes`` on, raises ``FourEyesRefused`` when the
         approver created the action or is the person its run acted for. Checked
         here, at approve time, so rows already pending are covered. An approval
-        while stopped holds a row the backend would run.
+        while stopped holds a row the backend would run. ``permitted`` is what lets
+        it go (#7012): the ceiling's reading for a release, else the approver's acceptance.
         """
         try:
             db = get_db_manager()
@@ -1104,6 +1139,10 @@ class ApprovalService:
                     row.approved_at = utcnow()
                     row.approved_by = approved_by
                     row.approved_by_principal_id = approved_by_principal_id
+                    row.parameters = {
+                        **(row.parameters or {}),
+                        "permitted": permitted or accepted_by(approved_by),
+                    }
                     session.flush()
                     case_trail.append_approval(
                         session,
@@ -1133,13 +1172,12 @@ class ApprovalService:
                         if approved_by_principal_id is not None
                         else ("system" if approved_by == "system" else None)
                     )
-                    if call is not None:
-                        # A new dict: an in-place change to a JSON column is not flushed.
-                        row.parameters = {
-                            **(row.parameters or {}),
-                            "tool": call[0],
-                            "args": call[1],
-                        }
+                    # A new dict: an in-place change to a JSON column is not flushed.
+                    row.parameters = {
+                        **(row.parameters or {}),
+                        **({"tool": call[0], "args": call[1]} if call else {}),
+                        "permitted": permitted or accepted_by(approved_by),
+                    }
                     if row.action_type in CONTAINMENT_TYPES and runs_here(
                         row.parameters
                     ):
@@ -1505,6 +1543,13 @@ class ApprovalService:
                         **parameters,
                         "undoes": action_id,
                         "case_ids": case_ids,
+                        "permitted": (
+                            {
+                                "text": f"Vigil's own undo: {reason or 'no reason recorded'}"
+                            }
+                            if approved_by == "system"
+                            else accepted_by(approved_by)
+                        ),
                     },
                     reversibility=row.reversibility,
                     # A stop holds it, as it holds any approval that carries a call.
@@ -1567,6 +1612,7 @@ class ApprovalService:
                         **(original.execution_result or {}),
                         "state": state,
                         "undone_by": action_id,
+                        "undone_who": row.approved_by,
                         "undone_at": now.isoformat(),
                     }
                 session.flush()
@@ -3725,6 +3771,17 @@ def _unprepared(note: str) -> Dict[str, Any]:
     return {"category": None, "reason": None, "note": note}
 
 
+# Why the poll queued no look for a resolution, as ``cursor["look"]["refused"]`` keeps it.
+_LOOK_REFUSED = {
+    "off": "No agent looked: automatic runs are off",
+    "live": "No agent looked: a run was already on the case",
+    "recent": "No agent looked: an agent looked at this case within the hour",
+    "hold": "No agent looked: a Parallel Run is on",
+    "unreadable": "No agent looked: Vigil couldn't check whether a Parallel Run is on",
+}
+_LOOK_NOT_STARTED = "No agent has looked yet: the queued look has not started"
+
+
 def _jira_entries(
     wanted: Optional[str],
     outstanding: set[str],
@@ -3735,8 +3792,10 @@ def _jira_entries(
     ids of those the caller can't read: each of those gives the placeholder line.
 
     A run live on the case hides it, unless the run is blocked on a person. Where
-    agents may not close the case it shows at once; where they may, only while no
-    look is recorded for the resolution (``cursor["look"]``, written elsewhere).
+    agents may not close the case it shows at once; where they may, it also hides
+    while the look the resolution started (``cursor["look"]``, #6945) is still
+    queued, for an hour. It shows when no look was queued (a gate refused, or the
+    resolution predates looks), the look ended, or it did not start in the hour.
     A resolution a person kept open, or reopened the case after, adds nothing.
     """
     from core.cases import jira_readback
@@ -3745,7 +3804,7 @@ def _jira_entries(
     from core.integrations.jira import resolution_map
     from core.integrations.jira.descriptor import JIRA
     from core.response.ceiling import close_held, finding_keys
-    from core.storage.models import CaseExternalLink
+    from core.storage.models import CaseExternalLink, IntakeTrigger
     from core.workflows.run_bridge_router import _outstanding_response
 
     with get_db_manager().session_scope() as session:
@@ -3791,6 +3850,15 @@ def _jira_entries(
     mapping = resolution_map.parse(resolve(JIRA).get(resolution_map.FIELD))
     reopens = _vigil_reopens(set(by_case) - hidden)
     held_in_force = _containment_in_force(set(by_case) - hidden)
+    with get_db_manager().session_scope() as session:
+        queued_looks = {
+            c
+            for (c,) in session.query(IntakeTrigger.payload["case_id"].astext).filter(
+                IntakeTrigger.kind == "case_review",
+                IntakeTrigger.state == "queued",
+                IntakeTrigger.payload["case_id"].astext.in_(set(by_case)),
+            )
+        }
     items: List[Dict[str, Any]] = []
     unreadable: set[str] = set()
     for case_id, one in by_case.items():
@@ -3808,16 +3876,29 @@ def _jira_entries(
             standing.append((key, cursor))
         if not standing:
             continue
-        # Agents may close: it waits for a look no one has recorded yet. Before the
-        # read check, so a case with nothing waiting adds no placeholder either.
-        if not close_held(
+        # Agents may close: it waits while the look the resolution started is queued
+        # (a live run left above). Before the read check, so a case with nothing
+        # waiting adds no placeholder either.
+        why_no_look = None
+        waiting = True
+        for _k, c in standing:
+            look = c.get("look") or {}
+            if look.get("history_id") != c.get("resolution_history_id"):
+                waiting = False  # none for this resolution: a stale one is not it
+            elif look.get("refused"):
+                waiting = False
+                why_no_look = why_no_look or _LOOK_REFUSED.get(look["refused"])
+            elif case_id not in queued_looks:
+                waiting = False  # it ran, or was dropped, and the case is still open
+            elif (
+                started := jira_readback.when(look.get("at"))
+            ) is None or utcnow() - started >= jira_readback.LOOK_EVERY:
+                waiting = False
+                why_no_look = why_no_look or _LOOK_NOT_STARTED
+        if waiting and not close_held(
             None,
             lambda: finding_keys(case_id=case_id),
             priority=one["priority"],
-        ) and all(
-            c.get("look")
-            and c["look"].get("history_id") == c.get("resolution_history_id")
-            for _k, c in standing
         ):
             continue
         if case_id in hidden:
@@ -3872,6 +3953,7 @@ def _jira_entries(
                     "issues": [jira_readback.ticket_view(k, c) for k, c in links],
                     "prepared": _prepared_close(links, mapping),
                     "unsettled": unsettled,
+                    "look": why_no_look,
                 },
                 "_ord": (_JIRA_RANK, created or "\uffff", case_id),
             }
@@ -4176,6 +4258,41 @@ def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:
     return pending, tracked
 
 
+def _attach_case_titles(items: List[Dict[str, Any]]) -> None:
+    """Attach ``case_title`` to each non-restricted item that names a case.
+
+    ``open_case`` items already carry the case title in ``title``; approvals,
+    checkpoints, recommendations, parked hunts and blocked runs carry the ask
+    or block state in ``title``, so Home needs ``case_title`` to identify the
+    case on the card. Restricted placeholders never receive a case title.
+    """
+    need: set[str] = set()
+    for item in items:
+        if item.get("restricted") or not item.get("case_id"):
+            item["case_title"] = None
+            continue
+        if item.get("case_title"):
+            continue
+        if item.get("kind") == "open_case" and item.get("title"):
+            item["case_title"] = item["title"]
+            continue
+        need.add(item["case_id"])
+    if not need:
+        return
+    with get_db_manager().session_scope() as session:
+        titles = {
+            cid: title
+            for cid, title in session.query(Case.case_id, Case.title).filter(
+                Case.case_id.in_(need)
+            )
+            if title
+        }
+    for item in items:
+        if "case_title" in item:
+            continue
+        item["case_title"] = titles.get(item["case_id"])
+
+
 def _case_count(items: List[Dict[str, Any]], unreadable: set[str]) -> int:
     """Distinct cases, plus one per caseless item, plus one placeholder per
     case the caller cannot read however many asks and entries it holds."""
@@ -4325,6 +4442,7 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     items.sort(key=lambda item: item["_ord"])
     for item in items:
         item.pop("_ord", None)
+    _attach_case_titles(items)
     if wanted is not None:
         return {"count": 1 if items else 0, "items": items}
     return {"count": _case_count(items, unreadable), "items": items}

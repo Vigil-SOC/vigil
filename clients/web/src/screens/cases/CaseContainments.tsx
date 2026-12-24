@@ -7,7 +7,7 @@ import { ContainmentState, ContainmentTargets } from '../../shared/containment'
 import { canApprove, chosenCandidate, containmentOf, undoable, useOwnAccount, vendorName, type ContainmentCandidate } from '../../shared/containmentRead'
 import { CallArgs } from '../../shared/CallArgs'
 import { StepScore } from '../../shared/StepScore'
-import { DispositionMark, RECORD_ACCEPT_BODY, recordAcceptTitle } from '../../shared/disposition'
+import { DispositionMark, RECORD_ACCEPT_BODY, recordAcceptTitle, rejectWords } from '../../shared/disposition'
 import { visibleText } from '../../shared/visibleText'
 import { reviewWords } from '../../shared/review'
 import { UtcTime } from '../../shared/UtcTime'
@@ -312,6 +312,7 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
                     }}
                   />
                 )}
+                {a.disposition === 'accepted' && !a.restricted && <Standing action={a} />}
                 {proposed && narrative && <p className="needs-row-reason">{narrative}</p>}
                 {proposed && rejecting === id && (
                   <form
@@ -321,7 +322,7 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
                       reject(a)
                     }}
                   >
-                    <label htmlFor={`reject-${id}`}>Why? The reason goes back to the agents.</label>
+                    <label htmlFor={`reject-${id}`}>{rejectWords(containment || params.tool ? 'containment' : 'other')}</label>
                     <textarea
                       id={`reject-${id}`}
                       className="feedback-box"
@@ -377,6 +378,26 @@ function AcceptedLine({ action }: { action: ApprovalAction }) {
       {action.approved_at && <>{action.approved_by ? ' · ' : ''}<UtcTime at={action.approved_at} utc /></>}
       {!ran && <span className="rec-reason">not carried out by Vigil</span>}
     </p>
+  )
+}
+
+const NOT_RECORDED = 'not recorded'
+
+/** The answers beside Accepted that the server derives: whether it holds now, who accepted it,
+ *  who ran it and what permitted it. A step Vigil doesn't carry out is one Vigil doesn't know. */
+function Standing({ action }: { action: ApprovalAction }) {
+  const f = action.in_force
+  if (!f) return null
+  const unknown = action.can_carry_out === false || (!!action.attempt && action.attempt.carried_by !== 'vigil')
+  const ranBy = unknown ? 'outside Vigil' : resultOf(action).run_by ?? NOT_RECORDED
+  return (
+    <>
+      {unknown && <p className="needs-row-reason">Result: Vigil doesn't know</p>}
+      <p className="needs-row-reason">{f.words}</p>
+      <p className="needs-row-reason">
+        Accepted by: {action.approved_by ?? NOT_RECORDED} · Run by: {ranBy} · Permitted by: {action.permitted_by ?? NOT_RECORDED}
+      </p>
+    </>
   )
 }
 

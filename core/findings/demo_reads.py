@@ -669,6 +669,7 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
                     "kind": "open_case",
                     "source_id": current,
                     "title": case.get("title") or current,
+                    "case_title": case.get("title") or current,
                     "reason": description or (case.get("status") or "open"),
                     "created_at": created_at,
                     "reversibility": "reversible",

@@ -389,26 +389,40 @@ function DecisionCard({
   const asking = item.case_ids?.length ?? 0
   const openCase = item.kind === 'open_case'
   const failedStep = item.kind === 'failed_step'
+  const caseWait = answersOnCase(item)
   const group = openCase && isNeedsYouGroup(item.group) ? item.group : null
   // On a restricted case you can't read: only its readers see it or decide it.
   const restricted = Boolean(item.restricted)
+  const caseTitle = !restricted && item.case_title?.trim() ? item.case_title.trim() : null
+  // Case-level waits lead with the case name so multiple held or blocked cases stay distinct;
+  // the wait or block reason sits underneath. Caseless items keep their own title.
+  const ask = caseWait ? { text: caseTitle || item.title, full: caseTitle || item.title } : cardAsk(item)
+  const waitReason = restricted
+    ? ''
+    : openCase
+      ? item.reason && item.reason !== ask.text
+        ? item.reason
+        : ''
+      : item.kind === 'blocked' && caseTitle
+        ? [item.title, item.reason].filter(Boolean).join(' · ')
+        : item.kind === 'parked' && caseTitle
+          ? item.reason || item.title
+          : ''
   const meta = restricted
     ? 'Only the readers of its case can see or decide it'
-    : [caseId && caseLabel(caseId), asking > 1 && `requested by ${asking} cases`, openCase || failedStep ? item.waiting : item.waiting || item.reason]
+    : [caseId && caseLabel(caseId), asking > 1 && `requested by ${asking} cases`, (caseWait && waitReason) || failedStep ? item.waiting : item.waiting || item.reason]
         .filter(Boolean)
         .join(' · ')
-  // An open case's reason is already the full sentence. A demo case has no group; its reason is the description.
-  const ask = openCase ? { text: item.reason || item.title, full: item.reason || item.title } : cardAsk(item)
   // An isolation or disable acts on a resolved vendor record: none, and there is nothing to approve.
   // A step Vigil can't carry out is recorded instead: Accept stays available with no carrier.
   const containment = restricted ? null : containmentOf(item.containment)
   const recording = item.can_carry_out === false && (item.kind === 'approval' || item.kind === 'recommendation')
-  const decidable = !restricted && !answersOnCase(item) && !failedStep
+  const decidable = !restricted && !caseWait && !failedStep
   const approvable = decidable && (recording || !(containment && containment.candidates.length === 0))
   const ready = !busy && (recording || canApprove(containment, picked))
   const candidate = recording ? undefined : chosenCandidate(containment, picked)
   const verb = recording || item.kind !== 'checkpoint' ? 'Accept' : 'Approve'
-  const linkClass = answersOnCase(item) ? 'home-btn primary' : 'home-btn ghost'
+  const linkClass = caseWait ? 'home-btn primary' : 'home-btn ghost'
   const review = restricted ? '' : reviewWords(item.review)
 
   return (
@@ -419,7 +433,17 @@ function DecisionCard({
           {group ? <NeedsYouGroup group={group} /> : KIND_LABEL[item.kind]}
         </span>
       </div>
-      <h3 className={openCase ? 'home-card-reason' : undefined} title={visibleText(ask.full)}>{visibleText(ask.text)}</h3>
+      <h3 title={visibleText(ask.full)}>{visibleText(ask.text)}</h3>
+      {!caseWait && caseTitle && (
+        <p className="home-card-case" title={visibleText(caseTitle)}>
+          {visibleText(caseTitle)}
+        </p>
+      )}
+      {waitReason && (
+        <p className="home-card-reason" title={visibleText(waitReason)}>
+          {visibleText(waitReason)}
+        </p>
+      )}
       <CallArgs tool={item.tool} args={item.args} />
       {containment && <ContainmentTargets containment={containment} picked={picked} onPick={setPicked} group={item.source_id} />}
       {meta && (
