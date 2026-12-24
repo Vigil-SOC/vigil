@@ -9,8 +9,10 @@ nothing, nothing overwritten, each scanned and held like any operator skill. Or 
 scans the picked ones in the clone without installing anything, and files each
 the hold rule holds as a Finding.
 
-A github.com clone carries the stored GitHub token (``GITHUB_TOKEN``, Basic
-username ``x-access-token``), so private repos read. Any other allowed DNS host
+A github.com clone carries the GitHub credential (the saved ``GITHUB_TOKEN``, or
+in App mode an installation token; Basic username ``x-access-token``), so private
+repos read. In App mode a token that cannot be minted is an error, never an
+anonymous clone. Any other allowed DNS host
 reads its Basic username and token from ``SKILL_SOURCE_<HOST>_USER`` and
 ``SKILL_SOURCE_<HOST>_TOKEN`` through ``core.secrets.get_secret`` (encrypted
 store, then the environment): ``<HOST>`` is the hostname uppercased, with "."
@@ -263,8 +265,13 @@ def _secret(key: str) -> Optional[str]:
 
 
 def _github_token() -> Optional[str]:
+    from core.detections import github_auth
+
     try:
-        return _secret("GITHUB_TOKEN")
+        return github_auth.token() or None
+    except github_auth.GitHubAuthError as exc:
+        # App mode: a clone that cannot sign in is an error, never anonymous.
+        raise SkillError(str(exc)) from None
     except Exception:  # noqa: BLE001 - no token readable: the clone is anonymous
         logger.warning("GitHub token could not be read; cloning anonymously")
         return None
@@ -326,7 +333,9 @@ def _inherited(name: str) -> bool:
     """An env var the git child must not inherit: a token, or config and
     credential-helper or trace overrides that could leak or redirect it."""
     return (
-        name == "GITHUB_TOKEN"
+        name.startswith("GITHUB_APP_")
+        or (name.startswith("GITHUB_") and name.endswith("_APP_PRIVATE_KEY"))
+        or name in ("GITHUB_TOKEN", "GITHUB_AUTH_MODE")
         or name.startswith(("SKILL_SOURCE_", "GIT_CONFIG_", "GIT_TRACE"))
         or name
         in (
@@ -443,6 +452,10 @@ def _git(
     code, err = _run_git(args, scratch, cwd, env)
     refused = code != 0 and any(r in err for r in _REFUSED)
     if refused and tokened:
+        if host == GITHUB and "error: 401" in err:
+            from core.detections import github_auth
+
+            github_auth.invalidate()  # an installation token GitHub refused is minted anew
         code, err = _run_git(args, scratch, cwd, _git_env())
         refused = code != 0 and any(r in err for r in _REFUSED)
         if code == 0:
@@ -467,9 +480,21 @@ def _git(
     return (scratch / ".git-out").read_text(errors="replace").strip()
 
 
+def _stored(host: Optional[str]) -> bool:
+    """Whether a credential is saved for ``host``, without minting a GitHub App token."""
+    if host == GITHUB:
+        from core.detections import github_auth
+
+        try:
+            return github_auth.configured()
+        except Exception:  # noqa: BLE001 - unreadable settings: none saved
+            return False
+    return bool(_credential(host))
+
+
 def _refusal(host: Optional[str], tokened: bool, granted: bool = True) -> str:
     """Why a refused read failed, naming what the operator can set."""
-    if not granted and _credential(host):
+    if not granted and _stored(host):
         return (
             "No repo by that name that Vigil can read anonymously. The stored "
             f"credential for {host} is used only for repos an admin lists in "
@@ -477,11 +502,11 @@ def _refusal(host: Optional[str], tokened: bool, granted: bool = True) -> str:
         )
     if host == GITHUB:
         return (
-            "No repo by that name that Vigil can read: the GitHub token set "
+            "No repo by that name that Vigil can read: the GitHub credential set "
             "(Settings → Integrations → GitHub) was refused or cannot read it"
             if tokened
             else "No repo by that name that Vigil can read. For a private "
-            "github.com repo, set a GitHub token (Settings → Integrations → GitHub)"
+            "github.com repo, set a GitHub App or token (Settings → Integrations → GitHub)"
         )
     if tokened:
         return (

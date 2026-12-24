@@ -91,7 +91,7 @@ def runner_env(server) -> Dict[str, str]:
     base = getattr(server, "instance_of", None)
     if base:
         _instance_env(server.name, base, env)
-        return _aws_profile(server.name, base, env)
+        return _github_auth(server.name, base, _aws_profile(server.name, base, env))
     for descriptor in iter_descriptors():
         if server.name not in descriptor.mcp_server_names:
             continue
@@ -112,7 +112,31 @@ def runner_env(server) -> Dict[str, str]:
             value = fields.get(field)
             if value is not None and value != "":
                 env[target] = _env_value(value)
-    return _aws_profile(server.name, None, env)
+    return _github_auth(server.name, None, _aws_profile(server.name, None, env))
+
+
+def _github_auth(name: str, base: Optional[str], env: Dict[str, str]) -> Dict[str, str]:
+    """The github server, or an instance of it, signs in as its card's
+    Authentication says (``core.detections.github_auth``). App mode starts it
+    with a fresh installation token as its token and without the saved token or
+    the App's fields; token mode starts it without the App's. The digest of this
+    env restarts a live session once the token is replaced."""
+    from core.detections import github_auth
+    from core.integrations.github.descriptor import GITHUB
+    from core.integrations.integration_bridge_service import instance_keys
+    from core.integrations.integration_secrets import env_var_for
+
+    if (launched_server(base) if base else name) != GITHUB.id:
+        return env
+    card = name if base else GITHUB.id
+    app = github_auth.mode(github_auth.fields(card)) == github_auth.APP
+    own = instance_keys(name) if base else {}
+    for field in (*github_auth.APP_FIELDS, "auth_mode", *(("token",) if app else ())):
+        for var in (env_var_for(GITHUB.id, field), own.get(field)):
+            env.pop(var or "", None)
+    if app:
+        env["GITHUB_PERSONAL_ACCESS_TOKEN"] = github_auth.token(card)
+    return env
 
 
 def _aws_profile(name: str, base: Optional[str], env: Dict[str, str]) -> Dict[str, str]:
