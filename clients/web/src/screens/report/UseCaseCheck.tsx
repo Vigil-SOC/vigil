@@ -4,6 +4,7 @@ import { useCaseCheckApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { useToast } from '../../shell/toast'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { reportStamp } from './stamp'
@@ -86,8 +87,8 @@ function ScenarioRow({ scenario, comparedAt }: { scenario: Scenario; comparedAt:
 export function UseCaseCheckPage() {
   const [params] = useSearchParams()
   const record = params.get('record')
-  const { hasPermission } = useAuth()
-  const canRun = hasPermission('platform.write')
+  const { can, refreshUser } = useAuth()
+  const canRun = can('post /api/use-case-check')
   const { notify } = useToast()
   const [check, setCheck] = useState<Check | null>(null)
   const [status, setStatus] = useState<Status | null>(null)
@@ -110,7 +111,11 @@ export function UseCaseCheckPage() {
       setMissing(body === null)
       setError(null)
     } catch (err) {
-      setError(errorText(err, 'Could not load the use case check'))
+      setError(
+        refusalOf(err) === 'permission'
+          ? 'The use case check is not shown: your role can’t read it.'
+          : errorText(err, 'Could not load the use case check'),
+      )
     }
   }, [record])
 
@@ -139,7 +144,11 @@ export function UseCaseCheckPage() {
       setStatus(data.status)
       notify('ok', `Use case check started on ${data.model}.`)
     } catch (err) {
-      if (!stepUpDetailOf(err)) {
+      if (refusalOf(err) === 'permission') {
+        // re-read who this is, so Run check goes
+        void refreshUser()
+        setRefusal({ text: 'Your role can no longer run the use case check.', path: null })
+      } else if (!stepUpDetailOf(err)) {
         setRefusal({ text: errorText(err, 'Could not start the use case check'), path: settingsPath(err) })
       }
     } finally {

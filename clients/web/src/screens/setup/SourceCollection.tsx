@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { federationApi } from '../../services/api'
+import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import { Select, TextInput, Toggle } from '../../shared/ui'
 import { useFederation } from '../settings/useSettings'
 import CheckTable, { type CheckRow } from './CheckTable'
@@ -34,6 +36,12 @@ export default function SourceCollection({
 }) {
   const { sources, globalEnabled, phase, error, reload, setGlobal, patchSource, pollNow } =
     useFederation()
+  const { can, refreshUser } = useAuth()
+  const canRead = can('get /api/federation/sources')
+  const canPatch = can('patch /api/federation/sources/{source_id}')
+  const canSetGlobal = can('put /api/federation/settings')
+  // Test re-reads the source around the poll it queues
+  const canPoll = canRead && can('post /api/federation/sources/{source_id}/poll-now')
   // typed text, so the hook's 10s refresh can't overwrite it and a blank field isn't saved as 0
   const [interval, setIntervalDraft] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
@@ -56,10 +64,15 @@ export default function SourceCollection({
     setFailure(null)
     try {
       await run()
-    } catch {
-      if (alive.current) setFailure(message)
+    } catch (e) {
+      if (!alive.current) return
+      // a missing permission re-reads who this is, so the control goes
+      if (refusalOf(e) === 'permission') {
+        void refreshUser()
+        setFailure('Your role can no longer change alert collection.')
+      } else setFailure(message)
     }
-  }, [])
+  }, [refreshUser])
 
   const runTest = async () => {
     if (!source) return
@@ -72,9 +85,11 @@ export default function SourceCollection({
       before = fresh?.data.sources?.find((s) => s.source_id === sourceId)?.last_poll_at ?? before
       const queued = await pollNow(sourceId)
       if (!queued.data.ok) throw new Error('not queued')
-    } catch {
+    } catch (e) {
       setTesting(false)
-      setResult({ ok: false, text: 'Could not queue the test' })
+      const refused = refusalOf(e) === 'permission'
+      if (refused) void refreshUser()
+      setResult({ ok: false, text: refused ? 'Your role can no longer test collection.' : 'Could not queue the test' })
       return
     }
     const finish = (r: { ok: boolean | null; text: string }) => {
@@ -135,6 +150,14 @@ export default function SourceCollection({
       </>
     )
   }
+  if (phase === 'error' && !canRead) {
+    return (
+      <>
+        {head}
+        <p className="su-note">Collection settings not shown: your role can&apos;t read them.</p>
+      </>
+    )
+  }
   if (phase === 'error') {
     return (
       <>
@@ -177,6 +200,7 @@ export default function SourceCollection({
               Alert collection is off for this install, so no source is collected and each source
               keeps its settings.
             </span>
+            {canSetGlobal && (
             <span className="flex items-center gap-2 shrink-0">
               <span className="text-tx-3">Turn on</span>
               <Toggle
@@ -185,6 +209,7 @@ export default function SourceCollection({
                 onChange={(v) => guard(() => setGlobal(v), 'Could not change alert collection')}
               />
             </span>
+            )}
           </div>
         )}
         <div className="flex items-center justify-between gap-3">
@@ -194,13 +219,18 @@ export default function SourceCollection({
               {source.is_configured ? 'Pull alerts from this source on a schedule.' : 'Not configured yet.'}
             </span>
           </span>
-          <Toggle
-            checked={source.enabled}
-            label="Collect alerts"
-            disabled={!source.is_configured}
-            onChange={(v) => guard(() => patchSource(sourceId, { enabled: v }), 'Could not save')}
-          />
+          {canPatch ? (
+            <Toggle
+              checked={source.enabled}
+              label="Collect alerts"
+              disabled={!source.is_configured}
+              onChange={(v) => guard(() => patchSource(sourceId, { enabled: v }), 'Could not save')}
+            />
+          ) : (
+            <span className="shrink-0 text-xs font-medium text-tx-2">{source.enabled ? 'On' : 'Off'}</span>
+          )}
         </div>
+        {canPatch ? (
         <div className="grid grid-cols-2 gap-3">
           <label className="flex flex-col gap-1 text-xs font-semibold text-tx-2">
             Interval (s)
@@ -234,12 +264,23 @@ export default function SourceCollection({
             </span>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <button className="btn ghost" disabled={!canTest || testing} onClick={runTest}>
-            {testing ? 'Testing…' : 'Test'}
-          </button>
-          {hint && !testing && !result && <span className="su-note">{hint}</span>}
-        </div>
+        ) : (
+          <p className="text-xs text-tx-2">
+            Every {source.interval_seconds} s · minimum severity{' '}
+            {SEVERITY_OPTIONS.find((o) => o.value === (source.min_severity || ''))?.label ?? source.min_severity}
+          </p>
+        )}
+        {canPoll && (
+          <div className="flex flex-wrap items-center gap-3">
+            <button className="btn ghost" disabled={!canTest || testing} onClick={runTest}>
+              {testing ? 'Testing…' : 'Test'}
+            </button>
+            {hint && !testing && !result && <span className="su-note">{hint}</span>}
+          </div>
+        )}
+        {(!canPatch || !canPoll || (!globalEnabled && !canSetGlobal)) && (
+          <p className="su-note">Changing or testing collection needs access to change integrations.</p>
+        )}
         {failure && (
           <p className="su-note err" role="alert">
             {failure}

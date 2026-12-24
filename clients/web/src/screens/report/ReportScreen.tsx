@@ -4,6 +4,8 @@ import { day1Api, productionReportApi, proofReportApi } from '../../services/api
 import type { Schema } from '../../services/apiTypes'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
+import { PlainRow } from './IdentityFindingsPanel'
 import { InfoTip } from '../../shared/InfoTip'
 import { NumberInput, Toggle, ToggleRow } from '../../shared/ui'
 import { useToast } from '../../shell/toast'
@@ -353,6 +355,11 @@ const RUNNING_TIP = {
     'The background service off is not checked, because nothing is collected. Automatic triage is the value supplied to this process. No alert source switched on needs a person.',
   limit: 'Not checked is never a pass.',
 }
+
+const recurringHint = (days: number) =>
+  days
+    ? `Every ${days === 1 ? 'day' : `${days} days`}. A notice goes out only when a setting that passed now fails.`
+    : 'Off'
 
 function isStatus(error: unknown, code: number): boolean {
   return (error as { response?: { status?: number } } | null)?.response?.status === code
@@ -1618,8 +1625,7 @@ function ReportBody() {
   // ?kind=proof opens the latest Proof Report. A record link finds its own kind.
   const proofPage = params.get('kind') === 'proof'
   const [proofRecord, setProofRecord] = useState(false)
-  const { hasPermission } = useAuth()
-  const canRun = hasPermission('platform.write')
+  const { can, refreshUser } = useAuth()
   const { notify } = useToast()
   const [report, setReport] = useState<Loaded | null>(null)
   const [modules, setModules] = useState<ModuleSetting[] | null>(null)
@@ -1628,6 +1634,8 @@ function ReportBody() {
   const [daysDraft, setDaysDraft] = useState('')
   const [savingDays, setSavingDays] = useState(false)
   const [missing, setMissing] = useState(false)
+  // the report read was refused: said so, never shown as "No report yet"
+  const [refused, setRefused] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [runningSince, setRunningSince] = useState<string | null>(null)
   const [incompleteSince, setIncompleteSince] = useState<string | null>(null)
@@ -1690,6 +1698,7 @@ function ReportBody() {
     const body = await reportRead
     const onProof = proofPage || (body.ok && isProof(body.data))
     setProofRecord(onProof)
+    setRefused(!body.ok && refusalOf(body.err) === 'permission')
     if (onProof && !proofPage) {
       // Opened from a notice link: the line above is the Proof Report's.
       const line = await proofReportApi.status().then((res) => res.data, () => null)
@@ -1716,6 +1725,13 @@ function ReportBody() {
     void load()
   }, [load])
 
+  // a missing permission re-reads who this is, so the control goes; anything else keeps its words
+  const failText = (err: unknown, refusedText: string, fallback: string) => {
+    if (refusalOf(err) !== 'permission') return errorText(err, fallback)
+    void refreshUser()
+    return refusedText
+  }
+
   const run = async () => {
     setBusy(true)
     try {
@@ -1730,7 +1746,7 @@ function ReportBody() {
       notify('ok', 'Day 1 Report is ready.')
     } catch (err) {
       if (!stepUpDetailOf(err)) {
-        notify('err', errorText(err, proofRecord ? 'Could not run the Proof Report' : 'Could not run the Day 1 Report'))
+        notify('err', failText(err, 'Your role can no longer run this report.', proofRecord ? 'Could not run the Proof Report' : 'Could not run the Day 1 Report'))
       }
       // A failed run is on the status line now.
       if (proofRecord) void load()
@@ -1747,7 +1763,7 @@ function ReportBody() {
       setModules((rows) => rows?.map((row) => (row.id === data.id ? data : row)) ?? rows)
     } catch (err) {
       setModules((rows) => rows?.map((row) => (row.id === id ? { ...row, enabled: !enabled } : row)) ?? rows)
-      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not save the report module'))
+      if (!stepUpDetailOf(err)) notify('err', failText(err, 'Your role can no longer change report modules.', 'Could not save the report module'))
     } finally {
       setSavingModule(null)
     }
@@ -1760,7 +1776,8 @@ function ReportBody() {
       setRecurringDays(data.days)
       if (data.days) setDaysDraft(String(data.days))
     } catch (err) {
-      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not save how often the report runs'))
+      // the typed number stays in the draft
+      if (!stepUpDetailOf(err)) notify('err', failText(err, 'Your role can no longer change how often the report runs.', 'Could not save how often the report runs'))
     } finally {
       setSavingDays(false)
     }
@@ -1768,6 +1785,13 @@ function ReportBody() {
   const draftDays = Number(daysDraft)
   const draftValid = Number.isInteger(draftDays) && draftDays >= 1 && draftDays <= 365
 
+  // each control on the route it calls; a run from this page is the kind it shows
+  const canRun = can(proofRecord ? 'post /api/proof-report' : 'post /api/day1-report')
+  const canSetModule = can('put /api/day1-report/modules/{module_id}')
+  const canSetDays = can('put /api/day1-report/recurring')
+  const canSelect = can('put /api/day1-report/selection')
+  // the upload re-runs the Day 1 Report once the survey is kept
+  const canUpload = can('post /api/deployment-survey') && can('post /api/day1-report')
   const day1 = report && isDay1(report) ? report : null
   const produced = report && isProduction(report) ? report : null
   const proof = report && isProof(report) ? report : null
@@ -1837,7 +1861,7 @@ function ReportBody() {
         {day1?.selection && (
           <p className="d1-selection">
             {selectionText(day1.selection)}
-            {canRun && (
+            {canSelect && (
               <>
                 {' '}
                 <Link to="/settings?section=jurisdictions">System tab</Link>
@@ -1910,6 +1934,11 @@ function ReportBody() {
           </p>
         )}
         {error && <p role="alert">{error}</p>}
+        {refused && !report && (
+          <p className="d1-quiet">
+            {proofPage ? 'Proof Report' : record ? 'This report' : 'Day 1 Report'} not shown: your role can’t read reports.
+          </p>
+        )}
         {missing && !report && (
           <p className="d1-quiet">{proofPage ? 'No Proof Report yet.' : 'No Day 1 Report yet.'}</p>
         )}
@@ -1949,30 +1978,34 @@ function ReportBody() {
           <section className="d1-card" aria-label="Report modules">
             <h2>Report modules</h2>
             <p className="d1-quiet">A switched-off module is left out of the next run.</p>
-            {modules.map((row) => (
-              <ToggleRow
-                key={row.id}
-                label={MODULE_TITLE[row.id] ?? row.id}
-                hint={row.enabled ? 'On for the next run' : 'Switched off'}
-                checked={row.enabled}
-                disabled={!canRun || savingModule !== null}
-                onChange={(enabled) => void setModule(row.id, enabled)}
-              />
-            ))}
+            {modules.map((row) =>
+              canSetModule ? (
+                <ToggleRow
+                  key={row.id}
+                  label={MODULE_TITLE[row.id] ?? row.id}
+                  hint={row.enabled ? 'On for the next run' : 'Switched off'}
+                  checked={row.enabled}
+                  disabled={savingModule !== null}
+                  onChange={(enabled) => void setModule(row.id, enabled)}
+                />
+              ) : (
+                <PlainRow key={row.id} label={MODULE_TITLE[row.id] ?? row.id} value={row.enabled ? 'On' : 'Off'} />
+              ),
+            )}
             {recurringDays !== null && (
               <>
-                <ToggleRow
-                  label="Run again on its own"
-                  hint={
-                    recurringDays
-                      ? `Every ${recurringDays === 1 ? 'day' : `${recurringDays} days`}. A notice goes out only when a setting that passed now fails.`
-                      : 'Off'
-                  }
-                  checked={recurringDays > 0}
-                  disabled={!canRun || savingDays}
-                  onChange={(on) => void saveDays(on ? (draftValid ? draftDays : 7) : 0)}
-                />
-                {recurringDays > 0 && canRun && (
+                {canSetDays ? (
+                  <ToggleRow
+                    label="Run again on its own"
+                    hint={recurringHint(recurringDays)}
+                    checked={recurringDays > 0}
+                    disabled={savingDays}
+                    onChange={(on) => void saveDays(on ? (draftValid ? draftDays : 7) : 0)}
+                  />
+                ) : (
+                  <PlainRow label="Run again on its own" hint={recurringHint(recurringDays)} value={recurringDays > 0 ? 'On' : 'Off'} />
+                )}
+                {recurringDays > 0 && canSetDays && (
                   <form
                     className="d1-every"
                     onSubmit={(event) => {
@@ -2000,6 +2033,9 @@ function ReportBody() {
                   </form>
                 )}
               </>
+            )}
+            {(!canSetModule || (recurringDays !== null && !canSetDays)) && (
+              <p className="d1-facts">Changing these needs access to change platform settings.</p>
             )}
           </section>
         )}
@@ -2175,8 +2211,9 @@ function ReportBody() {
           <DeploymentSection
             checks={deploymentChecks}
             header={recordOf(day1.evidence?.deployment)?.survey}
-            canUpload={hasPermission('platform.write')}
+            canUpload={canUpload}
             onUploaded={run}
+            onRefused={() => void refreshUser()}
             notify={notify}
           />
         )}

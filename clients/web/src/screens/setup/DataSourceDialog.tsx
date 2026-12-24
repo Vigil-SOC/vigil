@@ -12,8 +12,9 @@ import ConnectSource, { type ConnectResult } from './ConnectSource'
 import { fieldsOf, type ConnectConfig } from './connectConfig'
 import { DemoSource, UploadSource } from './FileAndDemoSources'
 import { HistoryImportCard } from '../settings/DataIngestion'
-import { useAuth } from '../../contexts/AuthContext'
 import { useToast } from '../../shell/toast'
+import { refusalOf } from '../../shared/decisionOffer'
+import type { SetupOffers } from './setupOffers'
 
 interface IntegrationsConfig {
   enabled_integrations: string[]
@@ -42,18 +43,20 @@ const HISTORY_DESC =
 
 type Pick = string | null | undefined
 
-const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
+const DataSourceDialog = ({ offers, onAdvance }: { offers: SetupOffers; onAdvance: () => void }) => {
   // undefined = the first source, null = nothing (after "Connect another")
   const [picked, setPicked] = useState<Pick>(undefined)
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
   const [availableServers, setAvailableServers] = useState<Set<string> | null>(null)
-  const [serversError, setServersError] = useState(false)
+  const [serversError, setServersError] = useState<'refused' | 'failed' | null>(null)
   const [cfgReady, setCfgReady] = useState(false)
+  // a save merges into what was read, so without the read nothing is saved
+  const [cfgError, setCfgError] = useState<'refused' | 'failed' | null>(null)
   const { notify } = useToast()
   // /setup is outside the console shell: this loads the served definitions itself
   const catalog = useIntegrations()
-  const canImportHistory = useAuth().hasPermission('findings.write')
+  const canImportHistory = offers.history
   // bumped when a source connects here, so the history card re-reads which can pull history
   const [connects, setConnects] = useState(0)
   // loaded once, so the save merges instead of clobbering other integrations
@@ -62,15 +65,17 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
   // a fetch failure is kept distinct from "no servers", so it can't masquerade
   // as an empty picker
   const loadServers = useCallback(() => {
-    setServersError(false)
+    setServersError(null)
     setAvailableServers(null)
     mcpApi
       .listServers()
       .then(({ data }) => setAvailableServers(new Set(data?.servers ?? [])))
-      .catch(() => setServersError(true))
+      .catch((e) => setServersError(refusalOf(e) === 'permission' ? 'refused' : 'failed'))
   }, [])
 
+  // sources are read only for someone who may connect one
   useEffect(() => {
+    if (!offers.connect) return
     let alive = true
     configApi
       .getIntegrations()
@@ -82,27 +87,27 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
           secrets_set: data.secrets_set || {},
         }
       })
-      .catch(() => {})
+      .catch((e) => alive && setCfgError(refusalOf(e) === 'permission' ? 'refused' : 'failed'))
       .finally(() => alive && setCfgReady(true))
     return () => {
       alive = false
     }
-  }, [])
+  }, [offers.connect])
 
   useEffect(() => {
-    loadServers()
-  }, [loadServers])
+    if (offers.connect) loadServers()
+  }, [loadServers, offers.connect])
 
   // only sources with a live MCP server behind them and a form to fill; the rest are dead ends.
   // Served definitions merge after the static list, so order explicitly to keep them on the first tiles.
   const dataSources = useMemo(() => {
-    if (!availableServers) return []
+    if (!availableServers || !offers.connect) return []
     const rank = (i: IntegrationMetadata) => categoryRank(serverForIntegration(i.id))
     return catalog
       .filter((i) => i.fields.length > 0 && DATA_SOURCE_CATEGORIES.has(i.category) && availableServers.has(serverForIntegration(i.id)))
       // alert sources (Vigil collects their findings) take the first tiles, then card-group order
       .sort((a, b) => Number(!sourceOf(a)) - Number(!sourceOf(b)) || rank(a) - rank(b))
-  }, [availableServers, catalog])
+  }, [availableServers, catalog, offers.connect])
 
   const found = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -163,7 +168,9 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
     return { connected, error: data?.error, missing_credentials: data?.missing_credentials }
   }
 
-  const selectedId = picked === undefined ? dataSources[0]?.id : picked
+  // the first source, else the first of upload and demo this person may use
+  const firstPick = offers.connect ? dataSources[0]?.id : offers.upload ? 'upload' : 'demo'
+  const selectedId = picked === undefined ? firstPick : picked
   const selected = dataSources.find((i) => i.id === selectedId)
   // a source picked from the search takes the last source tile, so the selection stays visible
   const tiles = dataSources.slice(0, TILE_COUNT)
@@ -188,24 +195,32 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
     <>
       <div role="group" aria-label="Data source" className="su-choices">
         {tiles.map(tile)}
-        <ChoiceCard
-          title="Upload a file"
-          body="An export from any tool"
-          icon={<Icon name="upload" />}
-          selected={selectedId === 'upload'}
-          onSelect={() => pick('upload')}
-        />
-        <ChoiceCard
-          title="Try demo data"
-          body="Explore first, connect later"
-          icon={<Icon name="sparkle" />}
-          chip="No setup"
-          chipTone="vio"
-          selected={selectedId === 'demo'}
-          onSelect={() => pick('demo')}
-        />
+        {offers.upload && (
+          <ChoiceCard
+            title="Upload a file"
+            body="An export from any tool"
+            icon={<Icon name="upload" />}
+            selected={selectedId === 'upload'}
+            onSelect={() => pick('upload')}
+          />
+        )}
+        {offers.demo && (
+          <ChoiceCard
+            title="Try demo data"
+            body="Explore first, connect later"
+            icon={<Icon name="sparkle" />}
+            chip="No setup"
+            chipTone="vio"
+            selected={selectedId === 'demo'}
+            onSelect={() => pick('demo')}
+          />
+        )}
       </div>
-      {serversError ? (
+      {!offers.connect ? (
+        <p className="su-note">Connecting a data source needs access to change integrations.</p>
+      ) : serversError === 'refused' ? (
+        <p className="su-note">Available sources not shown: your role can&apos;t read integrations.</p>
+      ) : serversError ? (
         <p className="su-note">
           Couldn&apos;t load available sources.{' '}
           <button className="text-accent-2 hover:underline" onClick={loadServers}>
@@ -244,10 +259,16 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
           )}
         </div>
       )}
-      {selectedId === 'upload' ? (
+      {selectedId === 'upload' && offers.upload ? (
         <UploadSource />
-      ) : selectedId === 'demo' ? (
+      ) : selectedId === 'demo' && offers.demo ? (
         <DemoSource />
+      ) : selected && cfgError ? (
+        <p className="su-note">
+          {cfgError === 'refused'
+            ? 'Saved sources not shown: your role can’t read integrations, so a source can’t be connected here.'
+            : 'Couldn’t read the saved sources, so a source can’t be connected here. Reload the page to try again.'}
+        </p>
       ) : selected ? (
         cfgReady && (
           <ConnectSource
@@ -262,7 +283,7 @@ const DataSourceDialog = ({ onAdvance }: { onAdvance: () => void }) => {
           />
         )
       ) : (
-        <p className="su-note">Pick a source above to connect it.</p>
+        offers.connect && <p className="su-note">Pick a source above to connect it.</p>
       )}
       {canImportHistory && (
         <HistoryImportCard key={connects} notify={notify} title="Bring your ticket history" desc={HISTORY_DESC} leadConnected />

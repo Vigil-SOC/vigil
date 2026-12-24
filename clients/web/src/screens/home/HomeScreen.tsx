@@ -27,6 +27,7 @@ import {
   readSetupHidden,
 } from './setupHidden'
 import { errorText, responseStatus } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { spanText } from '../../shared/duration'
 import { parseUtc } from '../../shared/utc'
 import { useAuth } from '../../contexts/AuthContext'
@@ -526,8 +527,12 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const busyRef = useRef<string | null>(null)
   const loadTicket = useRef(0)
   const { notify, pending, settled } = useToast()
-  const { hasPermission, can } = useAuth()
-  const canRunReport = hasPermission('platform.write')
+  const { can, refreshUser } = useAuth()
+  // each report control on the route it calls
+  const canRerunDay1 = can('post /api/day1-report')
+  const canRunProduction = can('post /api/production-report')
+  const canDeclare = can('put /api/production-start')
+  const canChangeParallel = can('post /api/parallel-run')
   const canClearSamples = can('delete /api/ingest/sample-alerts')
   const canUploadTickets = can('post /api/parallel-run/{run_id}/tickets')
   const [reportLine, setReportLine] = useState<Schema<'Day1Status'> | null>(null)
@@ -610,7 +615,11 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       setSetup(setupResult.data)
       setSetupError(null)
     } else {
-      setSetupError(errorText(setupResult.err, 'Could not load setup steps'))
+      setSetupError(
+        refusalOf(setupResult.err) === 'permission'
+          ? 'Setup steps not shown: your role can’t read them.'
+          : errorText(setupResult.err, 'Could not load setup steps'),
+      )
     }
     if (reportResult.ok) {
       setReportLine(reportResult.data)
@@ -674,8 +683,14 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   // Hide setup hides every served step; a step the server starts serving later shows up again
   const hideAll = () => setHidden(hideSetupSteps(hidden, (setup?.steps ?? []).map((step) => step.id)))
   const showHidden = () => setHidden(clearSetupHidden())
-  // Not needed is for the install (platform.write), kept on the server; Not now stays per browser
-  const canMarkNotNeeded = hasPermission('platform.write')
+  // Not needed is for the install, kept on the server; Not now stays per browser
+  const canMarkNotNeeded = can('put /api/config/setup-steps/not-needed')
+  // a missing permission re-reads who this is, so the control goes; anything else keeps its words
+  const refusedText = (err: unknown, refused: string, fallback: string) => {
+    if (refusalOf(err) !== 'permission') return errorText(err, fallback)
+    void refreshUser()
+    return refused
+  }
   const notNeeded = setup?.not_needed ?? []
   const [notNeededBusy, setNotNeededBusy] = useState(false)
   const markNotNeeded = async (ids: string[], value: boolean) => {
@@ -686,7 +701,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       await load()
       window.dispatchEvent(new Event(SETUP_NOT_NEEDED_CHANGED))
     } catch (err) {
-      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not save Not needed'))
+      if (!stepUpDetailOf(err)) notify('err', refusedText(err, 'Your role can no longer mark steps Not needed.', 'Could not save Not needed'))
     } finally {
       setNotNeededBusy(false)
     }
@@ -850,7 +865,8 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       setDeclareOpen(false)
       await load()
     } catch (err) {
-      if (!stepUpDetailOf(err)) setDeclareError(errorText(err, 'Could not save the production start'))
+      // the typed time stays in the form's state
+      if (!stepUpDetailOf(err)) setDeclareError(refusedText(err, 'Your role can no longer change the production start.', 'Could not save the production start'))
     } finally {
       setDeclaring(false)
     }
@@ -897,7 +913,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       notify('ok', 'Production Start Report is ready.')
       await load()
     } catch (err) {
-      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not run the Production Start Report'))
+      if (!stepUpDetailOf(err)) notify('err', refusedText(err, 'Your role can no longer run the Production Start Report.', 'Could not run the Production Start Report'))
     } finally {
       setRunningProduction(false)
     }
@@ -910,7 +926,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       notify('ok', 'Day 1 Report is ready.')
       await load()
     } catch (err) {
-      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not run the Day 1 Report'))
+      if (!stepUpDetailOf(err)) notify('err', refusedText(err, 'Your role can no longer run the Day 1 Report.', 'Could not run the Day 1 Report'))
     } finally {
       setRerunning(false)
     }
@@ -1131,7 +1147,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                   {production.started_at
                     ? `In production since ${reportStamp(production.started_at)}`
                     : 'Not in production'}
-                  {canRunReport && (
+                  {canDeclare && (
                     <button
                       type="button"
                       className="btn ghost"
@@ -1145,8 +1161,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                 </p>
                 <p className="home-report-line">
                   The Production Start Report, and the report sections that need a start, count from this time.
+                  {!canDeclare && ' Setting it needs access to change platform settings.'}
                 </p>
-                {declareOpen && canRunReport && (
+                {declareOpen && canDeclare && (
                   <form
                     className="home-production-form"
                     onSubmit={(event) => {
@@ -1188,7 +1205,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                 {productionReport?.incomplete_since && (
                   <p className="home-report-line">
                     Didn't complete.
-                    {canRunReport && production.started_at && (
+                    {canRunProduction && production.started_at && (
                       <button
                         type="button"
                         className="btn ghost"
@@ -1204,7 +1221,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                   !sameInstant(production.started_at, productionReport.latest_started_at) && (
                     <p className="home-report-line">
                       The latest report used a different start.
-                      {canRunReport && production.started_at && (
+                      {canRunProduction && production.started_at && (
                         <button
                           type="button"
                           className="btn ghost"
@@ -1215,7 +1232,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                         </button>
                       )}
                       {/* plain text, not a disabled button: name the action and why it is unavailable */}
-                      {canRunReport && !production.started_at && (
+                      {canRunProduction && !production.started_at && (
                         <span>Run is unavailable: no Production Start is declared.</span>
                       )}
                     </p>
@@ -1229,7 +1246,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                 {parallel && (
                   <ParallelRunBlock
                     parallel={parallel}
-                    canWrite={canRunReport}
+                    canWrite={canChangeParallel}
                     canUpload={canUploadTickets}
                     form={parallelForm}
                     days={parallelDays}
@@ -1297,7 +1314,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                 {reportLine.incomplete_since && (
                   <p className="home-report-line">
                     Didn't complete.
-                    {canRunReport && (
+                    {canRerunDay1 && (
                       <button
                         type="button"
                         className="btn ghost"

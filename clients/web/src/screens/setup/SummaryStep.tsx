@@ -3,10 +3,11 @@ import { aiConfigApi, autonomyApi, configApi, llmProviderApi, workflowApi } from
 import { anyActs } from '../../shared/autonomy'
 import { getAllIntegrations, loadDefinitions } from '../../config/integrations'
 import { matchesProfile, type InvestigationProfiles } from '../settings/useSettings'
+import { refusalOf } from '../../shared/decisionOffer'
 
 export type SummaryTarget = 'data' | 'ai' | 'workflows' | 'limits'
 
-type Cell = { phase: 'loading' } | { phase: 'ready'; text: string } | { phase: 'error' }
+type Cell = { phase: 'loading' } | { phase: 'ready'; text: string } | { phase: 'error' | 'refused' }
 
 const ROWS: { key: string; label: string; target: SummaryTarget }[] = [
   { key: 'data', label: 'Data', target: 'data' },
@@ -17,7 +18,14 @@ const ROWS: { key: string; label: string; target: SummaryTarget }[] = [
 ]
 
 /** Each row reads its own API, so one failing leaves the others standing. */
-export default function SummaryStep({ onChange }: { onChange: (target: SummaryTarget) => void }) {
+export default function SummaryStep({
+  offered,
+  onChange,
+}: {
+  /** the steps this person can use: Change goes only to those */
+  offered: Record<SummaryTarget, boolean>
+  onChange: (target: SummaryTarget) => void
+}) {
   const [cells, setCells] = useState<Record<string, Cell>>({})
 
   useEffect(() => {
@@ -26,7 +34,11 @@ export default function SummaryStep({ onChange }: { onChange: (target: SummaryTa
     const read = (key: string, load: () => Promise<string>) => {
       load()
         .then((text) => live && setCells((prev) => ({ ...prev, [key]: { phase: 'ready', text } })))
-        .catch(() => live && setCells((prev) => ({ ...prev, [key]: { phase: 'error' } })))
+        .catch(
+          (e) =>
+            live &&
+            setCells((prev) => ({ ...prev, [key]: { phase: refusalOf(e) === 'permission' ? 'refused' : 'error' } })),
+        )
     }
 
     read('data', async () => {
@@ -41,7 +53,8 @@ export default function SummaryStep({ onChange }: { onChange: (target: SummaryTa
       // config read falls back to the provider rows rather than failing the row.
       const [list, config] = await Promise.all([
         llmProviderApi.list(),
-        aiConfigApi.getConfig().catch(() => null),
+        // a refused read is said, not filled in from the provider rows
+        aiConfigApi.getConfig().catch((e) => (refusalOf(e) === 'permission' ? Promise.reject(e) : null)),
       ])
       const providers = list.data ?? []
       const assigned = config?.data?.assignments?.chat_default
@@ -95,18 +108,26 @@ export default function SummaryStep({ onChange }: { onChange: (target: SummaryTa
           >
             <span className="w-full sm:w-24 shrink-0 text-xs font-semibold text-tx-2">{label}</span>
             <span
-              className={`flex-1 min-w-0 break-words ${cell.phase === 'error' ? 'text-high' : cell.phase === 'loading' ? 'text-tx-3' : 'text-tx'}`}
+              className={`flex-1 min-w-0 break-words ${cell.phase === 'error' ? 'text-high' : cell.phase === 'ready' ? 'text-tx' : 'text-tx-3'}`}
             >
-              {cell.phase === 'ready' ? cell.text : cell.phase === 'error' ? 'Could not read this.' : 'Loading…'}
+              {cell.phase === 'ready'
+                ? cell.text
+                : cell.phase === 'error'
+                  ? 'Could not read this.'
+                  : cell.phase === 'refused'
+                    ? 'Not shown: your role can’t read this.'
+                    : 'Loading…'}
             </span>
-            <button
-              type="button"
-              className="btn shrink-0"
-              aria-label={`Change ${label}`}
-              onClick={() => onChange(target)}
-            >
-              Change
-            </button>
+            {offered[target] && (
+              <button
+                type="button"
+                className="btn shrink-0"
+                aria-label={`Change ${label}`}
+                onClick={() => onChange(target)}
+              >
+                Change
+              </button>
+            )}
           </div>
         )
       })}

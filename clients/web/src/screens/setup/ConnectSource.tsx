@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { configToSave, type IntegrationMetadata } from '../../config/integrationSchema'
 import { Icon } from '../../shared/icons'
 import { extractApiError } from '../../shared/formKit'
+import { refusalOf } from '../../shared/decisionOffer'
+import { useAuth } from '../../contexts/AuthContext'
 import { SettingsCard } from '../../shared/ui'
 import CheckMark from './CheckMark'
 import CheckTable, { type CheckRow } from './CheckTable'
@@ -69,6 +71,7 @@ export default function ConnectSource({
   onAdvance: () => void
   onAnother: () => void
 }) {
+  const { refreshUser } = useAuth()
   const [config, setConfig] = useState<ConnectConfig>(existingConfig)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
   const [blocked, setBlocked] = useState<string | null>(null)
@@ -100,7 +103,13 @@ export default function ConnectSource({
       })
       setOutcome({ kind: 'done', result })
     } catch (e) {
-      setOutcome({ kind: 'failed', message: extractApiError(e, 'Could not save the connection') })
+      // a missing permission re-reads who this is, so the step says what access connecting needs
+      const refused = refusalOf(e) === 'permission'
+      if (refused) void refreshUser()
+      setOutcome({
+        kind: 'failed',
+        message: refused ? 'Your role can no longer connect data sources.' : extractApiError(e, 'Could not save the connection'),
+      })
     }
   }
 
