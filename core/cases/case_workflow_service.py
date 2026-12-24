@@ -2,10 +2,12 @@
 
 import logging
 import secrets
+from contextlib import contextmanager
 from typing import List, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, object_session
+from sqlalchemy.orm.attributes import flag_modified
 
 from core.cases import case_readers, case_trail, elastic_alert_sync
 from core.cases.agent_closure import (
@@ -18,12 +20,15 @@ from core.cases.agent_closure import (
     own_agent,
     record_close,
 )
+from core.cases.assignee import OwnerNotCurrent, owner_reads_case, require_current_owner
 from core.cases.case_collaboration_service import remove_watchers_who_cannot_read
 from core.cases.case_handoff import (
+    note_owner,
     owner_on_team,
     record_reopen,
     require_merge_source,
 )
+from core.cases.case_notification_service import may_receive, principal_of
 from core.cases.closure import (
     ANSWER_CHANGE,
     ANSWER_KEEP,
@@ -50,7 +55,7 @@ from core.cases.closure import (
     trust_word,
 )
 from core.cases.closure_block import append_closure_block
-from core.exceptions import ChallengeAnswerRefused, NotFoundError
+from core.exceptions import ChallengeAnswerRefused, NotFoundError, SOCError
 from core.storage.models import Case, CaseTask, User
 from core.storage.service import DECISION, EDIT, OPEN, append_to_case, case_for_write
 from core.storage.shared_ioc_repository import reconcile_case_safely
@@ -102,8 +107,6 @@ def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
     last run to the threshold and doubled it, and say so on ``activity``. Only
     this volume rule applies to a case merge. Never raises: in a savepoint, so a
     failure leaves the merge to commit."""
-    from sqlalchemy.orm.attributes import flag_modified
-
     from core.cases.case_records_service import review_volume_due
     from core.storage.intake_queue import intake_severity_band, queue_case_review
 
@@ -137,6 +140,214 @@ def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
     )
     activity["details"]["review_queued"] = review
     flag_modified(target, "activities")
+
+
+class MergePartFailed(SOCError):
+    """A part of a merge could not move, so none of it did.
+
+    A 409, so the message reaches the caller: it names the part."""
+
+    status_code = 409
+
+    def __init__(self, part: str):
+        super().__init__(
+            f"The merge could not move the case's {part}, so nothing was merged.",
+            "MERGE_PART_FAILED",
+        )
+
+
+@contextmanager
+def _moving(part: str):
+    """Whatever fails inside names ``part`` and fails the whole merge."""
+    try:
+        yield
+    except SOCError:
+        raise
+    except Exception as exc:
+        raise MergePartFailed(part) from exc
+
+
+def _labelled(entries: Optional[list], case_id: str) -> list:
+    """Copies of ``entries`` naming ``case_id`` as where each came from. One that
+    already names a case keeps it (the first case named stays), and the
+    originals are untouched: the merged-away case keeps its own history."""
+    return [
+        (
+            {**e, "from_case_id": e.get("from_case_id") or case_id}
+            if isinstance(e, dict)
+            else e
+        )
+        for e in entries or []
+    ]
+
+
+def _conclusion(session: Session, closure) -> Optional[dict]:
+    """A case's standing conclusion as the merge records it, or None."""
+    if closure is None:
+        return None
+    return {
+        "category": closure.closure_category,
+        "closed_by": conclusion_author(closure),
+        "closed_at": closure.closed_at.isoformat() + "Z" if closure.closed_at else None,
+        "reason": closure.standing_reason,
+        "person_concluded": person_concluded(session, closure),
+    }
+
+
+def _carried_owner(session: Session, source: Case, target: Case) -> dict:
+    """Whether the source's owner takes the target, and why not when they can't.
+
+    Only an open source's owner, and only for an open, unowned target. Judged
+    without refusing: a miss leaves the target unowned and the merge goes on.
+    """
+    owner = (source.assignee or "").strip()
+    if not owner:
+        return {"carried": None}
+    held = (target.assignee or "").strip()
+    if source.status == "closed" or target.status == "closed" or held:
+        return {"carried": None, "from": owner, **({"kept": held} if held else {})}
+    try:
+        require_current_owner(session, owner, is_open=True)
+    except OwnerNotCurrent:
+        why = "is no longer an active account"
+    else:
+        if not owner_on_team(session, owner, target.team_id):
+            why = "is not a member of this case's team"
+        elif not owner_reads_case(session, target, owner):
+            why = "cannot read this case"
+        else:
+            return {"carried": owner, "from": owner}
+    return {"carried": None, "from": owner, "reason": f"{owner} {why}"}
+
+
+def _carry_leftovers(
+    session: Session, source: Case, target: Case, owner: dict, activity: dict
+) -> None:
+    """What the merge used to leave on the source, onto the target (the source
+    keeps its own copies): finding removals, related-case links, watchers and
+    the owner. The ids go in ``activity``'s details. A ``merged_into`` link is
+    never moved: the evidence directories of earlier merges follow those rows."""
+    from core.cases import case_alarm
+    from core.storage.models import CaseFindingRemoval, CaseRelationship, CaseWatcher
+
+    details = activity["details"]
+    source_id, target_id = source.case_id, target.case_id
+
+    with _moving("finding removals"):
+        # The target can't hold an alert and record it as removed.
+        held = {f.finding_id for f in target.findings}
+        held.update(
+            session.scalars(
+                select(CaseFindingRemoval.finding_id).where(
+                    CaseFindingRemoval.case_id == target_id
+                )
+            )
+        )
+        removed = []
+        for row in session.scalars(
+            select(CaseFindingRemoval).where(CaseFindingRemoval.case_id == source_id)
+        ).all():
+            if row.finding_id not in held:
+                session.add(
+                    CaseFindingRemoval(
+                        case_id=target_id,
+                        finding_id=row.finding_id,
+                        removed_at=row.removed_at,
+                    )
+                )
+                removed.append(row.finding_id)
+        details["removed_finding_ids"] = removed
+        session.flush()  # a failed write names its own part
+
+    with _moving("related-case links"):
+        pair = {source_id, target_id}
+        links = session.scalars(
+            select(CaseRelationship).where(
+                CaseRelationship.relationship_type != "merged_into",
+                or_(
+                    CaseRelationship.case_id.in_(pair),
+                    CaseRelationship.related_case_id.in_(pair),
+                ),
+            )
+        ).all()
+        # A two-way link is stored as a row each way, so each is judged as stored.
+        seen = {
+            (r.case_id, r.related_case_id, r.relationship_type)
+            for r in links
+            if source_id not in (r.case_id, r.related_case_id)
+        }
+        moved = []
+        for r in links:
+            if source_id not in (r.case_id, r.related_case_id):
+                continue
+            ends = [
+                target_id if c == source_id else c
+                for c in (r.case_id, r.related_case_id)
+            ]
+            key = (*ends, r.relationship_type)
+            if ends[0] == ends[1] or key in seen:
+                continue  # it would link the target to itself, or repeat a link
+            seen.add(key)
+            r.case_id, r.related_case_id = ends
+            moved.append(r.relationship_id)
+        details["relationship_ids"] = moved
+        session.flush()
+
+    with _moving("watchers"):
+        # A watcher is a username or an account id: one person is one watcher.
+        def person(name: str) -> str:
+            return principal_of(session, name) or name
+
+        have = {
+            person(n)
+            for n in session.scalars(
+                select(CaseWatcher.user_id).where(CaseWatcher.case_id == target_id)
+            )
+        }
+        wanted = {
+            w.user_id: w.notification_preferences or {}
+            for w in session.scalars(
+                select(CaseWatcher).where(CaseWatcher.case_id == source_id)
+            )
+        }
+        name = (source.assignee or "").strip()
+        # An owner who doesn't take the case watches it, when it has an owner
+        # or one of the two cases is done.
+        if (
+            name
+            and not owner.get("carried")
+            and (owner.get("kept") or "closed" in (source.status, target.status))
+        ):
+            wanted.setdefault(name, {})
+        # Only those who can read the target are added to it.
+        added = []
+        for n in wanted:
+            if person(n) not in have and may_receive(session, target, n):
+                have.add(person(n))
+                added.append(n)
+        for n in added:
+            session.add(
+                CaseWatcher(
+                    case_id=target_id, user_id=n, notification_preferences=wanted[n]
+                )
+            )
+        session.flush()
+        # Whoever the move left unable to read the target goes again.
+        gone = remove_watchers_who_cannot_read(session, target)
+        details["watchers_added"] = [n for n in added if n not in gone]
+
+    with _moving("owner"):
+        details["owner"] = owner
+        if owner.get("carried"):
+            new = owner["carried"]
+            target.assignee = new
+            # Told as for any assignment, after the commit. No case.assign or
+            # assignee update entry: the carried owner took no alarm.
+            note_owner(session, case_id=target_id, previous=None, new=new)
+            case_alarm.on_owner_change(session, target_id, None, new)
+            activity["description"] += f"; {new} took the case from {source_id}"
+        elif owner.get("reason"):
+            activity["description"] += f"; left unowned: {owner['reason']}"
 
 
 def close_authority_now(run_id: Optional[str] = None) -> Optional[dict]:
@@ -1049,8 +1260,13 @@ class CaseWorkflowService:
         """Absorb ``source_case_id`` into ``target_case_id``.
 
         Moves findings, timeline, activities, IOCs, evidence, tasks, and
-        comments across; closes the source and links it with a 'merged_into'
-        relationship. Returns the number of findings moved, and raises
+        comments across, and carries what else the source leaves behind: its
+        notes, finding removals, related-case links, watchers and, for an
+        unowned open target, its owner. Everything copied from the source names
+        it in ``from_case_id``, and the ``case_merged`` activity lists the ids
+        moved and both cases' conclusions. Closes an open source and links it
+        with a 'merged_into' relationship. Returns the number of findings
+        moved, and raises ``MergePartFailed`` naming a part that can't move, and
         ``NotFoundError`` naming whichever case is missing, or that the merger
         can't read. ``merger`` is the signed-in user, for the reader rules
         (``case_readers.merge_readers``); without one, a merge that widens a
@@ -1097,6 +1313,20 @@ class CaseWorkflowService:
             )
             remove_watchers_who_cannot_read(session, target)
 
+            # Both conclusions as they stand, read before anything changes. The
+            # target's stands; choosing between the two is the person's (#7006).
+            conclusions = {
+                "source": _conclusion(
+                    session, session.get(CaseClosureInfo, source_case_id)
+                ),
+                "target": _conclusion(
+                    session, session.get(CaseClosureInfo, target_case_id)
+                ),
+                "standing": "target",
+            }
+            source_open = source.status != "closed"
+            owner = _carried_owner(session, source, target)
+
             # What the merge changes for the alerts: they follow the target, so
             # they are sent only when open and closed differ between the two.
             alerts_move = (source.status == "closed") != (target.status == "closed")
@@ -1111,10 +1341,18 @@ class CaseWorkflowService:
                     moved_finding_ids.append(finding.finding_id)
                 source.findings.remove(finding)
 
-            target.timeline = (target.timeline or []) + (source.timeline or [])
-            target.activities = (target.activities or []) + (source.activities or [])
-            target.resolution_steps = (target.resolution_steps or []) + (
-                source.resolution_steps or []
+            # Copies that name the source: it keeps its own entries as they were.
+            target.timeline = (target.timeline or []) + _labelled(
+                source.timeline, source_case_id
+            )
+            target.activities = (target.activities or []) + _labelled(
+                source.activities, source_case_id
+            )
+            target.resolution_steps = (target.resolution_steps or []) + _labelled(
+                source.resolution_steps, source_case_id
+            )
+            target.notes = (target.notes or []) + _labelled(
+                source.notes, source_case_id
             )
             target.mitre_techniques = list(
                 set((target.mitre_techniques or []) + (source.mitre_techniques or []))
@@ -1133,6 +1371,8 @@ class CaseWorkflowService:
                     "findings_moved": moved_findings,
                     "finding_ids": moved_finding_ids,
                     "merged_by": merged_by,
+                    "notes_moved": len(source.notes or []),
+                    "conclusions": conclusions,
                 },
                 **activity_actor(merged_by, session),
             }
@@ -1143,19 +1383,30 @@ class CaseWorkflowService:
                     target.priority, source.priority
                 )
 
-            # Reparent the source's child records onto the target. Tolerated
-            # per-model, as before the extraction: a merge still completes if
-            # one child table is unavailable.
-            for model in (CaseIOC, CaseEvidence, CaseTask, CaseComment):
-                try:
+            # Reparent the source's child records onto the target. All or
+            # nothing: a part that can't move fails the merge and names itself,
+            # and the unit of work rolls the rest back.
+            details = merged_activity["details"]
+            session.flush()
+            for key, part, model, id_column in (
+                ("ioc_ids", "indicators", CaseIOC, "ioc_id"),
+                ("evidence_ids", "evidence", CaseEvidence, "evidence_id"),
+                ("task_ids", "tasks", CaseTask, "task_id"),
+                ("comment_ids", "comments", CaseComment, "comment_id"),
+            ):
+                with _moving(part):
                     rows = session.query(model).filter_by(case_id=source_case_id).all()
-                except Exception:
-                    continue
-                for row in rows:
-                    row.case_id = target_case_id
+                    for row in rows:
+                        row.case_id = target_case_id
+                    session.flush()
+                details[key] = [getattr(row, id_column) for row in rows]
             from core.cases.indicator_confirmations import move_confirmations
 
-            move_confirmations(session, source_case_id, target_case_id)
+            with _moving("indicator confirmations"):
+                move_confirmations(session, source_case_id, target_case_id)
+                session.flush()
+
+            _carry_leftovers(session, source, target, owner, merged_activity)
 
             session.add(
                 CaseRelationship(
@@ -1167,18 +1418,13 @@ class CaseWorkflowService:
                 )
             )
 
-            # A merge closes the source, and what it concluded is that this
-            # record is the same record as another one -- which is the
-            # `duplicate` category, and the category that writes no Verdict.
-            # Left unrecorded, the close reads to episodic memory as one with no
-            # stated reason and mints an inconclusive Verdict for a Case that
-            # concluded nothing, counting the target's determination twice.
-            #
-            # A source that already determined something keeps it. `duplicate`
-            # is a stated category, so `close_case` would let it overwrite an
-            # analyst's `false_positive` -- and being the category that writes
-            # no Verdict, it would withdraw the one already written. A merge
-            # relates two records; it does not overturn what one of them found.
+            # An open source closes as merged away: what a merge concludes is
+            # that this record is the same record as another, which is
+            # `duplicate`, the category that writes no Verdict. Whatever the
+            # source states, its conclusion is on the target's case_merged
+            # activity; close_case's rules for a person's conclusion (#7004)
+            # decide what stays on the source. A closed source is never closed
+            # again: its closer, time and reason stand.
             from core.response.approval_service import (
                 _end_for_close,
                 reparent_for_merge,
@@ -1189,28 +1435,11 @@ class CaseWorkflowService:
             reparent_for_merge(session, source_case_id, target_case_id, merged_by)
             # Its timed acts follow too, so the source's close below leaves them.
             reparent_timed_for_merge(session, source_case_id, target_case_id)
-            standing = session.get(CaseClosureInfo, source_case_id)
-            stated = (standing.closure_category or "").strip() if standing else ""
-            determined = stated not in ("", ClosureCategory.UNSPECIFIED.value)
-            if determined and source.status == "closed":
-                logger.info(
-                    "Case %s closed as %s is being merged into %s; the merge "
-                    "records the relationship and leaves the determination",
-                    source_case_id,
-                    stated,
-                    target_case_id,
-                )
-            else:
-                # An open source may carry a person's conclusion through a
-                # reopen (#7004): closed with none, so it keeps it.
+            if source_open:
                 self.close_case(
                     session,
                     source_case_id,
-                    closure_category=(
-                        ClosureCategory.UNSPECIFIED
-                        if determined
-                        else ClosureCategory.DUPLICATE
-                    ),
+                    closure_category=ClosureCategory.DUPLICATE,
                     closed_by=merged_by,
                     closure_notes=f"Merged into {target_case_id}",
                     on_trail=False,
@@ -1242,8 +1471,11 @@ class CaseWorkflowService:
                 f"\n\n[MERGED] This case was merged into {target_case_id} "
                 f"by {merged_by} on {now.isoformat()}Z"
             )
+            # The details were filled in after the activity was appended.
+            flag_modified(target, "activities")
             if moved_finding_ids:
                 _review_after_merge(session, target, merged_activity)
+            carried = owner.get("carried")
             # One entry, on the target. The trail's case filter also matches
             # source_case_id, so the source's record finds it too.
             case_trail.append_or_legacy(
@@ -1254,6 +1486,8 @@ class CaseWorkflowService:
                 ids=lambda: {
                     "source_case_id": source_case_id,
                     "findings_moved": moved_findings,
+                    # Who the merge made owner, as a principal id; not an assignment.
+                    "carried_owner": carried and principal_of(session, carried),
                 },
             )
             return moved_findings
