@@ -164,9 +164,9 @@ def record(
         )
 
 
-def forget(chat: str, session=None) -> None:
+def forget(chat: str) -> None:
     """End a chat type's warning: it was switched off or its settings changed."""
-    with unit_of_work(session) as session:
+    with unit_of_work() as session:
         session.execute(delete(SystemConfig).where(SystemConfig.key == _key(chat)))
 
 

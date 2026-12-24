@@ -333,11 +333,12 @@ class ConfigService:
                     != config.get("default_channel")
                 )
             ):
-                from core.cases import slack_thread
-
                 try:
                     with session.begin_nested():
-                        slack_thread.forget(integration_id, session)
+                        # The row core/cases/slack_thread.py keeps (its ``_key``).
+                        session.query(SystemConfig).filter_by(
+                            key=f"chat.delivery.{integration_id}"
+                        ).delete()
                 except Exception as e:  # noqa: BLE001 - never fails the save
                     logger.warning(
                         "Chat warning for %s not ended: %s",
