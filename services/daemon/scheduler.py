@@ -745,12 +745,17 @@ class TaskScheduler:
             logger.info("Recorded %d cloud fix outcome(s)", changed)
 
     async def _run_slack_readback(self):
-        """Turn replies in cases' Slack threads into case comments (#6224)."""
+        """Turn replies in cases' Slack threads into case comments (#6224), then
+        answer the questions among them without waiting for it (#7103)."""
+        from core.cases.slack_ask import kick
         from core.cases.slack_thread import poll
 
-        written = await poll()
-        if written:
-            logger.info("Read back %d Slack repl(ies) as case comments", written)
+        try:
+            written = await poll()
+            if written:
+                logger.info("Read back %d Slack repl(ies) as case comments", written)
+        finally:
+            kick()
 
     async def _run_breached_list(self):
         """Record, once per stale period, that the breached-password list is over 90 days old."""

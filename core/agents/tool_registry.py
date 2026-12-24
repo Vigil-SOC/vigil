@@ -183,6 +183,22 @@ def required_permission(tool: str) -> Optional[str]:
     return in_process.required_permission(tool)
 
 
+def not_a_read(tool: str, classes: Optional[Dict[str, Optional[str]]] = None) -> bool:
+    """Whether ``tool`` may change something: one of Vigil's own tools gated by
+    more than a read permission, or an outside tool whose stored class is not a
+    read. ``classes`` is ``tool_classes`` already read for it, when the caller has."""
+    from core.response.ceiling import is_read, own_tool_names, tool_classes
+
+    if tool in own_tool_names():
+        return (
+            not (required_permission(tool) or "").endswith(".read")
+            or tool in READ_PERMISSION_WRITES
+        )
+    if classes is None:
+        classes = tool_classes([tool])
+    return not is_read(classes.get(tool))
+
+
 # A page of findings is what a hunt groups alerts by, so each carries the hosts,
 # users and indicators it names (#2277), bounded; the raw record stays behind
 # get_finding, which a hunt opens only for the alerts worth reading in full.
