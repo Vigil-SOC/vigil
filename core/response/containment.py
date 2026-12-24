@@ -688,42 +688,48 @@ async def _carry_out(
         # Stopped after the approval: held until a person releases it.
         held = await asyncio.to_thread(service.unclaim_run, action.action_id, True)
         return held or action
-    if error:
-        updated = await asyncio.to_thread(
-            service.mark_failed, action.action_id, error, {**base, "state": FAILED}
-        )
-    else:
-        entry = _entry(action.action_type, vendor)
-        state = bindings.read(entry["act_state"], answer or {}) if entry else REQUESTED
-        # A vendor that answers the act at once (Defender's machine action).
-        state = _as_state(action, state) if entry else state
-        result = {**base, "state": state, "answer": answer}
-        if state == REQUESTED:
-            # When it went unconfirmed: Needs you lists it after a day (#7013).
-            result["requested_at"] = utcnow().isoformat()
-        if state == FAILED:
-            updated = await asyncio.to_thread(
-                service.mark_failed,
-                action.action_id,
-                f"{tool} answered {json.dumps(answer)[:500]}",
-                result,
-            )
-        elif _confirms_undo(action, state):
-            updated = await asyncio.to_thread(
-                service.confirm_undo,
-                action.action_id,
-                result,
-                ActionStatus.APPROVED.value,
-            )
-        else:
-            updated = await asyncio.to_thread(
-                service.mark_executed, action.action_id, result
-            )
+    updated = await _record_result(action, answer, error, base, service)
     if updated is None or updated.status not in ("executed", "failed"):
         return updated or action
     record_execution(updated, by)
     await _settle(updated)
     return await read_state(updated, registry)
+
+
+async def _record_result(
+    action: PendingAction,
+    answer: Any,
+    error: Optional[str],
+    base: Dict[str, Any],
+    service: ApprovalService,
+) -> Optional[PendingAction]:
+    """What the tool answered, recorded on its running row: failed, or executed in
+    the state the carrier reads off the answer. ``base`` is the result's fixed part."""
+    tool = base["tool"]
+    if error:
+        return await asyncio.to_thread(
+            service.mark_failed, action.action_id, error, {**base, "state": FAILED}
+        )
+    entry = _entry(action.action_type, base["vendor"])
+    state = bindings.read(entry["act_state"], answer or {}) if entry else REQUESTED
+    # A vendor that answers the act at once (Defender's machine action).
+    state = _as_state(action, state) if entry else state
+    result = {**base, "state": state, "answer": answer}
+    if state == REQUESTED:
+        # When it went unconfirmed: Needs you lists it after a day (#7013).
+        result["requested_at"] = utcnow().isoformat()
+    if state == FAILED:
+        return await asyncio.to_thread(
+            service.mark_failed,
+            action.action_id,
+            f"{tool} answered {json.dumps(answer)[:500]}",
+            result,
+        )
+    if _confirms_undo(action, state):
+        return await asyncio.to_thread(
+            service.confirm_undo, action.action_id, result, ActionStatus.APPROVED.value
+        )
+    return await asyncio.to_thread(service.mark_executed, action.action_id, result)
 
 
 async def _permitted(action: PendingAction, claims) -> Dict[str, Any]:
@@ -1571,6 +1577,181 @@ def cap_reached(user) -> list[dict[str, str]]:
             "link": AUTONOMY_SCREEN,
         }
     ]
+
+
+# ---- A call a run makes straight to a tool (#7016) -------------------------
+
+
+def _direct_by(run_id: str) -> str:
+    """Who approves and runs a direct call: the run, never ``CEILING_APPROVER``,
+    which ``released_last_hour`` counts and a direct call must not use up."""
+    return f"run {run_id}"
+
+
+def _direct_carrier(tool: str) -> Optional[Tuple[Dict[str, Any], bool]]:
+    """The carrier ``tool`` is the act of, or (True) the undo of, as bound now."""
+    for entry in bindings.carriers():
+        if _flat(entry, "tool") == tool:
+            return entry, False
+        if entry["undo"] and _flat(entry, "undo") == tool:
+            return entry, True
+    return None
+
+
+def _executed_act(entry: Dict[str, Any], vendor_id: str, field: Optional[str], key):
+    """The executed act of ``entry``'s kind a direct undo call lifts: still in
+    force on that vendor ID (or, with ``field``, the answer field that names it)."""
+    from sqlalchemy import select
+
+    from core.storage.connection import get_db_manager
+    from core.storage.models import ApprovalAction
+
+    kind = entry["act"]
+    with get_db_manager().session_scope() as session:
+        rows = session.scalars(
+            select(ApprovalAction)
+            .where(
+                ApprovalAction.action_type == kind,
+                ApprovalAction.status == ActionStatus.EXECUTED.value,
+            )
+            .order_by(ApprovalAction.executed_at.desc())
+            .limit(200)
+        )
+        for row in rows:
+            result = row.execution_result or {}
+            named = (
+                (result.get("answer") or {}).get(field)
+                if field
+                else result.get("vendor_id")
+            )
+            if (
+                result.get("vendor") == entry["server"]
+                and result.get("state") == DONE_STATE[kind]
+                and not (row.parameters or {}).get("undoes")
+                and str(named) == str(key if field else vendor_id)
+            ):
+                return row.action_id
+    return None
+
+
+def _direct_row(tool: str, args: Dict[str, Any], claims) -> Optional[PendingAction]:
+    from core.cases.case_access import run_case_id
+    from core.response.approval_service import case_ids_for
+    from core.response.ceiling import autonomy_permit, read_ceiling
+    from core.response.checkpoints import proposer_principal_id
+    from core.storage.unit_of_work import unit_of_work
+
+    found = _direct_carrier(tool)
+    if found is None:
+        return None
+    entry, lifting = found
+    with unit_of_work() as session:
+        case_id = run_case_id(session, claims.run_id)
+    field = entry.get("undo_from") if lifting else None
+    key = args.get(field or entry["id_arg"])
+    if not case_id or key in (None, ""):
+        return None
+    kind = entry["act"]
+    scope = args.get(entry["scope_arg"]) if entry.get("scope_arg") else None
+    vendor_id = str(key) if scope in (None, "") else f"{key}@{scope}"
+    service = ApprovalService()
+    original = None
+    if lifting:
+        found_id = _executed_act(entry, vendor_id, field, key)
+        original = service.get_action(found_id) if found_id else None
+        if original is None:  # nothing Vigil did to lift: the run's record only
+            return None
+    target = original.target if original else str(args.get("target") or vendor_id)
+    verb = UNDO_VERBS[kind] if lifting else kind.replace("_", " ").capitalize()
+    candidate = {
+        "id": f"{entry['server']}:{vendor_id}",
+        "vendor": entry["server"],
+        "carrier": entry["carrier"],
+        "tool": tool,
+        "args": args,
+        "vendor_id": vendor_id,
+        "name": target,
+        "state": DONE_STATE[kind] if lifting else None,
+        **({} if lifting else {"undoable": bool(entry["undo"])}),
+    }
+    stored_class = tool_classes([tool]).get(tool)
+    by = _direct_by(claims.run_id)
+    return service.create_direct(
+        kind,
+        f"{verb} {target}",
+        target,
+        f"{by}, which no person started, called {tool} directly",
+        claims.run_id,
+        list(dict.fromkeys([case_id, *(case_ids_for(original) if original else [])])),
+        {
+            "tool": tool,
+            "args": json.dumps(args, sort_keys=True),
+            "containment": {"candidates": [candidate], "servers": [entry["server"]]},
+            "permitted": autonomy_permit(read_ceiling(), claims.run_id),
+            **({"undoes": original.action_id} if original else {}),
+        },
+        by,
+        proposer_principal_id(claims.run_id, {"agent_id": claims.agent_id}) or "system",
+        original.reversibility if original else stored_reversibility(stored_class),
+    )
+
+
+async def begin_direct(
+    tool: str, args: Dict[str, Any], claims
+) -> Optional[PendingAction]:
+    """The action a run no person started leaves on its case by calling a carrier's
+    act or undo tool itself, approved by the run and marked running before the
+    call (#7016). None when it leaves none: no case, or no act of this kind to
+    record. Raises when the row cannot be written, and the call is not made."""
+    run = unattended(claims)
+    if run is None:
+        return None
+    return await asyncio.to_thread(_direct_row, tool, args, run)
+
+
+async def finish_direct(
+    action: PendingAction,
+    claims,
+    result: Any = None,
+    handled: bool = True,
+    exc: Optional[BaseException] = None,
+) -> None:
+    """Record what the direct call answered, or why it did not, on its row, as
+    ``_carry_out`` does. A row left running reads as started with no answer."""
+    from core.agents.mcp_tools import row_error
+    from core.agents.tools_router import _errored, _rows
+    from core.response.approval_decisions import record_execution
+
+    params = action.parameters or {}
+    tool, by = params["tool"], _direct_by(claims.run_id)
+    vendor, vendor_id = _vendor_of(params)
+    base = {
+        "tool": tool,
+        "vendor": vendor,
+        "vendor_id": vendor_id,
+        "run_by": by,
+        "permitted": params.get("permitted") or {},
+    }
+    answer = None
+    if exc is not None:
+        error = (
+            f"{tool} timed out"
+            if isinstance(exc, asyncio.TimeoutError)
+            else str(exc) or type(exc).__name__
+        )
+    elif not handled:
+        error = f"no such tool: {tool}"
+    else:
+        rows = _rows(result)
+        error = _errored(result) or row_error(rows)
+        answer = next((r for r in rows if isinstance(r, dict)), {})
+    try:
+        updated = await _record_result(action, answer, error, base, ApprovalService())
+        if updated is not None and updated.status in ("executed", "failed"):
+            await asyncio.to_thread(record_execution, updated, by)
+            await _settle(updated)
+    except Exception:  # noqa: BLE001 — the call has been made either way
+        logger.exception("result of direct call %s not recorded", action.action_id)
 
 
 def register() -> None:
