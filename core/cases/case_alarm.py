@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from core.audit import trail
 from core.storage.models import Case, User, case_findings
+from core.storage.service import case_for_write, case_held
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -251,8 +252,9 @@ def confirm(
 
 
 def _confirm(session, case_id, run_id, key, conclusion, evidence) -> list[int]:
-    case = session.get(Case, case_id, with_for_update=True, populate_existing=True)
-    if case is None or case.status == "closed":
+    # Vigil's own write: nothing retries it, so it waits for a busy case.
+    case = case_for_write(session, case_id, wait=True)
+    if not isinstance(case, Case) or case.status == "closed":
         return []
     evidence = sorted(evidence | _findings(session, case_id))
     owner = _blank(case.assignee)
@@ -330,6 +332,7 @@ def on_claim(
     session: Session, case: Case, username: str, displaced: Optional[str]
 ) -> None:
     """A claim ends a live alarm. Call with the case locked, after the owner is set."""
+    case = case_held(session, case)
     if alarm_state(session, case.alarm, username, case.status, case.team_id):
         _end(session, case, "claimed", username, displaced=displaced)
 
@@ -347,6 +350,7 @@ def owed_by(session: Session, case: Case, username: str) -> bool:
 
 def on_acknowledge(session: Session, case: Case, username: str) -> bool:
     """The owner's acknowledgement ends what the alarm owed them."""
+    case = case_held(session, case)
     return owed_by(session, case, username) and _end(
         session, case, "acknowledged", username
     )
@@ -354,9 +358,11 @@ def on_acknowledge(session: Session, case: Case, username: str) -> bool:
 
 def on_close(session: Session, case_id: str, by: Optional[str]) -> None:
     """A close ends the alarm for good. In the close's transaction."""
-    case = session.get(Case, case_id)
-    if case is not None:
-        _end(session, case, "closed", by or "someone")
+    row = session.get(Case, case_id)
+    if row is None:
+        return
+    case = case_held(session, row)
+    _end(session, case, "closed", by or "someone")
 
 
 def on_owner_change(
@@ -368,8 +374,11 @@ def on_owner_change(
     from core.platform.notices import send_notices
 
     previous, new = _blank(previous), _blank(new)
-    case = session.get(Case, case_id)
-    alarm = live(case.alarm) if case is not None else None
+    row = session.get(Case, case_id)  # the save already took it through the gate
+    if row is None:
+        return
+    case = case_held(session, row)
+    alarm = live(case.alarm)
     if alarm is None or previous == new or case.status == "closed":
         return
     holder = alarm.get("holder")
@@ -397,8 +406,8 @@ def clear_if_cleared(case_id: str, run_id: str, clears: Callable[[dict], bool]) 
     from core.storage.unit_of_work import unit_of_work
 
     with builtin_reader(), unit_of_work() as session:
-        case = session.get(Case, case_id, with_for_update=True, populate_existing=True)
-        alarm = live(case.alarm) if case is not None else None
+        case = case_for_write(session, case_id, wait=True)
+        alarm = live(case.alarm) if isinstance(case, Case) else None
         if alarm is None or not clears(alarm):
             return
         _end(session, case, "cleared", None, run_id=run_id)
