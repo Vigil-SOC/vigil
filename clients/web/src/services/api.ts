@@ -200,6 +200,11 @@ export const approvalsApi = {
    *  a second returns it with `recorded` false. */
   dealtWith: (actionId: string, why: string) =>
     afterWrite('needs-you', api.post<Schema<'DealtWithResponse'>>(`/approvals/${actionId}/dealt-with`, { why })),
+
+  /** A person answers a containment released outside Vigil (#7014): leave it released with a reason,
+   *  or contain it again, which proposes it. The first leave-released stands. */
+  outside: (actionId: string, answer: 'leave_released' | 'contain_again', why?: string) =>
+    afterWrite('needs-you', api.post<Schema<'OutsideAnswerResponse'>>(`/approvals/${actionId}/released-outside`, { answer, ...(why ? { why } : {}) })),
 }
 
 /** how a findings read treats findings naming an analyst-excluded IP */

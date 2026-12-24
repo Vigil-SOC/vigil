@@ -35,9 +35,11 @@ from core.response.approval_service import (
     CarrierMismatch,
     FourEyesRefused,
     NotAFailedStep,
+    NotOutside,
     NotUndoable,
     StepAnswered,
     add_decision_answers,
+    answer_outside,
     deal_with_step,
     needs_you,
     screen_action,
@@ -130,6 +132,38 @@ class StepAnswer(BaseModel):
 
 class DealtWithResponse(BaseModel):
     answer: StepAnswer
+    recorded: bool = Field(
+        description="False when another person answered first: answer is theirs, the one that stands."
+    )
+
+
+class OutsideAnswerRequest(BaseModel):
+    answer: Literal["leave_released", "contain_again"] = Field(
+        description=(
+            "leave_released: the act stays no longer in force and the item ends; a reason "
+            "is required. contain_again: proposes the act on the same target as a "
+            "person's own ask, through the same gates as any proposal."
+        )
+    )
+    why: str = Field(
+        default="",
+        max_length=2000,
+        description="Kept with who and when. Required for leave_released.",
+    )
+
+
+class OutsideAnswer(BaseModel):
+    kind: Literal["left_released", "contain_again"]
+    by: str
+    at: str
+    why: str
+    action_id: Optional[str] = Field(
+        default=None, description="contain_again: the proposal it made."
+    )
+
+
+class OutsideAnswerResponse(BaseModel):
+    answer: OutsideAnswer
     recorded: bool = Field(
         description="False when another person answered first: answer is theirs, the one that stands."
     )
@@ -373,6 +407,7 @@ class NeedsYouItem(BaseModel):
         "blocked",
         "open_case",
         "failed_step",
+        "released_outside",
     ] = Field(
         description=(
             "recommendation: a pending action nothing in Vigil executes, answered by "
@@ -388,7 +423,11 @@ class NeedsYouItem(BaseModel):
             "failed_step: a containment or drafted fix that failed, a release owed for "
             "an hour, or an act the tool never confirmed for a day; its source_id is "
             "the action. Answered with Run again (run_again_id) or Mark dealt with "
-            "(POST /approvals/{source_id}/dealt-with)."
+            "(POST /approvals/{source_id}/dealt-with). "
+            "released_outside: a confirmed containment the tool shows released that Vigil "
+            "did not release, or that the tool no longer has by its own ID; its source_id "
+            "is the act. Answered with Leave it released or Contain it again "
+            "(POST /approvals/{source_id}/released-outside)."
         )
     )
     source_id: str
@@ -497,9 +536,15 @@ class NeedsYouItem(BaseModel):
         ),
     )
 
-    step: Optional[Literal["failed", "owed", "unconfirmed", "interrupted"]] = Field(
+    step: Optional[
+        Literal["failed", "owed", "unconfirmed", "interrupted", "released", "gone"]
+    ] = Field(
         default=None,
-        description="failed_step: what went wrong: it failed; its release is owed; the tool never confirmed it; or it was set going and never answered.",
+        description="failed_step: what went wrong: it failed; its release is owed; the tool never confirmed it; or it was set going and never answered. released_outside: the tool shows it released, or no longer has it by its ID (gone: Vigil can't tell whether it was released).",
+    )
+    proposed_again_id: Optional[str] = Field(
+        default=None,
+        description="released_outside: a person's proposal to contain it again that still waits; Contain it again is not offered while it does.",
     )
     run_again_id: Optional[str] = Field(
         default=None,
@@ -511,11 +556,11 @@ class NeedsYouItem(BaseModel):
     )
     closed_case: bool = Field(
         default=False,
-        description="failed_step: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.",
+        description="failed_step or released_outside: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.",
     )
     can_decide: Optional[bool] = Field(
         default=None,
-        description="failed_step: whether the caller may Run again or Mark dealt with it (the decide permission, a person). Absent on a closed case's item.",
+        description="failed_step or released_outside: whether the caller may Run again, Mark dealt with, Leave it released or Contain it again (the decide permission, a person). Absent on a closed case's item.",
     )
     can_approve: Optional[bool] = Field(
         default=None,
@@ -707,6 +752,63 @@ async def mark_dealt_with(
     except ActionNotFound:
         raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
     except NotAFailedStep as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"answer": answer, "recorded": True}
+
+
+@router.post(
+    "/approvals/{action_id}/released-outside",
+    dependencies=_DECIDE,
+    response_model=OutsideAnswerResponse,
+    responses={
+        403: {
+            "description": "Not a person in the console: an agent or MCP client cannot answer."
+        },
+        409: {
+            "description": "Not a released-outside item waiting on a person, its case is closed, or a proposal to contain it again already waits."
+        },
+    },
+)
+async def answer_released_outside(
+    action_id: str,
+    request: OutsideAnswerRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """A person answers a containment released outside Vigil (#7014).
+
+    ``leave_released`` appends who, when and why to the action's own answers, ends the
+    item and leaves the act no longer in force. ``contain_again`` proposes the same act
+    on the same target as the person's own ask: it waits for approval like any
+    proposal, and the item ends when the target is contained again. Only a person
+    signed in to the console answers.
+    """
+    from core.cases.agent_closure import closer_is_person
+
+    if not closer_is_person():
+        raise HTTPException(
+            status_code=403,
+            detail="Only a person signed in to the console answers this",
+        )
+    why = request.why.strip()
+    if request.answer == "leave_released" and not why:
+        raise HTTPException(
+            status_code=422, detail="Say why: leaving it released needs a reason"
+        )
+    kind = "left_released" if request.answer == "leave_released" else "contain_again"
+    try:
+        answer = await asyncio.to_thread(
+            answer_outside,
+            action_id,
+            current_user.username,
+            getattr(current_user, "principal_id", None) or current_user.user_id,
+            kind,
+            why,
+        )
+    except StepAnswered as first:
+        return {"answer": first.answer, "recorded": False}
+    except ActionNotFound:
+        raise HTTPException(status_code=404, detail=f"Approval not found: {action_id}")
+    except NotOutside as e:
         raise HTTPException(status_code=409, detail=str(e))
     return {"answer": answer, "recorded": True}
 
