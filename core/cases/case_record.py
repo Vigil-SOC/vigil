@@ -742,12 +742,14 @@ def merge_record(
             principals.PERSON if legacy is not None or outside else "agent"
         )
         index = _journaled(entry, activities)
+        mark = payload.get("after_close")
         if index is None:
             text = _detail(entry, _trail_text(entry))
         else:
             journaled.add(index)
             words = combined.words(str(activities[index].get("description") or ""))
             text = _join(_trail_text(entry), _plain(words))
+            mark = mark or activities[index].get("after_close")
         rows.append(
             {
                 "id": f"trail:{entry['seq']}",
@@ -756,6 +758,7 @@ def merge_record(
                 "source": "audit_trail",
                 "chained": False,
                 "text": text,
+                "after_close": mark,
                 "_seq": 0,
             }
         )
@@ -794,6 +797,7 @@ def merge_record(
                 "chained": False,
                 "text": _plain(combined.words(str(activity.get("description") or "")))
                 or kind,
+                "after_close": activity.get("after_close"),
                 "_seq": 0,
             }
         )

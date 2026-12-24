@@ -1004,6 +1004,11 @@
   "nullable": true,
   "type": "character varying(16)"
  },
+ "column case_comments.after_close": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
  "column case_comments.attachment_ids": {
   "default": null,
   "nullable": true,

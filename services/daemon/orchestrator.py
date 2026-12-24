@@ -343,16 +343,19 @@ def _link_cases(case_a: str, case_b: str, notes: str) -> None:
     from core.auth.permissions import builtin_reader
     from core.cases.case_records_service import link_cases
     from core.storage.connection import get_db_manager
+    from core.storage.service import in_database
 
-    # Intake's own work: the built-in reader, which links restricted cases too.
+    # Intake's own work: the built-in reader, which links restricted cases too,
+    # on the Postgres cases whatever the demo toggle (#2236); nothing retries it.
     with builtin_reader(), get_db_manager().session_scope() as session:
         link_cases(
-            session,
+            in_database(session),
             case_a,
             case_b,
             relationship_type="related_to",
             created_by=ORCHESTRATOR_ACTOR,
             notes=notes,
+            wait=True,
         )
 
 
@@ -1446,8 +1449,16 @@ def _record_human_ask_document(
     """
     if not case_id or not document:
         return
-    from core.storage.models import CaseEvidence
+    from core.auth.permissions import builtin_reader
+    from core.storage.models import Case, CaseEvidence
+    from core.storage.service import case_for_write, in_database
 
+    # Through the gate (#6965), a restricted case included, as intake reaches it.
+    with builtin_reader():
+        if not isinstance(
+            case_for_write(in_database(session), case_id, wait=True), Case
+        ):
+            return
     now = utcnow()
     session.add(
         CaseEvidence(
