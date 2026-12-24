@@ -6,6 +6,7 @@ import { HoldButton } from '../../shared/HoldButton'
 import { ContainmentState, ContainmentTargets } from '../../shared/containment'
 import { canApprove, chosenCandidate, containmentOf, undoable, useOwnAccount, vendorName, type ContainmentCandidate } from '../../shared/containmentRead'
 import { CallArgs } from '../../shared/CallArgs'
+import { ContainmentReview } from '../../shared/ContainmentReview'
 import { StepScore } from '../../shared/StepScore'
 import { DispositionMark, RECORD_ACCEPT_BODY, recordAcceptTitle, rejectWords } from '../../shared/disposition'
 import { visibleText } from '../../shared/visibleText'
@@ -70,7 +71,7 @@ const FAIL = 'Could not update that decision'
  * The case's asks, one list, each by its disposition. Execution, undo and run-again
  * sit on the accepted row; an undo is a lift on that act, not a row of its own.
  */
-export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { caseId: string; needs: NeedsYouItem[]; refreshKey: number; onRefused: () => void }) {
+export function CaseRecommendations({ caseId, needs, refreshKey, onRefused, onAnswered }: { caseId: string; needs: NeedsYouItem[]; refreshKey: number; onRefused: () => void; onAnswered: () => void }) {
   const { can } = useAuth()
   const canDecide = can('post /api/approvals/{action_id}/undo')
   const offerOf = useDecisionOffer()
@@ -194,7 +195,10 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
     const of = undoesOf(a)
     if (of && !lifts.has(of)) lifts.set(of, a)
   }
-  if (asks.length === 0) {
+  // Due for review (#7015) and not among the asks above (a run carried it out): listed on its own.
+  const asked = new Set(asks.map((a) => a.action_id))
+  const unlisted = needs.filter((item) => item.kind === 'containment_review' && !item.restricted && !asked.has(item.source_id))
+  if (asks.length === 0 && unlisted.length === 0) {
     return failed ? (
       <section className="case-needs case-recs" aria-label="Recommendations">
         <p role="alert" className="needs-error">Could not load recommendations</p>
@@ -206,7 +210,22 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
 
   return (
     <section className="case-needs case-recs" aria-label="Recommendations">
-      <div className="needs-more">
+      {unlisted.length > 0 && (
+        <div className="needs-more">
+          <h3>Containment to review · {unlisted.length}</h3>
+          <ul aria-label="Containment to review">
+            {unlisted.map((item) => (
+              <li key={item.source_id}>
+                <div className="needs-row">
+                  <span className="needs-row-title">{visibleText(item.title)}</span>
+                </div>
+                <ContainmentReview item={item} onAnswered={onAnswered} buttonClass="btn neutral" />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {asks.length > 0 && <div className="needs-more">
         <h3>Recommendations · {asks.length}</h3>
         {failed && <p role="alert" className="needs-error">Could not refresh recommendations; this list may be out of date</p>}
         {error && <p role="alert" className="needs-error">{error}</p>}
@@ -313,6 +332,11 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
                   />
                 )}
                 {a.disposition === 'accepted' && !a.restricted && <Standing action={a} />}
+                {a.disposition === 'accepted' && !a.restricted && (() => {
+                  // Due for review (#7015): kept, given an end time or released, here beside the step.
+                  const review = needs.find((item) => item.kind === 'containment_review' && item.source_id === id && !item.restricted)
+                  return review && <ContainmentReview item={review} onAnswered={onAnswered} buttonClass="btn neutral" onCase />
+                })()}
                 {proposed && narrative && <p className="needs-row-reason">{narrative}</p>}
                 {proposed && rejecting === id && (
                   <form
@@ -344,7 +368,7 @@ export function CaseRecommendations({ caseId, needs, refreshKey, onRefused }: { 
             )
           })}
         </ul>
-      </div>
+      </div>}
       <ConfirmDialog
         open={confirming !== null}
         title={recordAcceptTitle(title)}

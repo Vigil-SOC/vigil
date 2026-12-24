@@ -6,14 +6,14 @@ would be offered to chat. Seeded as ``0150`` raised ``slack_send_alert``: the
 base row (``slack_slack_update_message``) and a copy for each instance that
 holds a copy of the send (``<instance>_slack_update_message``). A row already
 there, a person's, stays as it is. Each row added has its trail entry. Chains
-after ``0205_user_slack_id``.
+after ``0206_containment_review``.
 """
 
 from alembic import op
 from sqlalchemy import text
 
-revision = "0206_slack_update_irreversible"
-down_revision = "0205_user_slack_id"
+revision = "0207_slack_update_irreversible"
+down_revision = "0206_containment_review"
 
 BASE = "slack_slack_update_message"
 SEND = "slack_send_alert"
