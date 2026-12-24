@@ -23,7 +23,7 @@ import { ProviderError, stopCauseOf, type Cut, type Message, type Served, type T
 import { assemble, canonical, DEFAULT_FOLD, maskedMessage, prefixOf, renderFacts, withInstructions, windowCeiling, type FoldPolicy, type Prefix } from "./context.js";
 import { failuresOf, renderBrief, type Failed, type Phase, type Recorded } from "./brief.js";
 import { createHash } from "node:crypto";
-import { reasoned, redactCredentials, scannerFor, scrub, wrap } from "./security.js";
+import { personalDataMasking, reasoned, redactCredentials, scannerFor, scrub, wrap } from "./security.js";
 import type { State } from "./seams.js";
 import { errorFields, logger } from "./log.js";
 import { firstTerminal } from "../ledger/terminal.js";
@@ -73,6 +73,8 @@ export interface FrameSeen {
   tail: string | null;
   emit: Record<string, unknown> | null;
   input: string;
+  // Personal data was masked out of this input too.
+  personal: boolean;
 }
 
 // The one hash every reader of a frame agrees on: messages, tools and the
@@ -94,9 +96,10 @@ export function streamTurn<T, Kinds extends Record<string, unknown> = Record<nev
   return new Run<T, Kinds>(cfg, harness).execute();
 }
 
-// Credentials out of a part of a model call's input, in place; a second pass changes nothing.
-function mask<V>(value: V): V {
-  return redactCredentials(value).value;
+// Credentials (and personal data, when on) out of a part of a model call's input, in place;
+// a second pass changes nothing.
+function mask<V>(value: V, personal: boolean): V {
+  return redactCredentials(value, personal).value;
 }
 
 // For a caller that wants the outcome and nothing that happened on the way to it.
@@ -135,6 +138,9 @@ class Run<T, Kinds extends Record<string, unknown>> {
   // A submit call that did not match the schema: the emission turn starts from its correction.
   private refusedSubmit: { content: string; parsed: unknown; reason: string } | null = null;
   private readonly folder: Folder<Kinds>;
+  // The install-wide personal-data setting, read once as the turn starts so every part of
+  // its input is masked alike.
+  private personal = false;
 
   constructor(
     private cfg: TurnConfig,
@@ -164,7 +170,9 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // after reads the masked copy: the frame, the fold note, the recall query, the transcript.
     // Tool definitions, the run's spec and the sources of recall and facts stay as written.
     const { cfg } = this;
-    this.cfg = { ...cfg, task: mask(cfg.task), ...(cfg.history === undefined ? {} : { history: cfg.history.map(maskedMessage) }) };
+    this.personal = await personalDataMasking();
+    const personal = this.personal;
+    this.cfg = { ...cfg, task: mask(cfg.task, personal), ...(cfg.history === undefined ? {} : { history: cfg.history.map((one) => maskedMessage(one, personal)) }) };
     this.transcript.push(...(this.cfg.history ?? []));
 
     // Recalled once and rendered into the opening turn, never re-recalled per
@@ -178,7 +186,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       await this.recalled(),
       await this.facts(),
     );
-    this.prefix = { ...built, system: mask(built.system), recall: mask(built.recall), ...(built.facts === undefined ? {} : { facts: mask(built.facts) }) };
+    this.prefix = { ...built, system: mask(built.system, personal), recall: mask(built.recall, personal), ...(built.facts === undefined ? {} : { facts: mask(built.facts, personal) }) };
 
     const reserved = submit ? this.cfg.answer_within_cap === true : schema === null && this.cfg.max_turns > 0;
     this.searches = reserved ? Math.max(0, this.cfg.max_turns - 1) : this.cfg.max_turns;
@@ -303,7 +311,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     const tool = this.tools.find((granted) => granted.id === parked.tool);
     if (tool === undefined) return null;
     const call: ToolCall = { id: `call_${parked.checkpoint_id}`, tool: tool.id, args: parked.args };
-    this.transcript.push(maskedMessage({ role: "assistant", content: "", tool_calls: [call] }));
+    this.transcript.push(maskedMessage({ role: "assistant", content: "", tool_calls: [call] }, this.personal));
     const measured = await this.invoke(tool, call.args, call.id, parked.checkpoint_id);
     yield* this.record(call, measured.result, parked.checkpoint_id, measured.duration_ms, measured.redacted);
     if (this.cfg.park_on_denial === true && !measured.result.ok && measured.result.failure.kind === "denied") {
@@ -386,7 +394,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
         return submitted === undefined ? null : this.accepted(submitted);
       }
 
-      this.transcript.push(maskedMessage({ role: "assistant", content: turn.content, tool_calls: asked }));
+      this.transcript.push(maskedMessage({ role: "assistant", content: turn.content, tool_calls: asked }, this.personal));
       for (const call of asked) {
         const tool = this.tools.find((granted) => granted.id === call.tool);
         if (tool === undefined) {
@@ -441,7 +449,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
           blockers: phase === "searching" ? ((await this.cfg.blockers?.(this.searches - this.turns - 1)) ?? []) : [],
         });
     const joined = [brief, ask].filter((part) => part !== "").join("\n\n");
-    return joined === "" ? null : mask(joined);
+    return joined === "" ? null : mask(joined, this.personal);
   }
 
   // A record that cannot be read is a fact the model is told, not a run that fails: the record is its
@@ -576,6 +584,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
         checkpointId === undefined ? undefined : { runId: this.cfg.run_id, checkpointId },
         callId,
       ),
+      this.personal,
     );
     // The model is told what it sent that was not taken.
     if (value.ok && dropped.length > 0) return finish({ ...value, rows: [...value.rows, { ignored: dropped }], rowCount: value.rowCount + 1 }, redacted);
@@ -650,7 +659,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // A run the cap stopped answers over its open record, told what it spent and that searching is over.
     let tail = refused === null ? EMIT_ASK : corrected(refused.content, refused.reason, refused.parsed === undefined && cutOff(refused.content));
     // The schema is shown masked; the answer is still held to the schema as written.
-    const shown = mask(schema);
+    const shown = mask(schema, this.personal);
 
     // The last attempt's emission when it parsed but missed the schema: a caller may keep what in it is sound.
     let rejectedValue: unknown;
@@ -831,6 +840,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       tail,
       emit,
       input: inputHash(request.messages, request.tools, emit),
+      personal: this.personal,
     };
   }
 

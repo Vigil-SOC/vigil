@@ -17,6 +17,7 @@ from core.llm.router.format import (
 )
 from core.llm.security import (
     PromptInjectionBlocked,
+    personal_data_masking,
     redact_credentials,
     scan_for_injection,
     wrap_tool_result,
@@ -381,17 +382,22 @@ def _pre_dispatch_sanitize(
     optionally block when ``PROMPT_INJECTION_BLOCK=true``.
 
     Returns the (possibly rewritten) ``messages`` and the system prompt. Sign-in
-    values (core/llm/credentials.json) in the system prompt and in every message's
+    values (core/llm/credentials.json), and personal data when its setting is on
+    (core/llm/personal_data.json), in the system prompt and in every message's
     content and tool-call arguments are masked in the copy sent; the caller's
     own records are untouched, and nothing else in a prompt is edited.
     """
 
-    system_prompt = redact_credentials(system_prompt)
+    # The setting read once, so one request is masked alike.
+    personal = personal_data_masking()
+    system_prompt = redact_credentials(system_prompt, personal)
     messages = [
         {
             **m,
             **{
-                k: redact_credentials(m[k]) for k in ("content", "tool_calls") if k in m
+                k: redact_credentials(m[k], personal)
+                for k in ("content", "tool_calls")
+                if k in m
             },
         }
         for m in messages
