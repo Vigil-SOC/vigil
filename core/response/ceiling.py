@@ -67,6 +67,8 @@ ACT = "act"
 ASSIST = "assist"
 TIERS = (ACT, ASSIST)
 AGREEMENT_WINDOW = timedelta(days=30)
+# The case lists a lowering records on the entry (``counted``): what counted against it.
+_COUNTED = ("disagreed", "false_closed")
 RELEASED_PER_HOUR = 10
 RELEASED_PER_HOUR_MAX = 1000
 
@@ -704,8 +706,12 @@ def ceiling_read() -> dict[str, Any]:
         "stopped_by_label": (
             labels.get(stored.stopped_by) if stored.stopped_by else None
         ),
+        # ``counted`` names cases, some of which this reader may not read: it stays off the wire.
         "workflows": {
-            wid: {**entry, "by_label": labels.get(entry.get("by"))}
+            wid: {
+                **{k: v for k, v in entry.items() if k != "counted"},
+                "by_label": labels.get(entry.get("by")),
+            }
             for wid, entry in stored.workflows.items()
         },
         "held": held_for_ceiling(),
@@ -1012,13 +1018,31 @@ def _false_close_above(tally: dict, floor: int) -> bool:
     return low > round((100 - floor) / 100, 4)
 
 
+def counted_cases(tally: Optional[dict]) -> Optional[dict[str, list]]:
+    """The cases behind a tally's disagreements and false closes; None when no case."""
+    ids = (tally or {}).get("case_ids") or {}
+    found = {key: sorted(set(ids.get(key) or ())) for key in _COUNTED}
+    return found if any(found.values()) else None
+
+
+def holds_raise(entry: Mapping[str, Any], tally: dict) -> bool:
+    """A person's raise holds until a case that was not counted at the lowering
+    disagrees. An entry that records no cases is judged as always."""
+    counted = entry.get("counted")
+    if not counted:
+        return False
+    seen = {c for key in _COUNTED for c in counted.get(key) or ()}
+    now = counted_cases(tally) or {}
+    return all(c in seen for key in _COUNTED for c in now.get(key, ()))
+
+
 def agreement_by_workflow(session) -> tuple[dict[str, dict], str]:
     """Each workflow's 30-day agreement tally, with its ``by_model`` split, and
-    the window's end."""
+    the window's end. Each tally also names the cases behind it (``case_ids``)."""
     from core.reporting.analytics_service import agent_agreement
 
     end = utcnow()
-    scored = agent_agreement(session, end - AGREEMENT_WINDOW, end)
+    scored = agent_agreement(session, end - AGREEMENT_WINDOW, end, with_cases=True)
     tallies = {t["workflow_id"]: t for t in scored["by_workflow"]}
     return tallies, end.isoformat()
 
@@ -1063,6 +1087,7 @@ def workflow_entry(
     model: Optional[str] = None,
     bar: Optional[float] = None,
     max_priority: Optional[str] = None,
+    counted: Optional[dict] = None,
 ) -> dict[str, Any]:
     entry = {
         "tier": tier,
@@ -1078,6 +1103,9 @@ def workflow_entry(
     # The model the tier was earned (or lost) on; absent when it was not resolved.
     if model:
         entry["model"] = model
+    # The cases that counted at a lowering, so a person's raise holds against them (#7059).
+    if counted:
+        entry["counted"] = counted
     return entry
 
 
@@ -1191,6 +1219,11 @@ def set_workflow_tier(
         if entry is None:
             workflows.pop(workflow_id, None)
         else:
+            # The cases counted at Vigil's lowering stay with a person's raise, read
+            # from the locked row. Going back to the fleet drops them.
+            held = (current.workflows.get(workflow_id) or {}).get("counted")
+            if held and not entry.get("counted"):
+                entry = {**entry, "counted": held}
             workflows[workflow_id] = entry
         updated = replace(current, workflows=MappingProxyType(workflows))
         return updated, f"Autonomy of workflow {workflow_id} set"
@@ -1287,6 +1320,7 @@ def drop_below_floor() -> None:
         below: list[str] = []
         false_close: list[str] = []
         stamped: list[str] = []
+        lowered: dict[str, dict] = {}
 
         def change(current: Ceiling) -> tuple[Ceiling, str]:
             workflows = dict(current.workflows)
@@ -1306,15 +1340,30 @@ def drop_below_floor() -> None:
                 sampled = _false_close_above(tally, floor)
                 if not missed and not sampled:
                     continue
-                workflows[wid] = workflow_entry(
-                    ASSIST,
-                    floor,
-                    evidence,
-                    _SYSTEM,
-                    model,
-                    entry.get("bar"),
-                    entry.get("max_priority"),
-                )
+                # A person's raise holds until a case not yet counted disagrees.
+                if holds_raise(entry, tally):
+                    continue
+                why = [
+                    f"Agreement fell below the {floor}% floor" if missed else None,
+                    (
+                        "False-close interval above the complement of the floor"
+                        if sampled
+                        else None
+                    ),
+                ]
+                workflows[wid] = lowered[wid] = {
+                    **workflow_entry(
+                        ASSIST,
+                        floor,
+                        evidence,
+                        _SYSTEM,
+                        model,
+                        entry.get("bar"),
+                        entry.get("max_priority"),
+                        counted_cases(tally),
+                    ),
+                    "reason": "; ".join(w for w in why if w),
+                }
                 if missed:
                     below.append(wid)
                 if sampled:
@@ -1341,8 +1390,50 @@ def drop_below_floor() -> None:
         moved = sorted(set(below) | set(false_close))
         if moved:
             logger.warning("workflows dropped to Assist: %s", ", ".join(moved))
+        tell_leads(lowered)
     except Exception:  # noqa: BLE001 - a close never fails on this
         logger.exception("agreement floors not checked after a close")
+
+
+def tell_leads(lowered: Mapping[str, dict]) -> None:
+    """Tell every lead of each lowering, once it has committed. Never raises.
+
+    A workflow whose notice could not be sent says so on its entry, so Settings
+    shows it, and on the trail."""
+    from core.response import lowered_notice
+
+    unsent = []
+    for wid, entry in lowered.items():
+        try:
+            lowered_notice.send(wid, entry)
+        except Exception:  # noqa: BLE001 - the lowering stands
+            logger.exception("lowering of %s was not told to every lead", wid)
+            unsent.append((wid, entry["at"]))
+    if not unsent:
+        return
+    sent_wrong: list[str] = []
+
+    def change(current: Ceiling) -> tuple[Ceiling, str]:
+        workflows = dict(current.workflows)
+        for wid, at in unsent:
+            entry = workflows.get(wid)
+            # Only the lowering that was not told of; a later change replaced the rest.
+            if entry and entry.get("at") == at:
+                workflows[wid] = {**entry, "notice": NOTICE_NOT_SENT}
+                sent_wrong.append(wid)
+        reason = "Notice of a lowering not sent: " + ", ".join(sorted(sent_wrong))
+        return replace(current, workflows=MappingProxyType(workflows)), reason
+
+    def record(session: Any) -> None:
+        from core.auth import trail_events
+
+        for wid in sent_wrong:
+            trail_events.record(session, NOTICE_FAILED, actor=_SYSTEM, workflow_id=wid)
+
+    try:
+        _locked_update(change, _SYSTEM, record, gated=False)
+    except Exception:  # noqa: BLE001 - the lowering stands
+        logger.exception("unsent lowering notices were not recorded")
 
 
 _DROP_PENDING = "autonomy.drop_pending"
@@ -1541,6 +1632,8 @@ def _judge(
                     candidate,
                     entry.get("bar"),
                     entry.get("max_priority"),
+                    # The candidate's live tally; a replay holds no cases.
+                    counted_cases(model_tally(tallies.get(wid), candidate)),
                 ),
                 "from_model": model,
                 "reason": reason,
@@ -1618,8 +1711,10 @@ def judge_model_change(
             current.workflows, candidate, stamp, only, tallies, replay, window_end
         )
         results[:] = fresh
+        stored.update(workflows)
         return replace(current, workflows=MappingProxyType(workflows)), reason
 
+    stored: dict[str, dict] = {}
     try:
         # Only lowers or restamps: not held by a restore's write pause.
         _locked_update(change, _SYSTEM, gated=False)
@@ -1630,6 +1725,7 @@ def judge_model_change(
         logger.warning(
             "model change dropped workflows to Assist: %s", ", ".join(dropped)
         )
+        tell_leads({wid: stored[wid] for wid in dropped})
     return results
 
 
@@ -1734,6 +1830,9 @@ TOOL_CLASSIFIED = "autonomy.tool_classified"
 TOOL_PINNED = "autonomy.tool_pinned"
 TOOL_WITHDRAWN = "autonomy.tool_withdrawn"
 TOOL_BOUND = "autonomy.tool_bound"
+NOTICE_FAILED = "autonomy.notice_failed"
+# On the entry the notice could not be sent for (Settings says so).
+NOTICE_NOT_SENT = "not_sent"
 SHIPPED_BINDING = "shipped"
 _SYSTEM = "system"
 
