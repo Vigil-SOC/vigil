@@ -1378,7 +1378,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
             )}
           </section>
         )}
-        {!noAlerts && (
+        {!noAlerts && canSetup && (
           <section aria-label="Setup" id={HOME_SETUP_ID}>
             {sectionHead(
               'Get more from Vigil',
