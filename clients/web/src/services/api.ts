@@ -189,7 +189,7 @@ export const approvalsApi = {
     ),
 
   /** Release an executed isolation or enable a disabled account (#5060): runs at once, as you.
-   *  The reason goes into an analyst note the next run reads (#5273). */
+   *  The reason goes into an analyst note later runs read, once the tool confirms the undo (#6884). */
   undo: (actionId: string, reason?: string) =>
     afterWrite('needs-you', api.post(`/approvals/${actionId}/undo`, reason ? { reason } : {})),
 

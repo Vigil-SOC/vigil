@@ -1,0 +1,13 @@
+# The one paragraph a chat turn is given when the person it answers lacks
+# entities.clear (#6999). Appended to the system prompt per request, so plain
+# chat and every agent get it. Guidance only: what the person sees is decided by
+# core/auth/hidden_identities.py, never by what the model writes.
+guidance: |
+  The person you are answering works under a role that hides identities: names,
+  usernames, email addresses, internal hostnames and internal IP addresses are
+  replaced with pseudonyms before they read your answer, and a spelling the
+  check does not know may slip through. Describe the people and hosts you
+  mention by attribute (their role, zone, account type, what they did) rather
+  than by name or address. Finding IDs, case IDs, rule names and public
+  indicators are fine to name. You still work on the real values: use them in
+  your tool calls as you normally would.

@@ -22,7 +22,7 @@ from pydantic import (
     model_validator,
 )
 
-from core.auth.permissions import permission_gate
+from core.auth.permissions import covered, permission_gate
 from core.detections.inventory.catalog import rule_for_finding
 from core.findings.alert_outcomes import (
     TERMINAL_LABELS,
@@ -198,7 +198,9 @@ class FindingUpdateResponse(BaseModel):
 
 
 # exclude_unset: an envelope's absent payload keys must stay absent, not null.
+# Hides identities for a hidden caller, and refuses them `search` (#6994).
 @router.get("", response_model=FindingListResponse, response_model_exclude_unset=True)
+@covered(hides=True)
 def get_findings(
     severity: Optional[str] = Query(None),
     data_source: Optional[str] = Query(None),
@@ -267,6 +269,7 @@ def get_findings(
 @router.get(
     "/{finding_id}", response_model=FindingRecord, response_model_exclude_unset=True
 )
+@covered(hides=True)
 def get_finding(finding_id: str):
     """
     Get a specific finding by ID.
@@ -287,7 +290,9 @@ def get_finding(finding_id: str):
     return _annotate_states([finding])[0]
 
 
+# Counts by severity, source and state: no identity values.
 @router.get("/stats/summary", response_model=FindingsSummaryResponse)
+@covered
 def get_findings_summary(
     exclusions: ExclusionView = _SUMMARY_EXCLUSIONS_QUERY,
     state: Optional[FindingState] = _STATE_QUERY,

@@ -67,6 +67,34 @@ def check_named(case_id: str, restricted: bool, open_only: bool = False) -> None
             raise StartRefused(400, NOT_RESTRICTED.format(case_id=case_id))
         if open_only and case_restricted(case):
             raise StartRefused(409, TRY_RESTRICTED.format(case_id=case_id))
+        if case.status == "closed" and _from_console_or_agent():
+            raise StartRefused(409, _closed_detail(session, case_id))
+
+
+def _from_console_or_agent() -> bool:
+    """A person in the console (the cookie, or the dev-mode bypass) or a Vigil
+    agent or chat turn (signed tool claims). An API token or /mcp credential
+    still starts on a closed case, and its delivery leaves one note (#6966)."""
+    from core.auth.current_user import dev_principal
+    from core.auth.tool_principal import current_claims
+    from core.cases.agent_closure import CHANNEL_COOKIE, close_channel
+
+    return (
+        close_channel() == CHANNEL_COOKIE
+        or dev_principal.get() is not None
+        or current_claims() is not None
+    )
+
+
+def _closed_detail(session: Any, case_id: str) -> str:
+    from core.storage.models import CaseClosureInfo
+
+    info = session.get(CaseClosureInfo, case_id)
+    who = info and (info.closed_by_text or info.closed_by)
+    when = info and info.closed_at and info.closed_at.strftime("%Y-%m-%d %H:%M UTC")
+    by = f" by {who}" if who else ""
+    at = f" on {when}" if when else ""
+    return f"Case {case_id} was closed{by}{at}. Reopen it to run an investigation on it"
 
 
 def check_finding_open(finding_id: str) -> None:

@@ -1348,15 +1348,25 @@ def _agent_cannot_run(agent_id: str) -> Optional[str]:
         return None
 
 
-def _attach_finding(case_id: str, finding_id: str) -> bool:
-    """Link the finding to the case. False on any failure, never raises."""
+def _attach_finding(case_id: str, finding_id: str) -> Optional[bool]:
+    """Link the finding to the case. False on any failure, never raises. None
+    when the case closed after intake chose it: nothing is linked, and the
+    finding goes on as an unmatched one, linked to that case (#6966)."""
     from core.auth.permissions import builtin_reader
     from core.storage.service import DatabaseService
 
     try:
         # Intake attaches to a restricted case too: a built-in reader (#4354).
         with builtin_reader():
-            return bool(DatabaseService().add_finding_to_case(case_id, finding_id))
+            result = DatabaseService().add_finding_to_case(
+                case_id, finding_id, open_only=True
+            )
+        if getattr(result, "case_closed", False):
+            logger.info(
+                "Case %s closed before finding %s was attached", case_id, finding_id
+            )
+            return None
+        return bool(result)
     except Exception as e:
         logger.error(
             "Failed to attach finding %s to case %s: %s", finding_id, case_id, e
@@ -1475,6 +1485,8 @@ class Orchestrator:
     async def run(self, shutdown_event: asyncio.Event):
         """Main orchestrator entry point, called by SOCDaemon."""
         self._shutdown_event = shutdown_event
+        if get_settings().daemon_slack_enabled is not True:
+            await self._end_slack_warning()
 
         # The loops run whether AutoOps is on or off; only a launch reads the switch.
         loops = {
@@ -1718,7 +1730,10 @@ class Orchestrator:
         return self._live_setting("storm_threshold", int, self.config.storm_threshold)
 
     def _join_storm(
-        self, finding: Dict, trigger_id: Optional[int]
+        self,
+        finding: Dict,
+        trigger_id: Optional[int],
+        links: Optional[List[CaseMatch]] = None,
     ) -> tuple[bool, Optional[Storm]]:
         """``(held, storm)``. ``held``: the row is not launching (it joined its
         open storm case, or a read or attach failed and it stays queued).
@@ -1737,7 +1752,13 @@ class Orchestrator:
         if storm is None or storm.case_id is None:
             return False, storm
         case_id = storm.case_id
-        if not _attach_finding(case_id, finding_id):
+        attached = _attach_finding(case_id, finding_id)
+        if attached is None:
+            # Closed since: a new storm case, linked to it.
+            if links is not None:
+                links.append(_storm_match(case_id, storm.detection))
+            return False, storm._replace(case_id=None)
+        if not attached:
             logger.warning(
                 "Finding %s belongs to storm case %s but could not be attached; leaving queued",
                 finding_id,
@@ -1873,12 +1894,16 @@ class Orchestrator:
         entry: Dict[str, str],
         reason: str,
         keys: List[str],
-    ) -> bool:
+    ) -> Optional[bool]:
         """Attach a lead's finding to ``case_id``, write its ``lead`` entry and
         decide the row merged; a decoy read's step is then due on the case.
-        False when the attach failed (the row stays queued)."""
+        False when the attach failed (the row stays queued); None when the case
+        closed since (the lead goes on as if it had matched none)."""
         finding_id = finding.get("finding_id", "unknown")
-        if not _attach_finding(case_id, finding_id):
+        attached = _attach_finding(case_id, finding_id)
+        if attached is None:
+            return None
+        if not attached:
             logger.warning(
                 "Finding %s leads to case %s but could not be attached; leaving queued",
                 finding_id,
@@ -1956,8 +1981,8 @@ class Orchestrator:
             f"Alert `{finding.get('title') or finding_id}` added: a hunt on "
             f"{', '.join(keys)} is already running"
         )
-        self._join_lead_case(case_id, finding, trigger_id, entry, reason, keys)
-        return True
+        joined = self._join_lead_case(case_id, finding, trigger_id, entry, reason, keys)
+        return joined is not None
 
     def _attach_if_covered(
         self,
@@ -2024,8 +2049,10 @@ class Orchestrator:
             return False
         until = min(due)
         reason = f"covered until {until.date().isoformat()}"
-        self._join_lead_case(newest.case_id, finding, trigger_id, entry, reason, keys)
-        return True
+        joined = self._join_lead_case(
+            newest.case_id, finding, trigger_id, entry, reason, keys
+        )
+        return joined is not None
 
     def _open_case_matched(self, row: Dict) -> Optional[str]:
         """The newest open Case a queued detection matches, or None. Never raises."""
@@ -2107,7 +2134,13 @@ class Orchestrator:
             if links is not None:
                 links += matches[:MAX_OPEN_LINKS]
             return False
-        if not _attach_finding(match.case_id, finding_id):
+        attached = _attach_finding(match.case_id, finding_id)
+        if attached is None:
+            # Closed since intake chose it: unmatched, and the new case links to it.
+            if links is not None:
+                links += [match, *(m for m in matches[:MAX_OPEN_LINKS] if m != match)]
+            return False
+        if not attached:
             logger.warning(
                 "Finding %s matches case %s but could not be attached; leaving queued",
                 finding_id,
@@ -2402,7 +2435,7 @@ class Orchestrator:
         if self._merge_if_overlaps(finding, trigger_id, open_links):
             return
         # Asked again: a storm case may have opened since this row was resolved.
-        held, storm = self._join_storm(finding, trigger_id)
+        held, storm = self._join_storm(finding, trigger_id, open_links)
         if held:
             return
         if storm is not None:
@@ -4124,6 +4157,13 @@ class Orchestrator:
         except Exception as e:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
 
+    async def _end_slack_warning(self) -> None:
+        """Slack case messages are switched off, so nothing would ever end a warning."""
+        try:
+            await asyncio.to_thread(slack_thread.forget, "slack")
+        except Exception:  # noqa: BLE001
+            logger.warning("Slack delivery warning not ended", exc_info=True)
+
     async def _send_chat_for_notification(
         self,
         inv_id: Optional[str],
@@ -4136,6 +4176,8 @@ class Orchestrator:
         try:
             slack = get_settings().daemon_slack_enabled is True
             teams = is_integration_enabled("microsoft-teams")
+            if not slack:
+                await self._end_slack_warning()  # only the daemon sees this switch
             if not (slack or teams):
                 return
             # No reader check is possible on a channel: a restricted case's

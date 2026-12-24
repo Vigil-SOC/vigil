@@ -352,6 +352,17 @@ def _owners(session: Session, case: Case) -> List[str]:
     )
 
 
+def _may_restrict(session: Session, actor: Optional[Restricter]) -> None:
+    """A merge that changes the target's readers needs cases.restrict (#6996).
+    An actor with no user (an internal merge) is not a person's role to check."""
+    from core.auth.permissions import missing_permission
+
+    if actor is None or actor.user_id is None:
+        return
+    if missing := missing_permission(actor.user_id, "cases.restrict", session):
+        raise ReadersRefused(f"Permission denied: {missing} required", 403)
+
+
 def merge_readers(
     session: Session, target: Case, source: Case, actor: Optional[Restricter]
 ) -> None:
@@ -379,6 +390,7 @@ def merge_readers(
             return
         if actor is None or not actor.person_direct:
             raise ReadersRefused(PERSON_MUST_MERGE, 403)
+        _may_restrict(session, actor)
         _stamp(session, target, mine + added, teams + added_teams)
         session.flush()
         case_trail.append_case(
@@ -402,6 +414,7 @@ def merge_readers(
             f"set Unassigned on {open_side.case_id} or add them as readers first"
         )
     if not held:
+        _may_restrict(session, actor)
         readers = list(source.reader_principal_ids or [])
         source_teams = list(source.reader_team_ids or [])
         _stamp(session, target, readers, source_teams)

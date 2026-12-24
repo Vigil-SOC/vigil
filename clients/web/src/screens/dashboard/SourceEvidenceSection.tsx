@@ -108,6 +108,7 @@ const STATUS_MESSAGES: Record<Exclude<SourceEvidence['status'], 'available'>, st
   not_in_artifact: 'Source evidence was not included in the ingested artifact.',
   redacted: 'Source evidence is present but was redacted before ingestion.',
   invalid: 'Source evidence was present but did not match the declared schema.',
+  hidden: 'The raw source event is hidden: your role hides identities.',
 }
 
 export function SourceEvidenceSection({ evidence }: { evidence?: SourceEvidence }) {

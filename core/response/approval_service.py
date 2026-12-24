@@ -784,6 +784,61 @@ class ApprovalService:
             logger.error("DB error listing actions: %s", e)
             return []
 
+    def list_on_case(
+        self,
+        case_id: str,
+        statuses: Optional[Sequence[ActionStatus]] = None,
+        workflow_run_id: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> List[PendingAction]:
+        """The actions on ``case_id``, newest first, as the caller may see them.
+
+        Which actions are on a case is ``_case_ids_for_action``'s rule, as
+        ``needs_you`` applies it. SQL keeps the rows that could link to the case
+        by any of its links, and the rule decides among them in Python. The
+        case, the other filters and the caller's visibility all apply before
+        ``limit``, which counts returned actions only. A database error raises:
+        unlike ``list_actions``, an unreadable list is not an empty one.
+        """
+        stmt = select(ApprovalActionRow)
+        if statuses:
+            stmt = stmt.where(ApprovalActionRow.status.in_([s.value for s in statuses]))
+        if workflow_run_id:
+            stmt = stmt.where(ApprovalActionRow.workflow_run_id == workflow_run_id)
+        params = ApprovalActionRow.parameters
+        stmt = stmt.where(
+            or_(
+                params["case_ids"].contains([case_id]),
+                params["case_id"].astext == case_id,
+                ApprovalActionRow.workflow_run_id.in_(
+                    select(WorkflowRun.run_id).where(
+                        WorkflowRun.trigger_context["case_id"].astext == case_id
+                    )
+                ),
+                params["investigation_id"].astext.in_(
+                    select(Investigation.investigation_id).where(
+                        Investigation.case_id == case_id
+                    )
+                ),
+                # An alert of the action's is on this case.
+                text(
+                    "EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+                    "CASE WHEN jsonb_typeof(approval_actions.evidence) = 'array' "
+                    "THEN approval_actions.evidence ELSE '[]'::jsonb END) AS e(v) "
+                    "JOIN case_findings cf ON cf.finding_id = e.v "
+                    "WHERE cf.case_id = :case_id)"
+                ).bindparams(case_id=case_id),
+            )
+        ).order_by(ApprovalActionRow.created_at.desc())
+        with get_db_manager().session_scope() as session:
+            candidates = [
+                _row_to_pending(r) for r in session.execute(stmt).scalars().all()
+            ]
+        actions = on_case(candidates, case_id)
+        # Asked by case, a case the caller can't read has nothing to show.
+        actions = [a for a in screen_actions(actions) if not a.restricted]
+        return actions[:limit] if limit else actions
+
     def list_stale_pending(self, cutoff: datetime) -> List[str]:
         """Ids of pending actions created before ``cutoff``, oldest first.
 
@@ -1218,7 +1273,8 @@ class ApprovalService:
         reason: Optional[str] = None,
     ) -> PendingAction:
         """Insert the row that undoes an executed containment, approved by the
-        caller (#5060), with their ``reason`` on it and in an analyst note (#5273). ``build`` turns the original into the row's title and
+        caller (#5060), with their ``reason`` on it. The note waits for the tool's confirmation
+        (``confirm_undo``, #6884). ``build`` turns the original into the row's title and
         parameters, or says why it can't. No proposal is involved, so four-eyes
         does not apply.
 
@@ -1298,17 +1354,6 @@ class ApprovalService:
                     action_id=undo.action_id,
                     username=approved_by,
                 )
-                from core.response.proposal_targets import UNDONE_STATE
-                from core.response.reversals import write_reversal_note
-
-                write_reversal_note(
-                    session,
-                    row,
-                    by=approved_by,
-                    principal_id=approved_by_principal_id,
-                    reason=reason,
-                    undo_verb=UNDONE_STATE.get(original.action_type, "undid"),
-                )
                 pending = _row_to_pending(undo)
         if refusal is not None or pending is None:
             raise NotUndoable(refusal or f"{action_id} could not be undone")
@@ -1316,6 +1361,51 @@ class ApprovalService:
             "Action %s undoes %s, by %s", pending.action_id, action_id, approved_by
         )
         return pending
+
+    def confirm_undo(
+        self, action_id: str, result: Dict[str, Any], was: str
+    ) -> Optional[PendingAction]:
+        """An undo row the tool has confirmed (#6884): its record (from ``was``,
+        approved or executed), the original's change to its undone state and the
+        person's note, in one transaction, once. None when the row is no longer
+        ``was`` or another reader already confirmed it."""
+        from core.response.proposal_targets import UNDONE_STATE
+        from core.response.reversals import write_undo_note
+
+        db = get_db_manager()
+        with db.session_scope() as session:
+            row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+            if row is None or row.status != was:
+                return None
+            state = UNDONE_STATE.get(row.action_type)
+            if (row.execution_result or {}).get("state") == state:
+                return None
+            now = utcnow()
+            if was == ActionStatus.APPROVED.value:
+                row.status = ActionStatus.EXECUTED.value
+                row.executed_at = now
+                row.execution_result = result
+            else:
+                row.execution_result = {**(row.execution_result or {}), **result}
+            original = session.get(
+                ApprovalActionRow,
+                (row.parameters or {}).get("undoes"),
+                with_for_update=True,
+            )
+            if original is not None and original.status == ActionStatus.EXECUTED.value:
+                # One note per confirmed undo row (its own state, locked above);
+                # the original keeps the first undo that marked it.
+                if not (original.execution_result or {}).get("undone_by"):
+                    original.execution_result = {
+                        **(original.execution_result or {}),
+                        "state": state,
+                        "undone_by": action_id,
+                        "undone_at": now.isoformat(),
+                    }
+                session.flush()
+                write_undo_note(session, original, row, now)
+            session.flush()
+            return _row_to_pending(row)
 
     def claim_run(self, action_id: str, by: str) -> Optional[PendingAction]:
         """Mark an approved, unheld row running, once. None when it is not one,

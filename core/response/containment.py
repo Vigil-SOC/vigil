@@ -682,6 +682,13 @@ async def _carry_out(
                 f"{tool} answered {json.dumps(answer)[:500]}",
                 result,
             )
+        elif _confirms_undo(action, state):
+            updated = await asyncio.to_thread(
+                service.confirm_undo,
+                action.action_id,
+                result,
+                ActionStatus.APPROVED.value,
+            )
         else:
             updated = await asyncio.to_thread(
                 service.mark_executed, action.action_id, result
@@ -689,28 +696,14 @@ async def _carry_out(
     if updated is None or updated.status not in ("executed", "failed"):
         return updated or action
     record_execution(updated, by)
-    await _mark_undone(updated)
     await _settle(updated)
     return await read_state(updated, registry)
 
 
-async def _mark_undone(action: PendingAction) -> None:
-    """An undo row that reached its state: the original records it too."""
-    original = _undoes(action)
-    state = (action.execution_result or {}).get("state")
-    if not original or state != UNDONE_STATE.get(action.action_type):
-        return
-    await asyncio.to_thread(
-        ApprovalService().update_row,
-        original,
-        ActionStatus.EXECUTED.value,
-        None,
-        {
-            "state": state,
-            "undone_by": action.action_id,
-            "undone_at": utcnow().isoformat(),
-        },
-    )
+def _confirms_undo(action: PendingAction, state: Optional[str]) -> bool:
+    """An undo row whose act the tool reports done: the original, and the note,
+    are recorded with it (#6884)."""
+    return bool(_undoes(action)) and state == UNDONE_STATE.get(action.action_type)
 
 
 async def read_state(action: PendingAction, registry) -> PendingAction:
@@ -774,17 +767,25 @@ async def read_state(action: PendingAction, registry) -> PendingAction:
             {**result, "state": FAILED, "read": answer},
         )
     else:
-        updated = await asyncio.to_thread(
-            service.update_row,
-            action.action_id,
-            ActionStatus.EXECUTED.value,
-            None,
-            {"state": state, "read": answer, "read_at": utcnow().isoformat()},
-        )
+        read = {"state": state, "read": answer, "read_at": utcnow().isoformat()}
+        if _confirms_undo(action, state):
+            updated = await asyncio.to_thread(
+                service.confirm_undo,
+                action.action_id,
+                read,
+                ActionStatus.EXECUTED.value,
+            )
+        else:
+            updated = await asyncio.to_thread(
+                service.update_row,
+                action.action_id,
+                ActionStatus.EXECUTED.value,
+                None,
+                read,
+            )
     if updated is None:
         return action
     record_execution(updated, result.get("run_by"))
-    await _mark_undone(updated)
     await _settle(updated)
     return updated
 
@@ -860,6 +861,57 @@ async def refresh_open(registry) -> None:
         logger.exception("containments not refreshed")
         return
     await asyncio.gather(*(_refresh(action, registry) for action in rows))
+
+
+# How long a case read waits on the vendor check. Under the console's 15 s limit
+# with room for the two reads of Vigil's own records around it.
+_CASE_CHECK_WAIT_S = 8.0
+_case_checks: Dict[str, "asyncio.Task[None]"] = {}
+
+
+async def _check_open(actions: List[PendingAction], registry) -> None:
+    registry = await live_registry(registry)
+    await asyncio.gather(*(_refresh(action, registry) for action in actions))
+
+
+def _check_done(case_id: str, task: "asyncio.Task[None]") -> None:
+    if _case_checks.get(case_id) is task:
+        del _case_checks[case_id]
+    if not task.cancelled() and task.exception():
+        logger.error(
+            "containments of %s not refreshed", case_id, exc_info=task.exception()
+        )
+
+
+async def refresh_case(case_id: str, actions: List[PendingAction], registry) -> None:
+    """Resolve the case's pending containments and re-read its requested ones.
+
+    Waits at most ``_CASE_CHECK_WAIT_S``. The check is not cancelled when the wait
+    ends: a late vendor answer is still recorded, for the next read to show. One
+    check per case runs at a time; a read that finds it running waits on it."""
+    try:
+        open_ = await asyncio.to_thread(
+            _readable,
+            [
+                a
+                for a in actions
+                if a.status == ActionStatus.PENDING.value
+                or (
+                    a.status == ActionStatus.EXECUTED.value
+                    and (a.execution_result or {}).get("state") == REQUESTED
+                )
+            ],
+        )
+    except Exception:  # noqa: BLE001 — the list stands without the refresh
+        logger.exception("containments of %s not screened", case_id)
+        return
+    if not open_:
+        return
+    task = _case_checks.get(case_id)
+    if task is None or task.done():
+        task = _case_checks[case_id] = asyncio.create_task(_check_open(open_, registry))
+        task.add_done_callback(lambda t: _check_done(case_id, t))
+    await asyncio.wait({task}, timeout=_CASE_CHECK_WAIT_S)
 
 
 # ---- The way back (#5060) --------------------------------------------------

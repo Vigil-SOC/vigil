@@ -86,13 +86,15 @@ class FindingLinkResult(NamedTuple):
     ``ok`` is true when the case and the finding both exist, so the finding is
     on the case afterwards. Intake reads that as success. ``attached`` is true
     only when this call inserted the link. A missing case and a missing finding
-    are separate: linking an unknown id is not a missing case.
+    are separate: linking an unknown id is not a missing case. ``case_closed``:
+    an ``open_only`` link found the case closed and linked nothing.
     """
 
     ok: bool
     attached: bool = False
     case_missing: bool = False
     finding_missing: bool = False
+    case_closed: bool = False
 
     def __bool__(self) -> bool:
         return self.ok
@@ -680,6 +682,7 @@ def append_to_case(
     entries: Dict[str, Any],
     *,
     wait: bool = False,
+    once: bool = False,
     **updates,
 ) -> Optional[Case]:
     """Add one entry to each named list column, read and written under the
@@ -688,20 +691,34 @@ def append_to_case(
     ``updates`` are other columns set in the same write (a title with its
     title-edit entry). One trail entry; an activity or step appended alone
     keeps its own index on it. The case, or None when there is none to write.
+
+    ``once`` skips an entry whose ``activity_type`` and ``details.run_id`` an
+    entry already there shares, so a repeated delivery writes nothing twice.
+    An activity added to a case closed before this transaction carries
+    ``after_close``: the standing close's ``closed_at`` (#6966).
     """
     case = case_for_write(session, case_id, wait=wait)
     if not isinstance(case, Case):
         return None
+    if once:
+        entries = {
+            column: entry
+            for column, entry in entries.items()
+            if not any(_same_run_entry(e, entry) for e in getattr(case, column) or [])
+        }
+        if not entries and not updates:
+            return case
     # An activity added to a closed case says so; not one written with a
-    # status change (the close itself, or the reopen).
+    # status change (the close itself, or the reopen), nor a close's own
+    # entries written just after it.
     activity = entries.get("activities")
     if (
         "status" not in updates
         and isinstance(activity, dict)
         and activity.get("activity_type") not in CLOSE_ACTIVITIES
-        and (mark := after_close_mark(closed_since(session, case)))
+        and (closed_at := _closed_before(session, case))
     ):
-        entries = {**entries, "activities": {**activity, "after_close": mark}}
+        entries = {**entries, "activities": {**activity, "after_close": closed_at}}
     for column, entry in entries.items():
         # A new list, so the old one stays as the trail's "before".
         items = [*(getattr(case, column) or []), entry]
@@ -710,6 +727,32 @@ def append_to_case(
         updates[column] = items
     write_case(session, case, updates)
     return case
+
+
+def _same_run_entry(have: Any, entry: Any) -> bool:
+    if not isinstance(have, dict) or not isinstance(entry, dict):
+        return False
+    run_id = (entry.get("details") or {}).get("run_id")
+    return (
+        run_id is not None
+        and have.get("activity_type") == entry.get("activity_type")
+        and (have.get("details") or {}).get("run_id") == run_id
+    )
+
+
+def _closed_before(session, case: Case) -> Optional[str]:
+    """The standing close's ``closed_at``, when the case was closed before this
+    transaction began: a close's own entries, written with it, are not late."""
+    if case.status != "closed":
+        return None
+    closed_at = session.scalars(
+        select(CaseClosureInfo.closed_at).where(
+            CaseClosureInfo.case_id == case.case_id,
+            CaseClosureInfo.closed_at
+            < func.timezone("UTC", func.transaction_timestamp()),
+        )
+    ).first()
+    return closed_at.isoformat() + "Z" if closed_at else None
 
 
 class DatabaseService:
@@ -1688,6 +1731,7 @@ class DatabaseService:
         *,
         session=None,
         wait: bool = False,
+        once: bool = False,
         **updates,
     ) -> Optional[bool]:
         """Add one entry to each list in ``entries`` (column -> entry), under
@@ -1697,7 +1741,12 @@ class DatabaseService:
         write failed.
         """
         with self._scope(session) as session:
-            if append_to_case(session, case_id, entries, wait=wait, **updates) is None:
+            if (
+                append_to_case(
+                    session, case_id, entries, wait=wait, once=once, **updates
+                )
+                is None
+            ):
                 logger.warning(f"Case not found: {case_id}")
                 return None
             return True
@@ -1802,7 +1851,13 @@ class DatabaseService:
 
     @default_on_error(False, passthrough=case_trail_hook.RAISED)
     def add_finding_to_case(
-        self, case_id: str, finding_id: str, *, session=None, wait: bool = False
+        self,
+        case_id: str,
+        finding_id: str,
+        *,
+        session=None,
+        wait: bool = False,
+        open_only: bool = False,
     ) -> FindingLinkResult | bool:
         """
         Link one finding to a case.
@@ -1816,6 +1871,8 @@ class DatabaseService:
             session: The caller's session, so the link and the index write
                 commit together; None owns one here.
             wait: Wait for the case without a limit (``case_for_write``).
+            open_only: Link nothing to a closed case, for intake: a case that
+                closed after intake chose it (#6966).
 
         Returns:
             A ``FindingLinkResult``. False only when the write itself failed.
@@ -1825,6 +1882,8 @@ class DatabaseService:
             if not isinstance(case, Case):
                 logger.warning(f"Case not found: {case_id}")
                 return FindingLinkResult(ok=False, case_missing=True)
+            if open_only and case.status == "closed":
+                return FindingLinkResult(ok=False, case_closed=True)
             if session.get(Finding, finding_id) is None:
                 logger.warning(f"Finding not found: {finding_id}")
                 return FindingLinkResult(ok=False, finding_missing=True)

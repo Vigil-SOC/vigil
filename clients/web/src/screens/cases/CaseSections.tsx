@@ -580,7 +580,7 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
                 {canWrite && (
                   <button
                     className="btn ghost mt-1.5"
-                    title={i.is_false_positive ? 'Clear the mark: alerts may join or link to this Case on it again' : 'No alert will join or link to this Case on this value'}
+                    title={i.is_false_positive ? 'Clear the mark: alerts may join or link to this Case on it again, and its Verdict in memory may list the value again' : 'No alert will join or link to this Case on this value. Unless the Case is closed as a false positive, its Verdict in memory won’t list this value, and hunts count it as already checked for a time'}
                     onClick={() => void mark(i)}
                   >
                     {i.is_false_positive ? 'Clear false positive' : 'Mark false positive'}
