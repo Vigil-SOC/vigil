@@ -28,6 +28,7 @@ from core.agents.mcp_tools import MCPFailure, execute_mcp_tool, split_tool_name
 from core.agents.search_ceiling import SearchAfterClose, cap_search_args
 from core.agents.tool_registry import (
     MANIFEST,
+    READ_PERMISSION_WRITES,
     execute_backend_tool,
     required_permission,
 )
@@ -134,7 +135,10 @@ def _not_in_try(body: InvokeRequest, registry: MCPRegistry) -> bool:
         except MCPFailure:
             return True
     if tool in own_tool_names():
-        return not (required_permission(tool) or "").endswith(".read")
+        return (
+            not (required_permission(tool) or "").endswith(".read")
+            or tool in READ_PERMISSION_WRITES
+        )
     return not is_read(tool_classes([tool]).get(tool))
 
 
@@ -438,7 +442,7 @@ def _denial(claims: Claims, tool: str, args: Dict[str, Any]) -> Optional[str]:
         )
         refusal = permission_refusal(needed) if needed else None
         return None if refusal is None else refusal["error"]
-    writes = not (permission or "").endswith(".read")
+    writes = not (permission or "").endswith(".read") or tool in READ_PERMISSION_WRITES
     return unattended_refusal(tool, writes=writes, run_id=claims.run_id, args=args)
 
 

@@ -14833,7 +14833,7 @@ export interface components {
              */
             needs_you: boolean;
             /** Needs You Group */
-            needs_you_group?: ("alarm" | "not_settled" | "held_dismissal") | null;
+            needs_you_group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge") | null;
             /** Needs You Reason */
             needs_you_reason?: string | null;
             /** Owner Cannot Read */
@@ -19770,9 +19770,9 @@ export interface components {
             finding_id?: string | null;
             /**
              * Group
-             * @description Which wait an open_case run ending is: an alarm, a run that did not settle, or a held dismissal. Absent on an ask and on a demo case.
+             * @description Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, or an agent's open challenge to a person's conclusion. Absent on an ask, a demo case and a restricted placeholder.
              */
-            group?: ("alarm" | "not_settled" | "held_dismissal") | null;
+            group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge") | null;
             /**
              * Hypotheses
              * @description A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.

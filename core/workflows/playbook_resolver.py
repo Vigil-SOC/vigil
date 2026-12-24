@@ -107,6 +107,9 @@ INVESTIGATE_CAPABILITIES = (
     "indicator_lookup",
     # Vigil's own case write, held to the run's own case (#6686).
     "add_case_ioc",
+    # A challenge to a person's conclusion on any case it reads (#7005). Bound by
+    # id, so the plugin's needs leave it out (pluginGrants).
+    "challenge_conclusion",
     # OpenCTI's graph, held when it is connected (OPTIONAL_CAPABILITIES).
     "intel_observable",
     "intel_indicator",
@@ -511,7 +514,7 @@ def _approvals_of(tools: List[Dict[str, Any]]) -> List[str]:
 # by Vigil's own line saying so. An unclassified outside tool is not marked: it may
 # be a read.
 def _mark_writes(tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    from core.agents.tool_registry import TOOL_PERMISSIONS
+    from core.agents.tool_registry import READ_PERMISSION_WRITES, TOOL_PERMISSIONS
     from core.integrations.mcp import in_process
 
     names = [tool["id"] for tool in tools]
@@ -522,7 +525,10 @@ def _mark_writes(tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         or (
             hint is None
             and name in TOOL_PERMISSIONS
-            and not TOOL_PERMISSIONS[name].endswith(".read")
+            and (
+                not TOOL_PERMISSIONS[name].endswith(".read")
+                or name in READ_PERMISSION_WRITES
+            )
         )
     }
     outside = {
@@ -694,6 +700,9 @@ HUNT_CAPABILITIES = (
     # The host or address a hunt is about, from an EDR or a system of record.
     "host_record",
 )
+# A hunt's alone, not adjudicate's, which executes nothing (#7005): a challenge to a
+# person's conclusion its evidence contradicts. Bound by id, so no plugin need.
+HUNT_ONLY_CAPABILITIES = ("challenge_conclusion",)
 
 # Needs a run of any kind holds when the deployment answers them and goes without
 # otherwise, with no blind spot journalled: an opt-in integration that is not
@@ -1028,7 +1037,10 @@ def resolve_hunt(
         playbook["site_telemetry"] = telemetry
 
     hunt_budgets, hunt_thresholds = _hunt_config_limits()
-    tools = _bound_capabilities(list(HUNT_CAPABILITIES), _tool_catalogue(registry))
+    catalogue = _tool_catalogue(registry)
+    tools = _bound_capabilities(list(HUNT_CAPABILITIES), catalogue)
+    if definition.run_kind == "hunt":
+        tools += _bound_capabilities(list(HUNT_ONLY_CAPABILITIES), catalogue)
     provided = {tool.get("provides") for tool in tools}
     # The enabled source behind each capability that bound nothing, for its blind spot.
     sources = enabled_sources([c for c in HUNT_CAPABILITIES if c not in provided])

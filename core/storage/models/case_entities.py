@@ -869,6 +869,11 @@ class CaseClosureInfo(Base):
         String(16), nullable=True
     )
 
+    # An agent's challenge to the person's conclusion on this row (#7005): what it
+    # would conclude, its evidence, its runs and the conclusion as it stood
+    # (CaseWorkflowService.challenge). Null when none was raised.
+    challenge: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+
 
 class CaseEscalation(Base):
     """
