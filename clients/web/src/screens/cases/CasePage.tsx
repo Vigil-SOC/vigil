@@ -41,7 +41,6 @@ import { useAuth } from '../../contexts/AuthContext'
 import type { CaseRecord } from '../../data/data'
 import { RestrictedMark, useReaderNames } from './RestrictCase'
 import { OwnerFix, PersonPicker, isOwnerNotCurrent, usePeople, onTeam } from '../../shared/people'
-import { ReopenReasonField } from '../../shared/reopenReason'
 import { REOPEN_REASON_REQUIRED } from '../../shared/demoMode'
 import type { ChatSeed } from '../../shared/types'
 import Chat from '../../shell/Chat'
@@ -57,7 +56,8 @@ import { GuideCard } from './GuideCard'
 import type { Citation } from '../../shell/citations'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
-import { caseConflicts, errorDetail, OWNER_CANNOT_READ_NOTE, runLabel, timeLeft, when } from './caseFormat'
+import { CaseReopen, ClosedRefusal, closeRefused, ReopenPanel, type Refused } from './ClosedRefusal'
+import { caseConflicts, errorDetail, type CaseClosed, OWNER_CANNOT_READ_NOTE, runLabel, timeLeft, when } from './caseFormat'
 import {
   addedBy,
   agentRows,
@@ -1376,6 +1376,8 @@ export function CasePage({
   onChanged,
   onRefresh,
   onClaim,
+  claimRefused,
+  onClaimRefused,
   onMove,
   onRestrict,
 }: {
@@ -1424,6 +1426,9 @@ export function CasePage({
   onRefresh?: () => void
   /** Assign to me, when the caller may take this case. */
   onClaim?: () => void
+  /** An Assign to me the closed case refused (#6968), shown over the tabs until reopened or dismissed. */
+  claimRefused?: Refused | null
+  onClaimRefused?: (refused: Refused | null) => void
   /** Open the move dialog. A closed case does not. */
   onMove?: () => void
   /** Open the restrict dialog: restrict, change readers or lift. Set only with cases.restrict. */
@@ -1614,6 +1619,16 @@ export function CasePage({
   // The list maps every status other than open/investigating to closed, so a
   // `new` case must not use that fallback while the detail read is in flight.
   const closed = combinedState === 'closed' || (phase === 'ready' && !combinedState && c?.status === 'closed')
+  // Each time the case is seen reopened (here, in the edit dialog, or by someone else), any
+  // "Reopen and save" left on the page is cleared; the forms keep what was typed.
+  const [reopens, setReopens] = useState(0)
+  const wasClosed = useRef<boolean | null>(null)
+  const readClosed = phase === 'ready' ? closed : null // a re-read blanks the case first
+  useEffect(() => {
+    if (readClosed === null) return
+    if (wasClosed.current && !readClosed) setReopens((n) => n + 1)
+    wasClosed.current = readClosed
+  }, [readClosed])
   // A reason typed for a close that has since ended (reopened elsewhere) is not carried to the next close.
   useEffect(() => {
     if (!closed) { setReopenWhy(null); setReopenWhyErr('') }
@@ -2017,6 +2032,23 @@ export function CasePage({
     return true
   }
 
+  const sendReopen = async (sent: Schema<'CaseUpdate'>) => {
+    await casesApi.update(id, sent)
+    setAssessed(null)
+    setReopenOwner(null)
+    setReopenWhy(null)
+    onChanged()
+  }
+  // "Reopen and save" after a refused change (#6968): this Reopen; the refused write is sent again after it.
+  // The owner picked under "Owner when reopened" goes with it, as with the Reopen above.
+  const reopenWith = {
+    reopen: (reason: string, refusal: CaseClosed) => {
+      const owner = reopenOwner ?? storedOwner
+      return sendReopen({ status: 'open', reason, ...(owner !== storedOwner ? { assignee: owner } : {}), expected: closeRefused(refusal) })
+    },
+    reopens,
+  }
+
   const reopen = async (body?: Schema<'CaseUpdate'>) => {
     const why = (reopenWhy ?? '').trim()
     if (!body && !why) {
@@ -2037,11 +2069,7 @@ export function CasePage({
       expected: seenClose,
     }
     try {
-      await casesApi.update(id, sent)
-      setAssessed(null)
-      setReopenOwner(null)
-      setReopenWhy(null)
-      onChanged()
+      await sendReopen(sent)
     } catch (e) {
       const again = { ...sent, expected: undefined }
       if (refused(e, 'The case was not reopened: it changed after you looked.', () => void reopen(again))) return
@@ -2221,6 +2249,7 @@ export function CasePage({
   ) : null
 
   return (
+    <CaseReopen.Provider value={reopenWith}>
     <div className="detail-pane case-page">
       {caseRuns.map((ref) => (
         <RunReader key={ref.run_id} runId={ref.run_id} evidenceLimit={evidenceLimits[ref.run_id]} onRead={onRead} onLoader={onLoader} onSettled={onSettled} onReread={onReread} />
@@ -2358,6 +2387,11 @@ export function CasePage({
         />
       </div>
 
+      {claimRefused && (
+        <div className="case-refused-strip">
+          <ClosedRefusal refused={claimRefused} onDismiss={() => onClaimRefused?.(null)} />
+        </div>
+      )}
       {decideCount > 0 && tab !== 'Summary' && <NeedsStrip ask={needsAsk([...toDecide, ...proposedAsks])} onDecide={() => setTab('Summary')} />}
 
       <div className="case-stage">
@@ -2408,18 +2442,15 @@ export function CasePage({
                         </div>
                       )}
                       {canWrite && reopenWhy !== null && (
-                        <div className="case-reopen-why">
-                          <ReopenReasonField
-                            value={reopenWhy}
-                            onChange={(v) => { setReopenWhy(v); setReopenWhyErr('') }}
-                            error={reopenWhyErr}
-                            autoFocus
-                          />
-                          <div className="case-actions">
-                            <button type="button" className="btn ghost" onClick={() => { setReopenWhy(null); setReopenWhyErr('') }} disabled={busy}>Cancel</button>
-                            <button type="button" className="btn" onClick={() => void reopen()} disabled={busy}>Reopen</button>
-                          </div>
-                        </div>
+                        <ReopenPanel
+                          value={reopenWhy}
+                          onChange={(v) => { setReopenWhy(v); setReopenWhyErr('') }}
+                          error={reopenWhyErr}
+                          busy={busy}
+                          label="Reopen"
+                          onCancel={() => { setReopenWhy(null); setReopenWhyErr('') }}
+                          onSubmit={() => void reopen()}
+                        />
                       )}
                       {reopenStale && <OwnerFix owner={reopenStale} canChange={canAssign} onAssignToMe={member ? onClaim : undefined} />}
                     </div>
@@ -2663,6 +2694,7 @@ export function CasePage({
         onCite={openCite}
       />
     </div>
+    </CaseReopen.Provider>
   )
 }
 

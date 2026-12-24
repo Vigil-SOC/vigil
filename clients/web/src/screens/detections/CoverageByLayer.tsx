@@ -7,6 +7,7 @@ import {
   type LayerRun, type LayerRunId, type LayerSetAside, type LayerState, type LayerTechnique,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { UtcTime } from '../../shared/UtcTime'
 import { utcWhen } from '../../shared/utc'
 import CrownJewelPaths from './CrownJewelPaths'
@@ -116,6 +117,10 @@ export type Pick = { technique: string; layer: string } | { layer: string; techn
 /** Ids from a pasted list: split on commas, spaces or new lines; the server checks each. */
 const parseIds = (text: string) => [...new Set(text.split(/[\s,;]+/).map((t) => t.trim().toUpperCase()).filter(Boolean))]
 
+// Refusals in words: the server's own 403 text names the permission.
+const JEWEL_REFUSED = 'Crown jewel paths are not shown: your role can’t read the declared site.'
+const LAYER_REFUSED = 'The map by layer is not shown: your role can’t read detection rules.'
+
 export default function CoverageByLayer({ tactics: picked }: { tactics: string[] | null }) {
   const [scope, setScope] = useState<Scope>('all')
   const [pasted, setPasted] = useState('')
@@ -131,9 +136,9 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
   const [compareTo, setCompareTo] = useState('')
   const [records, setRecords] = useState<LayerRecord[]>([])
   const [onlyBy, setOnlyBy] = useState<string | null>(null)
-  // The crown jewel whose administrator paths to read (#6438): names need platform.read, so the picker is
-  // offered only to such a reader. jewels is null until the site is read, a string when it was not.
-  const canSite = useAuth().hasPermission('platform.read')
+  // The crown jewel whose administrator paths to read (#6438): names come from the declared site, so the
+  // picker is offered only where that read is allowed. jewels is null until the site is read, a string when it was not.
+  const canSite = useAuth().can('get /api/config/site')
   const [jewel, setJewel] = useState('')
   const [jewels, setJewels] = useState<string[] | string | null>(null)
   const [denied, setDenied] = useState<string | null>(null)
@@ -145,7 +150,7 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
       .then((res) => { if (live) setJewels((res.data.crown_jewels ?? []).map((j) => j.name)) })
       .catch((e) => {
         if (!live) return
-        if (e?.response?.status === 403) setDenied(errorText(e, 'Reading a crown jewel needs platform.read.'))
+        if (refusalOf(e) === 'permission') setDenied(JEWEL_REFUSED)
         else setJewels(errorText(e, 'The declared site did not load.'))
       })
     return () => { live = false }
@@ -169,14 +174,15 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
       })
       .catch((e) => {
         if (!live) return
-        if (jewel && e?.response?.status === 403) {
+        // The paths' own 403 names a permission rather than "Permission denied", so any refusal counts here.
+        if (jewel && refusalOf(e)) {
           // Refused the paths, not the map: drop the picker and read the map alone.
-          setDenied(errorText(e, 'Reading a crown jewel’s paths needs platform.read.'))
+          setDenied(JEWEL_REFUSED)
           setJewel('')
           return
         }
         setData(null)
-        setError(errorText(e, 'The map by layer did not load.'))
+        setError(refusalOf(e) === 'permission' ? LAYER_REFUSED : errorText(e, 'The map by layer did not load.'))
       })
       .finally(() => { if (live) setBusy(false) })
     return () => { live = false }
@@ -242,7 +248,7 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
         <span className="de-note" role="status">{busy ? 'Reading every layer…' : ''}</span>
       </div>
 
-      {error && <p className="de-lay-err" role="alert">{error} <button type="button" className="x1-link" onClick={() => setTries(tries + 1)}>Retry</button></p>}
+      {error === LAYER_REFUSED ? <p className="de-lay-msg" role="status">{error}</p> : error && <p className="de-lay-err" role="alert">{error} <button type="button" className="x1-link" onClick={() => setTries(tries + 1)}>Retry</button></p>}
 
       {denied && <p className="de-lay-msg">{denied}</p>}
       {typeof jewels === 'string' && <p className="de-lay-msg">The crown jewels could not be listed: {jewels}</p>}

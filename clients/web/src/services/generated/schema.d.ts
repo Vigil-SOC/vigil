@@ -19997,6 +19997,11 @@ export interface components {
              */
             storm_threshold: number;
             /**
+             * Unclaimed Alarm Minutes
+             * @default 30
+             */
+            unclaimed_alarm_minutes: number;
+            /**
              * Workdir Base
              * @default data/investigations
              */
@@ -20078,6 +20083,11 @@ export interface components {
              * @default 20
              */
             storm_threshold: number;
+            /**
+             * Unclaimed Alarm Minutes
+             * @default 30
+             */
+            unclaimed_alarm_minutes: number;
             /**
              * Workdir Base
              * @default data/investigations

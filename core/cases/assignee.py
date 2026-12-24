@@ -10,7 +10,7 @@ active, non-service person whose account is not deleted. Open work may be saved
 only with a current owner or none (#4263).
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Iterable, Literal, Optional
 
@@ -267,16 +267,23 @@ def _when(value: Any) -> Optional[datetime]:
         return None
 
 
-def handoff_due(handoff: dict) -> Optional[datetime]:
-    """When the handoff falls overdue: naive UTC, as stored."""
-    return _when(handoff.get("due_at"))
+def handoff_due(handoff: dict, minutes: int) -> Optional[datetime]:
+    """When the handoff falls overdue, naive UTC: handed over plus the current
+    unclaimed alarm timer (#7018), so a changed timer moves handovers already
+    waiting. None when the timer is 0 (off)."""
+    handed = _when(handoff.get("handed_at"))
+    if handed is None or minutes <= 0:
+        return None
+    return handed + timedelta(minutes=minutes)
 
 
-def handoff_view(handoff: Optional[dict], now: datetime) -> Optional[dict]:
+def handoff_view(
+    handoff: Optional[dict], now: datetime, minutes: int
+) -> Optional[dict]:
     """The read field for a live handoff: pending until its due time, then overdue."""
     if handoff is None:
         return None
-    due = handoff_due(handoff)
+    due = handoff_due(handoff, minutes)
     return {
         "recipient": handoff.get("recipient"),
         "hander": handoff.get("hander"),
@@ -303,8 +310,13 @@ def with_handoff(
                 )
             )
         }
+    minutes = 0
+    if any(stored.values()):
+        from core.orchestrator_settings import unclaimed_alarm_minutes
+
+        minutes = unclaimed_alarm_minutes(session)
     for row in rows:
-        row["handoff"] = handoff_view(stored.get(row.get("case_id")), now)
+        row["handoff"] = handoff_view(stored.get(row.get("case_id")), now, minutes)
     return rows
 
 
