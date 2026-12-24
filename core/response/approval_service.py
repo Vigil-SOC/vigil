@@ -3343,11 +3343,8 @@ def _challenge_entries(
         # The closer's name read live, so an erasure or rename reaches it.
         who = author
         would = str(challenge.get("conclusion") or "").replace("_", " ")
-        pieces = len(challenge.get("evidence") or [])
-        item["reason"] = (
-            f"Challenged: {who}'s {was}. An agent would conclude {would}"
-            + (f", on {pieces} pieces of evidence" if pieces > 1 else "")
-        )
+        # Short enough for a Home card's two lines; the evidence is on the case.
+        item["reason"] = f"Challenged: {who}'s {was}. An agent would conclude {would}"
         items.append(item)
     return items, set(found) & hidden
 
