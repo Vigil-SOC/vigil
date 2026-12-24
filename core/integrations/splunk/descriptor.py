@@ -20,6 +20,11 @@ def splunk_missing(config: Mapping[str, Any]) -> Tuple[str, ...]:
     return absent + tuple(f for f in ("username", "password") if not config.get(f))
 
 
+def splunk_unread_secrets(config: Mapping[str, Any]) -> Tuple[str, ...]:
+    """Secrets a save never sends: a token wins, so the password goes unread."""
+    return ("password",) if config.get("token") else ()
+
+
 _DOCS = "https://docs.splunk.com/Documentation/Splunk/latest/RESTREF/RESTprolog"
 
 

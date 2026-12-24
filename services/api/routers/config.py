@@ -107,6 +107,7 @@ from core.integrations.opensearch.descriptor import unread_secrets
 from core.integrations.readiness import evaluate, sources_settled
 from core.integrations.rss import client as rss_client
 from core.integrations.rss.descriptor import RSS
+from core.integrations.splunk.descriptor import SPLUNK, splunk_unread_secrets
 from core.integrations.sqs_relay.descriptor import SQS_RELAY
 from core.integrations.sqs_relay.fields import field_refusal as relay_refusal
 from core.intent import declared_dir
@@ -1812,11 +1813,13 @@ def set_integrations_config(
         missing = credentials_to_resupply(
             integration_id, stored.get("config") or {}, raw_config or {}
         )
-        # A secret an OpenSearch card's mode never reads (its form hides it) is
-        # not asked for, but dropped so it cannot follow the card to where it
-        # now connects.
-        if OPENSEARCH.id in (integration_id, base_of(integration_id)):
-            drop = [f for f in missing if f in unread_secrets(raw_config or {})]
+        # A secret an OpenSearch card's mode never reads (its form hides it), or
+        # a Splunk password a saved token outranks, is not asked for, but
+        # dropped so it cannot follow the card to where it now connects.
+        unread_of = {OPENSEARCH.id: unread_secrets, SPLUNK.id: splunk_unread_secrets}
+        reads = unread_of.get(base_of(integration_id) or integration_id)
+        if reads:
+            drop = [f for f in missing if f in reads(raw_config or {})]
             unread += [secret_fields_for(integration_id)[f] for f in drop]
             missing = [f for f in missing if f not in drop]
         if missing:
