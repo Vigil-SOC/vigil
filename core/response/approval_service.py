@@ -3464,6 +3464,7 @@ def _mark_arrived_after_close(
         actor=SETTLED_BY,
         principal=None,
         said=said,
+        late=True,
     )
 
 
@@ -3476,10 +3477,12 @@ def _mark_not_taken(
     actor: str,
     principal: Optional[str],
     said: str,
+    late: bool = False,
 ) -> None:
     """Write a close's Not taken on a locked pending row and one trail entry per
     case it names. ``settled_cases`` and the ``settled:`` reason are what
-    ``reopen_settled`` and ``disposition_of`` tell a close from an expiry by."""
+    ``reopen_settled`` and ``disposition_of`` tell a close from an expiry by.
+    ``late``: the ask arrived after the case closed, which its entry says."""
     kind = _kind_for_action(_row_to_pending(row))
     now = utcnow()
     row.status = ActionStatus.NOT_TAKEN.value
@@ -3501,6 +3504,7 @@ def _mark_not_taken(
             case_id=one,
             action_type=row.action_type,
             kind=kind,
+            arrived_after_close=late or None,
         )
 
 

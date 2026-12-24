@@ -13,7 +13,7 @@ from typing import Dict, List, Optional, Set
 from sqlalchemy.orm import Session
 
 from core.cases import case_trail
-from core.cases.case_records_service import readable_case
+from core.cases.case_records_service import case_to_read, case_to_write
 from core.config import vigil_path
 from core.exceptions import NotFoundError
 from core.storage.models import CaseAuditLog, CaseEvidence, CaseRelationship
@@ -156,7 +156,7 @@ class CaseEvidenceService:
         joined = session is not None
         try:
             with unit_of_work(session) as session:
-                readable_case(session, case_id)
+                case_to_write(session, case_id)
                 # Calculate file hashes if file exists
                 file_hash_md5 = None
                 file_hash_sha256 = None
@@ -256,13 +256,16 @@ class CaseEvidenceService:
         joined = session is not None
         try:
             with unit_of_work(session) as session:
-                readable_case(session, case_id)
+                # The custody list is read under the case's lock, so an entry
+                # added at the same moment is not written away.
+                case_to_write(session, case_id)
                 evidence = (
                     session.query(CaseEvidence)
                     .filter(
                         CaseEvidence.evidence_id == evidence_id,
                         CaseEvidence.case_id == case_id,
                     )
+                    .populate_existing()
                     .first()
                 )
 
@@ -318,7 +321,7 @@ class CaseEvidenceService:
             List of CaseEvidence objects
         """
         with unit_of_work(session) as session:
-            readable_case(session, case_id)
+            case_to_read(session, case_id)
             query = session.query(CaseEvidence).filter(CaseEvidence.case_id == case_id)
 
             if evidence_type:

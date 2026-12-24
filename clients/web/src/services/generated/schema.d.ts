@@ -14018,6 +14018,8 @@ export interface components {
          * @description CaseComment.
          */
         CaseCommentSchema: {
+            /** After Close */
+            after_close?: string | null;
             /** Attachment Ids */
             attachment_ids?: number[];
             /** Author */
@@ -14809,6 +14811,8 @@ export interface components {
         };
         /** CaseRecordRow */
         CaseRecordRow: {
+            /** After Close */
+            after_close?: string | null;
             /** At */
             at: string;
             /** Chained */

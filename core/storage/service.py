@@ -618,6 +618,37 @@ def case_for_write(session, case_id: str, *, wait: bool = False):
     return case
 
 
+def case_held(session, case: Case) -> Case:
+    """``case`` as a helper takes it whose caller took it through
+    ``case_for_write``: the row's lock is this transaction's already, so this
+    answers at once, and the read check stays the caller's (a helper that
+    narrows the readers must not lose the case it is writing)."""
+    session.execute(
+        select(Case.case_id).where(Case.case_id == case.case_id).with_for_update()
+    )
+    return case
+
+
+def closed_since(session, case) -> Optional[datetime]:
+    """When the close that stands on ``case`` was made, while the case is
+    closed; else None. Anything added now carries it as its After-close mark
+    (#6965), fixed when written: a reopen leaves the mark as it was."""
+    if not isinstance(case, Case) or case.status != "closed":
+        return None
+    closure = session.get(CaseClosureInfo, case.case_id)
+    return closure.closed_at if closure is not None else None
+
+
+# Activities that record the close itself, written just after it commits (a
+# run's close, the MCP close tool): never marked as added after it.
+CLOSE_ACTIVITIES = frozenset({"agent_run_closed", "case_closed"})
+
+
+def after_close_mark(at: Optional[datetime]) -> Optional[str]:
+    """The mark as stored on an entry: the close's time, ISO, UTC."""
+    return at.isoformat() + ("" if at.tzinfo else "Z") if at else None
+
+
 def in_database(session):
     """``session``, its gate taking the database row even in demo mode: for
     Vigil's own writers to cases that live in Postgres whatever the toggle
@@ -677,14 +708,17 @@ def append_to_case(
         }
         if not entries and not updates:
             return case
-    # Not on the save that reopens it.
-    reopens = updates.get("status") not in (None, "closed")
+    # An activity added to a closed case says so; not one written with a
+    # status change (the close itself, or the reopen), nor a close's own
+    # entries written just after it.
+    activity = entries.get("activities")
     if (
-        "activities" in entries
-        and not reopens
+        "status" not in updates
+        and isinstance(activity, dict)
+        and activity.get("activity_type") not in CLOSE_ACTIVITIES
         and (closed_at := _closed_before(session, case))
     ):
-        entries["activities"] = {**entries["activities"], "after_close": closed_at}
+        entries = {**entries, "activities": {**activity, "after_close": closed_at}}
     for column, entry in entries.items():
         # A new list, so the old one stays as the trail's "before".
         items = [*(getattr(case, column) or []), entry]
