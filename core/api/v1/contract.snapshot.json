@@ -6697,6 +6697,18 @@
             "title": "Case Ids",
             "type": "array"
           },
+          "case_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The title of case_id, when readable. Absent on caseless items and restricted placeholders.",
+            "title": "Case Title"
+          },
           "checkpoint_class": {
             "anyOf": [
               {
