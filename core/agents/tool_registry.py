@@ -32,6 +32,7 @@ from core.cases.case_handoff import (
     OwnerOffTeam,
     assignee_needs_assign,
     newly_set_owner,
+    note_owner,
     require_case_owner_on_team,
     require_owner_can_write,
     require_owner_on_team,
@@ -955,6 +956,15 @@ def create_case(
             data.delete_case(case["case_id"])
             return {"error": "Failed to create case"}
         case = data.get_case(case["case_id"]) or case
+    # The new owner is told, whoever created it (#7018). The case is committed.
+    if assignee and data.is_using_database():
+        try:
+            with service_session() as session:
+                note_owner(
+                    session, case_id=case["case_id"], previous=None, new=assignee
+                )
+        except Exception:  # noqa: BLE001 — the case stands without the notice
+            logger.exception("owner of new case %s not told", case["case_id"])
     # Tags are an edit after the case exists. The owner is on the creation entry.
     edits: Args = {}
     if tags:
@@ -1087,9 +1097,15 @@ def update_case(
         else None
     )
     held: Args = {}
+    # A new owner is told in the write's transaction (#7018).
+    handing = data.is_using_database() and bool(
+        newly_set_owner(case.get("assignee"), updates.get("assignee"))
+    )
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
-    with service_session() if change or guarded else nullcontext() as session:
+    with (
+        service_session() if change or guarded or handing else nullcontext()
+    ) as session:
         if guarded and updates:
             from core.storage.models import Case
             from core.storage.service import case_for_write
@@ -1113,6 +1129,13 @@ def update_case(
             case_id, entries, session=session, **updates
         ):
             return {"error": "Failed to update case"}
+        if handing and "assignee" in updates:  # a person's later edit may hold it
+            note_owner(
+                session,
+                case_id=case_id,
+                previous=case.get("assignee"),
+                new=updates["assignee"],
+            )
         if change:
             record_status_change(
                 session,

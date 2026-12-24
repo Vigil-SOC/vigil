@@ -546,6 +546,7 @@ export interface OrchestratorConfig {
   stale_threshold: number
   storm_threshold: number
   case_review_threshold: number
+  unclaimed_alarm_minutes: number
   workdir_base: string
 }
 
@@ -617,6 +618,7 @@ export const ORCHESTRATOR_DEFAULTS: OrchestratorConfig = {
   stale_threshold: 300,
   storm_threshold: 20,
   case_review_threshold: 50,
+  unclaimed_alarm_minutes: 30,
   workdir_base: 'data/investigations',
 }
 

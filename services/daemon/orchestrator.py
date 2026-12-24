@@ -278,6 +278,66 @@ def _on_restricted_case(inv_id: Optional[str], case_id: Optional[str] = None) ->
         return True
 
 
+# What send_chat did, kept on a handoff (#7018): no chat is switched on, the
+# case is restricted, every chat delivered, or one did not.
+CHAT_OFF, CHAT_RESTRICTED = "off", "restricted"
+CHAT_DELIVERED, CHAT_NOT_DELIVERED = "delivered", "not_delivered"
+
+
+async def _end_slack_warning() -> None:
+    """Slack case messages are switched off, so nothing would ever end a warning."""
+    try:
+        await asyncio.to_thread(slack_thread.forget, "slack")
+    except Exception:  # noqa: BLE001
+        logger.warning("Slack delivery warning not ended", exc_info=True)
+
+
+async def send_chat(
+    inv_id: Optional[str],
+    title: str,
+    message: str,
+    *,
+    case_id: Optional[str] = None,
+    run_id: Optional[str] = None,
+    with_title: bool = True,
+) -> str:
+    """Forward a notice to Slack and Teams through their MCP tools (#6224).
+
+    Never raises. Returns one of the ``CHAT_*`` outcomes.
+    """
+    try:
+        slack = get_settings().daemon_slack_enabled is True
+        teams = is_integration_enabled("microsoft-teams")
+        if not slack:
+            await _end_slack_warning()  # only the daemon sees this switch
+        if not (slack or teams):
+            return CHAT_OFF
+        # No reader check is possible on a channel: a restricted case's
+        # notices stay on its readers' bell (#4357).
+        if await asyncio.to_thread(_on_restricted_case, inv_id, case_id):
+            return CHAT_RESTRICTED
+        slack = slack and is_integration_enabled("slack")
+        if not (slack or teams):
+            return CHAT_OFF
+        outcomes = await slack_thread.send(
+            inv_id,
+            title,
+            message,
+            slack=slack,
+            teams=teams,
+            case_id=case_id,
+            run_id=run_id,
+            with_title=with_title,
+        )
+        delivered = all(o == "delivered" for o in outcomes)
+        return CHAT_DELIVERED if delivered else CHAT_NOT_DELIVERED
+    except Exception as e:
+        logger.warning(
+            "Chat notification for %s failed: %s", inv_id or run_id or case_id, e
+        )
+        return CHAT_NOT_DELIVERED
+
+
 # related_to: the type the case screen labels and an analyst's link defaults to.
 def _link_cases(case_a: str, case_b: str, notes: str) -> None:
     from core.auth.permissions import builtin_reader
@@ -1475,7 +1535,7 @@ class Orchestrator:
         """Main orchestrator entry point, called by SOCDaemon."""
         self._shutdown_event = shutdown_event
         if get_settings().daemon_slack_enabled is not True:
-            await self._end_slack_warning()
+            await _end_slack_warning()
 
         # The loops run whether AutoOps is on or off; only a launch reads the switch.
         loops = {
@@ -4146,13 +4206,6 @@ class Orchestrator:
         except Exception as e:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
 
-    async def _end_slack_warning(self) -> None:
-        """Slack case messages are switched off, so nothing would ever end a warning."""
-        try:
-            await asyncio.to_thread(slack_thread.forget, "slack")
-        except Exception:  # noqa: BLE001
-            logger.warning("Slack delivery warning not ended", exc_info=True)
-
     async def _send_chat_for_notification(
         self,
         inv_id: Optional[str],
@@ -4162,32 +4215,7 @@ class Orchestrator:
         run_id: Optional[str] = None,
     ):
         """Forward an urgent notice to Slack and Teams through their MCP tools (#6224)."""
-        try:
-            slack = get_settings().daemon_slack_enabled is True
-            teams = is_integration_enabled("microsoft-teams")
-            if not slack:
-                await self._end_slack_warning()  # only the daemon sees this switch
-            if not (slack or teams):
-                return
-            # No reader check is possible on a channel: a restricted case's
-            # notices stay on its readers' bell (#4357).
-            if await asyncio.to_thread(_on_restricted_case, inv_id, case_id):
-                return
-            slack = slack and is_integration_enabled("slack")
-            if slack or teams:
-                await slack_thread.send(
-                    inv_id,
-                    title,
-                    message,
-                    slack=slack,
-                    teams=teams,
-                    case_id=case_id,
-                    run_id=run_id,
-                )
-        except Exception as e:
-            logger.warning(
-                "Chat notification for %s failed: %s", inv_id or run_id or case_id, e
-            )
+        await send_chat(inv_id, title, message, case_id=case_id, run_id=run_id)
 
     # -------------------------------------------------------------------------
     # Database Helpers
