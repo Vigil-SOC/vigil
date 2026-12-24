@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
-import { errorText } from '../../shared/errorText'
+import { useActionFail } from './refused'
 import { orchestratorApi } from '../../services/api'
 
 /** The MITRE analyst's agent run; a skill it holds (attack-emulation unless named) states its goal. */
@@ -15,15 +15,15 @@ export default function Emulate({
   goal, className = 'de-link', skill = 'attack-emulation', label = 'Emulate', queued = 'Emulation queued',
   title = 'Run the MITRE analyst to emulate this on a listed host; its execute call waits for an approval', disabled = false,
 }: { goal: string; className?: string; skill?: string; label?: string; queued?: string; title?: string; disabled?: boolean }) {
-  const { hasPermission } = useAuth()
+  const { can } = useAuth()
+  const fail = useActionFail()
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<{ text: string; bad?: boolean } | null>(null)
-  if (!hasPermission('ai_chat.use') || !hasPermission('automation.read')) return null
   const go = () => {
     setBusy(true)
     orchestratorApi.investigate({ workflow_id: EMULATE_WORKFLOW, hypothesis: `${goal} Read the ${skill} skill.`, no_case: true })
       .then(() => setSaid({ text: queued }))
-      .catch((e) => setSaid({ text: errorText(e, 'The emulation was not queued.'), bad: true }))
+      .catch((e) => setSaid({ text: fail(e, 'The emulation was not queued.').text, bad: true }))
       .finally(() => setBusy(false))
   }
   if (said) {
@@ -33,6 +33,8 @@ export default function Emulate({
       </span>
     )
   }
+  // after said: a refusal stays in words once access is re-read and the button goes
+  if (!can('post /api/orchestrator/investigations')) return null
   return (
     <button type="button" className={className} disabled={busy || disabled} title={title} onClick={go}>
       {busy ? 'Queuing…' : label}

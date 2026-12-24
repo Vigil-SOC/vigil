@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, type FormEvent, type KeyboardEvent } 
 import { Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
+import { readFailure, useActionFail } from './refused'
 import { utcDayClock } from '../../shared/utc'
 import {
   detectionEngineeringApi,
@@ -112,7 +114,7 @@ export default function ProposedRules() {
         setListed(new Map(reads.flatMap((res) => (res.data as { rules: Listed[] }).rules.map((r) => [r.rule_id, r] as const))))
         setRulesError(null)
       })
-      .catch((e) => { setListed(null); setRulesError(errorText(e, 'no answer from the server')) })
+      .catch((e) => { setListed(null); setRulesError(refusalOf(e) ? readFailure(e, 'where each rule stands', '') : `Where each rule stands did not load: ${errorText(e, 'no answer from the server')}`) })
   }, [])
 
   useEffect(() => {
@@ -130,7 +132,7 @@ export default function ProposedRules() {
         setError(null)
         readRules(mine)
       })
-      .catch((e) => { if (live) setError(errorText(e, 'Proposed rules did not load.')) })
+      .catch((e) => { if (live) setError(readFailure(e, 'proposed rules', 'Proposed rules did not load.')) })
     return () => { live = false }
   }, [readRules])
 
@@ -187,7 +189,7 @@ export default function ProposedRules() {
         </div>
         {rulesError && (
           <p className="de-card-sub">
-            <span className="de-x-err" role="alert">Where each rule stands did not load: {rulesError}</span>{' '}
+            <span className="de-x-err" role="alert">{rulesError}</span>{' '}
             <button type="button" className="x1-link" onClick={() => readRules(rows)}>Try again</button>
           </p>
         )}
@@ -265,7 +267,13 @@ function decisionLine(main: RuleDetail | null, row: Listed | null, canWrite: boo
 /** The picked proposal and the rule copies attached to it; a copy no longer listed is null.
  * ``row`` is the followed copy's rule listing row (its hold and why it stays in shadow). */
 function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: Listed | null; onChanged: () => void; onDismissed: () => void }) {
-  const canWrite = useAuth().hasPermission('detections.write')
+  const { can } = useAuth()
+  // Each decision is offered on the route it posts to.
+  const allowed: Record<Decision, boolean> = {
+    dismiss: can('post /api/detection-engineering/proposals/{proposal_id}/reject'),
+    'switch-off': can('post /api/detection-rules/rules/{rule_id}/switch-off'),
+    revert: can('post /api/detection-rules/rules/{rule_id}/revert'),
+  }
   const [proposal, setProposal] = useState<Proposal | null>(null)
   const [rules, setRules] = useState<(RuleDetail | null)[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -282,7 +290,7 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
         setRules(reads.map((r) => (r.status === 'fulfilled' ? r.value.data : null)))
         setError(null)
       })
-      .catch((e) => { if (live) setError(errorText(e, 'This proposal did not load.')) })
+      .catch((e) => { if (live) setError(readFailure(e, 'this proposal', 'This proposal did not load.')) })
     return () => { live = false }
   }, [id])
   useEffect(load, [load])
@@ -307,9 +315,9 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
   const ended = endedBare(proposal)
   // Dismiss only once the run ended with no rule: a working run could still attach one, and
   // a reject does not stop a rule that is attached.
-  const decision: Decision | null = !canWrite
-    ? null
-    : ended ? 'dismiss' : !main ? null : main.stage === 'shadow' ? 'switch-off' : main.stage === 'live' ? 'revert' : null
+  // An open reason form follows the state, so what was typed stays if access changes under it.
+  const due: Decision | null = ended ? 'dismiss' : !main ? null : main.stage === 'shadow' ? 'switch-off' : main.stage === 'live' ? 'revert' : null
+  const decision = due && allowed[due] ? due : null
   const bare = proposal.run_id
     ? ended ? `The run ${ended} without saving a rule for this gap` : 'The run has not saved a rule for this gap yet'
     : 'No rule until a run drafts one'
@@ -344,14 +352,14 @@ function ProposalDetail({ id, row, onChanged, onDismissed }: { id: string; row: 
             </div>
           )}
         </div>
-        {(proposal.rule_ids.length > 0 || ended) && <p className="de-card-sub">{decisionLine(main, row, canWrite, ended)}</p>}
-        {decision === 'dismiss' && asking && (
-          <Decide action={decision} act={(reason) => detectionEngineeringApi.reject(proposal.proposal_id, reason)} onDone={(done) => (done ? onDismissed() : setAsking(false))} />
+        {(proposal.rule_ids.length > 0 || ended) && <p className="de-card-sub">{decisionLine(main, row, !!decision, ended)}</p>}
+        {due === 'dismiss' && asking && (
+          <Decide action={due} act={(reason) => detectionEngineeringApi.reject(proposal.proposal_id, reason)} onDone={(done) => (done ? onDismissed() : setAsking(false))} />
         )}
-        {decision && decision !== 'dismiss' && asking && main && (
+        {due && due !== 'dismiss' && asking && main && (
           <Decide
-            action={decision}
-            act={(reason) => (decision === 'switch-off' ? detectionRulesApi.switchOffRule : detectionRulesApi.revertRule)(main.rule_id, reason)}
+            action={due}
+            act={(reason) => (due === 'switch-off' ? detectionRulesApi.switchOffRule : detectionRulesApi.revertRule)(main.rule_id, reason)}
             onDone={(done) => (done ? changed() : setAsking(false))}
           />
         )}
@@ -618,26 +626,24 @@ const ASK: Record<Decision, { button: string; note: string; ask: string; failed:
   },
 }
 
-/** A refusal's message (a 422 sends it under ``detail.message``), else the usual text. */
-function refusal(err: unknown, fallback: string): string {
-  const detail = (err as { response?: { data?: { detail?: { message?: unknown } } } })?.response?.data?.detail
-  return typeof detail?.message === 'string' && detail.message ? detail.message : errorText(err, fallback)
-}
-
 /** Switch off (shadow), Revert to shadow (live) or Dismiss (a proposal whose run ended with
  * no rule): the reason is required and stays on the record; ``ASK`` says what follows each. */
 function Decide({ action, act, onDone }: { action: Decision; act: (reason: string) => Promise<unknown>; onDone: (changed: boolean) => void }) {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
+  // errorText reads a 422's ``detail.message``; a missing permission re-reads access and offers no Retry.
+  const fail = useActionFail()
   const ask = ASK[action]
   const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (refused) return
     if (!reason.trim()) { setError('Say why.'); return }
     setBusy(true)
     act(reason.trim())
       .then(() => onDone(true))
-      .catch((err) => { setError(refusal(err, ask.failed)); setBusy(false) })
+      .catch((err) => { const f = fail(err, ask.failed); setError(f.text); setRefused(f.refused); setBusy(false) })
   }
   return (
     <form className="de-x-form de-prop-ask" onSubmit={submit}>
@@ -645,7 +651,7 @@ function Decide({ action, act, onDone }: { action: Decision; act: (reason: strin
       <input className="de-x-in" aria-label="Reason" placeholder={ask.ask} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
       {error && <span className="de-x-err" role="alert">{error}</span>}
       <div className="de-x-actions">
-        <button type="submit" className={`btn de-x-btn ${ask.tone}`} disabled={busy}>{busy ? 'Saving…' : ask.button}</button>
+        {!refused && <button type="submit" className={`btn de-x-btn ${ask.tone}`} disabled={busy}>{busy ? 'Saving…' : ask.button}</button>}
         <button type="button" className="btn ghost de-x-btn" onClick={() => onDone(false)}>Cancel</button>
       </div>
     </form>

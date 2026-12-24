@@ -6,6 +6,8 @@ import { Empty, Failure } from '../shared/x1'
 import CoverageByLayer from './CoverageByLayer'
 import { CoverageLoading } from './DetectionsLoading'
 import Emulate from './Emulate'
+import { refusalOf } from '../../shared/decisionOffer'
+import { readFailure } from './refused'
 
 // The heat map is Alex Margaris's from the 1.x line (ProgramTab's HeatMap), here
 // with main's meaning of proven (an active SIEM copy passes Runs and Sees) and a
@@ -97,7 +99,7 @@ export default function CoverageMap({ goSettings }: { goSettings: (section: 'dat
     setError(null)
     detectionRulesApi.coverage()
       .then((res) => setCoverage(res.data))
-      .catch(() => setError('The coverage map did not load.'))
+      .catch((e) => setError(refusalOf(e) ? readFailure(e, 'the coverage map', '') : 'The coverage map did not load.'))
   }
   useEffect(load, [])
 

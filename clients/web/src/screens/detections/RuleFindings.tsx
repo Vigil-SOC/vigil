@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { errorText } from '../../shared/errorText'
+import { readFailure } from './refused'
 import { format } from 'date-fns'
 import { detectionRulesApi } from '../../services/api'
 
@@ -34,7 +34,7 @@ export default function RuleFindings({ ruleId, onOpen }: { ruleId: number; onOpe
     let live = true
     detectionRulesApi.ruleFindings(ruleId)
       .then((res) => { if (live) { setData(res.data as Listing); setError(null) } })
-      .catch((e) => { if (live) setError(errorText(e, 'Findings did not load.')) })
+      .catch((e) => { if (live) setError(readFailure(e, 'the findings this rule raised', 'Findings did not load.')) })
     return () => { live = false }
   }, [ruleId])
 

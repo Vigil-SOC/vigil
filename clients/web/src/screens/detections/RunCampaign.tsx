@@ -9,12 +9,12 @@ const CAMPAIGN = 'campaign-'
 const rolesOf = (s?: ApiSkill) => (s?.metadata?.roles ?? '').split(/\s+/).filter(Boolean)
 
 /** "Run a campaign": pick a campaign skill and a listed host for each of its roles, then
- * queue the MITRE analyst through Emulate with a brief naming each role's host. Hidden
- * without the host list (ai_autonomy.read), the skills (automation.read) and ai_chat.use,
- * and when no campaign is loaded or no host is listed. */
+ * queue the MITRE analyst through Emulate with a brief naming each role's host. Offered
+ * only when all three routes it calls would be allowed (the skills, the host list and
+ * queuing the run), and when a campaign is loaded and a host is listed. */
 export default function RunCampaign() {
-  const { hasPermission } = useAuth()
-  const allowed = hasPermission('ai_autonomy.read') && hasPermission('automation.read') && hasPermission('ai_chat.use')
+  const { can } = useAuth()
+  const allowed = can('get /api/skills') && can('get /api/autonomy/emulation') && can('post /api/orchestrator/investigations')
   const [campaigns, setCampaigns] = useState<ApiSkill[]>([])
   const [hosts, setHosts] = useState<string[]>([])
   const [open, setOpen] = useState(false)
@@ -24,7 +24,8 @@ export default function RunCampaign() {
   useEffect(() => {
     if (!allowed) return
     let live = true
-    // Either read failing leaves the control hidden: there is nothing to start.
+    // Either read failing leaves the control hidden: there is nothing to start. can() above
+    // already hides it from anyone these reads would refuse, so silence here hides no refusal.
     Promise.all([skillsApi.list(), autonomyApi.emulation()])
       .then(([skills, emulation]) => {
         if (!live) return

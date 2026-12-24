@@ -68,7 +68,7 @@ function rows(m: DetectionMetrics): Row[] {
 /** The rollout's five success metrics, a card under the stats strip: each a cell with
  * its number, a line in words and its target; "What these can't say" adds each one's
  * caveats, from the API's own unknown list. */
-export default function RolloutMetrics({ data, error, onRetry }: { data: DetectionMetrics | null; error: string | null; onRetry: () => void }) {
+export default function RolloutMetrics({ data, error, refused = false, onRetry }: { data: DetectionMetrics | null; error: string | null; refused?: boolean; onRetry: () => void }) {
   const [caveats, setCaveats] = useState(false)
   return (
     <section className="x1-card de-card de-rollout" aria-labelledby="de-rollout-title">
@@ -85,8 +85,8 @@ export default function RolloutMetrics({ data, error, onRetry }: { data: Detecti
       </div>
       {error && (
         <p className="de-rollout-err" role="alert">
-          <span title={error}>The rollout metrics didn’t load.</span>
-          <button type="button" className="x1-link" onClick={onRetry}>Retry</button>
+          {refused ? <span>{error}</span> : <span title={error}>The rollout metrics didn’t load.</span>}
+          {!refused && <button type="button" className="x1-link" onClick={onRetry}>Retry</button>}
         </p>
       )}
       {!data && !error && <RolloutLoading />}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
-import { errorText } from '../../shared/errorText'
+import { readFailure, useActionFail } from './refused'
 import { utcDayClock } from '../../shared/utc'
 import {
   detectionRulesApi, type Engagement, type EngagementCheck, type EngagementCrownJewel, type EngagementDraft,
@@ -33,8 +33,18 @@ const draftOf = (f: Form): EngagementDraft => ({
 })
 const formOf = (e: Engagement): Form => ({ name: e.name, start: toInput(e.start), end: toInput(e.end), scope: e.scope.join('\n'), hosts: '', attacker: e.attacker.join('\n') })
 
+type Mays = { record: boolean; change: boolean; end: boolean; steps: boolean }
+
 export default function Engagements() {
-  const canWrite = useAuth().hasPermission('detections.write')
+  const { can } = useAuth()
+  // Each write is offered on its own route; the form also checks each draft on the check route.
+  const canCheck = can('post /api/detection-rules/engagements/check')
+  const may: Mays = {
+    record: canCheck && can('post /api/detection-rules/engagements'),
+    change: canCheck && can('patch /api/detection-rules/engagements/{engagement_id}'),
+    end: can('post /api/detection-rules/engagements/{engagement_id}/end'),
+    steps: can('post /api/detection-rules/engagements/{engagement_id}/steps'),
+  }
   const [params, setParams] = useSearchParams()
   const picked = params.get('engagement')
   const pick = (id: string | null) => setParams((now) => {
@@ -54,17 +64,18 @@ export default function Engagements() {
   useEffect(() => {
     detectionRulesApi.engagements()
       .then((res) => { setList(res.data.engagements); setError(null) })
-      .catch((e) => setError(errorText(e, 'The engagements did not load.')))
+      .catch((e) => setError(readFailure(e, 'the engagements', 'The engagements did not load.')))
   }, [tick])
 
   return (
     <div className="de-lay de-eng" data-testid="engagements">
       <div className="de-lay-scope">
         <span className="de-note">An engagement records an attack Vigil did not start: its window, scope and attacker, then the attacker’s own steps, scored against what each layer raised. It authorizes nothing.</span>
-        {canWrite && !editing && <button type="button" className="btn primary" onClick={() => { setSaved(null); setEditing('new') }}>Record an engagement</button>}
+        {may.record && !editing && <button type="button" className="btn primary" onClick={() => { setSaved(null); setEditing('new') }}>Record an engagement</button>}
       </div>
       {saved && <p className="de-lay-msg" role="status">{saved}</p>}
-      {canWrite && editing && (
+      {/* an open form stays, with what was typed, if access changes under it */}
+      {editing && (
         <EngagementForm
           key={editing === 'new' ? 'new' : `change-${editing.engagement_id}`}
           current={editing === 'new' ? null : editing}
@@ -82,7 +93,7 @@ export default function Engagements() {
       {list && list.length > 0 && <EngagementList list={list} picked={picked} onPick={pick} />}
       {picked && (
         <EngagementView
-          key={picked} id={picked} tick={tick} others={(list ?? []).filter((e) => e.engagement_id !== picked)} canWrite={canWrite}
+          key={picked} id={picked} tick={tick} others={(list ?? []).filter((e) => e.engagement_id !== picked)} may={may}
           onChange={(e) => { setSaved(null); setEditing(e) }} onChanged={reload}
         />
       )}
@@ -127,6 +138,8 @@ function EngagementForm({ current, onCancel, onSaved }: {
   const [checkError, setCheckError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
+  const fail = useActionFail()
   const asked = useRef(0)
 
   // The server reads the draft as recording would, a moment after the last keystroke; only the newest answer counts.
@@ -135,7 +148,7 @@ function EngagementForm({ current, onCancel, onSaved }: {
     const t = setTimeout(() => {
       detectionRulesApi.checkEngagement(draftOf(form))
         .then((res) => { if (n === asked.current) { setCheck(res.data); setCheckError(null) } })
-        .catch((e) => { if (n === asked.current) { setCheck(null); setCheckError(errorText(e, 'The draft could not be checked.')) } })
+        .catch((e) => { if (n === asked.current) { setCheck(null); setCheckError(readFailure(e, 'the draft check', 'The draft could not be checked.')) } })
     }, 350)
     return () => clearTimeout(t)
   }, [form])
@@ -150,7 +163,7 @@ function EngagementForm({ current, onCancel, onSaved }: {
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     setTouched(new Set(['name', 'start', 'end', 'scope', 'attacker']))
-    if (busy) return
+    if (busy || refused) return
     setBusy(true)
     setError(null)
     const draft = draftOf(form)
@@ -173,7 +186,9 @@ function EngagementForm({ current, onCancel, onSaved }: {
         onSaved(r.engagement, r.crown_jewels, 'Recorded')
       }
     } catch (x) {
-      setError(errorText(x, 'It was not saved.'))
+      const f = fail(x, 'It was not saved.')
+      setError(f.text)
+      setRefused(f.refused)
     } finally {
       setBusy(false)
     }
@@ -219,7 +234,7 @@ function EngagementForm({ current, onCancel, onSaved }: {
       )}
       {error && <span className="de-x-err" role="alert">{error}</span>}
       <div className="de-eng-actions">
-        <button type="submit" className="btn primary" disabled={busy || !check}>{busy ? 'Saving…' : current ? 'Save' : 'Record'}</button>
+        {!refused && <button type="submit" className="btn primary" disabled={busy || !check}>{busy ? 'Saving…' : current ? 'Save' : 'Record'}</button>}
         <button type="button" className="btn ghost" onClick={onCancel}>Cancel</button>
       </div>
     </form>
@@ -227,8 +242,8 @@ function EngagementForm({ current, onCancel, onSaved }: {
 }
 
 /** One engagement: its record, the write actions, the import, and the result. */
-function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
-  id: string; tick: number; others: Engagement[]; canWrite: boolean; onChange: (e: Engagement) => void; onChanged: () => void
+function EngagementView({ id, tick, others, may, onChange, onChanged }: {
+  id: string; tick: number; others: Engagement[]; may: Mays; onChange: (e: Engagement) => void; onChanged: () => void
 }) {
   const [data, setData] = useState<EngagementResult | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -240,13 +255,14 @@ function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
   const [onlyBy, setOnlyBy] = useState<string | null>(null)
   const [ending, setEnding] = useState(false)
   const [endError, setEndError] = useState<string | null>(null)
+  const fail = useActionFail()
 
   useEffect(() => {
     let live = true
     setBusy(true)
     detectionRulesApi.engagement(id, { offset, limit: PAGE, ...(verdict ? { verdict } : {}), ...(compareTo ? { compare_to: compareTo } : {}) })
       .then((res) => { if (live) { setData(res.data); setError(null) } })
-      .catch((e) => { if (live) setError(errorText(e, 'Its result did not load.')) })
+      .catch((e) => { if (live) setError(readFailure(e, 'this engagement', 'Its result did not load.')) })
       .finally(() => { if (live) setBusy(false) })
     return () => { live = false }
   }, [id, offset, verdict, compareTo, tick])
@@ -261,7 +277,7 @@ function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
     setEnding(true)
     setEndError(null)
     detectionRulesApi.endEngagement(e.engagement_id).then(onChanged)
-      .catch((x) => setEndError(errorText(x, 'It was not ended.'))).finally(() => setEnding(false))
+      .catch((x) => setEndError(fail(x, 'It was not ended.').text)).finally(() => setEnding(false))
   }
   const paths = data.paths.filter((p) => p.steps.length)
   return (
@@ -269,10 +285,10 @@ function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
       <div className="de-cov-detail">
         <div className="de-cov-detail-head">
           <b>{e.name} · {open ? 'Open' : `Ended ${when(e.ended_at)} by ${e.ended_by ?? 'someone'}`}</b>
-          {canWrite && (
+          {(may.change || (open && may.end)) && (
             <span className="de-eng-actions">
-              <button type="button" className="btn ghost" onClick={() => onChange(e)}>Change</button>
-              {open && <button type="button" className="btn ghost" disabled={ending} onClick={end}>{ending ? 'Ending…' : 'End now'}</button>}
+              {may.change && <button type="button" className="btn ghost" onClick={() => onChange(e)}>Change</button>}
+              {open && may.end && <button type="button" className="btn ghost" disabled={ending} onClick={end}>{ending ? 'Ending…' : 'End now'}</button>}
             </span>
           )}
         </div>
@@ -281,7 +297,7 @@ function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
         <span>Attacker: {e.attacker.length ? <span className="x1-mono">{e.attacker.join(', ')}</span> : <span className="x1-muted">none declared</span>}</span>
         <span className="x1-muted">Recorded by {e.recorded_by} · {when(e.created_at)}</span>
         {endError && <span className="de-x-err" role="alert">{endError}</span>}
-        {canWrite && <StepImport id={e.engagement_id} onImported={onChanged} />}
+        <StepImport id={e.engagement_id} allowed={may.steps} onImported={onChanged} />
       </div>
       {error && <p className="de-lay-err" role="alert">{error}</p>}
 
@@ -324,9 +340,10 @@ function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
 }
 
 /** Read the file here, then post it in parts at or under the server's limit, summing what each answer counts. */
-function StepImport({ id, onImported }: { id: string; onImported: () => void }) {
+function StepImport({ id, allowed, onImported }: { id: string; allowed: boolean; onImported: () => void }) {
   const [state, setState] = useState<{ progress?: string; totals?: EngagementImport; posts?: number; error?: string } | null>(null)
   const input = useRef<HTMLInputElement>(null)
+  const fail = useActionFail()
   const read = async (file: File) => {
     let steps: unknown
     try {
@@ -349,7 +366,7 @@ function StepImport({ id, onImported }: { id: string; onImported: () => void }) 
         totals.refusals.push(...r.refusals.map((f) => ({ ...f, index: f.index + i * MAX_STEPS_PER_POST })))
         totals.steps_stored = r.steps_stored
       } catch (x) {
-        setState({ totals, posts: i, error: `Part ${i + 1} of ${parts} was refused: ${errorText(x, 'the post failed.')}` })
+        setState({ totals, posts: i, error: `Part ${i + 1} of ${parts} was refused: ${fail(x, 'the post failed.').text}` })
         if (i) onImported()
         return
       }
@@ -358,12 +375,16 @@ function StepImport({ id, onImported }: { id: string; onImported: () => void }) 
     onImported()
   }
   const t = state?.totals
+  // An import already said stays in words if access changes under it; only the picker goes.
+  if (!allowed && !state) return null
   return (
     <div className="de-eng-import">
-      <span className="de-eng-actions">
-        <button type="button" className="btn ghost" disabled={!!state?.progress} onClick={() => input.current?.click()}>Import steps…</button>
-        <span className="de-note">A JSON file: a list of steps, or {'{"steps": [...]}'}; sent {MAX_STEPS_PER_POST.toLocaleString()} per post.</span>
-      </span>
+      {allowed && (
+        <span className="de-eng-actions">
+          <button type="button" className="btn ghost" disabled={!!state?.progress} onClick={() => input.current?.click()}>Import steps…</button>
+          <span className="de-note">A JSON file: a list of steps, or {'{"steps": [...]}'}; sent {MAX_STEPS_PER_POST.toLocaleString()} per post.</span>
+        </span>
+      )}
       <input
         ref={input} type="file" accept=".json,application/json" hidden aria-label="Steps file"
         onChange={(ev) => { const f = ev.target.files?.[0]; ev.target.value = ''; if (f) void read(f) }}

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Popup } from '../../shared/ui'
-import { errorText } from '../../shared/errorText'
+import { useActionFail } from './refused'
 import { detectionRulesApi } from '../../services/api'
 
 /** The server takes at most this many rule copies in one export. */
@@ -8,7 +8,7 @@ const MAX_RULES = 2000
 
 type Scope = 'coverage' | 'view'
 
-/** Read a blob error body back as JSON, so errorText sees the server's detail. */
+/** Read a blob error body back as JSON, so the failure's words are the server's detail. */
 async function unblob(e: unknown) {
   const res = (e as { response?: { data?: unknown } })?.response
   if (res?.data instanceof Blob) {
@@ -46,9 +46,11 @@ export default function ProofCardExport({
   const [scope, setScope] = useState<Scope>('coverage')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
+  const fail = useActionFail()
   const tooMany = viewCount > MAX_RULES
 
-  const close = () => { if (!busy) { setError(null); onClose() } }
+  const close = () => { if (!busy) { setError(null); setRefused(false); onClose() } }
 
   const download = async () => {
     setBusy(true)
@@ -60,7 +62,9 @@ export default function ProofCardExport({
       save(res.data, name)
       onClose()
     } catch (e) {
-      setError(errorText(e, 'The proof card did not export.'))
+      const f = fail(e, 'The proof card did not export.')
+      setError(f.text)
+      setRefused(f.refused)
     } finally {
       setBusy(false)
     }
@@ -106,7 +110,7 @@ export default function ProofCardExport({
         {error && <p className="de-pc-err" role="alert">{error}</p>}
         <div className="de-pc-actions">
           <button type="button" className="btn ghost" onClick={close} disabled={busy}>Cancel</button>
-          <button type="button" className="btn primary" onClick={download} disabled={busy}>{busy ? 'Exporting…' : 'Download proof card'}</button>
+          {!refused && <button type="button" className="btn primary" onClick={download} disabled={busy}>{busy ? 'Exporting…' : 'Download proof card'}</button>}
         </div>
       </div>
     </Popup>

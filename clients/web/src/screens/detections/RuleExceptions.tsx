@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
-import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
+import { readFailure, useActionFail } from './refused'
 import { utcDayClock } from '../../shared/utc'
 import { detectionRulesApi, type KeptCheck, type KeptEvent } from '../../services/api'
 
@@ -162,7 +163,7 @@ function KeptProof({ ruleId, kept, canRead }: { ruleId: number; kept: KeptCheck 
     if (events || !canRead) return
     detectionRulesApi.keptEvents(ruleId)
       .then((res) => { setEvents(res.data.events); setError(null) })
-      .catch((e) => setError(errorText(e, 'Kept events did not load.')))
+      .catch((e) => setError(readFailure(e, 'the kept events', 'Kept events did not load.')))
   }
   const tone = none ? '' : kept?.result === 'fail' ? ' fail' : ' pass'
   return (
@@ -214,23 +215,26 @@ const n = (v: number) => v.toLocaleString()
 
 /** An overlay copy's exceptions: Vigil's runner drops what they match before counting or alerting. */
 export default function RuleExceptions({ ruleId, onChanged }: { ruleId: number; onChanged?: () => void }) {
-  const { hasPermission } = useAuth()
-  const canWrite = hasPermission('detections.write')
+  const { can } = useAuth()
+  // Add and Remove open in place; each opener shows only when its route would be allowed.
+  const canAdd = can('post /api/detection-rules/rules/{rule_id}/exceptions')
+  const canRemove = can('delete /api/detection-rules/rules/{rule_id}/exceptions/{exception_id}')
   const [data, setData] = useState<Listing | null>(null)
   const [kept, setKept] = useState<{ check?: KeptCheck } | null>(null)
+  const [keptError, setKeptError] = useState<string | null>(null)
   const [answer, setAnswer] = useState<KeptAnswer | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<number | null>(null)
 
   const load = () => {
-    // The kept check rides on the rule detail; a failed read hides it, not the exceptions.
+    // The kept check rides on the rule detail; a failed read hides it, not the exceptions, and a refused one says so.
     detectionRulesApi.rule(ruleId)
-      .then((rule) => setKept({ check: rule.data.checks.kept as KeptCheck | undefined }))
-      .catch(() => setKept(null))
+      .then((rule) => { setKept({ check: rule.data.checks.kept as KeptCheck | undefined }); setKeptError(null) })
+      .catch((e) => { setKept(null); setKeptError(refusalOf(e) ? readFailure(e, 'this rule’s proof events', '') : null) })
     return detectionRulesApi.exceptions(ruleId)
       .then((res) => { setData(res.data as Listing); setError(null) })
-      .catch((e) => setError(errorText(e, 'Exceptions did not load.')))
+      .catch((e) => setError(readFailure(e, 'this rule’s exceptions', 'Exceptions did not load.')))
   }
   // An add or remove answers with the kept check's new result: shown as is, then the panel reloads.
   const edited = (res: { data?: { kept?: KeptAnswer } } | null) => {
@@ -254,11 +258,12 @@ export default function RuleExceptions({ ruleId, onChanged }: { ruleId: number; 
       <div className="de-x-head">
         <b>Exceptions <span>· {active.length} active</span></b>
         {data.handed_off && <span className="de-x-off">Not applied: the SIEM runs this rule</span>}
-        {canWrite && !adding && <button type="button" className="x1-link de-x-add" onClick={() => setAdding(true)}>Add exception</button>}
+        {canAdd && !adding && <button type="button" className="x1-link de-x-add" onClick={() => setAdding(true)}>Add exception</button>}
       </div>
       {error && <span className="de-x-err" role="alert">{error}</span>}
       {answer && <KeptNotice answer={answer} />}
-      {kept && <KeptProof key={kept.check?.checked_at} ruleId={ruleId} kept={kept.check} canRead={hasPermission('findings.read')} />}
+      {kept && <KeptProof key={kept.check?.checked_at} ruleId={ruleId} kept={kept.check} canRead={can('get /api/detection-rules/rules/{rule_id}/kept-events')} />}
+      {keptError && <span className="de-x-err" role="alert">{keptError}</span>}
       {!data.handed_off && <WindowStrip w={data.window} />}
       {active.length === 0 && !adding && <p className="de-x-none">No active exceptions. Vigil counts every document this rule matches.</p>}
       {active.length > 0 && (
@@ -279,7 +284,7 @@ export default function RuleExceptions({ ruleId, onChanged }: { ruleId: number; 
                   {data.window.hits > 0 && !data.handed_off && (
                     <span className="de-x-share">{share(x.silenced, data.window.hits)} of this rule’s hits</span>
                   )}
-                  {canWrite && removing !== x.exception_id && (
+                  {canRemove && removing !== x.exception_id && (
                     <button type="button" className="x1-link de-x-rm" onClick={() => setRemoving(x.exception_id)}>Remove</button>
                   )}
                 </div>
@@ -325,15 +330,18 @@ function AddForm({ ruleId, onDone }: { ruleId: number; onDone: Done }) {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
+  const fail = useActionFail()
   const set = (i: number, k: 0 | 1, v: string) => setPairs((p) => p.map((pair, j) => (j === i ? (k ? [pair[0], v] : [v, pair[1]]) : pair)))
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (refused) return
     const match = Object.fromEntries(pairs.filter(([f]) => f.trim()).map(([f, v]) => [f.trim(), v]))
     setBusy(true)
     detectionRulesApi.addException(ruleId, { match, note })
       .then(onDone)
-      .catch((err) => { setError(errorText(err, 'The exception was not added.')); setBusy(false) })
+      .catch((err) => { const f = fail(err, 'The exception was not added.'); setError(f.text); setRefused(f.refused); setBusy(false) })
   }
 
   return (
@@ -350,7 +358,7 @@ function AddForm({ ruleId, onDone }: { ruleId: number; onDone: Done }) {
       <input className="de-x-in" aria-label="Note" placeholder="Why this is expected here (required)" value={note} onChange={(e) => setNote(e.target.value)} />
       {error && <span className="de-x-err" role="alert">{error}</span>}
       <div className="de-x-actions">
-        <button type="submit" className="btn primary de-x-btn" disabled={busy}>{busy ? 'Adding…' : 'Add exception'}</button>
+        {!refused && <button type="submit" className="btn primary de-x-btn" disabled={busy}>{busy ? 'Adding…' : 'Add exception'}</button>}
         <button type="button" className="btn ghost de-x-btn" onClick={() => onDone(null)}>Cancel</button>
       </div>
     </form>
@@ -361,19 +369,22 @@ function RemoveForm({ ruleId, exceptionId, onDone }: { ruleId: number; exception
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
+  const fail = useActionFail()
   const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (refused) return
     setBusy(true)
     detectionRulesApi.removeException(ruleId, exceptionId, reason)
       .then(onDone)
-      .catch((err) => { setError(errorText(err, 'The exception was not removed.')); setBusy(false) })
+      .catch((err) => { const f = fail(err, 'The exception was not removed.'); setError(f.text); setRefused(f.refused); setBusy(false) })
   }
   return (
     <form className="de-x-form de-x-remove" onSubmit={submit}>
       <input className="de-x-in" aria-label="Reason" placeholder="Why remove it (required)" value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
       {error && <span className="de-x-err" role="alert">{error}</span>}
       <div className="de-x-actions">
-        <button type="submit" className="btn de-x-btn danger" disabled={busy}>{busy ? 'Removing…' : 'Remove exception'}</button>
+        {!refused && <button type="submit" className="btn de-x-btn danger" disabled={busy}>{busy ? 'Removing…' : 'Remove exception'}</button>}
         <button type="button" className="btn ghost de-x-btn" onClick={() => onDone(null)}>Cancel</button>
       </div>
     </form>

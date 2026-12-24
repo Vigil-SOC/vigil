@@ -3,7 +3,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { createPortal } from 'react-dom'
 import { detectionRulesApi, noticesApi, type HealthEntry, type HealthGroup, type HealthItem, type HealthInbox, type Notice, type Notices } from '../services/api'
 import { Icon } from '../shared/icons'
-import { errorText } from '../shared/errorText'
+import { readFailure, useActionFail } from '../screens/detections/refused'
 import { relativeTime } from '../screens/settings/integrationHealth'
 import { NEW_VERSION } from '../screens/detections/ruleStage'
 import type { ConsoleScreenGoOptions } from '../shared/types'
@@ -45,8 +45,9 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   const [busy, setBusy] = useState(false)
   // Rule health narrowed to the source and field items the person's teams own.
   const [mine, setMine] = useState(false)
-  const { hasPermission, can } = useAuth()
-  const canWrite = hasPermission('detections.write')
+  const { can } = useAuth()
+  const fail = useActionFail()
+  const mayRevert = can('post /api/detection-rules/rules/{rule_id}/revert')
   // Rule health is for those who may read detections; notices and conditions are for everyone.
   // can(), not the permission alone: a role without entities.clear is refused rule health (#6999).
   const canHealth = can('get /api/detection-rules/health-inbox')
@@ -67,11 +68,11 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
       const seq = ++healthSeq.current
       detectionRulesApi.healthInbox(mine)
         .then((res) => { if (seq === healthSeq.current) { setBox(res.data); setError(null) } })
-        .catch((e) => setError(errorText(e, 'Rule health did not load.')))
+        .catch((e) => setError(readFailure(e, 'rule health', 'Rule health did not load.')))
     }
     noticesApi.list()
       .then((res) => { setNotes(res.data); setError(null) })
-      .catch((e) => setError(errorText(e, 'Notices did not load.')))
+      .catch((e) => setError(readFailure(e, 'your notices', 'Notices did not load.')))
   }, [canHealth, mine])
 
   useEffect(() => {
@@ -116,7 +117,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
     const seq = ++healthSeq.current
     detectionRulesApi.markHealthRead(ids, mine)
       .then((res) => { if (seq === healthSeq.current) { setBox(res.data); setError(null) } })
-      .catch((e) => setError(errorText(e, 'Could not mark it read.')))
+      .catch((e) => setError(fail(e, 'Could not mark it read.').text))
       .finally(() => setBusy(false))
   }
 
@@ -125,7 +126,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
     setBusy(true)
     noticesApi.markRead(ids)
       .then((res) => { setNotes(res.data); setError(null) })
-      .catch((e) => setError(errorText(e, 'Could not mark it read.')))
+      .catch((e) => setError(fail(e, 'Could not mark it read.').text))
       .finally(() => setBusy(false))
   }
   const markAll = () => {
@@ -201,7 +202,7 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
     const k = kindOf(e.check)
     const done = reverted.has(e.change_id)
     // Vigil's own rules only; the server refuses one that isn't live, and says so.
-    const canRevert = canWrite && e.tool === 'overlay' && e.check !== 'revert' && e.check !== 'off' && !done
+    const canRevert = mayRevert && e.tool === 'overlay' && e.check !== 'revert' && e.check !== 'off' && !done
     const why = done
       ? 'You moved it back to shadow just now. Analysts no longer get its alerts.'
       : e.check === 'revert' && e.reason === NEW_VERSION
@@ -229,7 +230,8 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
               <button type="button" className="rh-link" disabled={busy} onClick={() => markRead([e.change_id])}>Mark read</button>
             )}
           </div>
-          {canRevert && asking === e.change_id && (
+          {/* an open ask stays, with its reason, if access changes under it */}
+          {asking === e.change_id && !done && (
             <RevertAsk ruleId={e.rule_id} onDone={(ok) => { setAsking(null); if (ok) setReverted((r) => new Set(r).add(e.change_id)) }} />
           )}
         </div>
@@ -425,18 +427,21 @@ function RevertAsk({ ruleId, onDone }: { ruleId: number; onDone: (ok: boolean) =
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
+  const fail = useActionFail()
   const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (refused) return
     if (!reason.trim()) { setError('Say why.'); return }
     setBusy(true)
     detectionRulesApi.revertRule(ruleId, reason.trim())
       .then(() => onDone(true))
-      .catch((err) => { setError(errorText(err, 'Could not revert it.')); setBusy(false) })
+      .catch((err) => { const f = fail(err, 'Could not revert it.'); setError(f.text); setRefused(f.refused); setBusy(false) })
   }
   return (
     <form className="rh-ask" onSubmit={submit}>
       <input aria-label="Why move it back to shadow" placeholder="Why (required)" value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
-      <button type="submit" className="rh-ask-go" disabled={busy}>{busy ? 'Reverting…' : 'Revert'}</button>
+      {!refused && <button type="submit" className="rh-ask-go" disabled={busy}>{busy ? 'Reverting…' : 'Revert'}</button>}
       <button type="button" className="rh-link" onClick={() => onDone(false)}>Cancel</button>
       {error && <p className="rh-error" role="alert">{error}</p>}
     </form>

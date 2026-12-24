@@ -7,6 +7,8 @@ import {
   type LayerRun, type LayerRunId, type LayerSetAside, type LayerState, type LayerTechnique,
 } from '../../services/api'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
+import { readFailure } from './refused'
 import { UtcTime } from '../../shared/UtcTime'
 import { utcWhen } from '../../shared/utc'
 import CrownJewelPaths from './CrownJewelPaths'
@@ -131,9 +133,9 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
   const [compareTo, setCompareTo] = useState('')
   const [records, setRecords] = useState<LayerRecord[]>([])
   const [onlyBy, setOnlyBy] = useState<string | null>(null)
-  // The crown jewel whose administrator paths to read (#6438): names need platform.read, so the picker is
-  // offered only to such a reader. jewels is null until the site is read, a string when it was not.
-  const canSite = useAuth().hasPermission('platform.read')
+  // The crown jewel whose administrator paths to read (#6438): its names come from the site read, so the
+  // picker is offered only to whoever may make it. jewels is null until the site is read, a string when it was not.
+  const canSite = useAuth().can('get /api/config/site')
   const [jewel, setJewel] = useState('')
   const [jewels, setJewels] = useState<string[] | string | null>(null)
   const [denied, setDenied] = useState<string | null>(null)
@@ -145,7 +147,7 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
       .then((res) => { if (live) setJewels((res.data.crown_jewels ?? []).map((j) => j.name)) })
       .catch((e) => {
         if (!live) return
-        if (e?.response?.status === 403) setDenied(errorText(e, 'Reading a crown jewel needs platform.read.'))
+        if (refusalOf(e)) setDenied(readFailure(e, 'the declared crown jewels', ''))
         else setJewels(errorText(e, 'The declared site did not load.'))
       })
     return () => { live = false }
@@ -169,14 +171,14 @@ export default function CoverageByLayer({ tactics: picked }: { tactics: string[]
       })
       .catch((e) => {
         if (!live) return
-        if (jewel && e?.response?.status === 403) {
+        if (jewel && refusalOf(e)) {
           // Refused the paths, not the map: drop the picker and read the map alone.
-          setDenied(errorText(e, 'Reading a crown jewel’s paths needs platform.read.'))
+          setDenied(readFailure(e, 'a crown jewel’s paths', ''))
           setJewel('')
           return
         }
         setData(null)
-        setError(errorText(e, 'The map by layer did not load.'))
+        setError(readFailure(e, 'the map by layer', 'The map by layer did not load.'))
       })
       .finally(() => { if (live) setBusy(false) })
     return () => { live = false }

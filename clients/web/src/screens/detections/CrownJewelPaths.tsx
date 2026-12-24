@@ -247,10 +247,11 @@ function WeakLine({ w, onHunt }: { w: WeakPoint; onHunt?: (h: NonNullable<WeakNe
 
 /** The weak points above the paths (#6525): the server's fixed order, each item as it answers it. */
 function WeakPointsList({ wp }: { wp: WeakPoints }) {
-  const { hasPermission } = useAuth()
+  const { can } = useAuth()
   const navigate = useNavigate()
   const [hunt, setHunt] = useState<NonNullable<WeakNext['hunt']> | null>(null)
-  const onHunt = hasPermission('ai_chat.use') ? setHunt : undefined
+  // "Start a hunt…" opens the hunt start, which posts to the workflow's execute route.
+  const onHunt = can('post /api/workflows/{workflow_id}/execute') ? setHunt : undefined
   return (
     <div className="de-cj-wp" data-testid="crown-jewel-weak-points">
       <span className="de-cj-h">Weak points</span>
