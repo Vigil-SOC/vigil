@@ -17,7 +17,12 @@ from sqlalchemy.orm import Session
 
 from core.agents.run_record import FIRST_TERMINAL
 from core.auth.permissions import case_read_clause
-from core.cases.closure import closed_by_person, closure_says_real
+from core.cases.closure import (
+    CHANNEL_JIRA,
+    closed_by_agent,
+    closed_by_person,
+    closure_says_real,
+)
 from core.config import get_settings
 from core.llm.providers.registry import get_registry, infer_provider_type
 from core.memory.source_tier import NOT_EVIDENCE_SOURCES
@@ -1194,6 +1199,7 @@ def step_score_tally(
     ``held_by_autonomy``: held by the tier, stop, the lock or a crown jewel.
     ``after_hold``: how each kind of hold's cases stand now: still open, or
     closed by a person as not real, real or neither, or closed by an agent.
+    A case closed in Jira is in none of them.
     """
     query = (
         select(
@@ -1241,7 +1247,9 @@ def step_score_tally(
         tally[f"held_by_{kind}"] += 1
         if status != "closed":
             key = "open"
-        elif not closed_by_person(channel):
+        elif channel == CHANNEL_JIRA:
+            continue  # neither a person's nor an agent's: in no after-hold figure
+        elif closed_by_agent(channel):
             key = "by_agent"
         else:
             real = closure_says_real(category)
@@ -1263,7 +1271,7 @@ def agent_agreement(
     determination when the closure was neither resolved nor false_positive.
     An agreement with ``evidence_opened`` false is ``agreed_unchecked`` and stays
     out of ``agreed`` and out of the rate. A closure by the agent's own channel
-    is counted apart and never scored.
+    is counted apart and never scored. A close made in Jira is in no figure.
 
     The sample is the same rows whose ``sampled_at`` falls in the window: draws,
     how many a person answered, and false closes (an answered draw whose
@@ -1292,6 +1300,8 @@ def agent_agreement(
     by_model: Dict[str, Dict[str, Dict[str, Any]]] = {}
     unattributed: Dict[str, int] = {}
     for row in rows:
+        if row.close_channel == CHANNEL_JIRA:
+            continue  # neither a person's close to score nor an agent's alone
         tallies = (overall, by_workflow.setdefault(row.workflow_id, _agreement_tally()))
         models = by_model.setdefault(row.workflow_id, {})
         model = run_models.get(row.run_id)

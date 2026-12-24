@@ -29315,7 +29315,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 idle?: boolean;
-                closed_by?: ("agent" | "person" | "draw") | null;
+                closed_by?: ("agent" | "person" | "jira" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
@@ -45312,7 +45312,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 idle?: boolean;
-                closed_by?: ("agent" | "person" | "draw") | null;
+                closed_by?: ("agent" | "person" | "jira" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;

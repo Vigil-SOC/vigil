@@ -10461,6 +10461,7 @@
                   "enum": [
                     "agent",
                     "person",
+                    "jira",
                     "draw"
                   ],
                   "type": "string"

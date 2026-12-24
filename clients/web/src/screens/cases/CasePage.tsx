@@ -129,7 +129,7 @@ function Mark({ text }: { text: string }) {
 /** Whose reason the closed summary shows. A close from before closes kept their own reasons names nobody. */
 function reasonSource(closure: CaseClosureView): string {
   if (closure.verdict_state === 'before') return 'Recorded before closes kept their own reasons; may be from an earlier close'
-  return closure.verdict_by ? `Reason given by ${closure.verdict_by}` : ''
+  return closure.verdict_by ? `Reason given by ${closure.verdict_by.replace(/^jira:/, '')}` : ''
 }
 
 /** The header's trust strip: this workflow's 30-day agreement, its false-close rate, and the share of

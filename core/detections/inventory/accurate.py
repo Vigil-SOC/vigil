@@ -10,7 +10,8 @@ it is in whose closure category CLOSURE_OUTCOMES maps to proven (real) or
 false_positive (not real); an open or reopened Case, or an inconclusive or
 duplicate close, determines nothing. The latest analyst determination wins,
 else the latest agent one. A noise mark is the analyst's when its kind says so;
-a close is when ``closed_by_person`` says so.
+a close is when ``closed_by_person`` says so. A close made in Jira is neither
+and determines nothing.
 
 Fewer than MIN_JUDGED judged reads unknown; under FAIL_BELOW real reads fail;
 else pass. A Wazuh rule whose level is below elastic-siem's min_rule_level, when
@@ -35,6 +36,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 from sqlalchemy import and_, bindparam, select, tuple_, update
 
 from core.cases.closure import (
+    CHANNEL_JIRA,
     ClosedByKind,
     FalsePositiveCause,
     closed_by_person,
@@ -230,7 +232,7 @@ def _closes(
         .where(*_sources(sources), *where)
     ):
         real = closure_says_real(category)
-        if real is None:
+        if real is None or channel == CHANNEL_JIRA:
             continue
         out.setdefault(fid, []).append(
             Determination(
