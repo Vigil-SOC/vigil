@@ -1214,16 +1214,20 @@ def _notify_holders(
     metadata: Dict[str, Any],
     case_id: Optional[str] = None,
     link: Optional[str] = None,
+    alarm_run: Optional[str] = None,
 ) -> None:
     """Write a notice for each active person holding ``permission``. A notice
     ``case_id`` is about goes only to that case's readers (``notify``'s
     ``about_case``). The case id stays in the metadata: a row with a case column
-    is hidden from the bell. ``link`` is the bell's Open. Blocking: call from a
+    is hidden from the bell. ``link`` is the bell's Open. Whoever already got the
+    alarm notice for ``alarm_run`` is skipped (#7019). Blocking: call from a
     thread."""
     from core.auth.permissions import holders
+    from core.cases.case_alarm import suppressed_for_run
     from core.platform.notices import notify, send_notices
 
     with get_db_manager().session_scope() as session:
+        told = suppressed_for_run(session, alarm_run) if alarm_run else set()
         sent = [
             notify(
                 principal,
@@ -1237,6 +1241,7 @@ def _notify_holders(
                 about_case=case_id,
             )
             for principal in holders(permission)
+            if principal not in told
         ]
     # Mail goes out only once the rows have committed.
     send_notices([i for i in sent if i is not None])
@@ -4149,6 +4154,12 @@ class Orchestrator:
                 priority,
                 metadata,
                 case_id,
+                # One notice per event: the alarm's, for whoever it told (#7019).
+                alarm_run=(
+                    run_id_for(inv_id)
+                    if inv_id and notification_type == "investigation_complete"
+                    else None
+                ),
             )
 
         try:

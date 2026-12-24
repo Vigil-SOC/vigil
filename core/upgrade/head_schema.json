@@ -1879,6 +1879,11 @@
   "nullable": true,
   "type": "jsonb"
  },
+ "column cases.alarm": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
  "column cases.assignee": {
   "default": null,
   "nullable": true,

@@ -292,7 +292,11 @@ def record_close(
     ``closed_as`` is ``model`` when the close passed the autonomy check
     (``by_model``), ``person`` for a console or mapped Jira close, else ``api``.
     ``step_score`` is an investigation dismissal's quoted score (#5275).
+    A close also ends the case's alarm for good (#7019).
     """
+    from core.cases import case_alarm
+
+    case_alarm.on_close(session, case_id, actor_text)
     if not _trail_ready(session):
         return
     payload: dict[str, Any] = {

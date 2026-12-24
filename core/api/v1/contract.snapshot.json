@@ -1124,6 +1124,98 @@
         "title": "ByStatusResponse",
         "type": "object"
       },
+      "CaseAlarmView": {
+        "description": "A confirmed attack's alarm on the case (#7019). Read only.\n\n``owed``: its owner has yet to acknowledge it. ``unclaimed``: nobody current\nhas it. ``held``: ``holder`` has it. ``ended``: closed or cleared, with how.",
+        "properties": {
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "ended_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended By"
+          },
+          "ended_how": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claimed",
+                  "acknowledged",
+                  "closed",
+                  "cleared"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended How"
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holder"
+          },
+          "opened_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opened At"
+          },
+          "owes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owes"
+          },
+          "state": {
+            "enum": [
+              "owed",
+              "unclaimed",
+              "held",
+              "ended"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "CaseAlarmView",
+        "type": "object"
+      },
       "CaseCloseResponse": {
         "properties": {
           "closure": {
@@ -1515,6 +1607,16 @@
             "items": {},
             "title": "Activities",
             "type": "array"
+          },
+          "alarm": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseAlarmView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "alerts_since_last_run": {
             "default": 0,

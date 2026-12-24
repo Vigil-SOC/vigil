@@ -34,6 +34,7 @@ from core.auth.permissions import (
     permission_gate,
 )
 from core.cases import (
+    case_alarm,
     case_journal_service,
     case_readers,
     case_records_service,
@@ -821,6 +822,7 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     )
     with_owner_state(session, [case])
     with_handoff(session, [case], utcnow())
+    case["alarm"] = case_alarm.view(session, case)
     if session is not None:
         case["alerts_since_last_run"] = case_records_service.alerts_since_last_run(
             session, case_id
@@ -1161,6 +1163,11 @@ def update_case(
             new=updates["assignee"],
         )
         note_hand_back(session, case_id, handed_back)
+        if not data_service.is_demo_mode() and change is not StatusChange.CLOSE:
+            # A hand back or a reassignment reopens a live alarm (#7019).
+            case_alarm.on_owner_change(
+                session, case_id, case.get("assignee"), updates["assignee"]
+            )
 
     if change:
         record_status_change(
@@ -1227,8 +1234,9 @@ def claim_case_route(
 ):
     """Assign to me. Beta, and left out of the frozen snapshot.
 
-    A current member of the case's team takes it when it is unowned or the
-    stored owner is not a current account.
+    A current member of the case's team takes it when it is unowned, the stored
+    owner is not a current account, or (with cases.assign) the owner has not
+    acknowledged its confirmed attack. That claim ends the case's alarm.
     """
     case = claim_case(session, case_id, current_user)
     return CaseSchema.dump(case)
@@ -1247,8 +1255,8 @@ def acknowledge_case_route(
 ):
     """Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
 
-    Only the owner may, while the handoff that gave it to them is waiting; a
-    case with nothing waiting is a 409.
+    Only the owner may, while the handoff that gave it to them, or a confirmed
+    attack, waits on them; a case with nothing waiting is a 409.
     """
     case = acknowledge_case(session, case_id, current_user.username)
     return CaseSchema.dump(case)

@@ -209,6 +209,47 @@ def _reopen_team(p: Mapping[str, Any]) -> str:
     return f"Reopened the case onto {dest}, team archived, automatic"
 
 
+_ALARM_TOLD = {
+    "owner": "its owner",
+    "team": "its team",
+    "leads": "the people who manage teams",
+}
+_ALARM_ENDED = {
+    "claimed": "the case was claimed",
+    "acknowledged": "its owner acknowledged it",
+    "closed": "the case was closed",
+    "cleared": "a later investigation cleared the case",
+}
+
+
+def _alarm(p: Mapping[str, Any]) -> str:
+    """A confirmed attack's alarm (#7019). Who, by name, is beside the hash."""
+    event = p.get("event")
+    if event == "opened":
+        return "Opened an alarm for a confirmed attack"
+    if event == "evidence":
+        return "Confirmed the attack again on new evidence"
+    if event == "notified":
+        told = _ALARM_TOLD.get(str(p.get("who")), "people")
+        return f"Told {told} about the alarm"
+    if event == "no_recipient":
+        return "Could tell nobody about the alarm"
+    if event in ("send_failed", "email_failed"):
+        how = "by email " if event == "email_failed" else ""
+        return f"Could not tell a person {how}about the alarm"
+    if event == "ended":
+        how = _ALARM_ENDED.get(str(p.get("how")), "")
+        took = ", taking it from an owner who had not acknowledged it"
+        return f"Ended the alarm{': ' + how if how else ''}" + (
+            took if p.get("displaced") else ""
+        )
+    if event == "reopened":
+        return "Reopened the alarm: whoever had the attack no longer does"
+    if event == "reassigned":
+        return "Gave the alarm to the case's new owner, or its team"
+    return "Updated the alarm"
+
+
 def _findings(verb: str, key: str) -> Callable[[Mapping[str, Any]], str]:
     def said(p: Mapping[str, Any]) -> str:
         ids = p.get(key)
@@ -703,6 +744,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
         if p.get("outcome") == "notified"
         else ": the person who handed it over could not be told"
     ),
+    "case.alarm": _alarm,
     "case.reopen": _reopen_team,
     "case.edit": lambda p: "Edited the case" + _fields(p.get("changed")),
     "case.findings.link": _findings("Linked", "linked"),

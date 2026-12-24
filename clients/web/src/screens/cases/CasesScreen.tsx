@@ -1559,7 +1559,7 @@ export function CasesDetail({
         canClose={canClose}
         onChanged={onChanged}
         onRefresh={refresh}
-        onClaim={canWrite && member ? claim : undefined}
+        onClaim={canWrite ? claim : undefined}
         onMove={c?.teamId && c.status !== 'closed' ? () => openMove('', otherTeams()) : undefined}
         onRestrict={canRestrict ? () => setAction('restrict') : undefined}
       />

@@ -2885,8 +2885,8 @@ export interface paths {
          * Acknowledge Case Route
          * @description Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
          *
-         *     Only the owner may, while the handoff that gave it to them is waiting; a
-         *     case with nothing waiting is a 409.
+         *     Only the owner may, while the handoff that gave it to them, or a confirmed
+         *     attack, waits on them; a case with nothing waiting is a 409.
          */
         post: operations["post_api_cases_case_id_acknowledge"];
         delete?: never;
@@ -2961,8 +2961,9 @@ export interface paths {
          * Claim Case Route
          * @description Assign to me. Beta, and left out of the frozen snapshot.
          *
-         *     A current member of the case's team takes it when it is unowned or the
-         *     stored owner is not a current account.
+         *     A current member of the case's team takes it when it is unowned, the stored
+         *     owner is not a current account, or (with cases.assign) the owner has not
+         *     acknowledged its confirmed attack. That claim ends the case's alarm.
          */
         post: operations["post_api_cases_case_id_claim"];
         delete?: never;
@@ -11576,8 +11577,8 @@ export interface paths {
          * Acknowledge Case Route
          * @description Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
          *
-         *     Only the owner may, while the handoff that gave it to them is waiting; a
-         *     case with nothing waiting is a 409.
+         *     Only the owner may, while the handoff that gave it to them, or a confirmed
+         *     attack, waits on them; a case with nothing waiting is a 409.
          */
         post: operations["post_api_v1_cases_case_id_acknowledge"];
         delete?: never;
@@ -11599,8 +11600,9 @@ export interface paths {
          * Claim Case Route
          * @description Assign to me. Beta, and left out of the frozen snapshot.
          *
-         *     A current member of the case's team takes it when it is unowned or the
-         *     stored owner is not a current account.
+         *     A current member of the case's team takes it when it is unowned, the stored
+         *     owner is not a current account, or (with cases.assign) the owner has not
+         *     acknowledged its confirmed attack. That claim ends the case's alarm.
          */
         post: operations["post_api_v1_cases_case_id_claim"];
         delete?: never;
@@ -13618,7 +13620,10 @@ export interface components {
         };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Name */
             name?: string | null;
@@ -13630,7 +13635,10 @@ export interface components {
         };
         /** Body_import_detection_skill_api_detection_rules_detection_skill_import_post */
         Body_import_detection_skill_api_detection_rules_detection_skill_import_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Proven Event Ids */
             proven_event_ids?: string | null;
@@ -13644,7 +13652,10 @@ export interface components {
         };
         /** Body_import_list_api_session_policy_breached_list_post */
         Body_import_list_api_session_policy_breached_list_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_ingest_from_string_api_ingest_ingest_string_post */
@@ -13664,7 +13675,10 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_and_ingest_file_api_ingest_upload_post */
@@ -13674,7 +13688,10 @@ export interface components {
              * @default finding
              */
             data_type: string;
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Format */
             format?: string | null;
@@ -13686,22 +13703,34 @@ export interface components {
         };
         /** Body_upload_api_kev_post */
         Body_upload_api_kev_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_survey_api_deployment_survey_post */
         Body_upload_survey_api_deployment_survey_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Source
@@ -13925,6 +13954,32 @@ export interface components {
             /** Title */
             title?: string | null;
         };
+        /**
+         * CaseAlarmView
+         * @description A confirmed attack's alarm on the case (#7019). Read only.
+         *
+         *     ``owed``: its owner has yet to acknowledge it. ``unclaimed``: nobody current
+         *     has it. ``held``: ``holder`` has it. ``ended``: closed or cleared, with how.
+         */
+        CaseAlarmView: {
+            /** Conclusion */
+            conclusion?: string | null;
+            /** Ended By */
+            ended_by?: string | null;
+            /** Ended How */
+            ended_how?: ("claimed" | "acknowledged" | "closed" | "cleared") | null;
+            /** Holder */
+            holder?: string | null;
+            /** Opened At */
+            opened_at?: string | null;
+            /** Owes */
+            owes?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "owed" | "unclaimed" | "held" | "ended";
+        };
         /** CaseAnswer */
         CaseAnswer: {
             /** Disposition */
@@ -14114,6 +14169,7 @@ export interface components {
              * @default []
              */
             activities: unknown[];
+            alarm?: components["schemas"]["CaseAlarmView"] | null;
             /**
              * Alerts Since Last Run
              * @default 0
