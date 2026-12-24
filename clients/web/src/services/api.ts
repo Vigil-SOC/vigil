@@ -195,6 +195,11 @@ export const approvalsApi = {
 
   reject: (actionId: string, reason: string, rejected_by?: string) =>
     afterWrite('needs-you', api.post(`/approvals/${actionId}/reject`, { reason, rejected_by })),
+
+  /** A person marks a failed step dealt with, with a reason (#7013). The first answer stands:
+   *  a second returns it with `recorded` false. */
+  dealtWith: (actionId: string, why: string) =>
+    afterWrite('needs-you', api.post<Schema<'DealtWithResponse'>>(`/approvals/${actionId}/dealt-with`, { why })),
 }
 
 /** how a findings read treats findings naming an analyst-excluded IP */

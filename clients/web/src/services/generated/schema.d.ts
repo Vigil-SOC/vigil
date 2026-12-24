@@ -957,6 +957,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/{action_id}/dealt-with": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Dealt With
+         * @description A person marks a failed step dealt with, with a reason (#7013).
+         *
+         *     Appends who, when and why to the action's own answers and leaves its result as
+         *     it was: a failed step still reads failed. The first answer stands: a second
+         *     one is not recorded and returns the first, with ``recorded`` false. Only a
+         *     person signed in to the console answers; an agent or MCP client reads the item.
+         */
+        post: operations["post_api_approvals_action_id_dealt-with"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/{action_id}/reject": {
         parameters: {
             query?: never;
@@ -11028,6 +11053,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/approvals/{action_id}/dealt-with": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Dealt With
+         * @description A person marks a failed step dealt with, with a reason (#7013).
+         *
+         *     Appends who, when and why to the action's own answers and leaves its result as
+         *     it was: a failed step still reads failed. The first answer stands: a second
+         *     one is not recorded and returns the first, with ``recorded`` false. Only a
+         *     person signed in to the console answers; an agent or MCP client reads the item.
+         */
+        post: operations["post_api_v1_approvals_action_id_dealt-with"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/approvals/{action_id}/reject": {
         parameters: {
             query?: never;
@@ -17059,6 +17109,23 @@ export interface components {
             /** Running Since */
             running_since?: string | null;
         };
+        /** DealtWithRequest */
+        DealtWithRequest: {
+            /**
+             * Why
+             * @description Why the step is dealt with. Required, and kept with who and when.
+             */
+            why: string;
+        };
+        /** DealtWithResponse */
+        DealtWithResponse: {
+            answer: components["schemas"]["StepAnswer"];
+            /**
+             * Recorded
+             * @description False when another person answered first: answer is theirs, the one that stands.
+             */
+            recorded: boolean;
+        };
         /** Decision */
         Decision: {
             /** Actor */
@@ -20159,6 +20226,11 @@ export interface components {
              */
             can_carry_out?: boolean | null;
             /**
+             * Can Decide
+             * @description failed_step: whether the caller may Run again or Mark dealt with it (the decide permission, a person). Absent on a closed case's item.
+             */
+            can_decide?: boolean | null;
+            /**
              * Can Reject
              * @description A proposal: whether the caller may reject it.
              */
@@ -20185,6 +20257,12 @@ export interface components {
              * @description The run's own checkpoint this item answers, so a page reading the run can tell it was answered.
              */
             checkpoint_id?: string | null;
+            /**
+             * Closed Case
+             * @description failed_step: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.
+             * @default false
+             */
+            closed_case: boolean;
             /**
              * Containment
              * @description An isolation or account disable: the vendor IDs its target resolved to (candidates), or which tool is missing (missing).
@@ -20232,10 +20310,10 @@ export interface components {
             jira?: components["schemas"]["NeedsYouJira"] | null;
             /**
              * Kind
-             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
+             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject. failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with).
              * @enum {string}
              */
-            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "blocked" | "open_case";
+            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "blocked" | "open_case" | "failed_step";
             /** Reason */
             reason: string;
             /**
@@ -20251,10 +20329,25 @@ export interface components {
             reversibility: "reversible" | "irreversible";
             /** @description An approval or checkpoint: how the calls behind it were reviewed. Absent on parked, open_case, and a restricted placeholder. */
             review?: components["schemas"]["ApprovalReview"] | null;
+            /**
+             * Run Again Id
+             * @description failed_step: the action Run again acts on, None for an unconfirmed act, which only a person's answer or the tool's confirmation ends.
+             */
+            run_again_id?: string | null;
+            /**
+             * Run Again Via
+             * @description failed_step: Run again is POST /approvals/{run_again_id}/approve or /undo.
+             */
+            run_again_via?: ("approve" | "undo") | null;
             /** Run Id */
             run_id?: string | null;
             /** Source Id */
             source_id: string;
+            /**
+             * Step
+             * @description failed_step: what went wrong: it failed; its release is owed; the tool never confirmed it; or it was set going and never answered.
+             */
+            step?: ("failed" | "owed" | "unconfirmed" | "interrupted") | null;
             /**
              * Step Score
              * @description A containment an investigation filed: its step score's value, band ('none' when no factor is in force, 'unknown' when value is null), lowest factor, the line on what would raise it, and the factors.
@@ -24150,6 +24243,15 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** StepAnswer */
+        StepAnswer: {
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Why */
+            why: string;
+        };
         /** SurfaceToggle */
         SurfaceToggle: {
             /** Enabled */
@@ -27315,6 +27417,57 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ApprovalActionResult"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_approvals_action_id_dealt-with": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DealtWithRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DealtWithResponse"];
+                };
+            };
+            /** @description Not a person in the console: an agent or MCP client cannot answer. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a step waiting on a person, or its case is closed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -45433,6 +45586,57 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ApprovalActionResult"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_v1_approvals_action_id_dealt-with": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DealtWithRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DealtWithResponse"];
+                };
+            };
+            /** @description Not a person in the console: an agent or MCP client cannot answer. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a step waiting on a person, or its case is closed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
