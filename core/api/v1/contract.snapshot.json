@@ -1713,6 +1713,17 @@
             ],
             "title": "Lessons Learned"
           },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
           "recommendations": {
             "anyOf": [
               {
@@ -1795,7 +1806,7 @@
         "type": "object"
       },
       "CaseClosureView": {
-        "description": "What the closed summary shows. ``verdict`` is the stated reason.",
+        "description": "What the closed summary shows. ``verdict`` is the stated reason.\n``closure_category`` is the old word; ``outcome`` the exact one of the six,\nnull on an older close (#7007).",
         "properties": {
           "challenge": {
             "anyOf": [
@@ -1840,6 +1851,17 @@
               }
             ],
             "title": "False Positive Cause"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
           },
           "person_conclusion": {
             "default": false,
@@ -5225,11 +5247,17 @@
       "ClosureCategory": {
         "description": "What closing the Case determined.\n\n``UNSPECIFIED`` is the one that is not a determination. It exists because\nthe console closes a Case by setting its status and asks for no category,\nand the alternative to recording that plainly is either dropping the close\nfrom memory or picking a determination on the analyst's behalf. Recorded, it\nreads as what it is \u2014 closed, no reason stated \u2014 and becomes an inconclusive\nVerdict rather than a claim nobody made.",
         "enum": [
+          "attack_confirmed",
+          "attack_blocked",
+          "expected_activity",
+          "false_alarm",
+          "no_attack_found",
+          "not_determined",
+          "duplicate",
+          "unspecified",
           "resolved",
           "false_positive",
-          "duplicate",
-          "unable_to_resolve",
-          "unspecified"
+          "unable_to_resolve"
         ],
         "title": "ClosureCategory",
         "type": "string"
@@ -5325,6 +5353,16 @@
               }
             ],
             "title": "Lessons Learned"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClosureCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "reason": {
             "anyOf": [
@@ -5797,7 +5835,7 @@
         "type": "object"
       },
       "FalsePositiveCause": {
-        "description": "Which kind of fix a false-positive determination is.\n\nIt refines a ``false_positive`` close and a noise mark. Absence is a null\ncolumn, not a member: ``not_given`` is not stored.",
+        "description": "Which kind of fix a false-positive determination is.\n\nIt refines a ``false_alarm`` (or older ``false_positive``) close and a noise\nmark. Absence is a null column, not a member: ``not_given`` is not stored.\nAn ``expected_activity`` close stores no cause: the outcome says it, and\nreaders that bucket by cause read it as ``expected`` (``false_cause``).",
         "enum": [
           "expected",
           "too_broad",
@@ -6673,6 +6711,89 @@
         "title": "MttrResponse",
         "type": "object"
       },
+      "NeedsYouContainmentReview": {
+        "properties": {
+          "action_type": {
+            "title": "Action Type",
+            "type": "string"
+          },
+          "approver": {
+            "description": "What permitted it, else who accepted it, else 'not recorded'.",
+            "title": "Approver",
+            "type": "string"
+          },
+          "can_answer": {
+            "default": false,
+            "description": "The caller may answer it now: they hold the approve permission, its case is open and demo mode is off.",
+            "title": "Can Answer",
+            "type": "boolean"
+          },
+          "carried_out_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Carried Out At"
+          },
+          "case_closed": {
+            "description": "Every case it is on is closed: answering there comes later.",
+            "title": "Case Closed",
+            "type": "boolean"
+          },
+          "in_force": {
+            "description": "Whether it holds now, as the case page words it.",
+            "title": "In Force",
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case's current owner, as plain text.",
+            "title": "Owner"
+          },
+          "review_at": {
+            "description": "When the review fell due; sent back to answer it.",
+            "title": "Review At",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "undo_verb": {
+            "description": "Release, Enable, Unblock or Restore.",
+            "title": "Undo Verb",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_type",
+          "undo_verb",
+          "review_at",
+          "in_force",
+          "approver",
+          "case_closed"
+        ],
+        "title": "NeedsYouContainmentReview",
+        "type": "object"
+      },
       "NeedsYouHypothesis": {
         "properties": {
           "hypothesis_id": {
@@ -6759,7 +6880,7 @@
                 "type": "null"
               }
             ],
-            "description": "failed_step: whether the caller may Run again or Mark dealt with it (the decide permission, a person). Absent on a closed case's item.",
+            "description": "failed_step or released_outside: whether the caller may Run again, Mark dealt with, Leave it released or Contain it again (the decide permission, a person). Absent on a closed case's item.",
             "title": "Can Decide"
           },
           "can_reject": {
@@ -6831,7 +6952,7 @@
           },
           "closed_case": {
             "default": false,
-            "description": "failed_step: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.",
+            "description": "failed_step or released_outside: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.",
             "title": "Closed Case",
             "type": "boolean"
           },
@@ -6847,6 +6968,17 @@
             ],
             "description": "An isolation or account disable: the vendor IDs its target resolved to (candidates), or which tool is missing (missing).",
             "title": "Containment"
+          },
+          "containment_review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NeedsYouContainmentReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A containment_review: what is in force, who permitted it, and who owns the case."
           },
           "created_at": {
             "description": "'' when nothing recorded when it started waiting.",
@@ -6934,7 +7066,7 @@
             "description": "A jira_resolution open_case: each Jira issue of the case, the close its resolutions prepare, and what is unsettled on the case."
           },
           "kind": {
-            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject. failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with).",
+            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject. containment_review: a containment carried out with no end time, due for review; its source_id is the action id. Answered with POST /approvals/{action_id}/review: can_approve says whether the caller may.failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with). released_outside: a confirmed containment the tool shows released that Vigil did not release, or that the tool no longer has by its own ID; its source_id is the act. Answered with Leave it released or Contain it again (POST /approvals/{source_id}/released-outside).",
             "enum": [
               "approval",
               "checkpoint",
@@ -6942,10 +7074,24 @@
               "parked",
               "blocked",
               "open_case",
-              "failed_step"
+              "containment_review",
+              "failed_step",
+              "released_outside"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "proposed_again_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "released_outside: a person's proposal to contain it again that still waits; Contain it again is not offered while it does.",
+            "title": "Proposed Again Id"
           },
           "reason": {
             "title": "Reason",
@@ -7026,7 +7172,9 @@
                   "failed",
                   "owed",
                   "unconfirmed",
-                  "interrupted"
+                  "interrupted",
+                  "released",
+                  "gone"
                 ],
                 "type": "string"
               },
@@ -7034,7 +7182,7 @@
                 "type": "null"
               }
             ],
-            "description": "failed_step: what went wrong: it failed; its release is owed; the tool never confirmed it; or it was set going and never answered.",
+            "description": "failed_step: what went wrong: it failed; its release is owed; the tool never confirmed it; or it was set going and never answered. released_outside: the tool shows it released, or no longer has it by its ID (gone: Vigil can't tell whether it was released).",
             "title": "Step"
           },
           "step_score": {
@@ -7153,7 +7301,7 @@
                 "type": "null"
               }
             ],
-            "description": "Why nothing is prepared: an issue unresolved, unmapped, or disagreeing.",
+            "description": "Why nothing is prepared: an issue unresolved, unmapped, or disagreeing; or, beside a category in an older word (resolved, false_positive, unable_to_resolve), that the person picks the outcome.",
             "title": "Note"
           },
           "reason": {
@@ -7281,6 +7429,93 @@
           "count"
         ],
         "title": "NeedsYouResponse",
+        "type": "object"
+      },
+      "OutsideAnswer": {
+        "properties": {
+          "action_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "contain_again: the proposal it made.",
+            "title": "Action Id"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "left_released",
+              "contain_again"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "by",
+          "at",
+          "why"
+        ],
+        "title": "OutsideAnswer",
+        "type": "object"
+      },
+      "OutsideAnswerRequest": {
+        "properties": {
+          "answer": {
+            "description": "leave_released: the act stays no longer in force and the item ends; a reason is required. contain_again: proposes the act on the same target as a person's own ask, through the same gates as any proposal.",
+            "enum": [
+              "leave_released",
+              "contain_again"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "why": {
+            "default": "",
+            "description": "Kept with who and when. Required for leave_released.",
+            "maxLength": 2000,
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "title": "OutsideAnswerRequest",
+        "type": "object"
+      },
+      "OutsideAnswerResponse": {
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/OutsideAnswer"
+          },
+          "recorded": {
+            "description": "False when another person answered first: answer is theirs, the one that stands.",
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "answer",
+          "recorded"
+        ],
+        "title": "OutsideAnswerResponse",
         "type": "object"
       },
       "PendingActionResponse": {
@@ -8126,6 +8361,136 @@
         "title": "ResumeResponse",
         "type": "object"
       },
+      "ReviewAnswer": {
+        "properties": {
+          "answer": {
+            "enum": [
+              "keep",
+              "end_time",
+              "release"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "replaced": {
+            "description": "The review date this answer replaced.",
+            "title": "Replaced",
+            "type": "string"
+          },
+          "set": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The new review date, or the end time given.",
+            "title": "Set"
+          },
+          "who": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Who"
+          }
+        },
+        "required": [
+          "at",
+          "answer",
+          "reason",
+          "replaced"
+        ],
+        "title": "ReviewAnswer",
+        "type": "object"
+      },
+      "ReviewAnswerRequest": {
+        "properties": {
+          "answer": {
+            "enum": [
+              "keep",
+              "end_time",
+              "release"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "keep: the new review date, not before now (7 days is offered). end_time: when the containment ends, still ahead. Not used by release.",
+            "title": "Date"
+          },
+          "reason": {
+            "description": "Why. Required.",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "review_at": {
+            "description": "The review being answered: the item's `review_at`, as shown.",
+            "title": "Review At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer",
+          "review_at",
+          "reason"
+        ],
+        "title": "ReviewAnswerRequest",
+        "type": "object"
+      },
+      "ReviewAnswerResult": {
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingActionResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A release: the undo row it ran."
+          },
+          "answer": {
+            "$ref": "#/components/schemas/ReviewAnswer"
+          },
+          "answered": {
+            "description": "False when the review was already answered: `answer` is the first one, and nothing changed.",
+            "title": "Answered",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "answered",
+          "answer"
+        ],
+        "title": "ReviewAnswerResult",
+        "type": "object"
+      },
       "RunListItem": {
         "properties": {
           "finished_at": {
@@ -8538,7 +8903,7 @@
         "type": "object"
       },
       "StandingConclusion": {
-        "description": "A person's conclusion that stands on the case in place of the caller's (#7004).",
+        "description": "A person's conclusion that stands on the case in place of the caller's (#7004).\n``closure_category`` is the old word; ``outcome`` the exact one (#7007).",
         "properties": {
           "closed_by": {
             "title": "Closed By",
@@ -8547,6 +8912,17 @@
           "closure_category": {
             "title": "Closure Category",
             "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
           }
         },
         "required": [
@@ -10171,6 +10547,148 @@
           }
         },
         "summary": "Reject Action",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
+    "/api/v1/approvals/{action_id}/released-outside": {
+      "post": {
+        "operationId": "post_api_v1_approvals_action_id_released-outside",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "title": "Action Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutsideAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutsideAnswerResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Not a person in the console: an agent or MCP client cannot answer."
+          },
+          "409": {
+            "description": "Not a released-outside item waiting on a person, its case is closed, or a proposal to contain it again already waits."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Answer Released Outside",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
+    "/api/v1/approvals/{action_id}/review": {
+      "post": {
+        "operationId": "post_api_v1_approvals_action_id_review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "title": "Action Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewAnswerResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Answer Containment Review",
         "tags": [
           "approvals"
         ]

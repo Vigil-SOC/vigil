@@ -641,3 +641,13 @@
   color: var(--tx3);
 }
 .stat-card-sub { font-size: 12px; color: var(--tx2); }
+
+/* A containment due for review (#7015): its facts, then the three answers with their reason. */
+.review { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.review-line { margin: 0; font-size: 12.5px; color: var(--tx1); overflow-wrap: anywhere; }
+.review-error { color: var(--poor); }
+.review-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.review-form { display: flex; flex-direction: column; gap: 8px; min-width: 0; flex: 1 1 100%; }
+.review-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--tx2); overflow-wrap: anywhere; }
+.review-form textarea,
+.review-form input { box-sizing: border-box; max-width: 100%; }

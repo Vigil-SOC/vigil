@@ -4,6 +4,7 @@ import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import type { ConsoleScreenProps } from '../../shared/types'
+import { ContainmentReview } from '../../shared/ContainmentReview'
 import { approvalsApi, casesApi, configApi, day1Api, ingestionApi, parallelRunApi, productionReportApi, productionStartApi, triageApi, type CountRange, type NeedsYouItem } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { CallArgs } from '../../shared/CallArgs'
@@ -40,6 +41,7 @@ import { reviewWords } from '../../shared/review'
 import './home.css'
 import { caseLabel } from '../../shared/caseLabel'
 import { FailedStepControls } from '../../shared/FailedStepControls'
+import { ReleasedOutsideControls } from '../../shared/ReleasedOutsideControls'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
 import { rangeWhen } from '../../shared/countRange'
 import { fmtPercent } from '../../shared/percent'
@@ -293,7 +295,9 @@ const KIND_LABEL: Record<NeedsYouItem['kind'], string> = {
   parked: 'Stopped at a limit',
   blocked: 'Blocked',
   open_case: 'Case',
+  containment_review: 'Containment to review',
   failed_step: 'Failed step',
+  released_outside: 'Released outside Vigil',
 }
 
 // A parked hunt, a blocked run and an open case are answered on the case, not approved from this card.
@@ -388,7 +392,8 @@ function DecisionCard({
   const caseId = item.case_id
   const asking = item.case_ids?.length ?? 0
   const openCase = item.kind === 'open_case'
-  const failedStep = item.kind === 'failed_step'
+  const outside = item.kind === 'released_outside'
+  const failedStep = item.kind === 'failed_step' || outside
   const caseWait = answersOnCase(item)
   const group = openCase && isNeedsYouGroup(item.group) ? item.group : null
   // On a restricted case you can't read: only its readers see it or decide it.
@@ -494,7 +499,7 @@ function DecisionCard({
             Reject
           </button>
         )}
-        {failedStep && !restricted && <FailedStepControls item={item} variant="home" onChanged={onChanged} />}
+        {failedStep && !restricted && (outside ? <ReleasedOutsideControls item={item} variant="home" onChanged={onChanged} /> : <FailedStepControls item={item} variant="home" onChanged={onChanged} />)}
         {caseId && (
           <Link
             className={linkClass}
@@ -536,6 +541,43 @@ function DecisionCard({
         }}
         onClose={() => setConfirming(false)}
       />
+    </article>
+  )
+}
+
+/** A containment left in force with no end time, due for review (#7015): answered here or on its case. */
+function ReviewCard({ item, onOpenCase, onAnswered }: { item: NeedsYouItem; onOpenCase: (id: string) => void; onAnswered: () => void }) {
+  const caseId = item.case_id
+  const caseTitle = item.case_title?.trim()
+  return (
+    <article className="home-card">
+      <div className="home-card-top">
+        <span className="home-waited">{waited(item.created_at)}</span>
+        <span className="home-kind">{KIND_LABEL[item.kind]}</span>
+      </div>
+      <h3 title={visibleText(item.title)}>{visibleText(item.title)}</h3>
+      {caseTitle && (
+        <p className="home-card-case" title={visibleText(caseTitle)}>
+          {visibleText(caseTitle)}
+        </p>
+      )}
+      <ContainmentReview item={item} onAnswered={onAnswered} buttonClass="home-btn secondary" />
+      {caseId && (
+        <div className="home-actions">
+          <Link
+            className="home-btn ghost"
+            to={`/cases?case=${encodeURIComponent(caseId)}`}
+            aria-label={`Open case ${caseLabel(caseId)}`}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey) return // new tab or window
+              event.preventDefault()
+              onOpenCase(caseId)
+            }}
+          >
+            Open case
+          </Link>
+        </div>
+      )}
     </article>
   )
 }
@@ -1165,18 +1207,22 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
           )}
           {visible.length > 0 && (
             <div className="home-cards">
-              {visible.map((item) => (
-                <DecisionCard
-                  key={item.source_id}
-                  item={item}
-                  busy={busy !== null}
-                  onApprove={approve}
-                  onReject={fused.reject}
-                  onOpenCase={openCase}
-                  onChanged={() => void load()}
-                  notice={notices[item.source_id]}
-                />
-              ))}
+              {visible.map((item) =>
+                item.kind === 'containment_review' && !item.restricted ? (
+                  <ReviewCard key={item.source_id} item={item} onOpenCase={openCase} onAnswered={() => void load()} />
+                ) : (
+                  <DecisionCard
+                    key={item.source_id}
+                    item={item}
+                    busy={busy !== null}
+                    onApprove={approve}
+                    onReject={fused.reject}
+                    onOpenCase={openCase}
+                    onChanged={() => void load()}
+                    notice={notices[item.source_id]}
+                  />
+                ),
+              )}
               {moreWaiting > 0 && (
                 <aside className="home-more" aria-label="More waiting">
                   <h3>+{moreWaiting} more waiting</h3>

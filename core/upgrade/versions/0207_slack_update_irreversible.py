@@ -4,14 +4,14 @@ The new Slack tool (#7103) edits a posted message with model-chosen text, which
 cannot be taken back. Seeded like ``0150_outbound_tools_irreversible``: the base
 row ``slack_slack_update_message``, and a copy for each Slack instance that has
 its own ``<instance>_slack_send_alert`` row. A row already there, whoever set
-it, is left. Each insert has its trail entry. Chains after ``0205_user_slack_id``.
+it, is left. Each insert has its trail entry. Chains after ``0206_containment_review``.
 """
 
 from alembic import op
 from sqlalchemy import text
 
-revision = "0206_slack_update_irreversible"
-down_revision = "0205_user_slack_id"
+revision = "0207_slack_update_irreversible"
+down_revision = "0206_containment_review"
 
 SEND = "_slack_send_alert"
 UPDATE = "_slack_update_message"

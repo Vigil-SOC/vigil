@@ -48,13 +48,17 @@ from core.cases.case_status import (
 )
 from core.cases.closure import (
     CHALLENGE_TOOL,
+    CLOSE_CHOICES,
     ChallengeOpen,
     ChallengeRefused,
     ClosedByKind,
     ClosureCategory,
     ConclusionStands,
     FalsePositiveCause,
+    api_category,
+    exact_outcome,
     false_positive_cause_value,
+    same_conclusion,
 )
 from core.cases.linked_entities import finding_entity_summary
 from core.detections.inventory.catalog import rule_for_finding
@@ -860,11 +864,15 @@ def conclusion_refusal(case_id: str, category: Optional[str] = None) -> Optional
 
     with service_session() as session:
         stands = standing_conclusion(session, case_id)
-    if not stands or category in ("unspecified", stands["closure_category"]):
+    if not stands or category == "unspecified":
+        return None
+    if category is not None and same_conclusion(category, stands["closure_category"]):
         return None
     return conclusion_stands(
         ConclusionStands(
-            stands["closure_category"], stands["closed_by"], reopen=category is None
+            stands["outcome"] or stands["closure_category"],
+            stands["closed_by"],
+            reopen=category is None,
         )
     )
 
@@ -891,7 +899,8 @@ def conclusion_stands(exc: ConclusionStands) -> Args:
         "error": str(exc),
         "code": exc.code,
         "standing_conclusion": {
-            "closure_category": exc.category,
+            "closure_category": api_category(exc.category),
+            "outcome": exact_outcome(exc.category),
             "closed_by": exc.author,
         },
     }
@@ -1282,10 +1291,8 @@ def update_case(
     return result
 
 
-# Conclusions a challenge may name: unspecified concludes nothing.
-CHALLENGE_CONCLUSIONS = tuple(
-    c.value for c in ClosureCategory if c is not ClosureCategory.UNSPECIFIED
-)
+# Conclusions a challenge may name: the six outcomes and duplicate (#7007).
+CHALLENGE_CONCLUSIONS = tuple(c.value for c in CLOSE_CHOICES)
 
 
 # A live run disputes a person's conclusion (#7005), on any case it reads: the one

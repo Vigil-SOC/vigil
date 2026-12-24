@@ -35,6 +35,8 @@ from core.response.approval_service import (
     ApprovalService,
     PendingAction,
     _at,
+    _when,
+    case_ids_for,
     runs_here,
     screen_actions,
     stored_reversibility,
@@ -55,6 +57,13 @@ logger = logging.getLogger(__name__)
 
 REQUESTED = "requested"
 FAILED = "failed"
+# What an agentgateway read answers for a hold the policy no longer has (#7014).
+GONE = "gone"
+# A confirmed containment is read again when someone opens its case after this long
+# since its last check, and by the daemon's pass after this long (just under its hour).
+OPEN_RECHECK = timedelta(minutes=5)
+DAEMON_RECHECK = timedelta(minutes=55)
+OUTSIDE_VIGIL = "outside Vigil"
 # A target no server found is looked up again at most this often, not on every read.
 _RETRY = timedelta(seconds=60)
 _MAX_ROWS = 50
@@ -688,42 +697,48 @@ async def _carry_out(
         # Stopped after the approval: held until a person releases it.
         held = await asyncio.to_thread(service.unclaim_run, action.action_id, True)
         return held or action
-    if error:
-        updated = await asyncio.to_thread(
-            service.mark_failed, action.action_id, error, {**base, "state": FAILED}
-        )
-    else:
-        entry = _entry(action.action_type, vendor)
-        state = bindings.read(entry["act_state"], answer or {}) if entry else REQUESTED
-        # A vendor that answers the act at once (Defender's machine action).
-        state = _as_state(action, state) if entry else state
-        result = {**base, "state": state, "answer": answer}
-        if state == REQUESTED:
-            # When it went unconfirmed: Needs you lists it after a day (#7013).
-            result["requested_at"] = utcnow().isoformat()
-        if state == FAILED:
-            updated = await asyncio.to_thread(
-                service.mark_failed,
-                action.action_id,
-                f"{tool} answered {json.dumps(answer)[:500]}",
-                result,
-            )
-        elif _confirms_undo(action, state):
-            updated = await asyncio.to_thread(
-                service.confirm_undo,
-                action.action_id,
-                result,
-                ActionStatus.APPROVED.value,
-            )
-        else:
-            updated = await asyncio.to_thread(
-                service.mark_executed, action.action_id, result
-            )
+    updated = await _record_result(action, answer, error, base, service)
     if updated is None or updated.status not in ("executed", "failed"):
         return updated or action
     record_execution(updated, by)
     await _settle(updated)
     return await read_state(updated, registry)
+
+
+async def _record_result(
+    action: PendingAction,
+    answer: Any,
+    error: Optional[str],
+    base: Dict[str, Any],
+    service: ApprovalService,
+) -> Optional[PendingAction]:
+    """What the tool answered, recorded on its running row: failed, or executed in
+    the state the carrier reads off the answer. ``base`` is the result's fixed part."""
+    tool = base["tool"]
+    if error:
+        return await asyncio.to_thread(
+            service.mark_failed, action.action_id, error, {**base, "state": FAILED}
+        )
+    entry = _entry(action.action_type, base["vendor"])
+    state = bindings.read(entry["act_state"], answer or {}) if entry else REQUESTED
+    # A vendor that answers the act at once (Defender's machine action).
+    state = _as_state(action, state) if entry else state
+    result = {**base, "state": state, "answer": answer}
+    if state == REQUESTED:
+        # When it went unconfirmed: Needs you lists it after a day (#7013).
+        result["requested_at"] = utcnow().isoformat()
+    if state == FAILED:
+        return await asyncio.to_thread(
+            service.mark_failed,
+            action.action_id,
+            f"{tool} answered {json.dumps(answer)[:500]}",
+            result,
+        )
+    if _confirms_undo(action, state):
+        return await asyncio.to_thread(
+            service.confirm_undo, action.action_id, result, ActionStatus.APPROVED.value
+        )
+    return await asyncio.to_thread(service.mark_executed, action.action_id, result)
 
 
 async def _permitted(action: PendingAction, claims) -> Dict[str, Any]:
@@ -821,6 +836,18 @@ def standing_of(action: PendingAction) -> Dict[str, Any]:
         return _standing(CANT_TELL, "Can't tell yet: the act is still in progress")
     if status == ActionStatus.FAILED.value:
         return _standing(DOESNT_APPLY, "Doesn't apply: the act failed")
+    out = result.get("released_outside")
+    if state == UNDONE_STATE[kind] and isinstance(out, dict):
+        words = (
+            f"No longer in force since {_utc(out.get('at'))}: released outside Vigil, "
+            "which noticed it then"
+        )
+        if out.get("back_at"):
+            words += (
+                f". A check found it contained again {_utc(out['back_at'])}; "
+                "that does not put this act back in force"
+            )
+        return _standing(NO_LONGER_IN_FORCE, words, out.get("at"), OUTSIDE_VIGIL)
     if state == UNDONE_STATE[kind]:
         at, by = result.get("undone_at"), result.get("undone_who")
         return _standing(
@@ -851,17 +878,205 @@ def standing_of(action: PendingAction) -> Dict[str, Any]:
             f"Can't tell: {why}. Vigil recorded the act {_utc(result.get('read_at') or action.executed_at)}",
         )
     at = result.get("read_at") or action.executed_at
-    return _standing(IN_FORCE, f"In force: Vigil last confirmed it {_utc(at)}", at)
+    if result.get("gone_since"):
+        return _standing(
+            CANT_TELL,
+            f"Can't tell: {result.get('vendor')} no longer has what Vigil placed, asked by its "
+            f"own ID, since {_utc(result['gone_since'])}. Vigil last confirmed it {_utc(at)}",
+            at,
+        )
+    words = f"In force: Vigil last confirmed it {_utc(at)}"
+    if result.get("unreachable_since"):
+        words += (
+            f". It couldn't be checked since {_utc(result['unreachable_since'])}: "
+            f"{result.get('unreachable_why') or 'no reason recorded'}"
+        )
+    return _standing(IN_FORCE, words, at)
 
 
-async def read_state(action: PendingAction, registry) -> PendingAction:
+def _confirmed(action: PendingAction) -> bool:
+    """A containment Vigil confirmed in place (#7014), or one found released outside
+    that no check has since found held: the tool is asked about it again."""
+    result, kind = action.execution_result or {}, action.action_type
+    out = result.get("released_outside")
+    return (
+        action.status == ActionStatus.EXECUTED.value
+        and kind in UNDONE_STATE
+        and not _undoes(action)
+        and not result.get("undone_by")
+        and (
+            result.get("state") == DONE_STATE.get(kind)
+            or (isinstance(out, dict) and not out.get("back_at"))
+        )
+    )
+
+
+def _checkable(action: PendingAction, max_age: timedelta) -> bool:
+    """A confirmed act with a way to read it back whose last check is ``max_age`` old."""
+    result = action.execution_result or {}
+    entry = _entry(action.action_type, result.get("vendor"))
+    if not _confirmed(action) or entry is None:
+        return False
+    if not (entry["lookup"] and entry.get("state") or entry["state_read"]):
+        return False
+    last = _when(
+        result.get("checked_at") or result.get("read_at") or action.executed_at
+    )
+    return last is None or utcnow() - last >= max_age
+
+
+async def _look(
+    action: PendingAction, entry: Dict[str, Any], registry
+) -> Tuple[str, Any, Optional[str]]:
+    """(verdict, what the tool answered, why it is unreachable). Only an answer that
+    states the target's state now, matched by the vendor's own ID, decides: a lookup's
+    record whose ``id`` is the stored vendor ID, or an agentgateway read of the hold.
+    A found record not in the done state is the only ``released``; anything else the
+    tool answers that does not decide is ``cant_tell``. The Defender act's own status
+    stays Succeeded after a release, so a lookup is read before a state read."""
+    result, done = action.execution_result or {}, DONE_STATE[action.action_type]
+    if entry["lookup"] and entry.get("state"):
+        vendor_id = result.get("vendor_id")
+        answer, error = await _call(
+            registry,
+            _flat(entry, "lookup"),
+            bindings.lookup_args(entry, _ran_on(action)),
+        )
+        if error:
+            return "unreachable", None, error
+        record = next(
+            (
+                r
+                for r in _records(entry, answer or {})
+                if vendor_id not in (None, "") and r.get(entry["id"]) == vendor_id
+            ),
+            None,
+        )
+        # No record, or one that states nothing it is read from, says nothing about it.
+        if record is None or not _stated(entry["state"], record):
+            return "cant_tell", answer, None
+        word = bindings.read(entry["state"], record)
+        if word == done:
+            return "held", word, None
+        return ("cant_tell" if word == REQUESTED else "released"), word, None
+    reading = entry["state_read"]
+    key = (result.get("answer") or {}).get(reading["arg"])
+    if not key:
+        return "cant_tell", None, None
+    answer, error = await _call(
+        registry,
+        bindings.catalogue_name(entry["server"], reading["tool"]),
+        {reading["arg"]: key},
+    )
+    if error:
+        return "unreachable", None, error
+    word = bindings.read(entry["read_state"], answer or {})
+    if word == GONE:
+        return "gone", word, None
+    return ("held" if word == done else "cant_tell"), word, None
+
+
+async def _recheck(
+    action: PendingAction, registry, max_age: timedelta
+) -> PendingAction:
+    """Read a confirmed containment from its tool again if its last check is
+    ``max_age`` old, and record what changed (#7014). Reads only: nothing is
+    contained again, and a stop does not stop it. An unreachable tool leaves the last
+    answer and its time standing, with when it stopped answering and why."""
+    if not _checkable(action, max_age):
+        return action
+    entry = _entry(action.action_type, (action.execution_result or {}).get("vendor"))
+    verdict, seen, error = await _look(action, entry, registry)
+    updated, events = await asyncio.to_thread(
+        ApprovalService().record_check, action.action_id, verdict, error, seen
+    )
+    if updated is None:
+        return action
+    if events:
+        await asyncio.to_thread(_note_events, updated, events)
+    return updated
+
+
+# What each change says on the case's activity history, which its Record tab shows.
+_EVENT_TYPES = {
+    "released_outside": "containment_released_outside",
+    "gone": "containment_gone",
+    "in_force_again": "containment_in_force_again",
+    "checks_failing": "containment_checks_failing",
+    "checks_working": "containment_checks_working",
+}
+
+
+def _event_words(action: PendingAction, event: str) -> str:
+    result = action.execution_result or {}
+    what = f"{action.title} ({action.action_id})"
+    vendor = result.get("vendor") or "The tool"
+    if event == "released_outside":
+        return (
+            f"{what} is no longer in force: {vendor} shows it released, and Vigil did "
+            "not release it"
+        )
+    if event == "gone":
+        return (
+            f"{vendor} no longer has what {what} placed, asked by its own ID: Vigil "
+            "can't tell whether it was released"
+        )
+    if event == "in_force_again":
+        return (
+            f"{vendor} shows {action.target} contained again. {what} stays recorded as "
+            "no longer in force"
+            if result.get("released_outside")
+            else f"{vendor} has what {what} placed again"
+        )
+    if event == "checks_failing":
+        return (
+            f"Checks of {what} are failing: {result.get('unreachable_why')}. The last "
+            "answer stands"
+        )
+    return f"Checks of {what} are working again"
+
+
+def _note_events(action: PendingAction, events: List[str]) -> None:
+    """One activity per change on each case the act is on, written as Vigil's own
+    bookkeeping, which a closed case's seal lets through. Never raises."""
+    from core.storage.database_data_service import get_database_data_service
+    from core.storage.service import OPEN
+
+    try:
+        cases = case_ids_for(action)
+        data = get_database_data_service()
+        for event in events:
+            for case_id in cases:
+                data.append_to_case(
+                    case_id,
+                    {
+                        "activities": {
+                            "timestamp": utcnow().isoformat() + "Z",
+                            "activity_type": _EVENT_TYPES[event],
+                            "description": _event_words(action, event),
+                            "details": {"action_id": action.action_id},
+                        }
+                    },
+                    write=OPEN,
+                )
+    except Exception:  # noqa: BLE001 — the record stands without its entry
+        logger.exception("timeline entry for %s not written", action.action_id)
+
+
+async def read_state(
+    action: PendingAction, registry, max_age: Optional[timedelta] = None
+) -> PendingAction:
     """Read a ``requested`` containment's state from the vendor again, and record
-    it when it changed. Anything else is returned as it is."""
+    it when it changed. A confirmed one is read again only when ``max_age`` is given
+    and its last check is that old (``_recheck``). Anything else is returned as it is.
+    """
     from core.response.approval_decisions import record_execution
 
     result = action.execution_result or {}
-    if action.status != ActionStatus.EXECUTED.value or result.get("state") != REQUESTED:
+    if action.status != ActionStatus.EXECUTED.value:
         return action
+    if result.get("state") != REQUESTED:
+        return await _recheck(action, registry, max_age) if max_age else action
     entry = _entry(action.action_type, result.get("vendor"))
     # A keyless act with no state read has nothing to read again: its answer is final.
     if entry is None or not (entry["state_read"] or entry["lookup"]):
@@ -904,7 +1119,7 @@ async def read_state(action: PendingAction, registry) -> PendingAction:
             action
         ):
             state = _as_state(action, DONE_STATE[action.action_type])
-    if state is None or state == REQUESTED:
+    if state is None or state in (REQUESTED, GONE):
         return action
     service = ApprovalService()
     if state == FAILED:
@@ -960,10 +1175,12 @@ async def _settle(action: PendingAction) -> None:
         logger.exception("held cases of %s not looked at again", action.action_id)
 
 
-async def _refresh(action: PendingAction, registry) -> PendingAction:
+async def _refresh(
+    action: PendingAction, registry, max_age: Optional[timedelta] = None
+) -> PendingAction:
     try:
         action = await resolve(action, registry)
-        return await read_state(action, registry)
+        return await read_state(action, registry, max_age)
     except Exception:  # noqa: BLE001 — the read stands without the refresh
         logger.exception("containment %s not refreshed", action.action_id)
         return action
@@ -988,7 +1205,7 @@ async def on_read(action: Optional[PendingAction], registry) -> Optional[Pending
     except Exception:  # noqa: BLE001 — the read stands without the refresh
         logger.exception("containment %s not screened", action.action_id)
         return action
-    return await _refresh(action, registry) if readable else action
+    return await _refresh(action, registry, OPEN_RECHECK) if readable else action
 
 
 async def refresh_open(registry) -> None:
@@ -1013,6 +1230,35 @@ async def refresh_open(registry) -> None:
     await asyncio.gather(*(_refresh(action, registry) for action in rows))
 
 
+async def check_confirmed(registry=None) -> int:
+    """The daemon's pass (#7014): read each confirmed containment with a read binding
+    once, about hourly for the install. Reads only, and a stop does not stop it. The
+    rows go through ``_readable`` as any read of a case does, so no lookup runs for
+    a restricted case the daemon is not a reader of. One failing never stops the
+    rest. Returns how many were read."""
+    confirmed = await asyncio.to_thread(ApprovalService().confirmed_containments)
+    due = [a for a in confirmed if _checkable(a, DAEMON_RECHECK)]
+    if not due:
+        return 0
+    due = await asyncio.to_thread(_readable, due)
+    if not due:
+        return 0
+    registry = await live_registry(registry)
+    done = await asyncio.gather(
+        *(_recheck_safe(a, registry) for a in due), return_exceptions=True
+    )
+    return sum(1 for one in done if one is True)
+
+
+async def _recheck_safe(action: PendingAction, registry) -> bool:
+    try:
+        await _recheck(action, registry, DAEMON_RECHECK)
+        return True
+    except Exception:  # noqa: BLE001 — one act never stops the rest
+        logger.exception("containment %s not checked", action.action_id)
+        return False
+
+
 # How long a case read waits on the vendor check. Under the console's 15 s limit
 # with room for the two reads of Vigil's own records around it.
 _CASE_CHECK_WAIT_S = 8.0
@@ -1021,7 +1267,9 @@ _case_checks: Dict[str, "asyncio.Task[None]"] = {}
 
 async def _check_open(actions: List[PendingAction], registry) -> None:
     registry = await live_registry(registry)
-    await asyncio.gather(*(_refresh(action, registry) for action in actions))
+    await asyncio.gather(
+        *(_refresh(action, registry, OPEN_RECHECK) for action in actions)
+    )
 
 
 def _check_done(case_id: str, task: "asyncio.Task[None]") -> None:
@@ -1050,6 +1298,8 @@ async def refresh_case(case_id: str, actions: List[PendingAction], registry) -> 
                     a.status == ActionStatus.EXECUTED.value
                     and (a.execution_result or {}).get("state") == REQUESTED
                 )
+                # A confirmed one last checked over five minutes ago (#7014).
+                or _checkable(a, OPEN_RECHECK)
             ],
         )
     except Exception:  # noqa: BLE001 — the list stands without the refresh
@@ -1571,6 +1821,181 @@ def cap_reached(user) -> list[dict[str, str]]:
             "link": AUTONOMY_SCREEN,
         }
     ]
+
+
+# ---- A call a run makes straight to a tool (#7016) -------------------------
+
+
+def _direct_by(run_id: str) -> str:
+    """Who approves and runs a direct call: the run, never ``CEILING_APPROVER``,
+    which ``released_last_hour`` counts and a direct call must not use up."""
+    return f"run {run_id}"
+
+
+def _direct_carrier(tool: str) -> Optional[Tuple[Dict[str, Any], bool]]:
+    """The carrier ``tool`` is the act of, or (True) the undo of, as bound now."""
+    for entry in bindings.carriers():
+        if _flat(entry, "tool") == tool:
+            return entry, False
+        if entry["undo"] and _flat(entry, "undo") == tool:
+            return entry, True
+    return None
+
+
+def _executed_act(entry: Dict[str, Any], vendor_id: str, field: Optional[str], key):
+    """The executed act of ``entry``'s kind a direct undo call lifts: still in
+    force on that vendor ID (or, with ``field``, the answer field that names it)."""
+    from sqlalchemy import select
+
+    from core.storage.connection import get_db_manager
+    from core.storage.models import ApprovalAction
+
+    kind = entry["act"]
+    with get_db_manager().session_scope() as session:
+        rows = session.scalars(
+            select(ApprovalAction)
+            .where(
+                ApprovalAction.action_type == kind,
+                ApprovalAction.status == ActionStatus.EXECUTED.value,
+            )
+            .order_by(ApprovalAction.executed_at.desc())
+            .limit(200)
+        )
+        for row in rows:
+            result = row.execution_result or {}
+            named = (
+                (result.get("answer") or {}).get(field)
+                if field
+                else result.get("vendor_id")
+            )
+            if (
+                result.get("vendor") == entry["server"]
+                and result.get("state") == DONE_STATE[kind]
+                and not (row.parameters or {}).get("undoes")
+                and str(named) == str(key if field else vendor_id)
+            ):
+                return row.action_id
+    return None
+
+
+def _direct_row(tool: str, args: Dict[str, Any], claims) -> Optional[PendingAction]:
+    from core.cases.case_access import run_case_id
+    from core.response.approval_service import case_ids_for
+    from core.response.ceiling import autonomy_permit, read_ceiling
+    from core.response.checkpoints import proposer_principal_id
+    from core.storage.unit_of_work import unit_of_work
+
+    found = _direct_carrier(tool)
+    if found is None:
+        return None
+    entry, lifting = found
+    with unit_of_work() as session:
+        case_id = run_case_id(session, claims.run_id)
+    field = entry.get("undo_from") if lifting else None
+    key = args.get(field or entry["id_arg"])
+    if not case_id or key in (None, ""):
+        return None
+    kind = entry["act"]
+    scope = args.get(entry["scope_arg"]) if entry.get("scope_arg") else None
+    vendor_id = str(key) if scope in (None, "") else f"{key}@{scope}"
+    service = ApprovalService()
+    original = None
+    if lifting:
+        found_id = _executed_act(entry, vendor_id, field, key)
+        original = service.get_action(found_id) if found_id else None
+        if original is None:  # nothing Vigil did to lift: the run's record only
+            return None
+    target = original.target if original else str(args.get("target") or vendor_id)
+    verb = UNDO_VERBS[kind] if lifting else kind.replace("_", " ").capitalize()
+    candidate = {
+        "id": f"{entry['server']}:{vendor_id}",
+        "vendor": entry["server"],
+        "carrier": entry["carrier"],
+        "tool": tool,
+        "args": args,
+        "vendor_id": vendor_id,
+        "name": target,
+        "state": DONE_STATE[kind] if lifting else None,
+        **({} if lifting else {"undoable": bool(entry["undo"])}),
+    }
+    stored_class = tool_classes([tool]).get(tool)
+    by = _direct_by(claims.run_id)
+    return service.create_direct(
+        kind,
+        f"{verb} {target}",
+        target,
+        f"{by}, which no person started, called {tool} directly",
+        claims.run_id,
+        list(dict.fromkeys([case_id, *(case_ids_for(original) if original else [])])),
+        {
+            "tool": tool,
+            "args": json.dumps(args, sort_keys=True),
+            "containment": {"candidates": [candidate], "servers": [entry["server"]]},
+            "permitted": autonomy_permit(read_ceiling(), claims.run_id),
+            **({"undoes": original.action_id} if original else {}),
+        },
+        by,
+        proposer_principal_id(claims.run_id, {"agent_id": claims.agent_id}) or "system",
+        original.reversibility if original else stored_reversibility(stored_class),
+    )
+
+
+async def begin_direct(
+    tool: str, args: Dict[str, Any], claims
+) -> Optional[PendingAction]:
+    """The action a run no person started leaves on its case by calling a carrier's
+    act or undo tool itself, approved by the run and marked running before the
+    call (#7016). None when it leaves none: no case, or no act of this kind to
+    record. Raises when the row cannot be written, and the call is not made."""
+    run = unattended(claims)
+    if run is None:
+        return None
+    return await asyncio.to_thread(_direct_row, tool, args, run)
+
+
+async def finish_direct(
+    action: PendingAction,
+    claims,
+    result: Any = None,
+    handled: bool = True,
+    exc: Optional[BaseException] = None,
+) -> None:
+    """Record what the direct call answered, or why it did not, on its row, as
+    ``_carry_out`` does. A row left running reads as started with no answer."""
+    from core.agents.mcp_tools import row_error
+    from core.agents.tools_router import _errored, _rows
+    from core.response.approval_decisions import record_execution
+
+    params = action.parameters or {}
+    tool, by = params["tool"], _direct_by(claims.run_id)
+    vendor, vendor_id = _vendor_of(params)
+    base = {
+        "tool": tool,
+        "vendor": vendor,
+        "vendor_id": vendor_id,
+        "run_by": by,
+        "permitted": params.get("permitted") or {},
+    }
+    answer = None
+    if exc is not None:
+        error = (
+            f"{tool} timed out"
+            if isinstance(exc, asyncio.TimeoutError)
+            else str(exc) or type(exc).__name__
+        )
+    elif not handled:
+        error = f"no such tool: {tool}"
+    else:
+        rows = _rows(result)
+        error = _errored(result) or row_error(rows)
+        answer = next((r for r in rows if isinstance(r, dict)), {})
+    try:
+        updated = await _record_result(action, answer, error, base, ApprovalService())
+        if updated is not None and updated.status in ("executed", "failed"):
+            await asyncio.to_thread(record_execution, updated, by)
+            await _settle(updated)
+    except Exception:  # noqa: BLE001 — the call has been made either way
+        logger.exception("result of direct call %s not recorded", action.action_id)
 
 
 def register() -> None:

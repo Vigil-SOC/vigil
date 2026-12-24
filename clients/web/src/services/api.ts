@@ -196,10 +196,19 @@ export const approvalsApi = {
   reject: (actionId: string, reason: string, rejected_by?: string) =>
     afterWrite('needs-you', api.post(`/approvals/${actionId}/reject`, { reason, rejected_by })),
 
+  /** Answer a containment's review (#7015): keep it with a later date, give it an end time, or release it.
+   *  A second answer to the same review changes nothing and comes back with the first. */
+  review: (actionId: string, body: Schema<'ReviewAnswerRequest'>) =>
+    afterWrite('needs-you', api.post<Schema<'ReviewAnswerResult'>>(`/approvals/${actionId}/review`, body)),
   /** A person marks a failed step dealt with, with a reason (#7013). The first answer stands:
    *  a second returns it with `recorded` false. */
   dealtWith: (actionId: string, why: string) =>
     afterWrite('needs-you', api.post<Schema<'DealtWithResponse'>>(`/approvals/${actionId}/dealt-with`, { why })),
+
+  /** A person answers a containment released outside Vigil (#7014): leave it released with a reason,
+   *  or contain it again, which proposes it. The first leave-released stands. */
+  outside: (actionId: string, answer: 'leave_released' | 'contain_again', why?: string) =>
+    afterWrite('needs-you', api.post<Schema<'OutsideAnswerResponse'>>(`/approvals/${actionId}/released-outside`, { answer, ...(why ? { why } : {}) })),
 }
 
 /** how a findings read treats findings naming an analyst-excluded IP */

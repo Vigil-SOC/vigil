@@ -612,6 +612,14 @@ From this release no bundled integration tool server is on until someone turns i
 - **Anything else is off.** If you set Splunk up later, or fetch rules after the upgrade, turn the server on under **Settings › Integrations**. `telemetry_search` and root-cause analysis read Splunk only through `splunk-selfhosted`, so they have no Splunk until it is on.
 - **Saved switches are kept.** A server you switched on or off stays that way, and an accepted declared source is still on until switched off. No setting or credential is changed or deleted.
 
+## Containment with no end time comes back for review
+
+A containment carried out with no end time (an isolation, a block, an account disable and the rest of the acts that have an undo) now gets a review date a week later. Once it is due, it is listed in Needs you as **Containment to review** until a person keeps it with a later date, gives it an end time or releases it. Vigil never ends it by itself.
+
+Revision `0206_containment_review` gives each containment already in force with no end time a first review date, so months of old items do not arrive at once. It reads executed acts that have an undo, are not yet undone and have no `until`, and sets `parameters.review_at` between 7 and 30 days after the upgrade: the oldest first, spread evenly. The revision changes data only, no table or column. Running it again changes nothing, as a row that has a `review_at` is skipped. It writes nothing to the audit trail.
+
+To roll back, restore as for any revision. The `review_at` and `review_answers` keys an older release does not read stay in `approval_actions.parameters` and do no harm.
+
 ## One image registry for the Helm chart
 
 From this release `global.imageRegistry` moves every image the chart renders, not only Vigil's own: Postgres, Redis, Bifrost, pgAdmin, Splunk, the `helm test` pod, and the Bitnami and OpenTelemetry subcharts. Its default is now empty. Unset, Vigil's images still come from `ghcr.io/vigil-soc/vigil-<component>` and the others from Docker Hub.
