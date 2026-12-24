@@ -50,6 +50,7 @@ def record_status_change(
             closed_by=closed_by,
             by_model=by_model,
             take_ownership=take_ownership,
+            moved=True,
         )
     else:
-        workflow.reopen_case(session, case_id)
+        workflow.reopen_case(session, case_id, closed_by)

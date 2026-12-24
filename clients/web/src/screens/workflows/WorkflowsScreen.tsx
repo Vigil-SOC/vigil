@@ -1594,7 +1594,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
     <Popup open onClose={onClose} title={`Run · ${wf.name}`}>
       <div className="flex flex-col gap-3.5">
         <p className="text-[12.5px] text-tx-3 leading-[1.5]">{agent
-          ? `Pick an alert or a case for ${wf.name} to work on, with its own tools. Anything that would change something outside Vigil still asks a person first.`
+          ? `Pick an alert or a case for ${wf.name} to work on, with its own tools. Closing a case where it may, or reopening one, also updates that case's alerts in Elastic without asking. Anything else that would change something outside Vigil still asks a person first.`
           : 'Provide at least one target, then start the run — the agents work it on the server and History reports where it got to. A finding or case gives the run something to work from, and the report comes back onto the case you pick. A run that tests beliefs takes what you state: each line of Hypothesis goes on the board as its own, and the benign explanation goes up beside them as the claim to beat.'}</p>
         {error && <div className="text-[12.5px] leading-[1.5]" style={{ color: 'var(--crit)' }}>{error}</div>}
         {seed?.reported && (
