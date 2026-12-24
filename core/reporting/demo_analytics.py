@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
+from core.cases.closure import closure_says_real
 from core.findings.demo_reads import parse_utc
 from core.memory.source_tier import NOT_EVIDENCE_SOURCES
 from core.reporting.analytics_service import (
@@ -52,7 +53,7 @@ def _case_period(cases: List[dict], start: datetime, end: datetime):
     ]
     closed = [c for c in in_window if c.get("status") == "closed"]
     false_positives = sum(
-        1 for c in closed if c.get("closure_category") == "false_positive"
+        1 for c in closed if closure_says_real(c.get("closure_category")) is False
     )
     return (
         len(in_window),

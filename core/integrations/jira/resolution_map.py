@@ -1,8 +1,10 @@
 """The Jira ``resolution_map``: which resolutions are a person's determination.
 
 One plain string, ``Name=category; Name=category``, e.g.
-``Won't Do=false_positive; Done=resolved``. One rule for the declared parse
-and the Settings save. Vigil ships no mapping.
+``Won't Do=false_alarm; Done=attack_confirmed``. One rule for the declared
+parse and the Settings save. Vigil ships no mapping. The words before the six
+outcomes still load and save; a close they prepare leaves the outcome for the
+person to pick (#7007).
 """
 
 from __future__ import annotations

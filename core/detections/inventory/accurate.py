@@ -39,6 +39,7 @@ from core.cases.closure import (
     CHANNEL_JIRA,
     ClosedByKind,
     FalsePositiveCause,
+    close_cause,
     closed_by_person,
     closure_says_real,
 )
@@ -239,7 +240,7 @@ def _closes(
                 _utc(closed_at),
                 closed_by_person(channel),
                 real,
-                None if real else _known_cause(fp_cause),
+                None if real else _known_cause(close_cause(category, fp_cause)),
                 True,
                 "" if real else _free_text(reason),
             )

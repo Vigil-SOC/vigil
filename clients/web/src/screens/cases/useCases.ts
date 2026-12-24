@@ -30,6 +30,7 @@ export interface CaseInvestigationRef {
 }
 
 export interface CaseClosureView {
+  /** The exact outcome where the API names one, else the stored word (#7007). */
   closure_category: string
   closed_by: string
   closed_by_kind: string
@@ -52,12 +53,36 @@ const CASE_STATUSES: Record<CaseStatus, true> = { new: true, open: true, investi
 export const isCaseStatus = (value: string): value is CaseStatus =>
   Object.prototype.hasOwnProperty.call(CASE_STATUSES, value)
 
+/** What a person closes with: the six outcomes, then Duplicate (#7007). */
 export const CLOSURE_CATEGORIES = [
-  { value: 'resolved', label: 'Resolved' },
-  { value: 'false_positive', label: 'False positive' },
+  { value: 'attack_confirmed', label: 'Attack confirmed' },
+  { value: 'attack_blocked', label: 'Attack blocked' },
+  { value: 'expected_activity', label: 'Expected activity' },
+  { value: 'false_alarm', label: 'False alarm' },
+  { value: 'no_attack_found', label: 'No attack found' },
+  { value: 'not_determined', label: 'Not determined' },
   { value: 'duplicate', label: 'Duplicate' },
-  { value: 'unable_to_resolve', label: 'Unable to resolve' },
 ] as const
+
+/** The words before the six: an older close keeps its own on screen, never translated. */
+const OLDER_CLOSURE_LABELS: Record<string, string> = {
+  resolved: 'Resolved',
+  false_positive: 'False positive',
+  unable_to_resolve: 'Unable to resolve',
+}
+
+/** The label of any stored closure word; an unknown one reads as itself. */
+export function closureLabel(value?: string | null): string {
+  if (!value) return ''
+  return CLOSURE_CATEGORIES.find((item) => item.value === value)?.label ?? OLDER_CLOSURE_LABELS[value] ?? value.replace(/_/g, ' ')
+}
+
+/** The closes that say it was not real: their reason is why it is benign. */
+export const NOT_REAL_CLOSES: readonly string[] = ['expected_activity', 'false_alarm', 'false_positive']
+
+/** The word to show: the exact outcome where the API sends one, else the old word. */
+export const closureWord = (closure: { closure_category: string; outcome?: string | null }): string =>
+  closure.outcome || closure.closure_category
 
 export interface CaseLinkedFinding {
   finding_id: string
@@ -277,7 +302,7 @@ function asClosure(raw: unknown): CaseClosureView | null {
   const o = raw as Record<string, unknown>
   if (typeof o.closure_category !== 'string') return null
   return {
-    closure_category: o.closure_category,
+    closure_category: closureWord({ closure_category: o.closure_category, outcome: typeof o.outcome === 'string' ? o.outcome : null }),
     closed_by: typeof o.closed_by === 'string' ? o.closed_by : '',
     closed_by_kind: typeof o.closed_by_kind === 'string' ? o.closed_by_kind : '',
     closed_at: typeof o.closed_at === 'string' && o.closed_at ? o.closed_at : null,

@@ -79,7 +79,15 @@ from core.cases.case_status import (
     record_status_change,
     status_change,
 )
-from core.cases.closure import PERSON_CHANNELS, ClosureCategory, FalsePositiveCause
+from core.cases.closure import (
+    PERSON_CHANNELS,
+    ClosureCategory,
+    FalsePositiveCause,
+    Outcome,
+    api_closure,
+    requested_category,
+    same_conclusion,
+)
 from core.cases.closure_block import preview_closure_block
 from core.cases.combined_state import queue_item
 from core.cases.linked_entities import finding_entities
@@ -316,7 +324,12 @@ class ClosureInfo(BaseModel):
     would let any caller claim an analyst concluded.
     """
 
-    closure_category: ClosureCategory
+    # An old word (resolved, false_positive, unable_to_resolve) stores that word;
+    # an outcome stores itself. Optional when ``outcome`` is sent.
+    closure_category: Optional[ClosureCategory] = None
+    # The exact outcome (#7007): one of the six. Beside a closure_category, it
+    # must be the outcome's own word or the old word it reads as.
+    outcome: Optional[Outcome] = None
     root_cause: Optional[str] = None
     lessons_learned: Optional[str] = None
     recommendations: Optional[str] = None
@@ -1142,7 +1155,16 @@ def update_case(
         if change is StatusChange.REOPEN and not data_service.is_demo_mode()
         else None
     )
-    kept = {"standing_conclusion": standing} if standing else {}
+    kept = (
+        {
+            "standing_conclusion": {
+                **standing,
+                **api_closure(standing["closure_category"]),
+            }
+        }
+        if standing
+        else {}
+    )
 
     # A person's save sends the status again even when it did not change; that is
     # how a failed update is redone. A close or reopen above queued it already.
@@ -1619,10 +1641,17 @@ def close_case(
     if data.expected and (conflicts := _stale_fields(session, case, data.expected)):
         return _conflict_response(conflicts)
 
+    try:
+        category = requested_category(
+            data.closure_category.value if data.closure_category else None,
+            data.outcome,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     closure = CaseWorkflowService().close_case(
         session,
         case_id,
-        closure_category=data.closure_category,
+        closure_category=category,
         closed_by=current_user.username,
         root_cause=data.root_cause,
         lessons_learned=data.lessons_learned,
@@ -1652,16 +1681,24 @@ def close_case(
     # A person's close sends again even on a closed case, to redo a failed update.
     elastic_alert_sync.queue(session, case_id, current_user.username)
     # A person's conclusion stood over this one's (#7004).
-    stood = data.closure_category not in (
-        ClosureCategory.UNSPECIFIED,
-        closure.closure_category,
+    stood = category is not ClosureCategory.UNSPECIFIED and not same_conclusion(
+        category.value, closure.closure_category
     )
+    stands = standing_conclusion(session, case_id) if stood else None
     return {
         "success": True,
-        "closure": CaseClosureInfoSchema.dump(closure),
+        "closure": {
+            **CaseClosureInfoSchema.dump(closure),
+            **api_closure(closure.closure_category),
+        },
         **(
-            {"standing_conclusion": standing_conclusion(session, case_id)}
-            if stood
+            {
+                "standing_conclusion": {
+                    **stands,
+                    **api_closure(stands["closure_category"]),
+                }
+            }
+            if stands
             else {}
         ),
     }

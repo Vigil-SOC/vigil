@@ -22,6 +22,7 @@ from core.cases.closure import (
     closed_by_agent,
     closed_by_person,
     closure_says_real,
+    closure_words,
 )
 from core.config import get_settings
 from core.llm.providers.registry import get_registry, infer_provider_type
@@ -147,7 +148,7 @@ def _case_period(
         .filter(
             *in_window,
             Case.status == "closed",
-            CaseClosureInfo.closure_category == "false_positive",
+            CaseClosureInfo.closure_category.in_(closure_words(False)),
         ).scalar()
         or 0
     )
@@ -1082,7 +1083,7 @@ def _step_band(score: Any, disposition: str) -> Tuple[Optional[str], str]:
         close = CLOSES.get(disposition)
         if close is None:
             return None, "unscored"
-        step = close[2]
+        step = close[1]
     return step, _stored_band(score)
 
 

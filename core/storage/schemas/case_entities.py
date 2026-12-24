@@ -230,10 +230,13 @@ class CaseAttachmentSchema(ORMSchema):
 
 
 class CaseClosureInfoSchema(ORMSchema):
-    """CaseClosureInfo."""
+    """CaseClosureInfo. API readers send ``closure_category`` as the old word an
+    outcome reads as (D37) and ``outcome`` as the exact one, null for any other
+    word (``core.cases.closure.api_closure``, #7007)."""
 
     case_id: Optional[str] = None
     closure_category: Optional[str] = None
+    outcome: Optional[str] = None
     root_cause: Optional[str] = None
     contributing_factors: StrList = Field(default_factory=list)
     lessons_learned: Optional[str] = None

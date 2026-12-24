@@ -1543,7 +1543,7 @@
         "type": "object"
       },
       "CaseClosureInfoSchema": {
-        "description": "CaseClosureInfo.",
+        "description": "CaseClosureInfo. API readers send ``closure_category`` as the old word an\noutcome reads as (D37) and ``outcome`` as the exact one, null for any other\nword (``core.cases.closure.api_closure``, #7007).",
         "properties": {
           "case_id": {
             "anyOf": [
@@ -1662,6 +1662,17 @@
             ],
             "title": "Lessons Learned"
           },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
           "recommendations": {
             "anyOf": [
               {
@@ -1744,7 +1755,7 @@
         "type": "object"
       },
       "CaseClosureView": {
-        "description": "What the closed summary shows. ``verdict`` is the stated reason.",
+        "description": "What the closed summary shows. ``verdict`` is the stated reason.\n``closure_category`` is the old word an outcome reads as; ``outcome`` is the\nexact outcome, null for a close in another word (#7007).",
         "properties": {
           "challenge": {
             "anyOf": [
@@ -1789,6 +1800,17 @@
               }
             ],
             "title": "False Positive Cause"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
           },
           "person_conclusion": {
             "default": false,
@@ -5174,11 +5196,17 @@
       "ClosureCategory": {
         "description": "What closing the Case determined.\n\n``UNSPECIFIED`` is the one that is not a determination. It exists because\nthe console closes a Case by setting its status and asks for no category,\nand the alternative to recording that plainly is either dropping the close\nfrom memory or picking a determination on the analyst's behalf. Recorded, it\nreads as what it is \u2014 closed, no reason stated \u2014 and becomes an inconclusive\nVerdict rather than a claim nobody made.",
         "enum": [
+          "attack_confirmed",
+          "attack_blocked",
+          "expected_activity",
+          "false_alarm",
+          "no_attack_found",
+          "not_determined",
+          "duplicate",
+          "unspecified",
           "resolved",
           "false_positive",
-          "duplicate",
-          "unable_to_resolve",
-          "unspecified"
+          "unable_to_resolve"
         ],
         "title": "ClosureCategory",
         "type": "string"
@@ -5198,7 +5226,14 @@
             "title": "Answers Challenge"
           },
           "closure_category": {
-            "$ref": "#/components/schemas/ClosureCategory"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClosureCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "closure_notes": {
             "anyOf": [
@@ -5275,6 +5310,25 @@
             ],
             "title": "Lessons Learned"
           },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "attack_confirmed",
+                  "attack_blocked",
+                  "expected_activity",
+                  "false_alarm",
+                  "no_attack_found",
+                  "not_determined"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
           "reason": {
             "anyOf": [
               {
@@ -5314,9 +5368,6 @@
             "type": "boolean"
           }
         },
-        "required": [
-          "closure_category"
-        ],
         "title": "ClosureInfo",
         "type": "object"
       },
@@ -8341,7 +8392,7 @@
         "type": "object"
       },
       "StandingConclusion": {
-        "description": "A person's conclusion that stands on the case in place of the caller's (#7004).",
+        "description": "A person's conclusion that stands on the case in place of the caller's (#7004).\n``closure_category`` is the old word; ``outcome`` the exact one (#7007).",
         "properties": {
           "closed_by": {
             "title": "Closed By",
@@ -8350,6 +8401,17 @@
           "closure_category": {
             "title": "Closure Category",
             "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
           }
         },
         "required": [

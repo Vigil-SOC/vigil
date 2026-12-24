@@ -38,10 +38,13 @@ from core.cases.closure import (
     ClosureCategory,
     ConclusionStands,
     closed_by_person,
+    closure_says_real,
     conclusion_author,
     false_positive_cause_value,
     open_challenge,
     person_concluded,
+    same_conclusion,
+    takes_cause,
     trust_word,
 )
 from core.cases.closure_block import append_closure_block
@@ -303,7 +306,8 @@ class CaseWorkflowService:
         close would inherit Trust ``analyst``, and memory would carry a
         determination no person made.
 
-        An agent ``false_positive`` close with no ``sampled_at`` is drawn one
+        An agent close that says not real (``false_positive``, expected
+        activity, false alarm) with no ``sampled_at`` is drawn one
         in twenty (``secrets.randbelow(20) == 0``). A hit sets ``sampled_at``.
         A later close does not draw again. ``evidence_opened`` is stored only
         on a person's close that writes the determination; an agent close and
@@ -311,8 +315,8 @@ class CaseWorkflowService:
         determination draws nothing and changes neither column.
 
         ``false_positive_cause`` is touched only on the determining branch.
-        Any category other than ``false_positive`` clears it. A false-positive
-        close that states the field, including null, stores that. One that
+        Any category but ``false_positive`` and false alarm (``takes_cause``)
+        clears it; expected activity is itself a cause. Such a close that states the field, including null, stores that. One that
         omits the field leaves a standing cause. A value outside the set raises
         ``ValueError`` before anything is written.
 
@@ -393,9 +397,10 @@ class CaseWorkflowService:
         # A different conclusion from anyone else: refused to Vigil's own agent,
         # before anything is written; an outside caller's closes the case and is
         # kept on its trail entry only.
-        overridden = kept and category.value not in (
-            ClosureCategory.UNSPECIFIED.value,
-            closure.closure_category,
+        overridden = (
+            kept
+            and category is not ClosureCategory.UNSPECIFIED
+            and not same_conclusion(category.value, closure.closure_category)
         )
         if overridden and own_agent(run_id):
             raise ConclusionStands(closure.closure_category, conclusion_author(closure))
@@ -423,6 +428,7 @@ class CaseWorkflowService:
                     "changed.",
                     "reason_required",
                 )
+            # Exact: a person refining an older word to an outcome changes it.
             same = category.value in (
                 ClosureCategory.UNSPECIFIED.value,
                 closure.closure_category,
@@ -500,17 +506,15 @@ class CaseWorkflowService:
             closure.closed_by_text = actor_text
             closure.close_channel = channel
 
+        # Expected activity and false alarm read as the old false positive does.
+        false_close = closure_says_real(category.value) is False
         stated = None
         if determining or overridden:
             stated = next(
                 (
                     text.strip()
                     for text in (
-                        (
-                            false_positive_reason
-                            if category is ClosureCategory.FALSE_POSITIVE
-                            else None
-                        ),
+                        (false_positive_reason if false_close else None),
                         root_cause,
                         executive_summary,
                         closure_notes,
@@ -528,17 +532,13 @@ class CaseWorkflowService:
                 closure.standing_reason = None
                 closure.standing_reason_by = None
                 closure.standing_reason_state = REASON_NONE
-            if (
-                channel == CHANNEL_AGENT
-                and category is ClosureCategory.FALSE_POSITIVE
-                and closure.sampled_at is None
-            ):
+            if channel == CHANNEL_AGENT and false_close and closure.sampled_at is None:
                 if secrets.randbelow(20) == 0:
                     closure.sampled_at = utcnow()
             closure.evidence_opened = (
                 evidence_opened if closed_by_person(channel) else None
             )
-            if category is not ClosureCategory.FALSE_POSITIVE:
+            if not takes_cause(category.value):
                 closure.false_positive_cause = None
             elif stated_cause is not _CAUSE_OMITTED:
                 closure.false_positive_cause = stated_cause
@@ -775,7 +775,7 @@ class CaseWorkflowService:
                 "a reason. Nothing was changed.",
                 "no_conclusion",
             )
-        if stands and conclusion.value == closure.closure_category:
+        if stands and same_conclusion(conclusion.value, closure.closure_category):
             raise ChallengeRefused(
                 f"A person already concluded {conclusion.value} on this case; a "
                 "challenge names a different conclusion. Nothing was changed.",
@@ -1007,7 +1007,7 @@ class CaseWorkflowService:
             )
         elif not keep:
             # The reason becomes the standing reason of the new conclusion.
-            fp = category is ClosureCategory.FALSE_POSITIVE
+            fp = closure_says_real(category.value) is False
             self.close_case(
                 session,
                 case_id,

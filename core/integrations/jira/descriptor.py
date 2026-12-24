@@ -52,14 +52,16 @@ JIRA = register_descriptor(
             IntegrationField(
                 "resolution_map",
                 label="Resolution Map",
-                placeholder="Won't Do=false_positive; Done=resolved",
+                placeholder="Won't Do=false_alarm; Done=attack_confirmed",
                 help=(
                     "Which resolutions of an exported issue prepare a close of its "
                     "case: Name=category pairs separated by "
                     f'";". Categories: {", ".join(CATEGORIES)}. A mapped resolution '
                     "puts the case in Needs you with that category filled in, for a "
                     "person to confirm; Jira never closes the case. An unmapped "
-                    "resolution prepares no category, and the person picks one. "
+                    "resolution, or one mapped to resolved, false_positive or "
+                    "unable_to_resolve (the words before the six outcomes), "
+                    "prepares no category, and the person picks one. "
                     "Empty: no category is prepared."
                 ),
                 server_checked=True,

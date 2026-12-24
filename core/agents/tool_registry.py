@@ -48,13 +48,16 @@ from core.cases.case_status import (
 )
 from core.cases.closure import (
     CHALLENGE_TOOL,
+    OUTCOMES,
     ChallengeOpen,
     ChallengeRefused,
     ClosedByKind,
     ClosureCategory,
     ConclusionStands,
     FalsePositiveCause,
+    api_closure,
     false_positive_cause_value,
+    same_conclusion,
 )
 from core.cases.linked_entities import finding_entity_summary
 from core.detections.inventory.catalog import rule_for_finding
@@ -844,7 +847,11 @@ def conclusion_refusal(case_id: str, category: Optional[str] = None) -> Optional
 
     with service_session() as session:
         stands = standing_conclusion(session, case_id)
-    if not stands or category in ("unspecified", stands["closure_category"]):
+    if (
+        not stands
+        or category == "unspecified"
+        or (category and same_conclusion(category, stands["closure_category"]))
+    ):
         return None
     return conclusion_stands(
         ConclusionStands(
@@ -875,7 +882,7 @@ def conclusion_stands(exc: ConclusionStands) -> Args:
         "error": str(exc),
         "code": exc.code,
         "standing_conclusion": {
-            "closure_category": exc.category,
+            **api_closure(exc.category),
             "closed_by": exc.author,
         },
     }
@@ -1236,7 +1243,10 @@ def update_case(
         # An outside caller's reopen keeps a person's conclusion on the case.
         with service_session() as session:
             if standing := standing_conclusion(session, case_id):
-                result["standing_conclusion"] = standing
+                result["standing_conclusion"] = {
+                    **standing,
+                    **api_closure(standing["closure_category"]),
+                }
     # A status a person's edit held back is explained by refused_note.
     if reason and not change and "status" not in held:
         result["reason_note"] = (
@@ -1266,9 +1276,9 @@ def update_case(
     return result
 
 
-# Conclusions a challenge may name: unspecified concludes nothing.
-CHALLENGE_CONCLUSIONS = tuple(
-    c.value for c in ClosureCategory if c is not ClosureCategory.UNSPECIFIED
+# Conclusions a challenge may name: the six outcomes and duplicate (#7007).
+CHALLENGE_CONCLUSIONS = tuple(c.value for c in OUTCOMES) + (
+    ClosureCategory.DUPLICATE.value,
 )
 
 

@@ -3676,6 +3676,23 @@ def _unprepared(note: str) -> Dict[str, Any]:
     return {"category": None, "reason": None, "note": note}
 
 
+def _for_person(prepared: Dict[str, Any]) -> Dict[str, Any]:
+    """The prepared close a person confirms. A mapping in a word from before the
+    six outcomes (``Done=resolved``) leaves the outcome for the person to pick,
+    with the reason kept: it is never guessed (#7007)."""
+    from core.cases.closure import ClosureCategory, exact_outcome
+
+    category = prepared.get("category")
+    if category in (None, ClosureCategory.DUPLICATE.value) or exact_outcome(category):
+        return prepared
+    return {
+        **prepared,
+        "category": None,
+        "note": f"Jira's resolution maps to {category.replace('_', ' ')}, a word "
+        "from before the six outcomes: pick what was found.",
+    }
+
+
 def _jira_entries(
     wanted: Optional[str],
     outstanding: set[str],
@@ -3821,7 +3838,7 @@ def _jira_entries(
                 "hypotheses": [],
                 "jira": {
                     "issues": [jira_readback.ticket_view(k, c) for k, c in links],
-                    "prepared": _prepared_close(links, mapping),
+                    "prepared": _for_person(_prepared_close(links, mapping)),
                     "unsettled": unsettled,
                 },
                 "_ord": (_JIRA_RANK, created or "\uffff", case_id),

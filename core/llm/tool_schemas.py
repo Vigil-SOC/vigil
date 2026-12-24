@@ -865,14 +865,18 @@ DEEPTEMPO_FINDING_TOOLS = [
                 "conclusion": {
                     "type": "string",
                     "enum": [
-                        "resolved",
-                        "false_positive",
+                        "attack_confirmed",
+                        "attack_blocked",
+                        "expected_activity",
+                        "false_alarm",
+                        "no_attack_found",
+                        "not_determined",
                         "duplicate",
-                        "unable_to_resolve",
                     ],
                     "description": (
-                        "What you would conclude: resolved means the activity was "
-                        "real and handled"
+                        "What you would conclude you found: an attack confirmed, "
+                        "an attack blocked, expected activity, a false alarm, no "
+                        "attack found, not determined, or a duplicate of another case"
                     ),
                 },
                 "evidence": {

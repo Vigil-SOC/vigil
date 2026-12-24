@@ -4,7 +4,7 @@ import { sourceBadge } from '../../config/sourceBadges'
 import { GAP_PROVENANCE, isFailureOwner, isHypothesisStatus, type FailureOwner, RUN_STATUSES, RUN_STATUS_PROPS, type HypothesisStatus } from '../../shared/sharedFacts.generated'
 import { endingNote, runEnding, type RunEnding } from '../../shared/runEnding'
 import { stopCauseOf, type StopRead } from '../../shared/stopCause'
-import type { Phase } from './useCases'
+import { NOT_REAL_CLOSES, type Phase } from './useCases'
 import { headingsToH3, withoutHeader } from '../../shared/reportMarkdown'
 
 export interface CallRow {
@@ -1289,8 +1289,8 @@ export function caseVerdict(runs: VerdictRun[]): CaseVerdict | null {
   return { word: 'needs_review', basis: `${parts.join('; ')}.`, doNow: doNow(speaker.fold) }
 }
 
-/** A closure that says false positive or says nothing, over a verdict that is not a dismissal. */
+/** A closure that says not real or says nothing, over a verdict that is not a dismissal. */
 export function closureFlag(closure: { closure_category: string } | null | undefined, word: string | null | undefined): boolean {
   const category: string = closure?.closure_category ?? ''
-  return (category === 'false_positive' || category === 'unspecified') && OBJECTIONS.includes(word ?? '')
+  return (NOT_REAL_CLOSES.includes(category) || category === 'unspecified') && OBJECTIONS.includes(word ?? '')
 }

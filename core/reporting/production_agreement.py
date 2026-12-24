@@ -15,6 +15,7 @@ from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from core.agents.run_record import FIRST_TERMINAL
+from core.cases.closure import api_category
 from core.detections.inventory.accurate import MIN_JUDGED
 from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
 from core.reporting.analytics_service import (
@@ -32,7 +33,8 @@ logger = logging.getLogger(__name__)
 
 _LEVELS = (*_CONFIDENCES, "unstated")
 _SKIPPED = (SAMPLE_DATA_SOURCE, "probe")
-# Closure categories, in the words the history section already uses.
+# Closure categories, in the words the history section already uses. An
+# outcome counts under its old word (``api_category``).
 _CLOSURE_LABEL = {
     "resolved": "true positive",
     "false_positive": "false positive",
@@ -337,6 +339,7 @@ def _since(session: Session, start: datetime, end: datetime) -> list[dict[str, A
     for data_source, category, count in rows:
         if not isinstance(data_source, str) or not data_source:
             continue
+        category = api_category(category)
         label = _CLOSURE_LABEL.get(
             category, category if isinstance(category, str) else "unspecified"
         )

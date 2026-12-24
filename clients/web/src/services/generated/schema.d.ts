@@ -14307,7 +14307,9 @@ export interface components {
         };
         /**
          * CaseClosureInfoSchema
-         * @description CaseClosureInfo.
+         * @description CaseClosureInfo. API readers send ``closure_category`` as the old word an
+         *     outcome reads as (D37) and ``outcome`` as the exact one, null for any other
+         *     word (``core.cases.closure.api_closure``, #7007).
          */
         CaseClosureInfoSchema: {
             /** Case Id */
@@ -14332,6 +14334,8 @@ export interface components {
             false_positive_reason?: string | null;
             /** Lessons Learned */
             lessons_learned?: string | null;
+            /** Outcome */
+            outcome?: string | null;
             /** Recommendations */
             recommendations?: string | null;
             /** Recurrence Prevention */
@@ -14350,6 +14354,8 @@ export interface components {
         /**
          * CaseClosureView
          * @description What the closed summary shows. ``verdict`` is the stated reason.
+         *     ``closure_category`` is the old word an outcome reads as; ``outcome`` is the
+         *     exact outcome, null for a close in another word (#7007).
          */
         CaseClosureView: {
             challenge?: components["schemas"]["ChallengeView"] | null;
@@ -14363,6 +14369,8 @@ export interface components {
             closure_category: string;
             /** False Positive Cause */
             false_positive_cause?: string | null;
+            /** Outcome */
+            outcome?: string | null;
             /**
              * Person Conclusion
              * @default false
@@ -16199,7 +16207,7 @@ export interface components {
          *     Verdict rather than a claim nobody made.
          * @enum {string}
          */
-        ClosureCategory: "resolved" | "false_positive" | "duplicate" | "unable_to_resolve" | "unspecified";
+        ClosureCategory: "attack_confirmed" | "attack_blocked" | "expected_activity" | "false_alarm" | "no_attack_found" | "not_determined" | "duplicate" | "unspecified" | "resolved" | "false_positive" | "unable_to_resolve";
         /**
          * ClosureDispositionsResponse
          * @description The disposition block closing this case now would append. Empty when
@@ -16220,7 +16228,7 @@ export interface components {
         ClosureInfo: {
             /** Answers Challenge */
             answers_challenge?: string | null;
-            closure_category: components["schemas"]["ClosureCategory"];
+            closure_category?: components["schemas"]["ClosureCategory"] | null;
             /** Closure Notes */
             closure_notes?: string | null;
             /** Evidence Opened */
@@ -16233,6 +16241,8 @@ export interface components {
             false_positive_reason?: string | null;
             /** Lessons Learned */
             lessons_learned?: string | null;
+            /** Outcome */
+            outcome?: ("attack_confirmed" | "attack_blocked" | "expected_activity" | "false_alarm" | "no_attack_found" | "not_determined") | null;
             /** Reason */
             reason?: string | null;
             /** Recommendations */
@@ -23989,12 +23999,15 @@ export interface components {
         /**
          * StandingConclusion
          * @description A person's conclusion that stands on the case in place of the caller's (#7004).
+         *     ``closure_category`` is the old word; ``outcome`` the exact one (#7007).
          */
         StandingConclusion: {
             /** Closed By */
             closed_by: string;
             /** Closure Category */
             closure_category: string;
+            /** Outcome */
+            outcome?: string | null;
         };
         /** StartBody */
         StartBody: {

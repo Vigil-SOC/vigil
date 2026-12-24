@@ -633,7 +633,7 @@ def demo_jira(cases: list[dict]) -> Optional[tuple[str, dict]]:
     return case_id, {
         "issues": [issue],
         "prepared": {
-            "category": "false_positive",
+            "category": "false_alarm",
             "reason": "Resolved in Jira: SEC-101 as False Positive by Dana Ortiz.",
             "note": None,
         },

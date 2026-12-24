@@ -8,7 +8,7 @@ import { errMsg, fmtDuration, verdictOf, type WfRunDetail } from './runRead'
 import { refusalOf } from '../../shared/decisionOffer'
 import { readRefused } from './refused'
 import { rulesOf, type Preview, type RouteDraft } from './routeDraft'
-import { CLOSURE_CATEGORIES } from '../cases/useCases'
+import { closureLabel, closureWord } from '../cases/useCases'
 import { words } from './agentText'
 
 /** A custom agent's route in the builder: the Route step's rules, preview and order, the saved agent's switches,
@@ -461,7 +461,7 @@ function CaseVerdict({ target, closers }: { target: Target; closers: Map<string,
     if (target.kind !== 'case_id') return
     let cancelled = false
     casesApi.getById(target.id)
-      .then((r) => !cancelled && setClosure(r.data.closure && r.data.status === 'closed' ? { verdict: r.data.closure.verdict, category: r.data.closure.closure_category } : null))
+      .then((r) => !cancelled && setClosure(r.data.closure && r.data.status === 'closed' ? { verdict: r.data.closure.verdict, category: closureWord(r.data.closure) } : null))
       .catch((e) => !cancelled && setErr(errMsg(e)))
     return () => { cancelled = true }
   }, [target])
@@ -475,7 +475,7 @@ function CaseVerdict({ target, closers }: { target: Target; closers: Map<string,
       {closure === null && <span className="vg-side-hint">The case is not closed.</span>}
       {closure && (
         <>
-          <span className="vg-ab-try-verdict">{CLOSURE_CATEGORIES.find((c) => c.value === closure.category)?.label ?? closure.category}</span>
+          <span className="vg-ab-try-verdict">{closureLabel(closure.category)}</span>
           <span className="vg-side-hint">closed by {by ? CLOSER_WORD[by] : 'unknown'}</span>
           {closure.verdict && <span className="vg-ab-try-text">{closure.verdict}</span>}
         </>

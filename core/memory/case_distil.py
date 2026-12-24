@@ -39,7 +39,13 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session, noload
 from sqlalchemy.orm.attributes import flag_modified
 
-from core.cases.closure import CLOSURE_OUTCOMES, ClosureCategory, trust_word
+from core.cases.closure import (
+    CLOSURE_OUTCOMES,
+    ClosureCategory,
+    closure_says_real,
+    closure_words,
+    trust_word,
+)
 from core.memory.distil import (
     DEFAULT_BATCH,
     FailureKey,
@@ -55,6 +61,7 @@ from core.memory.recall_contract import (
     InvestigationKind,
     Stance,
     Trust,
+    VerdictOutcome,
     WindowSource,
     bounded_prose,
 )
@@ -88,24 +95,19 @@ logger = logging.getLogger(__name__)
 #    on an undeclared agent is recalled on the agent's key (#5661).
 CASE_DISTIL_MAPPING_VERSION = 5
 
-# A closure's outcome as coverage reads it. Not ``CLOSURE_OUTCOMES``: a false
-# positive is a disproven check here, and duplicate checked nothing.
+# A closure's outcome as coverage reads it, from ``CLOSURE_OUTCOMES``: a false
+# positive is a disproven check here, and duplicate (absent) checked nothing.
 _COVERAGE_OUTCOMES: Dict[ClosureCategory, str] = {
-    ClosureCategory.RESOLVED: "proven",
-    ClosureCategory.FALSE_POSITIVE: "disproven",
-    ClosureCategory.UNABLE_TO_RESOLVE: "inconclusive",
-    ClosureCategory.UNSPECIFIED: "inconclusive",
+    category: {
+        VerdictOutcome.PROVEN: "proven",
+        VerdictOutcome.FALSE_POSITIVE: "disproven",
+    }.get(outcome, "inconclusive")
+    for category, outcome in CLOSURE_OUTCOMES.items()
 }
 
-# The closures whose Verdict a mark contradicts (see ``flag_mark``).
-_MARKED_VERDICTS = frozenset(
-    c.value
-    for c in (
-        ClosureCategory.RESOLVED,
-        ClosureCategory.UNABLE_TO_RESOLVE,
-        ClosureCategory.UNSPECIFIED,
-    )
-)
+# The closures whose Verdict a mark contradicts (see ``flag_mark``): all but
+# those that say not real.
+_MARKED_VERDICTS = frozenset(closure_words(True) + closure_words(None))
 
 # Cases whose episodic rows disagree with their current state, in both
 # directions: closed ones whose Verdict is missing, stale, or derived at another
@@ -404,7 +406,7 @@ def _coverage_rows(
     closer = (closure.closed_by_text or closure.closed_by) if closure else None
     rows = []
     for k in keys:
-        own = k.marked and category is not ClosureCategory.FALSE_POSITIVE
+        own = k.marked and closure_says_real(category.value) is not False
         rows.append(
             {
                 "key": k.key,
@@ -578,7 +580,7 @@ def write_case_distil(session: Session, case_id: str) -> Dict[str, int]:
         # What a mark hides: not a false-positive closure's, which it agrees with.
         hidden = (
             set()
-            if category is ClosureCategory.FALSE_POSITIVE
+            if closure_says_real(category.value) is False
             else {k.key for k in keys if k.marked}
         )
         first, last, window_source = _window(session, closed)
@@ -638,8 +640,8 @@ def flag_mark(session: Session, case: object) -> None:
     ``case`` is the row the caller took through ``case_for_write``, before it
     wrote any indicator row: that insert share-locks the Case.
 
-    Only where the Verdict is affected: a Case closed as resolved, unable to
-    resolve or with no category. Not the Case's closed or updated time, which a
+    Only where the Verdict is affected: a Case closed as anything but not real
+    (``_MARKED_VERDICTS``) or with no category. Not the Case's closed or updated time, which a
     mark must not move; ``cases.ioc_marks_at`` is the signal, and the job's
     regular pass does the rewrite from the Case as it is then.
     """
