@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
 import { configApi, type DeclaredIntegration, type DeclaredIntegrations } from '../../services/api'
 import { errorText } from '../../shared/errorText'
+import { AccessNote, useWriteFailure } from './access'
 import { ConfirmDialog, SettingsCard } from '../../shared/ui'
 import type { SectionProps } from './types'
 
@@ -56,8 +57,10 @@ export default function DeclaredIntegrationsCard({
 }) {
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
-  const { hasPermission } = useAuth()
-  const canAccept = hasPermission('integrations.install')
+  const { can, hasPermission } = useAuth()
+  const writeFailure = useWriteFailure()
+  // the route checks integrations.install in its body, where the table can't see it
+  const canAccept = can('post /api/config/integrations/accept') && hasPermission('integrations.install')
   const pending = view.integrations.filter((i) => i.status === 'pending')
 
   const accept = () => {
@@ -70,7 +73,7 @@ export default function DeclaredIntegrationsCard({
         const moved = (e as { response?: { status?: number } })?.response?.status === 409
         notify('err', moved
           ? `Nothing was accepted: ${errorText(e, 'the declared integrations changed')}. The card now shows the current revision.`
-          : errorText(e, 'The pending integrations were not accepted.'))
+          : writeFailure(e, 'Your role can no longer accept integrations.', 'The pending integrations were not accepted.').text)
       })
       .finally(() => {
         setBusy(false)
@@ -162,6 +165,7 @@ export default function DeclaredIntegrationsCard({
           ))}
         </div>
       )}
+      {!canAccept && pending.length > 0 && <AccessNote>Accepting an integration takes access to install integrations.</AccessNote>}
       <ConfirmDialog
         open={asking}
         title={`Accept revision ${view.revision ?? ''}?`}

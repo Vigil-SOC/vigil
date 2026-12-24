@@ -4,9 +4,11 @@
 // agents read: every AI agent declared or sighted, with its state.
 import { useEffect, useState, type ReactNode } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import { configApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { errorText } from '../../shared/errorText'
+import { AccessNote, needs, readFailure, useWriteFailure } from './access'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { Popup, SettingsCard } from '../../shared/ui'
 import { parseUtc, utcDay, utcDayClock } from '../../shared/utc'
@@ -168,7 +170,7 @@ function RestsOn({ p, openChat }: { p?: Provenance; openChat?: ConsoleScreenProp
 
 function ProposalBlock({
   proposal,
-  canChat,
+  canDiscard,
   canApply,
   directory,
   revision,
@@ -178,7 +180,7 @@ function ProposalBlock({
   notify,
 }: {
   proposal: Proposal
-  canChat: boolean
+  canDiscard: boolean
   canApply: boolean
   directory?: string | null
   revision?: string | null
@@ -187,6 +189,9 @@ function ProposalBlock({
   onApplied: () => void
   notify?: SectionProps['notify']
 }) {
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canDownload = can('get /api/config/site/proposal/archive')
   const [downloading, setDownloading] = useState(false)
   const [applying, setApplying] = useState(false)
   const discarded = proposal.discarded as { at?: string; by?: string; reason?: string } | null
@@ -214,7 +219,7 @@ function ProposalBlock({
       a.click()
       URL.revokeObjectURL(url)
     } catch (e) {
-      notify?.('err', errorText(e, 'Could not download the site proposal.'))
+      notify?.('err', readFailure(e, 'Your role can no longer download the site proposal.', 'Could not download the site proposal.').text)
     } finally {
       setDownloading(false)
     }
@@ -228,7 +233,8 @@ function ProposalBlock({
       notify?.('ok', 'Site proposal applied.')
       onApplied()
     } catch (e) {
-      notify?.('err', errorText(e, 'Could not apply the site proposal.'))
+      // a missing permission re-reads the person, so Apply goes
+      notify?.('err', writeFailure(e, 'Your role can no longer apply the site proposal.', 'Could not apply the site proposal.').text)
     } finally {
       setApplying(false)
     }
@@ -270,15 +276,17 @@ function ProposalBlock({
       )}
       {!discarded && (
         <div className="flex flex-wrap items-center gap-2 mb-3">
-          <button className="btn" onClick={download} disabled={downloading}>
-            {downloading ? 'Downloading…' : 'Download'}
-          </button>
+          {canDownload && (
+            <button className="btn" onClick={download} disabled={downloading}>
+              {downloading ? 'Downloading…' : 'Download'}
+            </button>
+          )}
           {canApply && !directory && proposal.status === 'open' && (
             <button className="btn primary" onClick={apply} disabled={applying}>
               {applying ? 'Applying…' : 'Apply'}
             </button>
           )}
-          {canChat && (proposal.status === 'open' || proposal.status === 'outdated') && (
+          {canDiscard && (proposal.status === 'open' || proposal.status === 'outdated') && (
             <button className="btn" onClick={onDiscard}>
               Discard…
             </button>
@@ -567,13 +575,17 @@ function Agents({ agents, dropped, unread, grantsUnread }: { agents: Agent[]; dr
 }
 
 function DiscardDialog({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+  const writeFailure = useWriteFailure()
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // refused for a missing permission: no retry, and the typed reason stays
+  const [refused, setRefused] = useState(false)
   useEffect(() => {
     if (open) {
       setReason('')
       setError(null)
+      setRefused(false)
     }
   }, [open])
   const submit = async () => {
@@ -584,7 +596,9 @@ function DiscardDialog({ open, onClose, onDone }: { open: boolean; onClose: () =
       await configApi.discardSiteProposal(reason.trim())
       onDone()
     } catch (e) {
-      setError(errorText(e, 'Could not discard the site proposal.'))
+      const failure = writeFailure(e, 'Your role can no longer discard the site proposal.', 'Could not discard the site proposal.')
+      setError(failure.text)
+      setRefused(failure.refused)
     } finally {
       setBusy(false)
     }
@@ -607,7 +621,7 @@ function DiscardDialog({ open, onClose, onDone }: { open: boolean; onClose: () =
         <button className="btn ghost" onClick={onClose} disabled={busy}>
           Cancel
         </button>
-        <button className="btn danger" onClick={submit} disabled={busy || !reason.trim()}>
+        <button className="btn danger" onClick={submit} disabled={busy || refused || !reason.trim()}>
           {busy ? 'Working…' : 'Discard'}
         </button>
       </div>
@@ -625,14 +639,16 @@ export default function SiteContextCard({
   openChat?: ConsoleScreenProps['openChat']
 }) {
   const [site, setSite] = useState<Site | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
   const [reread, setReread] = useState(0)
   const [discarding, setDiscarding] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshNote, setRefreshNote] = useState<{ text: string; refused: boolean } | null>(null)
-  const { hasPermission } = useAuth()
-  const canChat = hasPermission('ai_chat.use')
-  const canApply = hasPermission('platform.write')
+  const { can, refreshUser } = useAuth()
+  const canDescribe = !!openChat && can('post /api/claude/chat/stream')
+  const canRefresh = can('post /api/config/site/proposal/refresh')
+  const canDiscard = can('post /api/config/site/proposal/discard')
+  const canApply = can('post /api/config/site/proposal/apply')
 
   const refresh = async () => {
     setRefreshing(true)
@@ -646,6 +662,11 @@ export default function SiteContextCard({
     } catch (e) {
       // 409 refused and 500 not queued carry their text as `message`; shown as returned
       const message = (e as { response?: { data?: { message?: unknown } } })?.response?.data?.message
+      if (refusalOf(e) === 'permission') {
+        void refreshUser()
+        setRefreshNote({ text: 'Your role can no longer refresh the site proposal.', refused: true })
+        return
+      }
       setRefreshNote({ text: typeof message === 'string' && message ? message : errorText(e, 'Could not start the refresh.'), refused: true })
     } finally {
       setRefreshing(false)
@@ -659,12 +680,12 @@ export default function SiteContextCard({
       .then((res) => {
         if (cancelled) return
         setSite(res.data)
-        setFailed(false)
+        setFailed(null)
       })
-      .catch(() => {
+      .catch((e) => {
         if (cancelled) return
         setSite(null)
-        setFailed(true)
+        setFailed(readFailure(e, 'The declared site is not shown: your role can’t read it.', 'Could not load the declared site.').text)
       })
     return () => {
       cancelled = true
@@ -676,19 +697,27 @@ export default function SiteContextCard({
       {state}
     </span>
   )
-  const actions = site && canChat && (
+  const actions = site && (canDescribe || canRefresh) && (
     <>
-      {openChat && (
+      {canDescribe && (
         // the dock refuses a turn while the agent is off, and says so
-        <button className="btn" onClick={() => openChat(undefined, { agent: SITE_AGENT })}>
+        <button className="btn" onClick={() => openChat?.(undefined, { agent: SITE_AGENT })}>
           Describe this site with Vigil
         </button>
       )}
-      <button className="btn" onClick={refresh} disabled={refreshing}>
-        {refreshing ? 'Starting…' : 'Refresh proposal'}
-      </button>
+      {canRefresh && (
+        <button className="btn" onClick={refresh} disabled={refreshing}>
+          {refreshing ? 'Starting…' : 'Refresh proposal'}
+        </button>
+      )}
     </>
   )
+  // One line on what access the hidden controls take, in words.
+  const accessLine = needs([
+    !canRefresh && 'asking Vigil for a new proposal or discarding one takes access to Vigil’s AI chat',
+    !canApply && !site?.directory && 'applying a proposal takes access to change platform settings',
+  ])
+  const accessNote = site && accessLine && <AccessNote>{accessLine}</AccessNote>
   // The proposal and the site questions show whatever the applied site's state.
   const proposalAndQuestions = site && (
     <>
@@ -700,7 +729,7 @@ export default function SiteContextCard({
       {site.proposal && (
         <ProposalBlock
           proposal={site.proposal}
-          canChat={canChat}
+          canDiscard={canDiscard}
           canApply={canApply}
           directory={site.directory}
           revision={site.revision}
@@ -710,6 +739,7 @@ export default function SiteContextCard({
           notify={notify}
         />
       )}
+      {accessNote}
       <SiteQuestions questions={site.site_questions ?? []} />
       <Agents agents={site.agents ?? []} dropped={site.agents_dropped ?? 0} unread={site.agents_unread} grantsUnread={site.grants_unread} />
       <DiscardDialog
@@ -732,7 +762,7 @@ export default function SiteContextCard({
     </SettingsCard>
   )
 
-  if (failed) return line('Could not load the declared site.')
+  if (failed) return line(failed)
   if (!site) return line('Loading declared site…', 'text-tx-3')
   // No directory, or a directory with no site revision applied or refused yet.
   if (site.state === 'none') return line(site.reason)

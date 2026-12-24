@@ -39,6 +39,10 @@ import RowMenu, { type RowItem } from './RowMenu'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
 import type { InstanceCreated } from './useSettings'
 import type { SectionProps } from './types'
+import { useAuth } from '../../contexts/AuthContext'
+import { AccessNote, needs, useWriteFailure } from './access'
+
+const SWITCH_REFUSED = 'Your role can no longer switch integrations on or off.'
 
 const canConfigure = (r: ServerRow) => !!r.integration?.fields?.length
 /** security-detections' one setup action: fetch its rule repositories */
@@ -90,6 +94,18 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     el?.focus({ preventScroll: true })
   }, [reveal])
   const { mcp, int, health, phase, rows, setLoglm } = useIntegrationsState()
+  const { can, refreshUser } = useAuth()
+  const writeFailure = useWriteFailure()
+  // each control on the route it calls
+  const may = {
+    server: can('put /api/mcp/servers/{server_name}/enabled'),
+    // saving settings, and a server-less integration's or LogLM's own switch
+    config: can('post /api/config/integrations'),
+    remove: can('delete /api/config/integrations/{integration_id}'),
+    fetchRules: can('post /api/detection-rules/update-all'),
+    reloadServers: can('post /api/mcp/servers/reload'),
+    build: can('post /api/custom-integrations/generate') && can('post /api/custom-integrations/save'),
+  }
   const { reload: reloadExtensions } = useExtensions()
   const [busy, setBusy] = useState<string | null>(null)
   const [reloadingServers, setReloadingServers] = useState(false)
@@ -165,7 +181,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     } catch (e) {
       const err = e as { response?: { data?: { detail?: unknown } }; message?: string }
       const detail = err.response?.data?.detail
-      notify('err', `Could not reload tool servers: ${typeof detail === 'string' ? detail : err.message || 'unknown error'}.`)
+      notify('err', writeFailure(e, 'Your role can no longer reload tool servers.', () => `Could not reload tool servers: ${typeof detail === 'string' ? detail : err.message || 'unknown error'}.`).text)
     } finally {
       setReloadingServers(false)
       // sessions may have changed even when some failed; a 4xx changed nothing, and the re-read is cheap
@@ -216,7 +232,13 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     const res = await setServerEnabled(name, want)
     setBusy(null)
     if (res.ok) notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
+    else if (res.refused) refusedSwitch()
     else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error.replace(/\.$/, '')}` : ''}.`)
+  }
+  // a switch refused for a missing permission: re-read the person, so the switches show as values
+  const refusedSwitch = () => {
+    void refreshUser()
+    notify('err', SWITCH_REFUSED)
   }
 
   // a server waiting on setup: the fetch restarts it once its rules are on disk
@@ -228,7 +250,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
       const ok = results.filter((r) => r.success).length
       notify(ok && ok === results.length ? 'ok' : 'err', `Fetched ${ok} of ${results.length} detection rule sources.`)
     } catch (e) {
-      notify('err', `Could not fetch detection rules: ${(e as { message?: string })?.message || 'request failed'}.`)
+      notify('err', writeFailure(e, 'Your role can no longer fetch detection rules.', () => `Could not fetch detection rules: ${(e as { message?: string })?.message || 'request failed'}.`).text)
     } finally {
       setBusy(null)
       reloadMcp()
@@ -247,7 +269,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         ? `${displayName(name)} removed: its settings, stored credentials, on/off state and health record were deleted.`
         : `${displayName(name)} removed: its settings, stored credentials, on/off state and tool classes were deleted, and its server stopped.`)
     } catch (e) {
-      notify('err', `Could not remove ${displayName(name)}: ${extractApiError(e, 'request failed')}.`)
+      notify('err', writeFailure(e, 'Your role can no longer remove integrations.', () => `Could not remove ${displayName(name)}: ${extractApiError(e, 'request failed')}.`).text)
     } finally {
       setBusy(null)
       setRemoving(null)
@@ -262,8 +284,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
       await setIntegrationEnabled(id, want)
       health.reload()
       notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
-    } catch {
-      notify('err', `Could not ${want ? 'enable' : 'disable'} ${displayName(name)}.`)
+    } catch (e) {
+      notify('err', writeFailure(e, SWITCH_REFUSED, () => `Could not ${want ? 'enable' : 'disable'} ${displayName(name)}.`).text)
     }
     setBusy(null)
   }
@@ -279,11 +301,12 @@ export default function IntegrationsSection({ notify }: SectionProps) {
       if (!want) await setIntegrationEnabled(id, false)
       reloadExtensions()
       health.reload()
-    } catch {
-      notify('err', `Could not ${want ? 'enable' : 'disable'} ${collects ? `alert collection from ${displayName(name)}` : `the ${id} panel`}.`)
+    } catch (e) {
+      notify('err', writeFailure(e, SWITCH_REFUSED, () => `Could not ${want ? 'enable' : 'disable'} ${collects ? `alert collection from ${displayName(name)}` : `the ${id} panel`}.`).text)
     }
     setBusy(null)
     if (res.ok) notify('ok', `${displayName(name)} ${want ? 'enabled' : 'disabled'}.`)
+    else if (res.refused) refusedSwitch()
     else notify('err', `Could not start ${displayName(name)}${res.error ? `: ${res.error.replace(/\.$/, '')}` : ''}.`)
   }
 
@@ -294,8 +317,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
       await setLoglm(want)
       reloadExtensions()
       notify('ok', want ? 'LogLM switched on: its findings are accepted again.' : 'LogLM switched off: its findings are refused and held by the sender until you switch it on.')
-    } catch {
-      notify('err', `Could not switch LogLM ${want ? 'on' : 'off'}.`)
+    } catch (e) {
+      notify('err', writeFailure(e, SWITCH_REFUSED, () => `Could not switch LogLM ${want ? 'on' : 'off'}.`).text)
     }
     setBusy(null)
   }
@@ -390,7 +413,9 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     ['catalog', 'Catalog'],
   ]
 
-  const removable = (r: ServerRow) => !!(instances[r.name] || (r.saved && r.integration))
+  const removable = (r: ServerRow) => may.remove && !!(instances[r.name] || (r.saved && r.integration))
+  // configuring saves the integration's settings
+  const configurable = (r: ServerRow) => may.config && canConfigure(r)
   const askRemove = (r: ServerRow) => {
     setDetailsFor(null)
     setRemoving({ name: r.name, id: instances[r.name] ? r.name : r.integration!.id })
@@ -400,20 +425,20 @@ export default function IntegrationsSection({ notify }: SectionProps) {
     openWizard(r.integration!)
   }
   const toggleFor = (r: ServerRow) => (
-    <RowToggle row={r} busy={busy} onMcp={onToggleMcp} onMaster={onToggleMaster} onIntegration={onToggleIntegration} onLoglm={onToggleLoglm} />
+    <RowToggle row={r} busy={busy} may={may} onMcp={onToggleMcp} onMaster={onToggleMaster} onIntegration={onToggleIntegration} onLoglm={onToggleLoglm} />
   )
   // the row's one inline action: a setup it waits on, or the fix it needs
   const inlineAction = (r: ServerRow) =>
     r.setupAction === FETCH_RULES ? (
-      <button className="btn primary int-act" disabled={busy === r.name} onClick={() => void onFetchRules(r.name)}>
+      may.fetchRules && <button className="btn primary int-act" disabled={busy === r.name} onClick={() => void onFetchRules(r.name)}>
         {busy === r.name ? 'Fetching…' : 'Fetch rules'}
       </button>
-    ) : needsAttention(r) && canConfigure(r) ? (
+    ) : needsAttention(r) && configurable(r) ? (
       <button className="btn primary int-act" onClick={() => configure(r)}>Fix</button>
     ) : null
   const menuItems = (r: ServerRow): RowItem[] => [
     { label: 'Details', icon: 'info', onSelect: () => setDetailsFor(r.name) },
-    ...(canConfigure(r) && !needsAttention(r) ? [{ label: 'Configure', icon: 'gear' as const, onSelect: () => configure(r) }] : []),
+    ...(configurable(r) && !needsAttention(r) ? [{ label: 'Configure', icon: 'gear' as const, onSelect: () => configure(r) }] : []),
     ...(removable(r) ? [{ label: 'Remove', icon: 'trash' as const, onSelect: () => askRemove(r) }] : []),
   ]
   // a click anywhere on a row opens its details, except on its own controls (portaled menus bubble here too)
@@ -430,7 +455,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
   const onManage = (e: CatalogEntry) => {
     const row = connected.find((r) => r.name === e.server) ?? connected.find((r) => r.integration && r.integration.id === e.integration?.id)
     if (row) setDetailsFor(row.name)
-    else if (e.integration) openWizard(e.integration)
+    else if (e.integration && may.config) openWizard(e.integration)
     else openTab('mine')
   }
 
@@ -452,8 +477,8 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           <button className="btn ghost" aria-expanded={advanced} aria-controls="int-advanced" onClick={() => (advanced ? setAdvanced(false) : openAdvanced())}>
             <Icon name="gear" /> Advanced
           </button>
-          <button className="btn ghost" onClick={() => openTab('catalog', true)}><Icon name="sparkle" /> Build custom</button>
-          <button className="btn primary" onClick={() => openTab('catalog')}><Icon name="plus" /> Add integration</button>
+          {may.build && <button className="btn ghost" onClick={() => openTab('catalog', true)}><Icon name="sparkle" /> Build custom</button>}
+          {(may.config || may.server) && <button className="btn primary" onClick={() => openTab('catalog')}><Icon name="plus" /> Add integration</button>}
         </>
       }
     />
@@ -478,8 +503,17 @@ export default function IntegrationsSection({ notify }: SectionProps) {
 
       <div ref={panelRef} tabIndex={-1} role="tabpanel" aria-label={tabs.find(([k]) => k === tab)?.[1]} className="int-panel flex flex-col gap-4">
       {phase === 'loading' && <EmptyState loading icon="link" title="Loading integrations…" />}
-      {phase === 'error' && (
+      {phase === 'error' && mcp.refused && <p className="text-sm text-tx-3">Integrations are not shown: your role can’t read them.</p>}
+      {phase === 'error' && !mcp.refused && (
         <EmptyState error icon="alert" title="Couldn’t load MCP servers" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
+      )}
+      {ready && (!may.config || !may.server || !may.build) && (
+        <AccessNote>
+          {needs([
+            (!may.config || !may.server) && 'Connecting, configuring or switching an integration takes access to change integrations',
+            !may.build && 'building a custom integration takes access to install integrations',
+          ])}
+        </AccessNote>
       )}
 
       {tab === 'mine' && ready && connected.length === 0 && (
@@ -488,7 +522,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
           icon="link"
           title="Nothing is connected yet"
           body="Connect a tool so agents can read from it and act through it."
-          primary={{ label: 'Add integration', onClick: () => openTab('catalog'), icon: 'plus' }}
+          primary={may.config || may.server ? { label: 'Add integration', onClick: () => openTab('catalog'), icon: 'plus' } : undefined}
         />
       )}
       {tab === 'mine' && ready && connected.length > 0 && (
@@ -597,17 +631,17 @@ export default function IntegrationsSection({ notify }: SectionProps) {
         <AddIntegrationTab
           entries={entries}
           busy={busy}
-          onConnect={(i) => openWizard(i)}
-          onTurnOn={(name) => onToggleMcp(name, true)}
+          onConnect={may.config ? (i) => openWizard(i) : undefined}
+          onTurnOn={may.server ? (name) => onToggleMcp(name, true) : undefined}
           onSetUp={(name) => openDetails(name, true)}
           onManage={onManage}
-          onBuild={() => setBuilding(true)}
+          onBuild={may.build ? () => setBuilding(true) : undefined}
         />
       )}
 
       {/* mounted on every view so a draft survives a visit elsewhere */}
       {/* no display class on this div: one would override hidden */}
-      <div hidden={!(tab === 'catalog' && building)}>
+      <div hidden={!(tab === 'catalog' && building && may.build)}>
         <button className="btn ghost mb-3" onClick={() => setBuilding(false)}><Icon name="chevL" /> Back to catalog</button>
         <CustomIntegrationBuilder
           notify={notify}
@@ -631,7 +665,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
               <button className="btn ghost" onClick={() => { backToAdvanced.current = 'armed'; reload() }} title="Re-reads the status shown here. Changes nothing on the server.">
                 <Icon name="refresh" /> Refresh
               </button>
-              <button
+              {may.reloadServers && <button
                 className="btn ghost"
                 onClick={() => { backToAdvanced.current = 'armed'; void onReloadServers() }}
                 disabled={reloadingServers}
@@ -639,7 +673,7 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                 title="Re-reads tool server settings and applies them without restarting Vigil: new servers appear, changed ones reconnect, and removed or disabled ones stop. Unchanged servers keep their session."
               >
                 <Icon name="gear" /> {reloadingServers ? 'Reloading…' : 'Reload servers'}
-              </button>
+              </button>}
               <button className="btn ghost icon" aria-label="Close Advanced" title="Close" onClick={() => setAdvanced(false)}>
                 <Icon name="close" />
               </button>
@@ -691,10 +725,10 @@ export default function IntegrationsSection({ notify }: SectionProps) {
                 </button>
               )}
               {detailsRow.setupAction === FETCH_RULES ? (
-                <button type="button" className="vg-side-btn primary" disabled={busy === detailsRow.name} onClick={() => void onFetchRules(detailsRow.name)}>
+                may.fetchRules && <button type="button" className="vg-side-btn primary" disabled={busy === detailsRow.name} onClick={() => void onFetchRules(detailsRow.name)}>
                   {busy === detailsRow.name ? 'Fetching…' : 'Fetch rules'}
                 </button>
-              ) : canConfigure(detailsRow) ? (
+              ) : configurable(detailsRow) ? (
                 <button type="button" className="vg-side-btn primary" onClick={() => configure(detailsRow)}>
                   {needsAttention(detailsRow) ? 'Fix' : 'Configure'}
                 </button>
@@ -813,15 +847,23 @@ function Clamp({ text }: { text: string }) {
 /** On/off. A connector-backed integration is one master switch over two gates:
  * the extension (gate D) and the MCP server / agent tools (gate M). A built-in alert
  * source's switch is the same over its collection and its agent tools. */
-function RowToggle({ row, busy, onMcp, onMaster, onIntegration, onLoglm }: {
+function RowToggle({ row, busy, may, onMcp, onMaster, onIntegration, onLoglm }: {
   row: ServerRow
   busy: string | null
+  /** which switches the person may use: the server's, and the integration's own settings */
+  may: { server: boolean; config: boolean }
   onMcp: (name: string, want: boolean) => void
   onMaster: (name: string, id: string, want: boolean, collects?: boolean, saved?: boolean) => void
   onIntegration: (name: string, id: string, want: boolean) => void
   onLoglm: (want: boolean) => void
 }) {
   const { name, integration, isEnabled, masterOn, masterMixed, extConfigured, collects, saved } = row
+  // a switch the person can't use reads as its value
+  const value = (on: boolean, mixed?: boolean) => <span className="int-neutral">{mixed ? 'Partly on' : on ? 'On' : 'Off'}</span>
+  const master = !!integration && (collects || row.isExtension) && !row.loglm && !row.serverless
+  if ((row.loglm || (row.serverless && integration)) && !may.config) return value(masterOn)
+  if (master && !(may.config && may.server)) return value(masterOn, masterMixed)
+  if (!row.loglm && !(row.serverless && integration) && !master && !may.server) return value(isEnabled)
   // LogLM's switch is its finding intake, so it works with no row saved
   if (row.loglm) {
     return <Toggle checked={masterOn} label="Toggle LogLM" disabled={busy === name} onChange={onLoglm} />

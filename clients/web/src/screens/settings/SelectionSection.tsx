@@ -1,7 +1,7 @@
 import { useEffect, useState, type JSX } from 'react'
 import { day1Api } from '../../services/api'
 import { useAuth } from '../../contexts/AuthContext'
-import { errorText } from '../../shared/errorText'
+import { AccessNote, CHANGES_PLATFORM, readFailure, useWriteFailure } from './access'
 import { Icon } from '../../shared/icons'
 import { SettingsCard } from '../../shared/ui'
 import type { SectionProps } from './types'
@@ -31,11 +31,14 @@ function join(items: string[]): string {
 
 /** Settings › System › Jurisdictions & kinds (#5010). */
 export default function SelectionSection({ notify }: SectionProps) {
-  const { hasPermission } = useAuth()
-  const canEdit = hasPermission('platform.write')
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canEdit = can('put /api/day1-report/selection')
   const [view, setView] = useState<SelectionView | null>(null)
   const [draft, setDraft] = useState<SelectionDraft>({ jurisdictions: [], kinds: [] })
-  const [failed, setFailed] = useState<string | null>(null)
+  const [failed, setFailed] = useState<{ text: string; refused: boolean } | null>(null)
+  // a save refused for a missing permission: the ticked draft stays on screen, with no Save to retry it
+  const [lost, setLost] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -46,7 +49,7 @@ export default function SelectionSection({ notify }: SectionProps) {
         setView(data)
         setDraft(offered(data))
       })
-      .catch((e) => { if (live) setFailed(errorText(e, 'Could not load the selection. Reload to try again.')) })
+      .catch((e) => { if (live) setFailed(readFailure(e, 'What Vigil handles is not shown: your role can’t read it.', 'Could not load the selection. Reload to try again.')) })
     return () => { live = false }
   }, [])
 
@@ -64,17 +67,20 @@ export default function SelectionSection({ notify }: SectionProps) {
       setDraft(offered(data))
       notify('ok', 'Saved what Vigil handles, and what your organisation is.')
     } catch (e) {
-      notify('err', errorText(e, 'Could not save the selection.'))
+      const { text, refused } = writeFailure(e, 'Your role can no longer change what Vigil handles. The ticks below are what you chose; they were not saved.', 'Could not save the selection.')
+      if (refused) setLost(text)
+      notify('err', text)
     } finally {
       setSaving(false)
     }
   }
 
+  if (failed?.refused) return <p className="text-sm text-tx-3">{failed.text}</p>
   if (failed) {
     return (
       <div className="settings-banner err">
         <Icon name="alert" size={14} />
-        <span>{failed}</span>
+        <span>{failed.text}</span>
       </div>
     )
   }
@@ -106,6 +112,12 @@ export default function SelectionSection({ notify }: SectionProps) {
       )}
     >
       <div className="sel-banners">
+        {lost && !canEdit && (
+          <div className="settings-banner warn" role="alert">
+            <Icon name="alert" size={14} />
+            <span>{lost}</span>
+          </div>
+        )}
         {view.unoffered.length > 0 && (
           <div className="settings-banner warn">
             <Icon name="alert" size={14} />
@@ -147,7 +159,7 @@ export default function SelectionSection({ notify }: SectionProps) {
           />
         ))}
       </div>
-      {!canEdit && <p className="sel-note sel-foot">Only an administrator can change this.</p>}
+      {!canEdit && <AccessNote>{CHANGES_PLATFORM}</AccessNote>}
     </SettingsCard>
   )
 }
@@ -229,18 +241,21 @@ function CheckRow({
   canEdit: boolean
   onChange: (on: boolean) => void
 }) {
+  // a reader sees the value, not a box they can't tick
+  const Row = canEdit ? 'label' : 'div'
   return (
-    <label className={`sel-row${canEdit ? '' : ' is-disabled'}`} style={{ paddingLeft: 12 + depth * 22 }}>
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={!canEdit}
-        onChange={(e) => onChange(e.target.checked)}
-      />
+    <Row className={`sel-row${canEdit ? '' : ' is-disabled'}`} style={{ paddingLeft: 12 + depth * 22 }}>
+      {canEdit ? (
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      ) : (
+        <span className={`sel-row-mark${checked ? ' on' : ''}`} role="img" aria-label={checked ? 'Selected' : 'Not selected'}>
+          {checked && <Icon name="check" size={13} />}
+        </span>
+      )}
       <span className="sel-row-text">
         <span className="sel-row-label">{label}</span>
         {flag && <span className="sel-row-flag">{flag}</span>}
       </span>
-    </label>
+    </Row>
   )
 }

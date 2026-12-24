@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
 import { kevApi, type KevStatus } from '../../services/api'
-import { errorText } from '../../shared/errorText'
+import { AccessNote, readFailure, useWriteFailure } from './access'
 import { Icon } from '../../shared/icons'
 import { utcDay, utcDayClock } from '../../shared/utc'
 import { ConfirmDialog, SettingsCard, Toggle } from '../../shared/ui'
@@ -17,12 +17,15 @@ const OUTCOME: Record<string, string> = {
 }
 
 /** Settings › Data & uploads: Vigil's copy of CISA's Known Exploited Vulnerabilities catalog (/api/kev).
- * Read-only without platform.write. */
+ * Each control shows only when its route allows it; otherwise its value reads as plain text. */
 export default function KevCard({ notify }: SectionProps) {
-  const { hasPermission } = useAuth()
-  const canEdit = hasPermission('platform.write')
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canUpload = can('post /api/kev')
+  const canReturn = can('delete /api/kev')
+  const canDownload = can('put /api/kev/download')
   const [status, setStatus] = useState<KevStatus | null>(null)
-  const [failed, setFailed] = useState<string | null>(null)
+  const [failed, setFailed] = useState<{ text: string; refused: boolean } | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirmReturn, setConfirmReturn] = useState(false)
@@ -30,7 +33,7 @@ export default function KevCard({ notify }: SectionProps) {
 
   const load = useCallback(() => {
     setFailed(null)
-    kevApi.get().then((res) => setStatus(res.data)).catch((e) => setFailed(errorText(e, 'Could not load the KEV catalog.')))
+    kevApi.get().then((res) => setStatus(res.data)).catch((e) => setFailed(readFailure(e, 'The catalog in use is not shown: your role can’t read it.', 'Could not load the KEV catalog.')))
   }, [])
   useEffect(load, [load])
 
@@ -42,9 +45,10 @@ export default function KevCard({ notify }: SectionProps) {
       setStatus(res.data)
       notify('ok', done(res.data))
     } catch (e) {
-      const reason = errorText(e, fallback)
-      setRefused(reason)
-      notify('err', reason)
+      // a missing permission re-reads the person, so the control that sent it goes
+      const { text } = writeFailure(e, 'Your role can no longer change the KEV catalog.', fallback)
+      setRefused(text)
+      notify('err', text)
     } finally {
       setBusy(false)
       if (file.current) file.current.value = ''
@@ -67,16 +71,17 @@ export default function KevCard({ notify }: SectionProps) {
       title="Known exploited vulnerabilities"
       desc="Vigil’s dated copy of CISA’s Known Exploited Vulnerabilities catalog. A copy ships with each release; upload a newer one, or let Vigil download it daily."
     >
-      {failed && (
+      {failed?.refused && <p className="text-sm text-tx-3 mb-3">{failed.text}</p>}
+      {failed && !failed.refused && (
         <div className="settings-banner err mb-3" role="alert">
           <Icon name="alert" size={14} />
-          <span>{failed}</span>
+          <span>{failed.text}</span>
         </div>
       )}
       {status?.stale_text && (
         <div className="settings-banner err mb-3" role="alert">
           <Icon name="alert" size={14} />
-          <span>{status.stale_text}. {canEdit ? 'Upload a newer catalog or switch the daily download on.' : ''}</span>
+          <span>{status.stale_text}. {canUpload && canDownload ? 'Upload a newer catalog or switch the daily download on.' : canUpload ? 'Upload a newer catalog.' : ''}</span>
         </div>
       )}
       <div className="lim-row">
@@ -87,12 +92,14 @@ export default function KevCard({ notify }: SectionProps) {
             ransomware use, and accepts only a newer, well-formed release. Each change is on the audit trail with its counts and SHA-256.
           </span>
         </span>
-        <span className="lim-row-tag">{status ? `Released ${utcDay(status.date_released)} · ${status.age_days} days old` : 'Loading…'}</span>
+        <span className="lim-row-tag">{status ? `Released ${utcDay(status.date_released)} · ${status.age_days} days old` : failed ? '' : 'Loading…'}</span>
         <span className="lim-row-ctl flex items-center gap-2">
           <input ref={file} type="file" hidden accept=".json,application/json" aria-label="KEV catalog file" onChange={(e) => choose(e.target.files?.[0])} />
-          <button className="btn ghost" disabled={busy || !status || !canEdit} onClick={() => file.current?.click()}>
-            <Icon name="upload" size={14} /> {busy ? 'Working…' : 'Upload a catalog'}
-          </button>
+          {canUpload && (
+            <button className="btn ghost" disabled={busy || !status} onClick={() => file.current?.click()}>
+              <Icon name="upload" size={14} /> {busy ? 'Working…' : 'Upload a catalog'}
+            </button>
+          )}
         </span>
       </div>
       {status && (
@@ -108,7 +115,7 @@ export default function KevCard({ notify }: SectionProps) {
           <span>{refused}</span>
         </div>
       )}
-      {status && status.arrived !== 'shipped' && (
+      {status && status.arrived !== 'shipped' && canReturn && (
         <div className="lim-row mt-3">
           <span className="lim-row-title">
             Return to the shipped copy
@@ -116,7 +123,7 @@ export default function KevCard({ notify }: SectionProps) {
           </span>
           <span className="lim-row-tag">Shipped: released {utcDay(status.shipped_date_released)}</span>
           <span className="lim-row-ctl">
-            <button className="btn ghost" disabled={busy || !canEdit} onClick={() => setConfirmReturn(true)}>
+            <button className="btn ghost" disabled={busy} onClick={() => setConfirmReturn(true)}>
               Return to shipped
             </button>
           </span>
@@ -140,18 +147,22 @@ export default function KevCard({ notify }: SectionProps) {
               : ''}
           </span>
           <span className="lim-row-ctl flex justify-end">
-            <Toggle
-              label="Download daily from CISA"
-              checked={!!download?.enabled}
-              disabled={busy || !canEdit}
-              onChange={(on) =>
-                run(() => kevApi.setDownload(on), () => `Daily download switched ${on ? 'on' : 'off'}.`, 'The download switch was not saved.')
-              }
-            />
+            {canDownload ? (
+              <Toggle
+                label="Download daily from CISA"
+                checked={!!download?.enabled}
+                disabled={busy}
+                onChange={(on) =>
+                  run(() => kevApi.setDownload(on), () => `Daily download switched ${on ? 'on' : 'off'}.`, 'The download switch was not saved.')
+                }
+              />
+            ) : (
+              <span className="text-sm text-tx-2">{download?.enabled ? 'On' : 'Off'}</span>
+            )}
           </span>
         </div>
       )}
-      {!canEdit && <p className="text-xs text-tx-3 mt-2">Changing the catalog needs the platform.write permission.</p>}
+      {status && (!canUpload || !canReturn || !canDownload) && <AccessNote>Changing the catalog takes access to change platform settings.</AccessNote>}
       <ConfirmDialog
         open={confirmReturn}
         title="Return to the shipped copy?"

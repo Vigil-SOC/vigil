@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
-import { errorText } from '../../shared/errorText'
 import { utcDay, utcDayClock } from '../../shared/utc'
 import { Icon } from '../../shared/icons'
 import { LevelBadge } from '../../shared/LevelBadge'
@@ -34,6 +33,7 @@ import {
   type KafkaConfig,
 } from './useSettings'
 import type { SectionProps } from './types'
+import { AccessNote, needs, readFailure, useWriteFailure } from './access'
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -52,6 +52,10 @@ export function DemoDataClear({ notify }: SectionProps) {
   const [report, setReport] = useState<string | null>(null)
   const [confirmOff, setConfirmOff] = useState(false)
   const [turnedOff, setTurnedOff] = useState(false)
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canReset = can('post /api/config/demo-mode/reset')
+  const canTurnOff = can('post /api/config/demo-mode')
 
   useEffect(() => {
     let live = true
@@ -79,7 +83,7 @@ export function DemoDataClear({ notify }: SectionProps) {
       setReport(text)
       notify('ok', text)
     } catch (e) {
-      notify('err', (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Could not clear demo data.')
+      notify('err', writeFailure(e, 'Your role can no longer clear demo data.', () => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Could not clear demo data.').text)
     } finally {
       setBusy(false)
     }
@@ -94,7 +98,7 @@ export function DemoDataClear({ notify }: SectionProps) {
       notifyDemoModeChanged()
       notify('ok', DEMO_OFF)
     } catch (e) {
-      notify('err', (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Could not turn off demo data.')
+      notify('err', writeFailure(e, 'Your role can no longer turn off demo data.', () => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Could not turn off demo data.').text)
     } finally {
       setBusy(false)
       setConfirmOff(false)
@@ -106,12 +110,14 @@ export function DemoDataClear({ notify }: SectionProps) {
       title="Demo data"
       desc="Findings and cases on screen are generated sample data. Clearing them regenerates that set."
     >
-      {!turnedOff && (
+      {!turnedOff && (canReset || (canTurnOff && !fromEnv)) && (
         <div className="flex flex-wrap gap-2.5">
-          <button className="btn primary" onClick={clear} disabled={busy}>
-            {busy ? 'Clearing…' : 'Clear demo data'}
-          </button>
-          {!fromEnv && (
+          {canReset && (
+            <button className="btn primary" onClick={clear} disabled={busy}>
+              {busy ? 'Clearing…' : 'Clear demo data'}
+            </button>
+          )}
+          {canTurnOff && !fromEnv && (
             <button className="btn ghost" onClick={() => setConfirmOff(true)} disabled={busy}>
               Turn off demo data
             </button>
@@ -123,6 +129,7 @@ export function DemoDataClear({ notify }: SectionProps) {
           Demo mode is set by the server&apos;s environment (DEMO_MODE), so it can only be turned off there.
         </p>
       )}
+      {!turnedOff && (!canReset || (!canTurnOff && !fromEnv)) && <AccessNote>Clearing or turning off demo data takes access to change platform settings.</AccessNote>}
       {(report || turnedOff) && (
         <div className="settings-banner ok mt-3" role="status">
           <Icon name="check2" size={13} />
@@ -234,6 +241,7 @@ export function SampleAlertsCard({ notify }: SectionProps) {
           {loaded ? `${loaded} of ${total} stored. ${SAMPLE_TRIAGE_NOTE}` : `${total} alerts across every severity.`}
         </span>
         {canLoad && !canClear && <span className="text-xs text-tx-3 w-full">{SAMPLE_CLEAR_NEEDS}</span>}
+        {!canLoad && loaded < total && <span className="text-xs text-tx-3 w-full">Loading sample alerts takes access to add findings.</span>}
       </div>
       <ConfirmDialog
         open={confirmClear}
@@ -252,18 +260,23 @@ export const ACCEPTED_UPLOAD_TYPES = '.parquet,.csv,.json,.jsonl,.ndjson'
 
 export function UploadCard({ notify }: SectionProps) {
   const { job, attaching, upload } = useIngestionJob()
+  const { can } = useAuth()
   return (
     <SettingsCard title="Upload files" desc="Import findings or cases from a file. Duplicates are skipped.">
-      <FileDrop
-        running={job?.status === 'running'}
-        attaching={attaching}
-        testId="manual-upload-input"
-        onUpload={async (file) => {
-          await upload(file)
-          notify('ok', `Ingesting ${file.name} in the background.`)
-        }}
-        notify={notify}
-      />
+      {can('post /api/ingest/upload') ? (
+        <FileDrop
+          running={job?.status === 'running'}
+          attaching={attaching}
+          testId="manual-upload-input"
+          onUpload={async (file) => {
+            await upload(file)
+            notify('ok', `Ingesting ${file.name} in the background.`)
+          }}
+          notify={notify}
+        />
+      ) : (
+        <AccessNote>Uploading files takes access to add findings.</AccessNote>
+      )}
       {job && <IngestionJobStatus job={job} />}
     </SettingsCard>
   )
@@ -284,6 +297,7 @@ function FileDrop({
   notify: SectionProps['notify']
 }) {
   const fileRef = useRef<HTMLInputElement>(null)
+  const writeFailure = useWriteFailure()
   const [file, setFile] = useState<File | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -295,7 +309,8 @@ function FileDrop({
       await onUpload(file)
       setFile(null)
     } catch (e) {
-      notify('err', (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Upload failed.')
+      // a missing permission re-reads the person, so the drop goes
+      notify('err', writeFailure(e, 'Your role can no longer upload files.', () => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Upload failed.').text)
     } finally {
       setSubmitting(false)
     }
@@ -618,14 +633,19 @@ export function HistoryImportCard({
   leadConnected?: boolean
 }) {
   const { job, attaching, upload, start } = useIngestionJob('history')
-  const { hasPermission } = useAuth()
-  const canWrite = hasPermission('findings.write')
-  const canRunReport = hasPermission('platform.write')
+  const { can, hasPermission } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canUpload = can('post /api/ingest/upload')
+  // a connected pull reads which sources are configured before it imports
+  const canPull = can('post /api/ingest/history/connected') && can('get /api/federation/sources')
+  // Delete reads the import's ledger count, then deletes
+  const canDelete = can('delete /api/memory/imports/{import_id}') && can('get /api/memory/imports/ledgers/{import_id}')
+  const canRunReport = can('post /api/day1-report')
   const [reportExists, setReportExists] = useState<boolean | null>(null)
   const [runningReport, setRunningReport] = useState(false)
   const configured = useConnectedHistorySources()
   const [imports, setImports] = useState<HistoryImport[] | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<{ text: string; refused: boolean } | null>(null)
   const [source, setSource] = useState('')
   const [removing, setRemoving] = useState<HistoryImport | null>(null)
   const [ledgerCount, setLedgerCount] = useState<number | null>(null)
@@ -641,7 +661,7 @@ export function HistoryImportCard({
     importsApi
       .list()
       .then((res) => { setImports(res.data.imports); setLoadError(null) })
-      .catch((e) => setLoadError(errorText(e, 'Could not load imports.')))
+      .catch((e) => setLoadError(readFailure(e, 'Imports are not shown: your role can’t read them.', 'Could not load imports.')))
   }, [])
   // on open, and again when an import finishes, so it lists without a reload
   useEffect(load, [load, job?.job_id, running])
@@ -659,7 +679,7 @@ export function HistoryImportCard({
         setLedgerCount(res.data.count)
         setQueuedReviews(res.data.queued_reviews)
       },
-      (e) => { if (live) setLedgerError(errorText(e, 'Could not count re-decision ledgers.')) },
+      (e) => { if (live) setLedgerError(readFailure(e, 'Your role can’t count this import’s re-decision ledgers.', 'Could not count re-decision ledgers.').text) },
     )
     return () => { live = false }
   }, [removing])
@@ -679,7 +699,7 @@ export function HistoryImportCard({
       setReportExists(true)
       notify('ok', 'Day 1 Report is ready.')
     } catch (err) {
-      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not run the Day 1 Report'))
+      if (!stepUpDetailOf(err)) notify('err', writeFailure(err, 'Your role can no longer run the Day 1 Report.', 'Could not run the Day 1 Report').text)
     } finally {
       setRunningReport(false)
     }
@@ -702,16 +722,19 @@ export function HistoryImportCard({
       const keptText = kept === 0
         ? 'No re-decision ledgers were kept.'
         : kept === 1
-          ? `1 re-decision ledger was kept. An admin with ${res.data.erase_permission} can erase it.`
-          : `${kept} re-decision ledgers were kept. An admin with ${res.data.erase_permission} can erase them.`
+          ? '1 re-decision ledger was kept. Someone with access to erase ledgers can erase it.'
+          : `${kept} re-decision ledgers were kept. Someone with access to erase ledgers can erase them.`
       notify('ok', `Deleted the ${name} import. ${keptText}`)
       setRemoving(null)
+      // the server names the permission it asks; a holding of the person's own, not a route
       if (kept > 0 && hasPermission(res.data.erase_permission)) {
         setErasing({ importId: res.data.import_id, runIds: res.data.run_ids, count: kept })
       }
       load()
     } catch (e) {
-      notify('err', errorText(e, 'Could not delete the import.'))
+      const failure = writeFailure(e, 'Your role can no longer delete imports.', 'Could not delete the import.')
+      notify('err', failure.text)
+      if (failure.refused) setRemoving(null)
     } finally {
       setBusy(false)
     }
@@ -732,7 +755,7 @@ export function HistoryImportCard({
       notify('ok', (n === 1 ? 'Erased 1 re-decision ledger.' : `Erased ${n} re-decision ledgers.`) + kept)
       setErasing(null)
     } catch (e) {
-      if (!stepUpDetailOf(e)) notify('err', errorText(e, 'Could not erase the ledgers.'))
+      if (!stepUpDetailOf(e)) notify('err', writeFailure(e, 'Your role can no longer erase ledgers.', 'Could not erase the ledgers.').text)
     } finally {
       setBusy(false)
     }
@@ -744,11 +767,11 @@ export function HistoryImportCard({
       notify('ok', `Importing ${label} history into agent memory in the background.`)
     } catch (e) {
       // a 409 names the import that holds the lock
-      notify('err', errorText(e, 'Could not start the import.'))
+      notify('err', writeFailure(e, 'Your role can no longer import history.', 'Could not start the import.').text)
     }
   }
 
-  const connected = configured && configured.length > 0 && (
+  const connected = canPull && configured && configured.length > 0 && (
     <ConnectedHistoryImport
       configured={configured}
       lead={leadConnected}
@@ -760,10 +783,12 @@ export function HistoryImportCard({
 
   return (
     <SettingsCard title={title} desc={desc}>
-      {canWrite && (
+      {(canUpload || connected) && (
         <>
           {leadConnected && connected}
-          {leadConnected && connected && <span className="data-drop-title data-history-file">From a file</span>}
+          {leadConnected && connected && canUpload && <span className="data-drop-title data-history-file">From a file</span>}
+          {canUpload && (
+          <>
           <div className="data-history-source">
             <Field label="Source system" hint="Optional. Names the import; left blank, Vigil reads it from the file.">
               <TextInput
@@ -785,14 +810,17 @@ export function HistoryImportCard({
             }}
             notify={notify}
           />
+          </>
+          )}
           {!leadConnected && connected}
           {job && <IngestionJobStatus job={job} wrap />}
         </>
       )}
 
+      {!canUpload && <AccessNote>Importing history takes access to add findings.</AccessNote>}
       {loadError ? (
         <div className="data-history-empty">
-          {loadError} <button className="data-link" onClick={load}>Retry</button>
+          {loadError.text} {!loadError.refused && <button className="data-link" onClick={load}>Retry</button>}
         </div>
       ) : imports === null ? (
         <div className="data-history-empty">Loading…</div>
@@ -809,7 +837,7 @@ export function HistoryImportCard({
                 <th className="num">Verdicts</th>
                 <th className="num">Sightings</th>
                 <th>Imported</th>
-                {canWrite && <th className="col-act" aria-label="Action" />}
+                {canDelete && <th className="col-act" aria-label="Action" />}
               </tr>
             </thead>
             <tbody>
@@ -843,7 +871,7 @@ export function HistoryImportCard({
                     <td className="num">{row.verdicts_written}</td>
                     <td className="num">{row.sightings_written}</td>
                     <td className="muted">{utcDayClock(row.imported_at)}</td>
-                    {canWrite && (
+                    {canDelete && (
                       <td className="data-act col-act">
                         <button
                           className="data-link"
@@ -861,11 +889,11 @@ export function HistoryImportCard({
                     )}
                   </tr>,
                   <tr key={`${row.import_id}-detail`} className="data-expand" hidden={!open}>
-                    <td colSpan={canWrite ? 7 : 6}>
+                    <td colSpan={canDelete ? 7 : 6}>
                       <ImportDetails
                         row={row}
-                        canWrite={canWrite}
-                        rerun={canWrite && connectedPull(row) && configured?.some((c) => c.value === row.source_system) && (
+                        canWrite={canPull}
+                        rerun={canPull && connectedPull(row) && configured?.some((c) => c.value === row.source_system) && (
                           <button
                             className="data-link data-history-rerun"
                             disabled={running || attaching}
@@ -938,7 +966,14 @@ const AUTH_OPTIONS = [
 ]
 
 function S3Form({ notify, s3 }: SectionProps & { s3: ReturnType<typeof useS3> }) {
-  const { config, setConfig, phase, error, reload, save } = s3
+  const { config, setConfig, phase, error, refused, reload, save } = s3
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canSet = can('post /api/config/s3')
+  // a save refused for a missing permission: the typed settings stay on screen, without Save
+  const [lost, setLost] = useState(false)
+  const canBrowse = can('get /api/ingest/s3-files')
+  const canIngest = can('post /api/ingest/s3-file')
   const [saving, setSaving] = useState(false)
   const [confirmSave, setConfirmSave] = useState(false)
 
@@ -952,6 +987,7 @@ function S3Form({ notify, s3 }: SectionProps & { s3: ReturnType<typeof useS3> })
   const [results, setResults] = useState<{ key: string; success: boolean; message: string }[]>([])
 
   if (phase === 'loading') return <div className="text-sm text-tx-3 py-6 text-center">Loading…</div>
+  if (phase === 'error' && refused) return <p className="text-sm text-tx-3 py-6 text-center">The S3 settings are not shown: your role can’t read them.</p>
   if (phase === 'error') {
     return (
       <div className="py-6 text-center flex flex-col items-center gap-2.5">
@@ -972,7 +1008,13 @@ function S3Form({ notify, s3 }: SectionProps & { s3: ReturnType<typeof useS3> })
       notify('ok', 'S3 configuration saved.')
       setConfirmSave(false)
     } catch (e) {
-      notify('err', (e as { message?: string })?.message || 'Failed to save S3 config.')
+      // a refusal keeps the typed settings; the form goes once the person is re-read
+      const failure = writeFailure(e, 'Your role can no longer change the S3 settings. They were not saved.', () => (e as { message?: string })?.message || 'Failed to save S3 config.')
+      notify('err', failure.text)
+      if (failure.refused) {
+        setConfirmSave(false)
+        setLost(true)
+      }
     } finally {
       setSaving(false)
     }
@@ -987,7 +1029,7 @@ function S3Form({ notify, s3 }: SectionProps & { s3: ReturnType<typeof useS3> })
       setLoaded(true)
       setSelected(new Set())
     } catch (e) {
-      notify('err', (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to list S3 files.')
+      notify('err', readFailure(e, 'Your role can no longer browse the bucket.', () => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to list S3 files.').text)
     } finally {
       setBrowsing(false)
     }
@@ -1028,6 +1070,8 @@ function S3Form({ notify, s3 }: SectionProps & { s3: ReturnType<typeof useS3> })
   return (
     <>
       <p className="text-xs text-tx-3 mb-3">AWS S3 bucket for browsing and ingesting supported files.</p>
+      {(canSet || lost) && (
+      <>
       <div className="flex flex-col gap-3.5 max-w-[560px]">
         <Field label="Bucket Name" hint="Tip: paste a full s3:// URI to auto-populate the prefix.">
           <TextInput
@@ -1073,9 +1117,13 @@ function S3Form({ notify, s3 }: SectionProps & { s3: ReturnType<typeof useS3> })
         </Field>
       </div>
 
-      <SaveRow saving={saving} onSave={onSave} />
+      {canSet ? <SaveRow saving={saving} onSave={onSave} /> : <NotSaved />}
+      </>
+      )}
+      {!canSet && !lost && <AccessNote>Changing the S3 settings takes access to change platform settings.</AccessNote>}
 
       {/* Browse & ingest */}
+      {canBrowse && (
       <div className="mt-5 pt-5 border-t border-line-soft">
         <h4 className="text-[11px] font-semibold tracking-[0.06em] uppercase text-tx-3 mb-2.5">Browse &amp; Ingest</h4>
         <div className="flex gap-2 items-end max-w-[560px]">
@@ -1117,11 +1165,13 @@ function S3Form({ notify, s3 }: SectionProps & { s3: ReturnType<typeof useS3> })
                     </tbody>
                   </table>
                 </div>
-                <div className="flex items-center gap-3 mt-2.5">
-                  <button className="btn primary" disabled={selected.size === 0 || ingesting} onClick={ingestSelected}>
-                    <Icon name="upload" /> {ingesting ? `Ingesting ${progress.done}/${progress.total}…` : `Ingest selected (${selected.size})`}
-                  </button>
-                </div>
+                {canIngest && (
+                  <div className="flex items-center gap-3 mt-2.5">
+                    <button className="btn primary" disabled={selected.size === 0 || ingesting} onClick={ingestSelected}>
+                      <Icon name="upload" /> {ingesting ? `Ingesting ${progress.done}/${progress.total}…` : `Ingest selected (${selected.size})`}
+                    </button>
+                  </div>
+                )}
               </>
             )}
             {results.length > 0 && (
@@ -1137,6 +1187,7 @@ function S3Form({ notify, s3 }: SectionProps & { s3: ReturnType<typeof useS3> })
           </div>
         )}
       </div>
+      )}
 
       <ConfirmDialog
         open={confirmSave}
@@ -1175,6 +1226,9 @@ function LoadError({ what, onRetry }: { what: string; onRetry: () => void }) {
 
 function KafkaForm({ notify, kafka }: SectionProps & { kafka: ReturnType<typeof useKafka> }) {
   const { config, setConfig, stats, daemonReachable, phase, reload, save } = kafka
+  const writeFailure = useWriteFailure()
+  // open after a refusal: the typed settings stay, without Save
+  const canSave = useAuth().can('put /api/kafka/config')
   const [saving, setSaving] = useState(false)
   const [topicInput, setTopicInput] = useState('')
 
@@ -1189,7 +1243,8 @@ function KafkaForm({ notify, kafka }: SectionProps & { kafka: ReturnType<typeof 
       await save(config)
       notify('ok', 'Kafka settings saved.')
     } catch (e) {
-      notify('err', (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to save Kafka settings.')
+      // a refusal keeps the typed settings in the form; the row's Edit goes once the person is re-read
+      notify('err', writeFailure(e, 'Your role can no longer change the Kafka settings. They were not saved.', () => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to save Kafka settings.').text)
     } finally {
       setSaving(false)
     }
@@ -1283,7 +1338,7 @@ function KafkaForm({ notify, kafka }: SectionProps & { kafka: ReturnType<typeof 
           <NumberInput value={config.session_timeout_ms} onChange={(e) => set({ session_timeout_ms: Number(e.target.value) })} />
         </Field>
       </div>
-      <SaveRow saving={saving} onSave={handleSave} />
+      {canSave ? <SaveRow saving={saving} onSave={handleSave} /> : <NotSaved />}
     </>
   )
 }
@@ -1312,6 +1367,8 @@ function darktraceSaveError(error: unknown): string {
 
 function DarktraceForm({ notify, darktrace }: SectionProps & { darktrace: ReturnType<typeof useDarktrace> }) {
   const { config, setConfig, phase, reload, save } = darktrace
+  const writeFailure = useWriteFailure()
+  const canSave = useAuth().can('post /api/config/darktrace')
   const [saving, setSaving] = useState(false)
 
   if (phase === 'loading') return <div className="text-sm text-tx-3 py-6 text-center">Loading…</div>
@@ -1323,7 +1380,7 @@ function DarktraceForm({ notify, darktrace }: SectionProps & { darktrace: Return
       await save(config)
       notify('ok', 'Darktrace config saved.')
     } catch (e) {
-      notify('err', darktraceSaveError(e))
+      notify('err', writeFailure(e, 'Your role can no longer change the Darktrace webhook. It was not saved.', () => darktraceSaveError(e)).text)
     } finally {
       setSaving(false)
     }
@@ -1361,9 +1418,14 @@ function DarktraceForm({ notify, darktrace }: SectionProps & { darktrace: Return
           />
         </Field>
       </div>
-      <SaveRow saving={saving} onSave={handleSave} />
+      {canSave ? <SaveRow saving={saving} onSave={handleSave} /> : <NotSaved />}
     </>
   )
+}
+
+/** In place of Save, once a re-read shows the person can't change these: what they typed stays, unsaved. */
+function NotSaved() {
+  return <p className="text-xs text-tx-3 mt-4">Your role can’t change these. What is shown here was not saved.</p>
 }
 
 function SaveRow({ saving, onSave }: { saving: boolean; onSave: () => void }) {
@@ -1387,7 +1449,8 @@ interface StreamRow {
   name: string
   settings: string
   status: StreamStatus
-  action: string
+  /** null: nothing the person may do here */
+  action: string | null
   /** reloads this row's config; the action when the read failed */
   retry: () => void
   form: ReactNode
@@ -1404,6 +1467,14 @@ export function StreamsCard({ notify }: SectionProps) {
   const kafka = useKafka()
   const darktrace = useDarktrace()
   const [open, setOpen] = useState<StreamKey | null>(null)
+  const { can } = useAuth()
+  // each row's action opens a form whose save goes to that route; S3's also browses and ingests
+  const may = {
+    s3: can('post /api/config/s3'),
+    s3Browse: can('get /api/ingest/s3-files'),
+    kafka: can('put /api/kafka/config'),
+    darktrace: can('post /api/config/darktrace'),
+  }
 
   const s3c = s3.config
   const kc = kafka.config
@@ -1412,20 +1483,27 @@ export function StreamsCard({ notify }: SectionProps) {
   // a failed read says nothing about what is set up, so it must not read as "Not set up"
   const failed = { s3: s3.phase === 'error', kafka: kafka.phase === 'error', darktrace: darktrace.phase === 'error' }
   const LOAD_FAILED = 'Couldn’t load'
+  const NOT_SHOWN = 'Not shown: your role can’t read it'
+  // a refused read says so, with no Retry; a row the person can't act on has no action
+  const actionOf = (key: StreamKey, refused: boolean, opens: boolean, label: string) =>
+    refused ? null : failed[key] ? 'Retry' : opens ? label : null
 
   const s3Status: StreamStatus =
     s3.phase === 'loading' ? { level: null, text: 'Loading…' }
+    : s3.refused ? { level: null, text: '—' }
     : s3.phase === 'error' ? { level: 'poor', text: 'Unavailable' }
     : s3c.configured ? { level: 'good', text: 'Good' }
     : OFF
   const kafkaStatus: StreamStatus =
     kafka.phase === 'loading' ? { level: null, text: 'Loading…' }
+    : kafka.refused ? { level: null, text: '—' }
     : kafka.phase === 'error' ? { level: 'poor', text: 'Unavailable' }
     : kafka.stats?.connected ? { level: 'good', text: 'Good' }
     : kc.enabled ? { level: 'fair', text: 'Not connected' }
     : OFF
   const darktraceStatus: StreamStatus =
     darktrace.phase === 'loading' ? { level: null, text: 'Loading…' }
+    : darktrace.refused ? { level: null, text: '—' }
     : darktrace.phase === 'error' ? { level: 'poor', text: 'Unavailable' }
     : dc.enabled && dc.configured ? { level: 'good', text: 'Good' }
     : dc.enabled ? { level: 'fair', text: 'No secret' }
@@ -1435,31 +1513,31 @@ export function StreamsCard({ notify }: SectionProps) {
     {
       key: 's3',
       name: 'Amazon S3',
-      settings: failed.s3 ? LOAD_FAILED : s3c.configured
+      settings: s3.refused ? NOT_SHOWN : failed.s3 ? LOAD_FAILED : s3c.configured
         ? [s3c.bucket_name, s3c.region, s3c.auth_method === 'profile' ? 'AWS profile (SSO)' : 'Access keys'].filter(Boolean).join(' · ')
         : 'Not set up',
       status: s3Status,
-      action: failed.s3 ? 'Retry' : s3c.configured ? 'Browse' : 'Set up',
+      action: actionOf('s3', s3.refused, may.s3 || (s3c.configured && may.s3Browse), s3c.configured ? 'Browse' : 'Set up'),
       retry: s3.reload,
       form: <S3Form notify={notify} s3={s3} />,
     },
     {
       key: 'kafka',
       name: 'Kafka',
-      settings: failed.kafka ? LOAD_FAILED : kafkaSetUp
+      settings: kafka.refused ? NOT_SHOWN : failed.kafka ? LOAD_FAILED : kafkaSetUp
         ? [kc.bootstrap_servers, kc.topics.length ? `topics ${kc.topics.join(', ')}` : 'no topics', kc.security_protocol].join(' · ')
         : 'Not set up',
       status: kafkaStatus,
-      action: failed.kafka ? 'Retry' : kafkaSetUp ? 'Edit' : 'Set up',
+      action: actionOf('kafka', kafka.refused, may.kafka, kafkaSetUp ? 'Edit' : 'Set up'),
       retry: kafka.reload,
       form: <KafkaForm notify={notify} kafka={kafka} />,
     },
     {
       key: 'darktrace',
       name: 'Darktrace webhook',
-      settings: failed.darktrace ? LOAD_FAILED : dc.configured ? dc.url || 'Webhook secret saved' : 'Not set up',
+      settings: darktrace.refused ? NOT_SHOWN : failed.darktrace ? LOAD_FAILED : dc.configured ? dc.url || 'Webhook secret saved' : 'Not set up',
       status: darktraceStatus,
-      action: failed.darktrace ? 'Retry' : dc.configured ? 'Edit' : 'Set up',
+      action: actionOf('darktrace', darktrace.refused, may.darktrace, dc.configured ? 'Edit' : 'Set up'),
       retry: darktrace.reload,
       form: <DarktraceForm notify={notify} darktrace={darktrace} />,
     },
@@ -1487,14 +1565,17 @@ export function StreamsCard({ notify }: SectionProps) {
                 <td className="col-low" title={r.settings}>{r.settings}</td>
                 <td><StatusCell status={r.status} /></td>
                 <td className="data-act col-act">
-                  <button
-                    className="data-link"
-                    aria-expanded={r.action === 'Retry' ? undefined : open === r.key}
-                    aria-label={`${open === r.key ? 'Close' : r.action} ${r.name}`}
-                    onClick={() => (r.action === 'Retry' ? r.retry() : setOpen(open === r.key ? null : r.key))}
-                  >
-                    {open === r.key ? 'Close' : r.action}
-                  </button>
+                  {/* an open form stays closable after a re-read takes its action away, so its typed values aren't lost */}
+                  {(r.action || open === r.key) && (
+                    <button
+                      className="data-link"
+                      aria-expanded={r.action === 'Retry' ? undefined : open === r.key}
+                      aria-label={`${open === r.key ? 'Close' : r.action} ${r.name}`}
+                      onClick={() => (r.action === 'Retry' ? r.retry() : setOpen(open === r.key ? null : r.key))}
+                    >
+                      {open === r.key ? 'Close' : r.action}
+                    </button>
+                  )}
                 </td>
               </tr>,
               // stays mounted while closed, so a browse or ingest in flight survives a collapse
@@ -1505,6 +1586,14 @@ export function StreamsCard({ notify }: SectionProps) {
           </tbody>
         </table>
       </div>
+      {(!may.s3 || !may.kafka || !may.darktrace) && (
+        <AccessNote>
+          {needs([
+            !may.s3 && 'Setting up S3 takes access to change platform settings',
+            (!may.kafka || !may.darktrace) && 'setting up Kafka or the Darktrace webhook takes access to change integrations',
+          ])}
+        </AccessNote>
+      )}
     </SettingsCard>
   )
 }
