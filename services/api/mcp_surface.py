@@ -33,6 +33,7 @@ from core.integrations.mcp.surface import (
     is_enabled,
     is_oauth_enabled,
     oauth_urls,
+    on_surface,
 )
 
 logger = logging.getLogger(__name__)
@@ -193,7 +194,11 @@ class McpSurfaceGate:
             await self._unserved(scope, receive, send)
             return
 
-        with acting_as(user.username), bound_credential(credential_id):
+        with (
+            acting_as(user.username),
+            bound_credential(credential_id),
+            on_surface(user.user_id),
+        ):
             await self.app(scope, receive, send)
 
 

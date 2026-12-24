@@ -25,12 +25,17 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from core.auth.permissions import builtin_reader
+from core.cases import case_trail
 from core.cases.case_ioc_service import mark_fields
 from core.integrations.cape_sandbox.report import extract_iocs
-from core.storage.models import CaseEvidence, CaseIOC, case_findings
+from core.storage.models import Case, CaseEvidence, CaseIOC, case_findings
+from core.storage.service import case_for_write, in_database
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
+
+POLLER = "sandbox-poller"
 
 
 class SandboxCorrelationService:
@@ -48,17 +53,35 @@ class SandboxCorrelationService:
         A report already attached for (case, sandbox, task) is not inserted
         again. Raises on any DB failure, after rolling the whole report back.
         Returns a small summary dict for caller logging.
+
+        Every linked case is taken through the gate in case-id order before
+        anything is inserted (#6965), a restricted one included, so the report
+        and an indicator's sandbox history are written under the case's lock.
+        Each case gets a ``case.evidence`` entry for the report and a
+        ``case.ioc`` entry per new indicator.
         """
-        with unit_of_work() as session:
-            case_ids = session.scalars(
-                select(case_findings.c.case_id).where(
-                    case_findings.c.finding_id == finding_id
+        with builtin_reader(), unit_of_work() as session:
+            case_ids = sorted(
+                set(
+                    session.scalars(
+                        select(case_findings.c.case_id).where(
+                            case_findings.c.finding_id == finding_id
+                        )
+                    )
                 )
             )
+            # Waits: nothing would retry the poller's attach.
+            taken = [
+                case_id
+                for case_id in case_ids
+                if isinstance(
+                    case_for_write(in_database(session), case_id, wait=True), Case
+                )
+            ]
             normalised = _normalise_report(sandbox_name, report)
             evidence_ids = []
             iocs_added = 0
-            for case_id in case_ids:
+            for case_id in taken:
                 existing = (
                     session.query(CaseEvidence)
                     .filter(
@@ -83,13 +106,13 @@ class SandboxCorrelationService:
                     file_hash_md5=normalised.get("md5"),
                     file_hash_sha256=normalised.get("sha256"),
                     source=sandbox_name,
-                    collected_by="sandbox-poller",
+                    collected_by=POLLER,
                     collected_at=utcnow(),
                     chain_of_custody=[
                         {
                             "timestamp": utcnow().isoformat(),
                             "action": "collected",
-                            "user": "sandbox-poller",
+                            "user": POLLER,
                             "notes": f"Retrieved from {sandbox_name} task {task_id}",
                         }
                     ],
@@ -106,9 +129,21 @@ class SandboxCorrelationService:
                 session.add(evidence)
                 session.flush()
                 evidence_ids.append(evidence.evidence_id)
+                case_trail.append_or_legacy(
+                    session,
+                    action=case_trail.EVIDENCE,
+                    signed_in=POLLER,
+                    case_id=case_id,
+                    operator_text=evidence.name,
+                    ids=lambda: {
+                        "evidence_id": evidence.evidence_id,
+                        "file_hash_sha256": evidence.file_hash_sha256,
+                        "file_hash_md5": evidence.file_hash_md5,
+                    },
+                )
 
                 for ioc_type, value in _iter_iocs(normalised.get("iocs", {})):
-                    if self._upsert_ioc(
+                    ioc = self._upsert_ioc(
                         session=session,
                         case_id=case_id,
                         ioc_type=ioc_type,
@@ -116,8 +151,22 @@ class SandboxCorrelationService:
                         source=sandbox_name,
                         sandbox_task_id=task_id,
                         score=normalised.get("score"),
-                    ):
-                        iocs_added += 1
+                    )
+                    if ioc is None:
+                        continue
+                    iocs_added += 1
+                    session.flush()
+                    case_trail.append_or_legacy(
+                        session,
+                        action=case_trail.IOC,
+                        signed_in=POLLER,
+                        case_id=case_id,
+                        operator_text=value,
+                        ids=lambda: {
+                            "ioc_id": ioc.ioc_id,
+                            "ioc_type": ioc.ioc_type,
+                        },
+                    )
                 reconcile_case_safely(session, case_id)
 
             return {
@@ -137,9 +186,11 @@ class SandboxCorrelationService:
         source: str,
         sandbox_task_id: str,
         score: Optional[float],
-    ) -> bool:
+    ) -> Optional[CaseIOC]:
+        """The new indicator, or None when there is none (an existing one has
+        this run added to its sandbox history, read under the case's lock)."""
         if not value:
-            return False
+            return None
         existing = (
             session.query(CaseIOC)
             .filter(
@@ -147,6 +198,7 @@ class SandboxCorrelationService:
                 CaseIOC.ioc_type == ioc_type,
                 CaseIOC.value == value,
             )
+            .populate_existing()
             .first()
         )
         now = utcnow()
@@ -166,7 +218,7 @@ class SandboxCorrelationService:
                 existing.reputation_score = max(
                     existing.reputation_score or 0.0, float(score)
                 )
-            return False
+            return None
 
         ioc = CaseIOC(
             case_id=case_id,
@@ -184,7 +236,7 @@ class SandboxCorrelationService:
             **mark_fields(session, case_id, ioc_type, value),
         )
         session.add(ioc)
-        return True
+        return ioc
 
 
 # ---------- pure helpers (unit-testable without a DB) ----------
