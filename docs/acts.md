@@ -230,6 +230,48 @@ tool block) get none. The 7-day hold starts when the person decides, and its
 reason says what became of the request: confirmed, failed or not confirmed,
 and, once the vendor confirms it, that Vigil undid the act later.
 
+## When an act has no recorded outcome
+
+Vigil marks an approved act `running` before it calls the tool, and records the
+answer after. If the answer is never recorded (the backend stopped while the call
+was out, or the database refused the write) the act would say "Running" for good.
+
+An approved act that is not held and has no recorded outcome 15 minutes after it
+was set going reads **Interrupted**. "Set going" is the latest of its start, its
+release from a stop and its approval; a release does not restart the clock of an
+act that already has an unanswered start. The reading is computed each time the
+act is read, from `started_at`, the release time (`parameters.released_at`) and
+the approval time, and is never stored: the status stays `approved`, no job marks
+anything, and acts already stuck read Interrupted with nothing to do. It is the
+`attempt` field of an approval (`GET /api/v1/approvals`, the single read and the
+agents' `list_approval_actions` and `get_approval_action`): `interrupted`,
+`started`, `set_going_at`, `unanswered_at`, `unanswered_by`. An undo, a drafted
+fix, and a containment Vigil does not send (no tool, or a run's checkpoint,
+`carried_by` `nobody` or `run`) never read Interrupted.
+
+- **Started:** an attempt was marked running and has no recorded answer. Vigil
+  cannot tell whether it took effect, and running it again may repeat it.
+- **Never started:** the act was approved or released and no call was marked.
+  Only the missing call is certain.
+
+**Run again** is offered to whoever may decide the act. It goes through the
+approval route, so four-eyes, a stop's hold and the end-time check apply as for a
+failed act, and it sends the call to the target already approved. Two people
+pressing it together send one call. If the new attempt fails, the act reads
+Failed, and the page still says the earlier attempt has no recorded answer. That
+statement is cleared only when the tool confirms a later attempt done;
+`requested` does not clear it.
+
+**Releasing a stop** sends an act that was never started, as before. It never
+sends an act with an unanswered start: the act is un-held and goes back to
+Interrupted (or Running, within its 15 minutes), and the release answer lists each
+act as sent or not sent with the reason. Settings and the case page say so before
+the release. Rejecting such an act is still possible; the host or account note
+says an earlier attempt, set going at a time, may have reached the tool.
+
+The case's history keeps every attempt: when each was set going and by whom, that
+no answer was recorded, who ran it again and when, and the outcome.
+
 ## When an act is done
 
 A carrier's `act_state` reads the act's answer. Only an answer of `requested`

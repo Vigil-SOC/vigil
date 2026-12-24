@@ -722,7 +722,7 @@ export function useCeiling() {
     }
   }, [])
 
-  const apply = useCallback((next: Ceiling) => {
+  const apply = useCallback(<T extends Ceiling>(next: T) => {
     setCeiling(next)
     notifyAutonomyChanged()
     return next

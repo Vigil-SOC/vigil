@@ -53,6 +53,7 @@ export function ContainmentTargets({ containment, picked, onPick, group }: {
 const STATE: Record<string, { tone: string; word: string }> = {
   held: { tone: 'fair', word: 'Held' },
   running: { tone: 'live', word: 'Running' },
+  interrupted: { tone: 'needs', word: 'Interrupted' },
   requested: { tone: 'live', word: 'Requested' },
   contained: { tone: 'good', word: 'Contained' },
   disabled: { tone: 'good', word: 'Disabled' },

@@ -19,7 +19,17 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from opentelemetry.metrics import Observation
 from sqlalchemy import String, and_, bindparam, func, or_, select, text, update
@@ -95,6 +105,112 @@ def _stale_run(row: ApprovalActionRow) -> bool:
     except ValueError:
         return True
     return utcnow() - started >= _STALE_RUN
+
+
+def _at(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(value or "")
+    except (TypeError, ValueError):
+        return None
+
+
+def unanswered_start(result: Any) -> Optional[Dict[str, Any]]:
+    """The newest attempt Vigil marked running and never recorded an answer for:
+    the running mark itself, else the one a later attempt carried forward."""
+    result = result if isinstance(result, dict) else {}
+    if result.get("state") == RUNNING:
+        return {"started_at": result.get("started_at"), "by": result.get("by")}
+    earlier = result.get("unanswered")
+    return earlier if isinstance(earlier, dict) else None
+
+
+def _carried(old: Any, new: Dict[str, Any], action_type: str) -> Dict[str, Any]:
+    """``new``, an answer to the claim now standing, as an act's next result, with
+    the earlier unanswered start it carried kept until a later attempt is confirmed
+    done: ``requested`` does not clear it. Merged, never replaced (#6977)."""
+    earlier = (old if isinstance(old, dict) else {}).get("unanswered")
+    if not isinstance(earlier, dict) or new.get("state") == DONE_STATE.get(
+        action_type
+    ):
+        return new
+    return {**new, "unanswered": earlier}
+
+
+def is_act(row: Any) -> bool:
+    """A containment Vigil's backend sends to a tool: not an undo, not a checkpoint."""
+    params = row.parameters if isinstance(row.parameters, dict) else {}
+    return (
+        row.action_type in CONTAINMENT_TYPES
+        and not params.get("undoes")
+        and runs_here(params)
+    )
+
+
+def attempt_of(row: Any) -> Optional[Dict[str, Any]]:
+    """What is known of an act's attempts, computed at each read from facts on the
+    row; nothing marks an act interrupted and its status stays ``approved``.
+
+    ``interrupted``: approved, not held, and 15 minutes past the latest of its
+    start, its release from a stop and its approval, with no recorded outcome. A
+    release does not restart the clock of an act with an unanswered start.
+    ``started``: an attempt was marked running and has no recorded answer
+    (``unanswered_at``, ``unanswered_by``). ``carried_by`` says who sends it: Vigil,
+    the run that asked (a checkpoint), or nobody (no tool). None for what is no
+    containment, an undo, or an act with nothing to say."""
+    params = row.parameters if isinstance(row.parameters, dict) else {}
+    if row.action_type not in CONTAINMENT_TYPES or params.get("undoes"):
+        return None
+    if not runs_here(params):
+        if row.status != ActionStatus.APPROVED.value:
+            return None
+        return {
+            "carried_by": "run" if params.get("checkpoint_id") else "nobody",
+            "interrupted": False,
+            "started": False,
+        }
+    result = row.execution_result if isinstance(row.execution_result, dict) else {}
+    unanswered = unanswered_start(result)
+    approved = row.status == ActionStatus.APPROVED.value
+    if not approved and unanswered is None:
+        return None
+    reading: Dict[str, Any] = {
+        "carried_by": "vigil",
+        "interrupted": False,
+        "started": unanswered is not None,
+        "unanswered_at": unanswered.get("started_at") if unanswered else None,
+        "unanswered_by": unanswered.get("by") if unanswered else None,
+        "set_going_at": None,
+    }
+    if approved:
+        stamps = [
+            _at(row.approved_at),
+            _at(result.get("started_at")) if result.get("state") == RUNNING else None,
+            None if unanswered else _at(params.get("released_at")),
+        ]
+        # An unreadable start reads as long ago, as ``_stale_run`` does.
+        going = max((t for t in stamps if t), default=datetime.min)
+        if result.get("state") == RUNNING and stamps[1] is None:
+            going = datetime.min
+        reading["set_going_at"] = _iso_utc(going) if going > datetime.min else None
+        reading["interrupted"] = not row.held and utcnow() - going >= _STALE_RUN
+    return reading
+
+
+def _interruption_note(row: Any, _now: datetime) -> str:
+    """The trail's words for an interrupted act a person runs again."""
+    reading = attempt_of(row) or {}
+    if reading.get("started"):
+        return (
+            f"{row.title}: the attempt set going at {reading['unanswered_at']}"
+            f" by {reading.get('unanswered_by') or 'unknown'} has no recorded answer;"
+            " Vigil cannot tell whether it took effect"
+        )
+    return (
+        f"{row.title}: set going at {reading.get('set_going_at')}"
+        f" (approved by {row.approved_by}) and never sent"
+    )
 
 
 def runs_here(params: Any) -> bool:
@@ -348,6 +464,8 @@ class PendingAction:
     # ``disposition_of`` and whether Vigil can carry the step out, set at read.
     disposition: str = PROPOSED
     can_carry_out: bool = True
+    # ``attempt_of``, set at read: interrupted, and what is known of its attempts.
+    attempt: Optional[Dict[str, Any]] = None
     # How the calls behind this request were reviewed, set at read. None on a
     # placeholder: a restricted case carries none of this.
     review: Optional[Dict[str, Any]] = None
@@ -452,6 +570,7 @@ def _row_to_pending(row: ApprovalActionRow) -> PendingAction:
         idempotency_key=row.idempotency_key,
         held=bool(row.held),
         disposition=disposition_of(row),
+        attempt=attempt_of(row),
     )
     action.can_carry_out = _kind_for_action(action) != "recommendation"
     return action
@@ -945,9 +1064,19 @@ class ApprovalService:
                         row.status == ActionStatus.FAILED.value
                         or (
                             row.status == ActionStatus.APPROVED.value
-                            and _stale_run(row)
+                            and (
+                                (attempt_of(row) or {}).get("interrupted")
+                                if is_act(row)
+                                else _stale_run(row)
+                            )
                         )
                     )
+                )
+                # What a re-approval overwrites on the row, kept in the trail.
+                again = (
+                    _interruption_note(row, utcnow())
+                    if retry and row.status == ActionStatus.APPROVED.value
+                    else None
                 )
                 if row.status == ActionStatus.PENDING.value:
                     now = _row_to_pending(row)
@@ -1001,12 +1130,24 @@ class ApprovalService:
                     if stopped and runs_here(row.parameters):
                         row.held = True
                     session.flush()
+                    if again:
+                        case_trail.append_approval(
+                            session,
+                            action=case_trail.INTERRUPTED,
+                            principal_id=row.approved_by_principal_id,
+                            action_id=action_id,
+                            username=approved_by,
+                            operator_text=again,
+                        )
                     case_trail.append_approval(
                         session,
                         action=case_trail.APPROVE,
                         principal_id=row.approved_by_principal_id,
                         action_id=action_id,
                         username=approved_by,
+                        operator_text=(
+                            f"{row.title} run again by {approved_by}" if again else None
+                        ),
                     )
                     pending = _row_to_pending(row)
             if decided is not None:
@@ -1132,15 +1273,7 @@ class ApprovalService:
             if row.status != ActionStatus.APPROVED.value or not row.held:
                 not_held = True
             else:
-                row.held = False
-                session.flush()
-                case_trail.append_approval(
-                    session,
-                    action=case_trail.RELEASE,
-                    principal_id=_release_actor(principal_id, released_by),
-                    action_id=action_id,
-                    username=released_by,
-                )
+                _unhold(session, row, released_by, _release_actor(principal_id, released_by))
                 pending = _row_to_pending(row)
         if not_held:
             raise NotHeld(action_id)
@@ -1174,15 +1307,7 @@ class ApprovalService:
             for row in rows:
                 if not may_decide(_row_to_pending(row)):
                     continue
-                row.held = False
-                session.flush()
-                case_trail.append_approval(
-                    session,
-                    action=case_trail.RELEASE,
-                    principal_id=actor,
-                    action_id=row.action_id,
-                    username=released_by,
-                )
+                _unhold(session, row, released_by, actor)
                 released.append(_row_to_pending(row))
         return released
 
@@ -1207,7 +1332,9 @@ class ApprovalService:
                     return _row_to_pending(row)
                 row.status = ActionStatus.EXECUTED.value
                 row.executed_at = utcnow()
-                row.execution_result = result
+                row.execution_result = _carried(
+                    row.execution_result, result, row.action_type
+                )
                 session.flush()
                 return _row_to_pending(row)
         except SQLAlchemyError as e:
@@ -1229,7 +1356,11 @@ class ApprovalService:
                     return None
                 row.status = ActionStatus.FAILED.value
                 row.executed_at = utcnow()
-                row.execution_result = {**(result or {}), "error": error}
+                row.execution_result = _carried(
+                    row.execution_result,
+                    {**(result or {}), "error": error},
+                    row.action_type,
+                )
                 session.flush()
                 logger.error("Action %s failed: %s", action_id, error)
                 return _row_to_pending(row)
@@ -1412,33 +1543,38 @@ class ApprovalService:
 
     def claim_run(self, action_id: str, by: str) -> Optional[PendingAction]:
         """Mark an approved, unheld row running, once. None when it is not one,
-        or another call already holds it."""
+        or another call already holds it. An act whose mark is past 15 minutes
+        may be claimed again, under the lock: the old start is kept as unanswered."""
         db = get_db_manager()
         with db.session_scope() as session:
             row = session.get(ApprovalActionRow, action_id, with_for_update=True)
-            if (
-                row is None
-                or row.status != ActionStatus.APPROVED.value
-                or row.held
-                or (row.execution_result or {}).get("state") == RUNNING
-            ):
+            if row is None or row.status != ActionStatus.APPROVED.value or row.held:
                 return None
+            old = row.execution_result
+            running = (old or {}).get("state") == RUNNING
+            # An undo or a drafted fix shares the mark but never repeats a call.
+            if running and not (is_act(row) and _stale_run(row)):
+                return None
+            earlier = unanswered_start(old)
             row.execution_result = {
                 "state": RUNNING,
                 "by": by,
                 "started_at": utcnow().isoformat(),
+                **({"unanswered": earlier} if earlier else {}),
             }
             session.flush()
             return _row_to_pending(row)
 
     def unclaim_run(self, action_id: str, held: bool) -> Optional[PendingAction]:
-        """Drop a running claim on a row still approved, holding it if ``held``."""
+        """Drop a running claim on a row still approved, holding it if ``held``.
+        An unanswered start from before the claim stays on record."""
         db = get_db_manager()
         with db.session_scope() as session:
             row = session.get(ApprovalActionRow, action_id, with_for_update=True)
             if row is None or row.status != ActionStatus.APPROVED.value:
                 return None
-            row.execution_result = None
+            earlier = (row.execution_result or {}).get("unanswered")
+            row.execution_result = {"unanswered": earlier} if earlier else None
             row.held = held
             session.flush()
             return _row_to_pending(row)
@@ -1549,6 +1685,38 @@ def _release_actor(principal_id: Optional[str], username: str) -> Optional[str]:
     return "system" if username == "system" else None
 
 
+def _unhold(session, row: ApprovalActionRow, released_by: str, actor: Optional[str]):
+    """Clear a stop's hold and keep when it was released: it restarts the clock of
+    an act with no unanswered start. One with an unanswered start is not sent."""
+    # A new dict: an in-place change to a JSON column is not flushed.
+    row.parameters = {**(row.parameters or {}), "released_at": utcnow().isoformat()}
+    row.held = False
+    session.flush()
+    case_trail.append_approval(
+        session,
+        action=case_trail.RELEASE,
+        principal_id=actor,
+        action_id=row.action_id,
+        username=released_by,
+        operator_text=(
+            "not sent: an earlier attempt has no recorded answer"
+            if unanswered_start(row.execution_result)
+            else None
+        ),
+    )
+
+
+def sent_on_release(action: PendingAction) -> Tuple[bool, str]:
+    """Whether releasing ``action`` sends it, and why not: an act with an
+    unanswered start may already be in force, so it is not sent a second time."""
+    if unanswered_start(action.execution_result):
+        return False, (
+            "an earlier attempt has no recorded answer and may have taken effect; "
+            "run it again from its case"
+        )
+    return True, ""
+
+
 def stamp_held_approvals(session) -> None:
     """Mark approved rows the backend runs held, in the caller's transaction."""
     session.execute(
@@ -1600,6 +1768,8 @@ def _held_payload(action: PendingAction) -> dict:
         "approved_by": action.approved_by,
         "approved_at": action.approved_at,
         "restricted": False,
+        # An earlier attempt with no recorded answer: a release will not send it.
+        "unanswered_at": (action.attempt or {}).get("unanswered_at"),
     }
 
 

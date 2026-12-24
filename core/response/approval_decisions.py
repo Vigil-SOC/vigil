@@ -21,12 +21,24 @@ def record_decision(
     decided_by: str,
     reason: Optional[str] = None,
     via: Optional[str] = None,
+    again: Optional[Dict[str, Any]] = None,
 ) -> None:
     rejected = action.status == "rejected"
     accepted = action.status == "accepted"
     verb = "rejected" if rejected else "accepted" if accepted else "approved"
     through = f" through {via}" if via else ""
     ended = ", not carried out by Vigil" if accepted else ""
+    if again:
+        # An interrupted act run again: the earlier attempt stays in the history (#6977).
+        ended = (
+            f"; it was set going at {again.get('unanswered_at') or again.get('set_going_at')}"
+            + (f" by {again['unanswered_by']}" if again.get("unanswered_by") else "")
+            + (
+                " and no answer was recorded"
+                if again.get("started")
+                else " and was never sent"
+            )
+        )
     try:
         from core.storage.service import OPEN
         from core.workflows.run_bridge_router import _add_activity
@@ -40,7 +52,7 @@ def record_decision(
             _add_activity(
                 case_id,
                 f"approval_{verb}",
-                f"{action.title} {verb} by {decided_by}{through}{ended}"
+                f"{action.title} {'run again' if again else verb} by {decided_by}{through}{ended}"
                 + (f": {reason}" if rejected and reason else ""),
                 {
                     "action_id": action.action_id,

@@ -3072,9 +3072,10 @@ export const autonomyApi = {
   setWorkflow: (id: string, body: Schema<'WorkflowAutonomyBody'>) =>
     api.put<Ceiling>(`/autonomy/workflows/${encodeURIComponent(id)}`, body),
   // Clears the stop's hold and runs the row at once, as the person releasing it.
+  // An act with an unanswered start is un-held but not sent: the answer's `released` says which.
   releaseHeld: (actionId: string) =>
-    api.post<Ceiling>(`/autonomy/held/${encodeURIComponent(actionId)}/release`),
-  releaseAllHeld: () => api.post<Ceiling>('/autonomy/held/release'),
+    api.post<Schema<'ReleaseResponse'>>(`/autonomy/held/${encodeURIComponent(actionId)}/release`),
+  releaseAllHeld: () => api.post<Schema<'ReleaseResponse'>>('/autonomy/held/release'),
   // What saving component as provider/model would do to Act workflows; the save's own judgement, nothing stored.
   previewModelChange: (component: string, provider_id: string, model_id: string) =>
     api.get<ModelChangePreview>('/autonomy/model-change', { params: { component, provider_id, model_id } }),

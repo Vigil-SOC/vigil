@@ -1284,6 +1284,21 @@ def _already_asked(
 
     if match.status == "executed" and undone(match.action_type, match.execution_result):
         return False
+    if (match.attempt or {}).get("interrupted"):
+        # Approved, but nobody knows the outcome: not "already approved" (#6977).
+        was = (match.attempt or {}).get("set_going_at") or ""
+        _note_shared(
+            case_id,
+            f"{title} was approved and interrupted"
+            + (f" (set going {was[:16].replace('T', ' ')} UTC)" if was else "")
+            + (
+                ": no answer was recorded, so its outcome is not known"
+                if match.attempt.get("started")
+                else ": it was never sent"
+            ),
+            {"action_id": match.action_id, "run_id": run_id, "status": match.status},
+        )
+        return True
     if match.status in ("approved", "executed"):
         when = (match.executed_at or match.approved_at or "")[:10]
         _note_shared(

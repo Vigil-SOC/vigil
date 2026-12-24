@@ -882,6 +882,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "approval.reject": lambda p: "Rejected an action"
     + (" through chat" if p.get("via") == "chat" else ""),
     "approval.release": "Released an action the stop was holding",
+    "approval.interrupted": "Found an action had no recorded answer; ran it again",
     "approval.settle": _settle,
     "approval.not_taken": "Marked an unanswered action not taken",
     "approval.request": lambda p: "Asked for approval"

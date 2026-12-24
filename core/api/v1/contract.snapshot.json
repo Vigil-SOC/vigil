@@ -299,6 +299,73 @@
         "title": "ApprovalActionResult",
         "type": "object"
       },
+      "ApprovalAttempt": {
+        "description": "What is known of a containment's attempts, computed at each read.",
+        "properties": {
+          "carried_by": {
+            "description": "Who sends it: Vigil's backend, the run that asked (a run's checkpoint), or nobody (approved with no tool). Only vigil's can be interrupted.",
+            "enum": [
+              "vigil",
+              "run",
+              "nobody"
+            ],
+            "title": "Carried By",
+            "type": "string"
+          },
+          "interrupted": {
+            "description": "An approved containment, not held, with no recorded outcome 15 minutes after it was set going: its call may never have been sent, or its answer never recorded. Its status stays approved.",
+            "title": "Interrupted",
+            "type": "boolean"
+          },
+          "set_going_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest of its start, its release from a stop and its approval.",
+            "title": "Set Going At"
+          },
+          "started": {
+            "description": "An attempt was marked running and no answer was recorded for it, so Vigil cannot tell whether it took effect. False: nothing was sent.",
+            "title": "Started",
+            "type": "boolean"
+          },
+          "unanswered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the attempt with no recorded answer started.",
+            "title": "Unanswered At"
+          },
+          "unanswered_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unanswered By"
+          }
+        },
+        "required": [
+          "carried_by",
+          "interrupted",
+          "started"
+        ],
+        "title": "ApprovalAttempt",
+        "type": "object"
+      },
       "ApprovalListResponse": {
         "properties": {
           "actions": {
@@ -5632,6 +5699,17 @@
             "default": "",
             "title": "Title",
             "type": "string"
+          },
+          "unanswered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unanswered At"
           }
         },
         "required": [
@@ -6382,6 +6460,17 @@
             ],
             "title": "Approved By"
           },
+          "attempt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalAttempt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A containment Vigil sends to a tool: whether it is interrupted, and whether an attempt has no recorded answer. Null for anything else."
+          },
           "can_carry_out": {
             "anyOf": [
               {
@@ -6714,6 +6803,201 @@
           "reason"
         ],
         "title": "RejectRequest",
+        "type": "object"
+      },
+      "ReleaseResponse": {
+        "properties": {
+          "act_irreversible": {
+            "title": "Act Irreversible",
+            "type": "boolean"
+          },
+          "act_reversible": {
+            "title": "Act Reversible",
+            "type": "boolean"
+          },
+          "auto_model_changes": {
+            "title": "Auto Model Changes",
+            "type": "boolean"
+          },
+          "confidence_blind_spots": {
+            "title": "Confidence Blind Spots",
+            "type": "boolean"
+          },
+          "confidence_detector_score": {
+            "title": "Confidence Detector Score",
+            "type": "boolean"
+          },
+          "confidence_precedent": {
+            "title": "Confidence Precedent",
+            "type": "boolean"
+          },
+          "confidence_proven_detection": {
+            "title": "Confidence Proven Detection",
+            "type": "boolean"
+          },
+          "confidence_rule_guide": {
+            "title": "Confidence Rule Guide",
+            "type": "boolean"
+          },
+          "confidence_run_quality": {
+            "title": "Confidence Run Quality",
+            "type": "boolean"
+          },
+          "confidence_seen_before": {
+            "title": "Confidence Seen Before",
+            "type": "boolean"
+          },
+          "crown_jewels": {
+            "title": "Crown Jewels",
+            "type": "integer"
+          },
+          "environment_locked": {
+            "title": "Environment Locked",
+            "type": "boolean"
+          },
+          "four_eyes": {
+            "title": "Four Eyes",
+            "type": "boolean"
+          },
+          "held": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/HeldAction"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "hold_crown_jewels": {
+            "title": "Hold Crown Jewels",
+            "type": "boolean"
+          },
+          "propose": {
+            "title": "Propose",
+            "type": "boolean"
+          },
+          "read": {
+            "title": "Read",
+            "type": "boolean"
+          },
+          "released": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ReleasedAct"
+            },
+            "title": "Released",
+            "type": "array"
+          },
+          "released_per_hour": {
+            "title": "Released Per Hour",
+            "type": "integer"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "boolean"
+          },
+          "stopped_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped At"
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped By"
+          },
+          "stopped_by_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped By Label"
+          },
+          "workflows": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "default": {},
+            "title": "Workflows",
+            "type": "object"
+          },
+          "write": {
+            "title": "Write",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "act_reversible",
+          "act_irreversible",
+          "stopped",
+          "read",
+          "write",
+          "propose",
+          "environment_locked",
+          "four_eyes",
+          "hold_crown_jewels",
+          "crown_jewels",
+          "confidence_precedent",
+          "confidence_blind_spots",
+          "confidence_run_quality",
+          "confidence_proven_detection",
+          "confidence_detector_score",
+          "confidence_seen_before",
+          "confidence_rule_guide",
+          "released_per_hour",
+          "auto_model_changes"
+        ],
+        "title": "ReleaseResponse",
+        "type": "object"
+      },
+      "ReleasedAct": {
+        "description": "One act a release un-held: whether it was sent, and if not, why.",
+        "properties": {
+          "action_id": {
+            "title": "Action Id",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "sent": {
+            "title": "Sent",
+            "type": "boolean"
+          },
+          "target": {
+            "default": "",
+            "title": "Target",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_id",
+          "sent"
+        ],
+        "title": "ReleasedAct",
         "type": "object"
       },
       "RestartedRun": {
@@ -9949,7 +10233,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CeilingResponse"
+                  "$ref": "#/components/schemas/ReleaseResponse"
                 }
               }
             },
@@ -10007,7 +10291,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CeilingResponse"
+                  "$ref": "#/components/schemas/ReleaseResponse"
                 }
               }
             },

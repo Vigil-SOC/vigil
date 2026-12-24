@@ -61,6 +61,8 @@ REJECT = "approval.reject"
 # A person recorded a step Vigil cannot carry out as accepted (#6481).
 ACCEPT = "approval.accept"
 RELEASE = "approval.release"
+# An act set going with no recorded answer, run again by a person (#6977).
+INTERRUPTED = "approval.interrupted"
 # A close answered an ask nobody had (#5107).
 SETTLE = "approval.settle"
 # An ask nobody answered ended without a decision: expiry, a merge, a reopen that
