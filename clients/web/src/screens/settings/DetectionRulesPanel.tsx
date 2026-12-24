@@ -6,7 +6,8 @@ import type { SectionProps } from './types'
 import { RuleLibraryDialog } from '../detections/RuleLibraryDialogs'
 import { FORMAT_OPTIONS } from '../detections/ruleFormats'
 import { stepUpDetailOf } from '../../services/stepUp'
-import { errorText } from '../../shared/errorText'
+import { useAuth } from '../../contexts/AuthContext'
+import { AccessNote, CHANGES_RULES, useWriteFailure } from './access'
 
 // Show a repo as host/path, the way the board does; local sources keep their path.
 const whereOf = (url: string) => url.replace(/^https?:\/\//, '').replace(/\.git$/, '')
@@ -62,14 +63,29 @@ const notGithub = (url: string) => `${GITHUB_ONLY} ${hostOf(url)} is not GitHub.
 type PendingTarget = { name: string; url: string; format: string; source: DetectionSource }
 
 export default function DetectionRulesPanel({ notify }: SectionProps) {
-  const { sources, stats, phase, error, reload, addSource, removeSource, removeLibrary, updateSource, updateAll, setDeployTarget } =
+  const { sources, stats, phase, error, refused, reload, addSource, removeSource, removeLibrary, updateSource, updateAll, setDeployTarget } =
     useDetectionRules()
   // A rule library (type git) row's Update library and Remove library.
   const [updatingLib, setUpdatingLib] = useState<DetectionSource | null>(null)
   const [confirmLib, setConfirmLib] = useState<DetectionSource | null>(null)
   const [removingLib, setRemovingLib] = useState(false)
   const [updating, setUpdating] = useState<string | null>(null)
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  // each control on the route it calls; Update library reads the library, then imports from it
+  const may = {
+    add: can('post /api/detection-rules/sources'),
+    update: can('post /api/detection-rules/sources/{source_id}/update'),
+    updateAll: can('post /api/detection-rules/update-all'),
+    remove: can('delete /api/detection-rules/sources/{source_id}'),
+    target: can('post /api/detection-rules/sources/{source_id}/deploy-target'),
+    library: can('post /api/detection-rules/libraries/read') && can('post /api/detection-rules/libraries/import'),
+    removeLibrary: can('delete /api/detection-rules/libraries/{source_id}'),
+  }
+  const mayAll = Object.values(may).every(Boolean)
   const [addOpen, setAddOpen] = useState(false)
+  // an add refused for a missing permission: the dialog keeps what was typed, without Add
+  const [addRefused, setAddRefused] = useState<string | null>(null)
   const [form, setForm] = useState<AddSourcePayload>(EMPTY_SOURCE)
   const [saving, setSaving] = useState(false)
   const [confirmDel, setConfirmDel] = useState<DetectionSource | null>(null)
@@ -86,6 +102,9 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
   if (phase === 'loading' && !stats) { // a reload keeps the table on screen
     return <SettingsCard title={title} desc={desc}><EmptyState compact loading icon="shield" title="Loading detection rules…" /></SettingsCard>
   }
+  if (phase === 'error' && refused) {
+    return <SettingsCard title={title} desc={desc}><p className="text-sm text-tx-3">Detection rule sources are not shown: your role can’t read them.</p></SettingsCard>
+  }
   if (phase === 'error') {
     return (
       <SettingsCard title={title} desc={desc}>
@@ -100,7 +119,7 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
       await updateSource(id)
       notify('ok', 'Source updated and MCP server restarted.')
     } catch (e) {
-      notify('err', (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to update source.')
+      notify('err', writeFailure(e, 'Your role can no longer update rule sources.', () => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to update source.').text)
     } finally {
       setUpdating(null)
     }
@@ -113,7 +132,7 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
       const ok = results.filter((r) => r.success).length
       notify(ok === results.length ? 'ok' : 'err', `Updated ${ok}/${results.length} sources.`)
     } catch (e) {
-      notify('err', (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to update sources.')
+      notify('err', writeFailure(e, 'Your role can no longer update rule sources.', () => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to update sources.').text)
     } finally {
       setUpdating(null)
     }
@@ -125,7 +144,7 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
       await setDeployTarget(s.id, on, githubEnterprise)
       notify('ok', on ? `${s.name} is the ${formatName(s.format)} deploy target.` : `${s.name} is no longer a deploy target.`)
     } catch (e) {
-      notify('err', (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to change the deploy target.')
+      notify('err', writeFailure(e, 'Your role can no longer change deploy targets.', () => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to change the deploy target.').text)
     } finally {
       setUpdating(null)
     }
@@ -153,7 +172,9 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
       setAddOpen(false)
       setForm(EMPTY_SOURCE)
     } catch (e) {
-      notify('err', (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to add source.')
+      const failure = writeFailure(e, 'Your role can no longer add rule sources. What you typed is kept here.', () => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Failed to add source.')
+      if (failure.refused) setAddRefused(failure.text)
+      notify('err', failure.text)
     } finally {
       setSaving(false)
     }
@@ -167,8 +188,9 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
       setConfirmDel(null)
     } catch (e) {
       if (stepUpDetailOf(e)) return
-      const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-      notify('err', typeof detail === 'string' && detail ? detail : 'Failed to remove source.')
+      const failure = writeFailure(e, 'Your role can no longer remove rule sources.', () => { const d = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail; return typeof d === 'string' && d ? d : 'Failed to remove source.' })
+      notify('err', failure.text)
+      if (failure.refused) setConfirmDel(null)
     }
   }
 
@@ -180,7 +202,10 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
       notify('ok', `Removed library ${confirmLib.name}.`)
       setConfirmLib(null)
     } catch (e) {
-      if (!stepUpDetailOf(e)) notify('err', errorText(e, 'Failed to remove the library.'))
+      if (stepUpDetailOf(e)) return
+      const failure = writeFailure(e, 'Your role can no longer remove libraries.', 'Failed to remove the library.')
+      notify('err', failure.text)
+      if (failure.refused) setConfirmLib(null)
     } finally {
       setRemovingLib(false)
     }
@@ -199,10 +224,12 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
         actions={
           <>
             <button className="btn ghost" onClick={reload}><Icon name="refresh" /> Refresh</button>
-            <button className="btn ghost" onClick={onUpdateAll} disabled={!!updating}>
-              <Icon name="download" /> {updating === 'all' ? 'Updating…' : 'Update All'}
-            </button>
-            <button className="btn ghost" onClick={() => setAddOpen(true)}><Icon name="plus" /> Add source</button>
+            {may.updateAll && (
+              <button className="btn ghost" onClick={onUpdateAll} disabled={!!updating}>
+                <Icon name="download" /> {updating === 'all' ? 'Updating…' : 'Update All'}
+              </button>
+            )}
+            {may.add && <button className="btn ghost" onClick={() => { setAddRefused(null); setAddOpen(true) }}><Icon name="plus" /> Add source</button>}
           </>
         }
       >
@@ -211,8 +238,8 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
             compact
             icon="shield"
             title="No detection rule sources configured"
-            body="Add a local directory, or let the service seed defaults on first load."
-            primary={{ label: 'Add source', onClick: () => setAddOpen(true), icon: 'plus' }}
+            body={may.add ? 'Add a local directory, or let the service seed defaults on first load.' : 'The service seeds defaults on first load.'}
+            primary={may.add ? { label: 'Add source', onClick: () => { setAddRefused(null); setAddOpen(true) }, icon: 'plus' } : undefined}
             secondary={{ label: 'Refresh', onClick: reload, icon: 'refresh' }}
           />
         ) : (
@@ -264,6 +291,8 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
                         <span className="text-tx-3" aria-label={notDeployable(s)}>—</span>
                       ) : s.vendor_repo ? (
                         <span className="text-xs text-tx-3">Vendor repo</span>
+                      ) : !may.target ? (
+                        <span className="text-xs text-tx-2">{s.deploy_target ? 'Deploy target' : 'Not a target'}</span>
                       ) : (
                         <Toggle
                           checked={!!s.deploy_target}
@@ -287,19 +316,25 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
                     <td>{fmtNum(s.rule_count)}</td>
                     {s.type === 'git' ? (
                     <td className="data-act col-act">
-                      <button className="data-link" disabled={!!updating} onClick={() => setUpdatingLib(s)}>Update library</button>
-                      <button className="btn ghost icon" title="Remove library" aria-label={`Remove library ${s.name}`} onClick={() => setConfirmLib(s)}>
-                        <Icon name="trash" size={15} />
-                      </button>
+                      {may.library && <button className="data-link" disabled={!!updating} onClick={() => setUpdatingLib(s)}>Update library</button>}
+                      {may.removeLibrary && (
+                        <button className="btn ghost icon" title="Remove library" aria-label={`Remove library ${s.name}`} onClick={() => setConfirmLib(s)}>
+                          <Icon name="trash" size={15} />
+                        </button>
+                      )}
                     </td>
                     ) : (
                     <td className="data-act col-act">
-                      <button className="data-link" disabled={!!updating} onClick={() => onUpdateSource(s.id)}>
-                        {updating === s.id ? 'Working…' : s.status === 'not_cloned' ? 'Clone' : 'Update'}
-                      </button>
-                      <button className="btn ghost icon" title="Remove source" aria-label={`Remove ${s.name}`} onClick={() => setConfirmDel(s)}>
-                        <Icon name="trash" size={15} />
-                      </button>
+                      {may.update && (
+                        <button className="data-link" disabled={!!updating} onClick={() => onUpdateSource(s.id)}>
+                          {updating === s.id ? 'Working…' : s.status === 'not_cloned' ? 'Clone' : 'Update'}
+                        </button>
+                      )}
+                      {may.remove && (
+                        <button className="btn ghost icon" title="Remove source" aria-label={`Remove ${s.name}`} onClick={() => setConfirmDel(s)}>
+                          <Icon name="trash" size={15} />
+                        </button>
+                      )}
                     </td>
                     )}
                   </tr>
@@ -314,6 +349,7 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
           Sources feed the Security-Detections MCP server. When an agent analyzes findings it searches across{' '}
           {stats ? fmtNum(stats.total_rules) : '…'} rules. Updating a source restarts the MCP server to rebuild its index.
         </p>
+        {!mayAll && <AccessNote>{CHANGES_RULES}</AccessNote>}
       </SettingsCard>
 
       {/* Add source dialog */}
@@ -336,9 +372,10 @@ export default function DetectionRulesPanel({ notify }: SectionProps) {
               <TextInput value={form.story_subdirectory} placeholder="e.g. stories" onChange={(e) => setForm({ ...form, story_subdirectory: e.target.value })} />
             </Field>
           )}
+          {addRefused && <p className="text-sm" style={{ color: 'var(--fair)' }} role="alert">{addRefused}</p>}
           <div className="flex justify-end gap-2.5 mt-1">
             <button className="btn ghost" onClick={() => setAddOpen(false)} disabled={saving}>Cancel</button>
-            <button className="btn primary" onClick={() => onAdd()} disabled={!addValid || saving}>
+            <button className="btn primary" onClick={() => onAdd()} disabled={!addValid || saving || !!addRefused}>
               {saving ? 'Adding…' : 'Add Source'}
             </button>
           </div>

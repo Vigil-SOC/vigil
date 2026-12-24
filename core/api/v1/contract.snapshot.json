@@ -1124,10 +1124,112 @@
         "title": "ByStatusResponse",
         "type": "object"
       },
+      "CaseAlarmView": {
+        "description": "A confirmed attack's alarm on the case (#7019). Read only.\n\n``owed``: its owner has yet to acknowledge it. ``unclaimed``: nobody current\nhas it. ``held``: ``holder`` has it. ``ended``: closed or cleared, with how.",
+        "properties": {
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "ended_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended By"
+          },
+          "ended_how": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claimed",
+                  "acknowledged",
+                  "closed",
+                  "cleared"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended How"
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holder"
+          },
+          "opened_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opened At"
+          },
+          "owes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owes"
+          },
+          "state": {
+            "enum": [
+              "owed",
+              "unclaimed",
+              "held",
+              "ended"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "CaseAlarmView",
+        "type": "object"
+      },
       "CaseCloseResponse": {
         "properties": {
           "closure": {
             "$ref": "#/components/schemas/CaseClosureInfoSchema"
+          },
+          "standing_conclusion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StandingConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "success": {
             "title": "Success",
@@ -1453,6 +1555,11 @@
             ],
             "title": "False Positive Cause"
           },
+          "person_conclusion": {
+            "default": false,
+            "title": "Person Conclusion",
+            "type": "boolean"
+          },
           "verdict": {
             "default": "",
             "title": "Verdict",
@@ -1589,6 +1696,16 @@
             "items": {},
             "title": "Activities",
             "type": "array"
+          },
+          "alarm": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseAlarmView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "alerts_since_last_run": {
             "default": 0,
@@ -3933,6 +4050,18 @@
             ],
             "title": "Assignee"
           },
+          "conclusion_no_longer_holds": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a reopen by a person: their conclusion no longer holds, so it is cleared. Otherwise a person's conclusion stays on the reopened case. Not read from anyone but a person (#7004).",
+            "title": "Conclusion No Longer Holds"
+          },
           "description": {
             "anyOf": [
               {
@@ -4020,7 +4149,7 @@
         "type": "object"
       },
       "CaseUpdateResponse": {
-        "description": "A case edit. ``reason_note`` says a sent reason was not recorded, and why.",
+        "description": "A case edit. ``reason_note`` says a sent reason was not recorded, and why.\n``standing_conclusion`` is a person's conclusion this reopen kept (#7004).",
         "properties": {
           "after_close": {
             "anyOf": [
@@ -4043,6 +4172,16 @@
               }
             ],
             "title": "Reason Note"
+          },
+          "standing_conclusion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StandingConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "success": {
             "title": "Success",
@@ -7125,6 +7264,25 @@
           "provenance"
         ],
         "title": "SourceEvidence",
+        "type": "object"
+      },
+      "StandingConclusion": {
+        "description": "A person's conclusion that stands on the case in place of the caller's (#7004).",
+        "properties": {
+          "closed_by": {
+            "title": "Closed By",
+            "type": "string"
+          },
+          "closure_category": {
+            "title": "Closure Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "closure_category",
+          "closed_by"
+        ],
+        "title": "StandingConclusion",
         "type": "object"
       },
       "StartRunRequest": {

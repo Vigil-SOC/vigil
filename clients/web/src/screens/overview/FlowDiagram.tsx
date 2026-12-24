@@ -12,6 +12,7 @@ import { analyticsApi, type AgreementTally, type CountRange, type OverviewOutcom
 import './overview.css'
 import { refusalOf } from '../../shared/decisionOffer'
 import { useAuth } from '../../contexts/AuthContext'
+import { useOpensScreen } from '../../shell/consoleNav'
 import { layoutOutcomes } from './outcomeLayout'
 
 const CONNECT_DATA = '/settings?section=data'
@@ -161,6 +162,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
   // A refused read reads as not shown, never as not measured.
   const { can } = useAuth()
   const mayReadFleet = can('get /api/analytics/agreement')
+  const opens = useOpensScreen()
   const [fleetRefused, setFleetRefused] = useState(false)
   useEffect(() => {
     if (!mayReadFleet) return
@@ -205,7 +207,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
         icon: b.icon as IconName,
         logo: b.logo,
         count: a.count,
-        href: withRange(`/triage?source=${encodeURIComponent(a.data_source || UNKNOWN_SOURCE)}`, range),
+        href: opens('/triage') ? withRange(`/triage?source=${encodeURIComponent(a.data_source || UNKNOWN_SOURCE)}`, range) : null,
       }
     }
     if (sorted.length <= MAX_SOURCES) return sorted.map(one)
@@ -474,7 +476,8 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                   </div>
                 ))
             : bands.map((b) => {
-                const link = b.o.count > 0 || (b.o.case_count ?? 0) > 0 ? OUTCOME_LINK[b.o.state] : undefined
+                const outcome = OUTCOME_LINK[b.o.state]
+                const link = (b.o.count > 0 || (b.o.case_count ?? 0) > 0) && outcome && opens(outcome[0]) ? outcome : undefined
                 const rated = b.o.state === 'resolved_auto'
                 const close = rated && fleetClose !== undefined ? falseCloseText(fleetClose) : null
                 const sub =

@@ -5,6 +5,7 @@ import { LevelBadge, type Level } from '../../shared/LevelBadge'
 import { configApi, federationApi, type IntegrationTestResult } from '../../services/api'
 import { Field, NumberInput, OverlayPortal, PasswordInput, SecretTextArea, Select, TextInput, ToggleRow } from '../../shared/ui'
 import { Banner, extractApiError } from '../../shared/formKit'
+import { useWriteFailure } from './access'
 import { healthId, relativeTime, type LastTest } from './integrationHealth'
 import { LABEL_RULE, isServerless, validLabel } from './integrationsData'
 import {
@@ -82,6 +83,9 @@ export default function IntegrationWizard({
         (label && !validLabel(label) ? `Not a valid label: ${LABEL_RULE}` : savedIds.includes(id) ? `${id} already exists; choose another label.` : null)
   const [config, setConfig] = useState<Record<string, unknown>>(existingConfig)
   const [saving, setSaving] = useState(false)
+  const writeFailure = useWriteFailure()
+  // a save refused for a missing permission: the typed settings stay, with no Save to retry
+  const [lostAccess, setLostAccess] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [proxyOpen, setProxyOpen] = useState(false)
   const [step, setStep] = useState(0)
@@ -253,8 +257,12 @@ export default function IntegrationWizard({
     } catch (e) {
       const status = (e as { response?: { status?: number } }).response?.status
       // a refused instance stores nothing: its reason goes beside the label
-      if (newInstance && !instanceSaved && status === 400) setLabelRefused(extractApiError(e, 'The server refused this label'))
-      else setError(extractApiError(e, 'Failed to save configuration'))
+      const failure = writeFailure(e, 'Your role can no longer change integrations. What you entered was not saved.', () => extractApiError(e, 'Failed to save configuration'))
+      if (failure.refused) {
+        setLostAccess(true)
+        setError(failure.text)
+      } else if (newInstance && !instanceSaved && status === 400) setLabelRefused(extractApiError(e, 'The server refused this label'))
+      else setError(failure.text)
     } finally {
       setSaving(false)
     }
@@ -406,7 +414,7 @@ export default function IntegrationWizard({
               {step === 0 ? 'Cancel' : 'Close'}
             </button>
             {step === 0 && (
-              <button type="button" className="vg-side-btn primary" onClick={handleSave} disabled={saving}>
+              <button type="button" className="vg-side-btn primary" onClick={handleSave} disabled={saving || lostAccess}>
                 {saving ? 'Saving…' : 'Save and verify'}
               </button>
             )}

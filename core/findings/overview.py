@@ -425,6 +425,36 @@ def _feed_items(load) -> list[dict]:
     return items
 
 
+def alert_values(finding_ids: list) -> list[dict]:
+    """The entity context of each of ``finding_ids``, raw event left out: a hidden
+    reader's known values for feed prose naming them with no field beside it (#6998)."""
+    ids = [fid for fid in finding_ids if fid]
+    if not ids:
+        return []
+    if _demo_on():
+        # the demo feed is built from the demo findings, not the database
+        from core.findings.demo_reads import load_demo
+
+        wanted = set(ids)
+        contexts = [
+            f.get("entity_context")
+            for f in load_demo()[0]
+            if f.get("finding_id") in wanted
+        ]
+        return [
+            {k: v for k, v in c.items() if k != "source_evidence"}
+            for c in contexts
+            if isinstance(c, dict)
+        ]
+    with get_db_manager().session_scope() as session:
+        rows = (
+            session.query(Finding.entity_context.op("-")("source_evidence"))
+            .filter(Finding.finding_id.in_(ids))
+            .all()
+        )
+    return [row[0] for row in rows if row[0]]
+
+
 def _feed() -> list[dict]:
     # excluded findings are hidden, as the findings queue hides them
     return _feed_items(

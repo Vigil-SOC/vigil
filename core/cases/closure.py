@@ -110,6 +110,59 @@ def closed_by_person(channel: str | None) -> bool:
     return trust_word(channel) == ClosedByKind.ANALYST.value
 
 
+def _dev_principal(session) -> str | None:
+    """The principal the DEV_MODE bypass closes as, or None off dev mode."""
+    # Lazy: no repo import at module level (see the memory import above).
+    from core.config import get_settings
+
+    if not get_settings().dev_mode:
+        return None
+    from core.auth.current_user import dev_principal
+
+    if bound := dev_principal.get():
+        return bound
+    # Outside a request (a run's or /mcp tool call): the admin the bypass resolves to.
+    from core.storage.models import User
+
+    row = session.query(User.principal_id).filter(User.username == "admin").first()
+    return row[0] if row else None
+
+
+def person_concluded(session, closure) -> bool:
+    """Whether a person's conclusion stands on this closure row (#7004).
+
+    A console close (``cookie``), or one through the dev-mode bypass, whose
+    stored channel is ``agent`` and whose closer is the dev principal. Jira is
+    not a person here. ``unspecified`` concluded nothing, so it never stands.
+    """
+    if closure is None or closure.closure_category == ClosureCategory.UNSPECIFIED.value:
+        return False
+    if closure.close_channel == CHANNEL_COOKIE:
+        return True
+    return (
+        closure.close_channel == CHANNEL_AGENT
+        and bool(closure.closed_by)
+        and closure.closed_by == _dev_principal(session)
+    )
+
+
+def conclusion_author(closure) -> str:
+    """Who made the standing conclusion, as the console names them."""
+    return (closure.closed_by_text or closure.closed_by or "a person").strip()
+
+
+class ConclusionStands(Exception):
+    """A close or reopen by Vigil's own agent refused: a person's conclusion stands."""
+
+    def __init__(self, category: str, author: str, *, reopen: bool = False):
+        self.category, self.author = category, author
+        act = "reopen the case or change it" if reopen else "change it"
+        super().__init__(
+            f"A person's conclusion stands on this case: {category}, by {author}. "
+            f"Only a person can {act}. Nothing was changed."
+        )
+
+
 def closure_says_real(category: str | None) -> bool | None:
     """Real or not by the closure vocabulary; None when it determined neither."""
     try:
@@ -130,10 +183,13 @@ __all__: Sequence[str] = (
     "CLOSURE_OUTCOMES",
     "ClosedByKind",
     "ClosureCategory",
+    "ConclusionStands",
     "FalsePositiveCause",
     "PERSON_CHANNELS",
     "closed_by_person",
     "closure_says_real",
+    "conclusion_author",
     "false_positive_cause_value",
+    "person_concluded",
     "trust_word",
 )

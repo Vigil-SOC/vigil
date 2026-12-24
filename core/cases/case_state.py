@@ -14,7 +14,12 @@ from sqlalchemy.orm import object_session
 
 from core.agents.projections import run_id_for
 from core.cases.case_record import headline
-from core.cases.closure import CHANNEL_AGENT, REASON_NONE, trust_word
+from core.cases.closure import (
+    CHANNEL_AGENT,
+    REASON_NONE,
+    person_concluded,
+    trust_word,
+)
 from core.cases.combined_state import budget_health as _budget_health
 from core.cases.combined_state import combined_state as _combined_state
 from core.storage.models import (
@@ -144,6 +149,8 @@ def closure_view(closure: Optional[CaseClosureInfo]) -> Optional[dict]:
         "verdict_by": _reason_giver(closure) if verdict else "",
         # given | none | before: "before" is text that may be from an earlier close.
         "verdict_state": closure.standing_reason_state or REASON_NONE,
+        # A person's conclusion, which stands through a reopen (#7004).
+        "person_conclusion": session is not None and person_concluded(session, closure),
     }
 
 

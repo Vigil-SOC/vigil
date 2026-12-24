@@ -3,7 +3,7 @@ import { useAuth, type RouteKey } from '../contexts/AuthContext'
 import { NAV, TITLES, type ConsoleScreenKey, type NavGate } from '../data/data'
 import { useExtensions } from '../extensions/ExtensionProvider'
 import type { IconName } from '../shared/icons'
-import { ENTITIES_CLEAR, HOME_PERM } from './landing'
+import { ENTITIES_CLEAR, HOME_CASES_PERM, HOME_PERM, landingScreen } from './landing'
 
 /** The only permission check in the app; ProtectedRoute handles auth alone.
  *  Screens absent here are ungated, and DEV_MODE grants everything. */
@@ -16,6 +16,10 @@ export const SCREEN_PERMS: Partial<Record<ConsoleScreenKey, string>> = {
   review: 'cases.read',
   supervisory: 'ai_autonomy.read',
 }
+
+/** For a hidden-identity person, a second permission that also opens the screen: Home's
+ *  Assigned to you card reads cases (#6998). Anyone holding entities.clear keeps the one gate. */
+const SCREEN_EITHER: Partial<Record<ConsoleScreenKey, string>> = { home: HOME_CASES_PERM }
 
 /** What each gated screen needs, in words for the Access denied page: a kind of access, never a permission key or a role. */
 export const SCREEN_ACCESS: Partial<Record<ConsoleScreenKey, string>> = {
@@ -36,7 +40,8 @@ export const SCREEN_ROUTES: Partial<Record<ConsoleScreenKey, RouteKey>> = {
   dashboard: 'get /api/findings',
   detections: 'get /api/detection-rules/rules',
   health: 'get /api/processes',
-  home: 'get /api/approvals/needs-you',
+  // a hidden-identity person's Home is its Assigned to you card; needs-you is not covered
+  home: 'get /api/cases',
   medic: 'get /api/medic/status',
   metrics: 'get /api/analytics',
   overview: 'get /api/overview',
@@ -56,9 +61,24 @@ export function screenAllowed(
   hasPermission: (perm: string) => boolean,
   can: (route: RouteKey) => boolean,
 ): boolean {
-  if (perm && !hasPermission(perm)) return false
+  const either = SCREEN_EITHER[key as ConsoleScreenKey]
+  const hidden = !hasPermission(ENTITIES_CLEAR)
+  if (perm && !hasPermission(perm) && !(hidden && either && hasPermission(either))) return false
   const route = key in SCREEN_ROUTES ? SCREEN_ROUTES[key as ConsoleScreenKey] : key === 'settings' ? undefined : EXTENSION_ROUTE
-  return !route || hasPermission(ENTITIES_CLEAR) || can(route)
+  return !route || !hidden || can(route)
+}
+
+/** Where `/` sends this person: Home and Overview as screenAllowed lets them open them. */
+export const landingOf = (hasPermission: (perm: string) => boolean, can: (route: RouteKey) => boolean) =>
+  landingScreen(hasPermission, (screen) => screenAllowed(screen, SCREEN_PERMS[screen], hasPermission, can))
+
+/** Whether a console href's screen (`/triage?…`) opens for this person, so a link to it is offered only then. */
+export function useOpensScreen(): (href: string) => boolean {
+  const { hasPermission, can } = useAuth()
+  return (href) => {
+    const key = href.split(/[/?#]/)[1] ?? ''
+    return screenAllowed(key, SCREEN_PERMS[key as ConsoleScreenKey], hasPermission, can)
+  }
 }
 
 /** key is a plain string, so extension screens can join the nav row */

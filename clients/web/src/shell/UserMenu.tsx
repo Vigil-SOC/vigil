@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { configApi } from '../services/api'
+import { refusalOf } from '../shared/decisionOffer'
 import { Icon } from '../shared/icons'
 import { HOME_SETUP_HREF } from '../screens/home/setupHidden'
 import { ENTITIES_CLEAR } from './landing'
@@ -49,7 +50,7 @@ export default function UserMenu({
   /** the backend's version from /api/health; '' until it answers */
   version: string
 }) {
-  const { user, logout, hasPermission } = useAuth()
+  const { user, logout, hasPermission, can, refreshUser } = useAuth()
   const { notify } = useToast()
   const navigate = useNavigate()
   const { screen } = useParams<{ screen?: string }>()
@@ -107,8 +108,13 @@ export default function UserMenu({
   const toggleScheme = () => {
     const next = scheme === 'dark' ? 'light' : 'dark'
     setScheme(next)
-    if (!hasPermission('platform.write')) return
-    configApi.setTheme(next).catch(() => notify('err', "Couldn't save the default theme."))
+    // the switch is the person's own; only someone who can set the default saves it too
+    if (!can('post /api/config/theme')) return
+    configApi.setTheme(next).catch((e) => {
+      // a role tightened since sign-in: re-read it, so the next switch stays the person's own
+      if (refusalOf(e) === 'permission') void refreshUser()
+      else notify('err', "Couldn't save the default theme.")
+    })
   }
 
   const handleLogout = async () => {

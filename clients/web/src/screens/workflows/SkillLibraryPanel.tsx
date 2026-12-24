@@ -9,13 +9,16 @@ import { SkillLibraryDialog } from './SkillLibraryDialog'
 // update or delete them together, and open any one in its own drawer.
 export function SkillLibraryPanel({
   skills,
-  canWrite,
+  canUpdate,
+  canDelete,
   onClose,
   onOpenSkill,
   onChanged,
 }: {
   skills: Skill[]
-  canWrite: boolean
+  /** whether the person may update the library, and delete it */
+  canUpdate: boolean
+  canDelete: boolean
   onClose: () => void
   onOpenSkill: (name: string) => void
   onChanged: () => void
@@ -61,9 +64,10 @@ export function SkillLibraryPanel({
               </button>
             ))}
           </div>
-          {canWrite && managedText && <p className="text-[13px] text-tx-2 leading-[1.5] break-words">{managedText}</p>}
+          {(canUpdate || canDelete) && managedText && <p className="text-[13px] text-tx-2 leading-[1.5] break-words">{managedText}</p>}
+          {!canUpdate && !canDelete && <p className="text-[13px] text-tx-2 leading-[1.5]">Updating or deleting this library needs a role that can edit workflows and agents.</p>}
           <div className="vg-side-foot">
-            {canWrite && (
+            {canUpdate && (
               <button type="button" className="vg-side-btn" disabled={!!managedText} title={managedText} onClick={() => setUpdating(true)}>
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M20 11a8 8 0 1 0-2.3 5.7M20 4.5V11h-6.5" />
@@ -73,7 +77,7 @@ export function SkillLibraryPanel({
             )}
             <span className="vg-skill-foot-end">
               <button type="button" className="vg-side-btn" onClick={onClose}>Close</button>
-              {canWrite && (
+              {canDelete && (
                 <button type="button" className="vg-side-btn" disabled={!!managedText} title={managedText} onClick={() => setDeleting(true)}>Delete library</button>
               )}
             </span>

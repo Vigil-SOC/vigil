@@ -7,7 +7,8 @@ import { aiConfigApi, type RouteProfiles } from '../../services/api'
 import { Icon } from '../../shared/icons'
 import { UtcTime } from '../../shared/UtcTime'
 import { ConfirmDialog, EmptyState, Select, SettingsCard } from '../../shared/ui'
-import { useAuth } from '../../contexts/AuthContext'
+import { useAuth, type RouteKey } from '../../contexts/AuthContext'
+import { AccessNote, CHANGES_PLATFORM, readFailure, useWriteFailure } from './access'
 import { COMPONENT_LABELS } from '../../config/aiComponents'
 import type { SectionProps } from './types'
 import './aiModels.css'
@@ -47,13 +48,24 @@ const detailOf = (e: unknown, fallback: string): string => {
   return typeof d === 'string' && d ? d : fallback
 }
 
+const WRITES: RouteKey[] = [
+  'put /api/ai/route-profiles/entries',
+  'delete /api/ai/route-profiles/entries',
+  'post /api/ai/route-profiles/learned/promote',
+  'delete /api/ai/route-profiles/learned',
+  'put /api/ai/route-profiles',
+]
+
 type Ask = { title: string; body: string; label: string; run: () => Promise<unknown>; done: string }
 
 export default function RouteProfilesCard({ notify }: SectionProps) {
-  const { hasPermission } = useAuth()
-  const canEdit = hasPermission('platform.write')
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  // Every change here (set, discard, promote, clear, replace) needs the same access; offered only when each route allows it.
+  const canEdit = WRITES.every(can)
   const [data, setData] = useState<RouteProfiles | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
   const [every, setEvery] = useState(false)
   const [ask, setAsk] = useState<Ask | null>(null)
   const [busy, setBusy] = useState(false)
@@ -65,8 +77,11 @@ export default function RouteProfilesCard({ notify }: SectionProps) {
     try {
       setData((await aiConfigApi.getRouteProfiles(every)).data)
       setFailed(null)
+      setRefused(false)
     } catch (e) {
-      setFailed(detailOf(e, 'Could not load the request shapes.'))
+      const { text, refused } = readFailure(e, 'Request shapes are not shown: your role can’t read them.', () => detailOf(e, 'Could not load the request shapes.'))
+      setFailed(text)
+      setRefused(refused)
     }
   }, [every])
   useEffect(() => { void load() }, [load])
@@ -79,7 +94,8 @@ export default function RouteProfilesCard({ notify }: SectionProps) {
       notify('ok', done)
       await load()
     } catch (e) {
-      notify('err', detailOf(e, 'The change was not saved.'))
+      // a missing permission re-reads the person, so the controls go; a typed site layer stays in its box
+      notify('err', writeFailure(e, 'Your role can no longer change request shapes. The change was not saved.', () => detailOf(e, 'The change was not saved.')).text)
     } finally {
       setBusy(false)
     }
@@ -109,7 +125,8 @@ export default function RouteProfilesCard({ notify }: SectionProps) {
         </button>
       }
     >
-      {failed && <EmptyState error compact icon="alert" title="Couldn’t load the request shapes" body={failed} />}
+      {failed && refused && <p className="text-sm text-tx-3">{failed}</p>}
+      {failed && !refused && <EmptyState error compact icon="alert" title="Couldn’t load the request shapes" body={failed} />}
       {!data && !failed && <EmptyState loading compact icon="sparkle" title="Loading request shapes…" />}
       {data && (
         <div className="rp">
@@ -146,6 +163,7 @@ export default function RouteProfilesCard({ notify }: SectionProps) {
 
               <SiteEntries data={data} canEdit={canEdit} busy={busy} ask={setAsk} />
               <SiteText data={data} canEdit={canEdit} act={act} />
+              {!canEdit && <AccessNote>{CHANGES_PLATFORM}</AccessNote>}
             </div>
           )}
         </div>

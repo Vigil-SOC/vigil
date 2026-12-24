@@ -48,6 +48,7 @@ from core.cases.case_status import (
 )
 from core.cases.closure import (
     ClosedByKind,
+    ConclusionStands,
     FalsePositiveCause,
     false_positive_cause_value,
 )
@@ -821,6 +822,38 @@ def held_close(
     return {"error": message}
 
 
+def conclusion_refusal(case_id: str, category: Optional[str] = None) -> Optional[Args]:
+    """Vigil's own agent refused where a person's conclusion stands (#7004): a
+    reopen (no ``category``), or a close naming another conclusion. Read before
+    anything is written; ``close_case``/``reopen_case`` check again under the lock.
+    """
+    if current_claims() is None or not _data().is_using_database():
+        return None
+    from core.cases.case_workflow_service import standing_conclusion
+
+    with service_session() as session:
+        stands = standing_conclusion(session, case_id)
+    if not stands or category in ("unspecified", stands["closure_category"]):
+        return None
+    return conclusion_stands(
+        ConclusionStands(
+            stands["closure_category"], stands["closed_by"], reopen=category is None
+        )
+    )
+
+
+def conclusion_stands(exc: ConclusionStands) -> Args:
+    """The refusal as a tool answers it."""
+    return {
+        "error": str(exc),
+        "code": "conclusion_stands",
+        "standing_conclusion": {
+            "closure_category": exc.category,
+            "closed_by": exc.author,
+        },
+    }
+
+
 def _resolve_assignee(
     raw: str, current: Optional[str] = None
 ) -> Tuple[Optional[str], Optional[Args]]:
@@ -1016,6 +1049,9 @@ def update_case(
     # A close needs cases.close; a reopen stays on cases.write (#6996).
     if change is StatusChange.CLOSE and (refusal := permission_refusal("cases.close")):
         return refusal
+    # Only a person reopens over a person's conclusion (#7004).
+    if change is StatusChange.REOPEN and (refusal := conclusion_refusal(case_id)):
+        return refusal
     # Vigil's own agent (a run's or console chat's signed claims) says why it
     # reopens; an outside /mcp client may leave it out (#7003).
     if change is StatusChange.REOPEN and not reason and current_claims() is not None:
@@ -1155,12 +1191,22 @@ def update_case(
         )
     except CaseClosed as exc:
         return closed_refusal(exc)
+    except ConclusionStands as exc:
+        # The reopen's lock found a person's conclusion: nothing was written.
+        return conclusion_stands(exc)
     if "error" in written:
         return written
     change = written.get("change")
     result: Args = {"success": True, "case_id": case_id}
     if after_close := written.get("after_close"):
         result["after_close"] = after_close
+    if change is StatusChange.REOPEN and data.is_using_database():
+        from core.cases.case_workflow_service import standing_conclusion
+
+        # An outside caller's reopen keeps a person's conclusion on the case.
+        with service_session() as session:
+            if standing := standing_conclusion(session, case_id):
+                result["standing_conclusion"] = standing
     # A status a person's edit held back is explained by refused_note.
     if reason and not change and "status" not in held:
         result["reason_note"] = (

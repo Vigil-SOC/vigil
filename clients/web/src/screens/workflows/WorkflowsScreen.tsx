@@ -22,6 +22,8 @@ import { SkillLibraryPanel } from './SkillLibraryPanel'
 import { SkillImportDialog } from './SkillImportDialog'
 import { skillsApi, skillsManagedText } from '../../services/skillsApi'
 import { useAuth } from '../../contexts/AuthContext'
+import { readRefused, useFailText } from './refused'
+import { NEEDS_APPROVER, refusalOf } from '../../shared/decisionOffer'
 import { ReaderPicker, useReaderNames } from '../cases/RestrictCase'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { Cost, fmtOver } from '../../shared/cost'
@@ -92,6 +94,9 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
   // lifted so the header's "New workflow" opens the same dialog from any tab; the text it opens with, null when closed
   const [describing, setDescribing] = useState<string | null>(null)
   const [drafted, setDrafted] = useState<{ description: string; draft: GeneratedDraft } | null>(null)
+  const { can } = useAuth()
+  // drafting a workflow is generate, then save: both or neither
+  const canNew = can('post /api/workflows/generate') && can('post /api/workflows/custom')
   const workflows = useWorkflows()
   const agents = useAgents()
   const skills = useSkills()
@@ -123,7 +128,7 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
             <p className="m-0 text-[13px] leading-[1.5] text-tx-2 max-w-[var(--text-max)]">{PAGE_DESC}</p>
           </div>
           {/* the Agents tab has its own Create agent */}
-          {tab !== 'agents' && <button className="btn primary wf-new" onClick={() => setDescribing('')}><Icon name="plus" /> New workflow</button>}
+          {tab !== 'agents' && canNew && <button className="btn primary wf-new" onClick={() => setDescribing('')}><Icon name="plus" /> New workflow</button>}
         </div>
         <div className="wf-tabs" role="tablist" aria-label="Workflow views">
           {tabs.map(([k, label, n]) => (
@@ -142,7 +147,7 @@ export default function WorkflowsScreen({ goSettings, openChat }: ConsoleScreenP
         </div>
       </div>
       {tab === 'workflows' && drafted && <WorkflowReaderPane draft={drafted.draft} grants={agents.grants} onBack={() => setDrafted(null)} onSave={saveDraft} onChangeDescription={() => setDescribing(drafted.description)} />}
-      {tab === 'workflows' && !drafted && (runId ? <RunView key={runId} runId={runId} onBack={backToCatalog} /> : <WorkflowCatalog feed={workflows} onCreate={() => setDescribing('')} goSettings={goSettings} />)}
+      {tab === 'workflows' && !drafted && (runId ? <RunView key={runId} runId={runId} onBack={backToCatalog} /> : <WorkflowCatalog feed={workflows} onCreate={canNew ? () => setDescribing('') : undefined} goSettings={goSettings} />)}
       {tab === 'agents' && <AgentsTab feed={agents} onToggled={workflows.reload} openChat={openChat} />}
       {tab === 'skills' && <SkillsTab feed={skills} workflows={workflows} agents={agents} />}
       {tab === 'commands' && <CommandsTab agentCommands={agentCommands} />}
@@ -309,7 +314,8 @@ function useFillHeight<T extends HTMLElement>() {
   return ref
 }
 
-function WorkflowCatalog({ feed, onCreate, goSettings }: { feed: Feed<Workflow>; onCreate: () => void; goSettings: ConsoleScreenProps['goSettings'] }) {
+/** `onCreate` is absent when the person may not draft and save a workflow. */
+function WorkflowCatalog({ feed, onCreate, goSettings }: { feed: Feed<Workflow>; onCreate?: () => void; goSettings: ConsoleScreenProps['goSettings'] }) {
   const { rows, phase, error, reload } = feed
   const [modal, setModal] = useState<WfModal | null>(null)
   // the pane replaces the table; read from the rows so an edit or a delete shows in it
@@ -334,14 +340,15 @@ function WorkflowCatalog({ feed, onCreate, goSettings }: { feed: Feed<Workflow>;
     <>
       {phase === 'loading' && <StateMsg><EmptyState loading compact icon="flow" title="Loading workflows…" /></StateMsg>}
       {phase === 'error' && <StateMsg><EmptyState error icon="alert" title="Couldn’t load workflows" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} /></StateMsg>}
+      {phase === 'refused' && <StateMsg><EmptyState icon="lock" title="Workflows are not shown" body={error} /></StateMsg>}
       {phase === 'ready' && list.length === 0 && (
         <StateMsg>
           <EmptyState
             icon="flow"
             title="No workflows yet"
-            body="Create a workflow manually or generate one with AI from a plain-language investigation goal."
-            primary={{ label: 'New workflow', onClick: onCreate, icon: 'plus' }}
-            secondary={{ label: 'Generate with AI', onClick: onCreate, icon: 'sparkle' }}
+            body={onCreate ? 'Create a workflow manually or generate one with AI from a plain-language investigation goal.' : 'Someone who can create workflows can add one here.'}
+            primary={onCreate && { label: 'New workflow', onClick: onCreate, icon: 'plus' }}
+            secondary={onCreate && { label: 'Generate with AI', onClick: onCreate, icon: 'sparkle' }}
           />
         </StateMsg>
       )}
@@ -351,11 +358,13 @@ function WorkflowCatalog({ feed, onCreate, goSettings }: { feed: Feed<Workflow>;
             {list.map((w) => (
               <WorkflowCard key={w.id} wf={w} selected={shown?.id === w.id} onSelect={() => pick(w.id)} />
             ))}
-            <div className="wfk-new">
-              <span className="text-[13px] font-semibold leading-[1.35] text-tx">Start from a description</span>
-              <span className="text-[12px] leading-[1.45] text-tx-2">Describe how your team works a case and Vigil drafts the workflow for you to edit.</span>
-              <button className="btn ghost wfk-btn self-start" onClick={onCreate}><Icon name="sparkle" /> Generate with AI</button>
-            </div>
+            {onCreate && (
+              <div className="wfk-new">
+                <span className="text-[13px] font-semibold leading-[1.35] text-tx">Start from a description</span>
+                <span className="text-[12px] leading-[1.45] text-tx-2">Describe how your team works a case and Vigil drafts the workflow for you to edit.</span>
+                <button className="btn ghost wfk-btn self-start" onClick={onCreate}><Icon name="sparkle" /> Generate with AI</button>
+              </div>
+            )}
           </div>
           {shown && (
             <div className="wfk-reader">
@@ -716,16 +725,19 @@ function DecoyCoveragePanel() {
 }
 
 /** The threat-hunt workflow's lead list (#4778, #5872, #6588): which findings are insider, decoy or credential leads
- *  and who reads the cases each kind opens. Anyone who can read workflows sees it; automation.write
+ *  and who reads the cases each kind opens. Anyone who can read workflows sees it; a role that may save it
  *  edits it, both kinds in one save. */
 function InsiderLeadsPanel() {
-  const canWrite = useAuth().hasPermission('automation.write')
+  const canWrite = useAuth().can('put /api/workflows/threat-hunt/insider-leads')
+  const failText = useFailText()
   const { names } = useReaderNames()
   const [saved, setSaved] = useState<InsiderLeads | null>(null)
   const [yields, setYields] = useState<InsiderLeadsRead['lead_yield'] | null>(null)
   const [draft, setDraft] = useState<Record<LeadKind, LeadDraft>>({ insider: toDraft(EMPTY_LIST), decoy: toDraft(EMPTY_LIST), credential: toDraft(EMPTY_LIST) })
   const [steps, setSteps] = useState<DecoySteps | null>(null)
   const [loadErr, setLoadErr] = useState<string | null>(null)
+  // the read was refused for a missing permission, in words
+  const [readNo, setReadNo] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const take = (l: InsiderLeads) => {
@@ -735,14 +747,18 @@ function InsiderLeadsPanel() {
   }
   const load = () => {
     setLoadErr(null)
-    workflowApi.insiderLeads().then((r) => { take(r.data); setYields(r.data.lead_yield) }, (e) => setLoadErr(errMsg(e)))
+    setReadNo(null)
+    workflowApi.insiderLeads().then((r) => { take(r.data); setYields(r.data.lead_yield) }, (e) => {
+      const no = readRefused(e, 'the lead list')
+      if (no) setReadNo(no); else setLoadErr(errMsg(e))
+    })
   }
   useEffect(load, [])
   const save = () => {
     setBusy(true)
     setErr(null)
     workflowApi.setInsiderLeads({ ...fromDraft(draft.insider), decoy: { ...fromDraft(draft.decoy), ...(steps ? { steps } : {}) } as InsiderLeads['decoy'], credential: fromDraft(draft.credential) })
-      .then(load, (e) => setErr(errMsg(e))).finally(() => setBusy(false))
+      .then(load, (e) => setErr(failText(e, 'change the lead list'))).finally(() => setBusy(false))
   }
   const text = (list: string[]) => (list.length ? list.join(', ') : 'None')
   const edit = (kind: LeadKind, patch: Partial<LeadDraft>) => setDraft((d) => ({ ...d, [kind]: { ...d[kind], ...patch } }))
@@ -784,8 +800,9 @@ function InsiderLeadsPanel() {
           Beside each entry is what it yielded, if you read that kind’s cases. Counts start with this release: leads from before it are not counted.
         </p>
       </div>
+      {readNo && <p className="m-0 text-[12px] text-tx-3">The lead list is not shown. {readNo}</p>}
       {loadErr && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">Couldn’t load the lead list: {loadErr} <button className="btn ghost" onClick={load}>Retry</button></p>}
-      {!loadErr && !saved && <p className="m-0 text-[12px] text-tx-3">Loading…</p>}
+      {!loadErr && !readNo && !saved && <p className="m-0 text-[12px] text-tx-3">Loading…</p>}
       {saved && (
         <>
           {list('insider')}
@@ -813,7 +830,8 @@ function InsiderLeadsPanel() {
           </div>
           {list('credential')}
           {yields?.credential && <LeadYield rows={yields.credential} />}
-          {!canWrite && <p className="m-0 text-[12.5px] text-tx-3">Changing this needs automation.write.</p>}
+          {!canWrite && <p className="m-0 text-[12.5px] text-tx-3">Changing this needs a role that can edit workflows and agents.</p>}
+          {err && !canWrite && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">{err}</p>}
           {canWrite && (
             <>
               {err && <p role="alert" className="m-0 text-[12px] text-[var(--poor)]">{err}</p>}
@@ -1431,6 +1449,9 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
   const [maxWall, setMaxWall] = useState(seeded(seed?.maxWall))
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const failText = useFailText()
+  // false once a refusal has re-read the person: what was typed stays, the start is not offered again
+  const mayRun = useAuth().can('post /api/workflows/{workflow_id}/execute')
   const [startedId, setStartedId] = useState<string | null>(null) // watched in place, rather than closing
   const [limits, setLimits] = useState<WfLimits | null>(null)
   const [findingOpts, setFindingOpts] = useState<{ id: string; label: string }[]>([])
@@ -1498,7 +1519,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
   }
   // Checked on Run, not per keystroke: a button dead through a sentence reads as an argument.
   const needsHypothesis = isHuntLike && hypothesis.trim() === ''
-  const canRun = Object.keys(params).length > 0 && !turnsBad && !costBad && !wallBad && !starting
+  const canRun = mayRun && Object.keys(params).length > 0 && !turnsBad && !costBad && !wallBad && !starting
 
   // The proposal is an execute body already; it lands in the same three fields the
   // operator would have typed, so Run sends it through the same withTurns build.
@@ -1577,7 +1598,7 @@ export function RunModal({ wf, agent = false, seed, onStarted, onWatch, onClose 
       else if (started === null) onStarted() // nothing to confirm or link to
       else setStartedId(started)
     } catch (e) {
-      setError(errMsg(e))
+      setError(failText(e, 'start agent runs'))
       setStarting(false)
     }
   }
@@ -1741,7 +1762,7 @@ export function HistoryModal({ wf, onClose }: { wf: Workflow; onClose: () => voi
   const [runs, setRuns] = useState<WfRun[]>([])
   // runs on a restricted case you can't read: left out, and counted
   const [hidden, setHidden] = useState(0)
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'error' | 'refused'>('loading')
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(() => {
@@ -1758,8 +1779,9 @@ export function HistoryModal({ wf, onClose }: { wf: Workflow; onClose: () => voi
       })
       .catch((e) => {
         if (cancelled) return
-        setError(errMsg(e))
-        setPhase('error')
+        const refused = readRefused(e, 'this workflow’s runs')
+        setError(refused ?? errMsg(e))
+        setPhase(refused ? 'refused' : 'error')
       })
     return () => { cancelled = true }
   }, [wf.id])
@@ -1770,6 +1792,7 @@ export function HistoryModal({ wf, onClose }: { wf: Workflow; onClose: () => voi
     <Popup open onClose={onClose} title={`History · ${wf.name}`} width="min(1400px, 94vw)">
       {phase === 'loading' && <EmptyState loading compact icon="clock" title="Loading run history…" />}
       {phase === 'error' && <EmptyState error compact icon="alert" title="Couldn’t load history" body={error} primary={{ label: 'Retry', onClick: load, icon: 'refresh' }} />}
+      {phase === 'refused' && <EmptyState compact icon="lock" title="Run history is not shown" body={error} />}
       {phase === 'ready' && runs.length === 0 && hidden === 0 && <EmptyState compact icon="clock" title="No runs yet" body="Run this workflow to capture execution history, duration, trigger, and cost." />}
       {phase === 'ready' && hidden > 0 && (
         <div className="muted text-[12.5px] mb-2">{hiddenRunsNote(hidden)}</div>
@@ -2092,8 +2115,11 @@ function RemoveRun({ run, onRemoved }: { run: WfRun; onRemoved: () => void }) {
   const [asked, setAsked] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
+  const failText = useFailText()
+  const may = useAuth().can('delete /api/workflows/runs/{run_id}')
 
-  if (IN_FLIGHT.includes(run.status)) return null
+  // a refusal stays said after the re-read takes the control away
+  if (IN_FLIGHT.includes(run.status) || (!may && failed === null)) return null
 
   const remove = () => {
     setBusy(true)
@@ -2101,10 +2127,10 @@ function RemoveRun({ run, onRemoved }: { run: WfRun; onRemoved: () => void }) {
     workflowApi
       .deleteRun(run.run_id)
       .then(() => onRemoved())
-      .catch((e) => { setFailed(errMsg(e)); setBusy(false); setAsked(false) })
+      .catch((e) => { setFailed(failText(e, 'remove runs')); setBusy(false); setAsked(false) })
   }
 
-  if (failed !== null) return <span className="text-[11px]" style={{ color: 'var(--crit)' }} title={failed}>failed</span>
+  if (failed !== null) return <span className="text-[11px]" style={{ color: 'var(--crit)' }} title={failed}>{may ? 'failed' : failed}</span>
   if (!asked) {
     return (
       <button className="btn ghost icon" title="Remove this run from History" onClick={() => setAsked(true)}>
@@ -3275,6 +3301,8 @@ interface RewriteTarget { runId: string; onRewritten: () => void }
 function Rewrite({ target, label }: { target: RewriteTarget; label: string }) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
+  const may = useAuth().can('post /api/workflows/runs/{run_id}/narrate')
+  const failText = useFailText()
 
   const ask = () => {
     setBusy(true)
@@ -3282,8 +3310,9 @@ function Rewrite({ target, label }: { target: RewriteTarget; label: string }) {
     workflowApi
       .narrateRun(target.runId)
       .then(() => { setBusy(false); target.onRewritten() })
-      .catch((e) => { setFailed(errMsg(e)); setBusy(false) })
+      .catch((e) => { setFailed(failText(e, 'have reports written')); setBusy(false) })
   }
+  if (!may && failed === null) return null
 
   return (
     <span className="flex gap-1.5 items-center">
@@ -3291,9 +3320,11 @@ function Rewrite({ target, label }: { target: RewriteTarget; label: string }) {
       {failed !== null && (
         <span className="text-[11px] max-w-[320px] truncate" style={{ color: 'var(--crit)' }} title={failed}>{failed}</span>
       )}
-      <button className="btn ghost text-[11px]" disabled={busy} onClick={ask}>
-        {busy ? 'writing…' : label}
-      </button>
+      {may && (
+        <button className="btn ghost text-[11px]" disabled={busy} onClick={ask}>
+          {busy ? 'writing…' : label}
+        </button>
+      )}
     </span>
   )
 }
@@ -3315,12 +3346,14 @@ function CopyReport({ md }: { md: string }) {
  *  the row says the ask was sent rather than that the hunt obeyed. */
 function HuntFrontier({ runId, frontier, inFlight }: { runId: string; frontier: HuntQuestion[]; inFlight: boolean }) {
   const [pinned, setPinned] = useState<Record<string, string>>({})
+  const may = useAuth().can(STEER_ROUTE)
+  const failText = useFailText()
   const pin = (questionId: string) => {
     setPinned((held) => ({ ...held, [questionId]: 'sending' }))
     workflowApi
       .steer(runId, 'boost', '', { question_id: questionId })
       .then(() => setPinned((held) => ({ ...held, [questionId]: 'pinned for the next turn' })))
-      .catch((e) => setPinned((held) => ({ ...held, [questionId]: errMsg(e) })))
+      .catch((e) => setPinned((held) => ({ ...held, [questionId]: failText(e, 'steer runs') })))
   }
   return (
     <div style={{ marginTop: 12 }}>
@@ -3340,7 +3373,7 @@ function HuntFrontier({ runId, frontier, inFlight }: { runId: string; frontier: 
                 <td className="tight">
                   {pinned[q.question_id]
                     ? <span className="muted text-[11px]">{pinned[q.question_id]}</span>
-                    : inFlight && <button className="btn ghost" onClick={() => pin(q.question_id)} title="Ask the lead to take this one next.">take next</button>}
+                    : inFlight && may && <button className="btn ghost" onClick={() => pin(q.question_id)} title="Ask the lead to take this one next.">take next</button>}
                 </td>
               </tr>
             ))}
@@ -3671,6 +3704,10 @@ interface GateApproval {
 /** Approve / Reject for a phase the playbook marked approval_required. Same calls
  *  as the approvals inbox: they resume the run. Reject needs a reason. */
 function PhaseGate({ runId, onAnswered }: { runId: string; onAnswered: () => void }) {
+  const { can } = useAuth()
+  const failText = useFailText()
+  const mayApprove = can('post /api/approvals/{action_id}/approve')
+  const mayReject = can('post /api/approvals/{action_id}/reject')
   const [actions, setActions] = useState<GateApproval[] | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -3686,7 +3723,7 @@ function PhaseGate({ runId, onAnswered }: { runId: string; onAnswered: () => voi
         const body = res.data as { actions?: GateApproval[] }
         setActions(body.actions ?? [])
       })
-      .catch((e) => { if (!cancelled) setFailed(errMsg(e)) })
+      .catch((e) => { if (!cancelled) setFailed(readRefused(e, 'approvals') ?? errMsg(e)) })
     return () => { cancelled = true }
   }, [runId])
 
@@ -3700,7 +3737,7 @@ function PhaseGate({ runId, onAnswered }: { runId: string; onAnswered: () => voi
         setRejectFor(null)
         onAnswered()
       })
-      .catch((e) => setFailed(errMsg(e)))
+      .catch((e) => setFailed(failText(e, 'answer approvals')))
       .finally(() => setBusy(false))
   }
 
@@ -3729,14 +3766,19 @@ function PhaseGate({ runId, onAnswered }: { runId: string; onAnswered: () => voi
             <div className="text-[12.5px] mt-1">{reviewWords(action.review)}</div>
           )}
           {action.waiting && <div className="muted text-[12px] mt-1">{action.waiting}</div>}
-          {!action.restricted && <div className="flex gap-2 items-center flex-wrap mt-2">
-            <button className="btn primary" disabled={busy} onClick={() => settle(action.action_id, approvalsApi.approve(action.action_id))}>
-              <Icon name="check2" /> Approve
-            </button>
-            <button className="btn danger" disabled={busy} onClick={() => setRejectFor(action)}>
-              <Icon name="x2" /> Reject
-            </button>
+          {!action.restricted && (mayApprove || mayReject) && <div className="flex gap-2 items-center flex-wrap mt-2">
+            {mayApprove && (
+              <button className="btn primary" disabled={busy} onClick={() => settle(action.action_id, approvalsApi.approve(action.action_id))}>
+                <Icon name="check2" /> Approve
+              </button>
+            )}
+            {mayReject && (
+              <button className="btn danger" disabled={busy} onClick={() => setRejectFor(action)}>
+                <Icon name="x2" /> Reject
+              </button>
+            )}
           </div>}
+          {!action.restricted && !mayApprove && <div className="muted text-[12px] mt-1">{NEEDS_APPROVER}.</div>}
         </div>
       ))}
       {failed && <div className="text-[11.5px] mt-2" style={{ color: 'var(--crit)' }}>{failed}</div>}
@@ -3744,6 +3786,8 @@ function PhaseGate({ runId, onAnswered }: { runId: string; onAnswered: () => voi
         open={rejectFor !== null}
         title={rejectFor?.title || rejectFor?.action_id || ''}
         busy={busy}
+        // refused mid-session: the reason stays typed, with the refusal under it and no second try
+        blocked={mayReject ? null : failed}
         onClose={() => { if (!busy) setRejectFor(null) }}
         onConfirm={(reason) => {
           if (!rejectFor) return
@@ -3755,11 +3799,12 @@ function PhaseGate({ runId, onAnswered }: { runId: string; onAnswered: () => voi
 }
 
 function RejectPhaseGate({
-  open, title, busy, onClose, onConfirm,
+  open, title, busy, blocked, onClose, onConfirm,
 }: {
   open: boolean
   title: string
   busy: boolean
+  blocked: string | null
   onClose: () => void
   onConfirm: (reason: string) => void
 }) {
@@ -3784,9 +3829,10 @@ function RejectPhaseGate({
           onChange={setReason}
           placeholder="Why is this action being rejected?"
         />
+        {blocked && <div className="text-[11.5px]" style={{ color: 'var(--crit)' }}>{blocked}</div>}
         <div className="flex justify-end gap-2.5">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn danger" disabled={!reason.trim() || busy} onClick={submit}>
+          <button className="btn danger" disabled={!reason.trim() || busy || blocked !== null} onClick={submit}>
             {busy ? 'Rejecting…' : 'Reject'}
           </button>
         </div>
@@ -3948,11 +3994,16 @@ function ReportBody({ md }: { md: string }) {
 
 /** queued for the worker holding the ledger, so nothing here is instant — the
  *  panel re-reads rather than claiming the run obeyed */
+const STEER_ROUTE = 'post /api/agent-runs/{run_id}/directives' as const
+const STEER_NEEDS = 'Steering a run needs a role that can start agent runs.'
+
 export function Steer({ runId, hunt, unbilled = false, onSteered }: { runId: string; hunt: boolean; unbilled?: boolean; onSteered: () => void }) {
   const [note, setNote] = useState('')
   const [entity, setEntity] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [said, setSaid] = useState<string | null>(null)
+  const may = useAuth().can(STEER_ROUTE)
+  const failText = useFailText()
 
   const send = (kind: string, text: string, fields?: Record<string, unknown>) => {
     setBusy(kind)
@@ -3960,9 +4011,18 @@ export function Steer({ runId, hunt, unbilled = false, onSteered }: { runId: str
     workflowApi
       .steer(runId, kind, text, fields)
       .then(() => { setSaid(`${kind} queued`); setNote(''); setEntity(''); onSteered() })
-      .catch((e) => setSaid(errMsg(e)))
+      .catch((e) => setSaid(failText(e, 'steer runs')))
       .finally(() => setBusy(null))
   }
+
+  // what was typed stays on screen with the refusal; the buttons go
+  if (!may) return (
+    <div className="modal-section">
+      <h4>Steer</h4>
+      {(note || entity) && <div className="text-[12.5px] break-words">{[note, entity].filter(Boolean).join(' · ')}</div>}
+      <div className="muted text-[11.5px] mt-2">{said ?? STEER_NEEDS}</div>
+    </div>
+  )
 
   return (
     <div className="modal-section">
@@ -4464,6 +4524,9 @@ function EditModal({ wf, onClose, onSaved }: { wf: Workflow; onClose: () => void
   const [triggers, setTriggers] = useState(wf.cmds.join('\n'))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const failText = useFailText()
+  // refused for a missing permission: what was typed stays, and Save does not offer itself again
+  const [refused, setRefused] = useState(false)
 
   const save = () => {
     setBusy(true)
@@ -4476,7 +4539,7 @@ function EditModal({ wf, onClose, onSaved }: { wf: Workflow; onClose: () => void
         trigger_examples: triggers.split('\n').map((t) => t.trim()).filter(Boolean),
       })
       .then(onSaved)
-      .catch((e) => { setError(errMsg(e)); setBusy(false) })
+      .catch((e) => { setRefused(refusalOf(e) === 'permission'); setError(failText(e, 'change workflows')); setBusy(false) })
   }
 
   return (
@@ -4490,7 +4553,7 @@ function EditModal({ wf, onClose, onSaved }: { wf: Workflow; onClose: () => void
         {error && <div className="text-[12.5px]" style={{ color: 'var(--crit)' }}>{error}</div>}
         <div className="flex justify-end gap-2.5 pt-1">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn primary" disabled={busy || !name.trim()} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</button>
+          <button className="btn primary" disabled={busy || refused || !name.trim()} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</button>
         </div>
       </div>
     </Popup>
@@ -4500,6 +4563,8 @@ function EditModal({ wf, onClose, onSaved }: { wf: Workflow; onClose: () => void
 function DeleteModal({ wf, onClose, onDeleted }: { wf: Workflow; onClose: () => void; onDeleted: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const failText = useFailText()
+  const [refused, setRefused] = useState(false)
 
   const del = () => {
     setBusy(true)
@@ -4507,7 +4572,7 @@ function DeleteModal({ wf, onClose, onDeleted }: { wf: Workflow; onClose: () => 
     workflowApi
       .deleteCustom(wf.id)
       .then(onDeleted)
-      .catch((e) => { setError(errMsg(e)); setBusy(false) })
+      .catch((e) => { setRefused(refusalOf(e) === 'permission'); setError(failText(e, 'delete workflows')); setBusy(false) })
   }
 
   return (
@@ -4517,7 +4582,7 @@ function DeleteModal({ wf, onClose, onDeleted }: { wf: Workflow; onClose: () => 
         {error && <div className="text-[12.5px]" style={{ color: 'var(--crit)' }}>{error}</div>}
         <div className="flex justify-end gap-2.5 pt-1">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn danger" disabled={busy} style={{ opacity: busy ? 0.5 : 1 }} onClick={del}><Icon name="trash" /> {busy ? 'Deleting…' : 'Delete'}</button>
+          <button className="btn danger" disabled={busy || refused} style={{ opacity: busy || refused ? 0.5 : 1 }} onClick={del}><Icon name="trash" /> {busy ? 'Deleting…' : 'Delete'}</button>
         </div>
       </div>
     </Popup>
@@ -4540,7 +4605,14 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
   // the builder opens from the address: ?agent=<id> a saved one, ?new=investigate, ?new=blank or ?new=<custom id> to start
   // from investigate, a blank file or a copy, ?new=import with the file in the history entry's state, ?build=<description>
   // as /build opens it
-  const canWrite = useAuth().hasPermission('automation.write')
+  const { can } = useAuth()
+  const failText = useFailText()
+  // a new agent or a copy opens the builder on investigate's file or the copy, is checked, then saved
+  const canEdit = can('put /api/v1/agents/{agent_id}') && can('post /api/agents/custom/check')
+  const canCreate = canEdit && can('get /api/agents/custom/_starter')
+  const canDelete = can('delete /api/v1/agents/{agent_id}')
+  const canToggle = can('put /api/agents/agents/{agent_id}/enabled')
+  const canRun = can('post /api/workflows/{workflow_id}/execute')
   const [creating, setCreating] = useState(false)
   const [params, setParams] = useSearchParams()
   const location = useLocation()
@@ -4579,7 +4651,7 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
     setEnabledNow((m) => ({ ...m, [a.handle]: on }))
     agentsApi.setEnabled(a.handle, on).then(onToggled).catch((e) => {
       setEnabledNow((m) => ({ ...m, [a.handle]: !on }))
-      setToggleErr(`Couldn’t turn ${a.name} ${on ? 'on' : 'off'}: ${(e as { message?: string })?.message || 'request failed'}`)
+      setToggleErr(`Couldn’t turn ${a.name} ${on ? 'on' : 'off'}: ${failText(e, 'turn agents on or off')}`)
     })
   }
 
@@ -4614,35 +4686,41 @@ function AgentsTab({ feed, onToggled, openChat }: { feed: Feed<AgentTemplate>; o
           {phase === 'ready' ? `${builtins.length} built-in agent${builtins.length === 1 ? '' : 's'} plus your own, each a manifest.` : 'Built-in agents plus your own, each a manifest.'}
         </span>
         <button className="ag-btn" title="Refresh" aria-label="Refresh" onClick={reload}><Icon name="refresh" /></button>
-        {canWrite && <button className="ag-btn primary" onClick={() => setCreating(true)}><Icon name="plus" /> Create agent</button>}
+        {canCreate && <button className="ag-btn primary" onClick={() => setCreating(true)}><Icon name="plus" /> Create agent</button>}
       </div>
 
       {toggleErr && <div className="ag-err" role="alert">{toggleErr}</div>}
       {phase === 'loading' && <StateMsg><EmptyState loading compact icon="brain" title="Loading agents…" /></StateMsg>}
       {phase === 'error' && <StateMsg><EmptyState error icon="alert" title="Couldn’t load agents" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} /></StateMsg>}
-      {phase === 'ready' && rows.length === 0 && <StateMsg><EmptyState icon="brain" title="No agents yet" body="Build a custom SOC agent or refresh to load built-in templates." primary={canWrite ? { label: 'Create agent', onClick: () => setCreating(true), icon: 'plus' } : undefined} secondary={{ label: 'Refresh', onClick: reload, icon: 'refresh' }} /></StateMsg>}
+      {phase === 'refused' && <StateMsg><EmptyState icon="lock" title="Agents are not shown" body={error} /></StateMsg>}
+      {phase === 'ready' && rows.length === 0 && <StateMsg><EmptyState icon="brain" title="No agents yet" body={canCreate ? 'Build a custom SOC agent or refresh to load built-in templates.' : 'Refresh to load built-in templates.'} primary={canCreate ? { label: 'Create agent', onClick: () => setCreating(true), icon: 'plus' } : undefined} secondary={{ label: 'Refresh', onClick: reload, icon: 'refresh' }} /></StateMsg>}
 
       {phase === 'ready' && rows.length > 0 && (
         <>
           <AgentTable
             agents={ordered.map((a) => ({ ...a, enabled: enabledNow[a.handle] ?? a.enabled }))}
             onOpen={(a) => openAgent(a.handle)}
-            onToggle={setEnabled}
+            onToggle={canToggle ? setEnabled : undefined}
             renderActions={(a) => a.custom ? (
               <span className="row-act">
-                <RunAgentButton agent={a} onRun={setRunAgent} />
-                <button title="Edit" aria-label={`Edit ${a.name}`} onClick={() => openAgent(a.handle)}><Icon name="edit" /></button>
-                {canWrite && <button title="Copy into a new agent" aria-label={`Copy ${a.name}`} onClick={() => startNew(a.handle)}><Icon name="copy" /></button>}
-                <button title="Delete" aria-label={`Delete ${a.name}`} onClick={() => setDeleteAgent(a)}><Icon name="trash" /></button>
+                {canRun && <RunAgentButton agent={a} onRun={setRunAgent} />}
+                <button title={canEdit ? 'Edit' : `Open ${a.name}, read only`} aria-label={`${canEdit ? 'Edit' : 'Open'} ${a.name}`} onClick={() => openAgent(a.handle)}><Icon name={canEdit ? 'edit' : 'eye'} /></button>
+                {canCreate && <button title="Copy into a new agent" aria-label={`Copy ${a.name}`} onClick={() => startNew(a.handle)}><Icon name="copy" /></button>}
+                {canDelete && <button title="Delete" aria-label={`Delete ${a.name}`} onClick={() => setDeleteAgent(a)}><Icon name="trash" /></button>}
               </span>
             ) : (
               <span className="row-act">
-                <RunAgentButton agent={a} onRun={setRunAgent} />
+                {canRun && <RunAgentButton agent={a} onRun={setRunAgent} />}
                 <button title={`Open ${a.name}, read only`} aria-label={`Open ${a.name}`} onClick={() => setEditId(a.handle)}><Icon name="eye" /></button>
               </span>
             )}
           />
           <p className="ag-foot">{ASSIGNMENT_NOTE}</p>
+          {(!canCreate || !canToggle || !canRun) && (
+            <p className="ag-foot">
+              {[!canRun && 'Running an agent needs a role that can start agent runs.', (!canCreate || !canToggle) && 'Building, changing or switching agents needs a role that can edit workflows and agents.'].filter(Boolean).join(' ')}
+            </p>
+          )}
         </>
       )}
 
@@ -4692,10 +4770,11 @@ function RunAgentButton({ agent, onRun }: { agent: AgentTemplate; onRun: (agent:
   )
 }
 
+/** `onToggle` absent: the On column reads as plain words. */
 function AgentTable({ agents, onOpen, onToggle, renderActions }: {
   agents: AgentTemplate[]
   onOpen: (a: AgentTemplate) => void
-  onToggle: (a: AgentTemplate, on: boolean) => void
+  onToggle?: (a: AgentTemplate, on: boolean) => void
   renderActions: (a: AgentTemplate) => React.ReactNode
 }) {
   // a click on the switch or a row action must not also open the row
@@ -4746,7 +4825,7 @@ function AgentTable({ agents, onOpen, onToggle, renderActions }: {
                   </span>
                 </td>
                 <td className="ag-on" onClick={stop}>
-                  <Toggle checked={a.enabled} label={`${a.name} on`} onChange={(v) => onToggle(a, v)} />
+                  {onToggle ? <Toggle checked={a.enabled} label={`${a.name} on`} onChange={(v) => onToggle(a, v)} /> : <span className="ag-sub">{a.enabled ? 'On' : 'Off'}</span>}
                 </td>
               </tr>
             )
@@ -4760,6 +4839,8 @@ function AgentTable({ agents, onOpen, onToggle, renderActions }: {
 function AgentDeleteModal({ agent, onClose, onDeleted }: { agent: AgentTemplate; onClose: () => void; onDeleted: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const failText = useFailText()
+  const [refused, setRefused] = useState(false)
 
   const del = () => {
     setBusy(true)
@@ -4767,7 +4848,7 @@ function AgentDeleteModal({ agent, onClose, onDeleted }: { agent: AgentTemplate;
     agentsApi
       .deleteManifest(agent.handle)
       .then(onDeleted)
-      .catch((e) => { setError(errMsg(e)); setBusy(false) })
+      .catch((e) => { setRefused(refusalOf(e) === 'permission'); setError(failText(e, 'delete agents')); setBusy(false) })
   }
 
   return (
@@ -4777,7 +4858,7 @@ function AgentDeleteModal({ agent, onClose, onDeleted }: { agent: AgentTemplate;
         {error && <div className="text-[12.5px]" style={{ color: 'var(--crit)' }}>{error}</div>}
         <div className="flex justify-end gap-2.5 pt-1">
           <button className="btn ghost" onClick={onClose}>Cancel</button>
-          <button className="btn danger" disabled={busy} style={{ opacity: busy ? 0.5 : 1 }} onClick={del}><Icon name="trash" /> {busy ? 'Deleting…' : 'Delete'}</button>
+          <button className="btn danger" disabled={busy || refused} style={{ opacity: busy || refused ? 0.5 : 1 }} onClick={del}><Icon name="trash" /> {busy ? 'Deleting…' : 'Delete'}</button>
         </div>
       </div>
     </Popup>
@@ -4827,8 +4908,15 @@ function groupSkills(rows: Skill[]): SkillGroup[] {
 
 function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: Feed<Workflow>; agents: ReturnType<typeof useAgents> }) {
   const { rows, phase, error, reload } = feed
-  // Saving, importing and deleting answer 403 without it.
-  const canWrite = useAuth().hasPermission('automation.write')
+  const { can } = useAuth()
+  const failText = useFailText()
+  // Import offers a file and a repo; the file's upload and the repo's read and install
+  const canImport = can('post /api/skills/upload') && can('post /api/skills/repo/preview') && can('post /api/skills/repo/install')
+  const canBuild = can('post /api/skills')
+  const canDelete = can('delete /api/skills/{name}')
+  const canUpdateLibrary = can('post /api/skills/{name}/library/preview') && can('post /api/skills/{name}/library/update')
+  const canDeleteLibrary = can('delete /api/skills/{name}/library')
+  const canManage = canUpdateLibrary || canDeleteLibrary
   const [editName, setEditName] = useOpenItem('skill', 'skills')
   const [building, setBuilding] = useState(false)
   const [deleteSkill, setDeleteSkill] = useState<Skill | null>(null)
@@ -4891,7 +4979,7 @@ function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: 
           setImportNotice({ text: skipped_note ? `${names}; ${skipped_note}` : names, error: false })
         }
       })
-      .catch((e) => setImportNotice({ text: e?.response?.data?.detail || e?.message || 'Could not import the skill', error: true }))
+      .catch((e) => setImportNotice({ text: refusalOf(e) === 'permission' ? failText(e, 'import skills') : e?.response?.data?.detail || e?.message || 'Could not import the skill', error: true }))
       .finally(() => setImporting(false))
   }
 
@@ -4900,20 +4988,24 @@ function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: 
       <div className="sk-bar flex items-center gap-3 px-[22px] pt-[14px]">
         <div className="flex-1 min-w-0">
           <span className="block text-[12px] leading-[1.45] text-tx-3">A skill is a folder with a SKILL.md file: when to use it, the steps, and any scripts. Agents read the skills they are given. Editing one saves a new version.</span>
-          <span className="sk-offered" title={`Every skill is offered to: ${offeredText}`}>
+          {/* the list comes from the workflow and agent reads; refused, it is left out rather than left loading */}
+          {workflows.phase !== 'refused' && agents.phase !== 'refused' && <span className="sk-offered" title={`Every skill is offered to: ${offeredText}`}>
             Every skill is offered to:
             <InfoTip label={SKILL_GRANT_INFO} text={SKILL_GRANT_INFO} align="start" />
             <span className="sk-offered-list">{offeredText}</span>
-          </span>
+          </span>}
         </div>
-        {canWrite && (
+        {canImport && (
           <>
             <input ref={fileInput} type="file" accept=".md,.zip" hidden aria-label="Skill file" onChange={(e) => { importFile(e.target.files?.[0]); e.target.value = '' }} />
             <button className="btn ghost h-[34px] rounded-[10px] font-semibold shrink-0" disabled={phase !== 'ready' || importing || !!managed} title={managedText} style={{ borderColor: 'var(--ln2)', color: 'var(--tx0)', opacity: phase === 'ready' && !importing && !managed ? 1 : 0.5 }} onClick={() => setImportOpen(true)}><Icon name="upload" /> {importing ? 'Importing…' : 'Import'}</button>
-            <button className="btn primary h-[34px] rounded-[10px] font-semibold" disabled={phase !== 'ready' || !!managed} title={managedText} onClick={() => setBuilding(true)}><Icon name="sparkle" /> Build a skill</button>
           </>
         )}
+        {canBuild && <button className="btn primary h-[34px] rounded-[10px] font-semibold" disabled={phase !== 'ready' || !!managed} title={managedText} onClick={() => setBuilding(true)}><Icon name="sparkle" /> Build a skill</button>}
       </div>
+      {phase === 'ready' && !canBuild && !canImport && (
+        <div className="px-[22px] pt-2 text-[12.5px] text-tx-3">Adding, changing or removing skills needs a role that can edit workflows and agents.</div>
+      )}
       {managed && (
         <div role="status" className="px-[22px] pt-2 text-[12.5px] text-tx-2 break-words">
           Managed by <span className="mono break-all">{managed.directory}</span> at <span className="mono break-all">{managed.revision}</span>. Change these skills by committing there; Vigil does not save, import, update or delete them.
@@ -4924,6 +5016,7 @@ function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: 
       )}
       {phase === 'loading' && <StateMsg><EmptyState loading compact icon="sparkle" title="Loading skills…" /></StateMsg>}
       {phase === 'error' && <StateMsg><EmptyState error icon="alert" title="Couldn’t load skills" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} /></StateMsg>}
+      {phase === 'refused' && <StateMsg><EmptyState icon="lock" title="Skills are not shown" body={error} /></StateMsg>}
       {phase === 'ready' && rows.length === 0 && <StateMsg><EmptyState icon="sparkle" title="No skills found" body="Add skill files to the repository or the mounted skills directory and refresh." primary={{ label: 'Refresh', onClick: reload, icon: 'refresh' }} /></StateMsg>}
       {phase === 'ready' && rows.length > 0 && (
         <div className="sk-list px-[22px] pt-4 pb-24">
@@ -4960,7 +5053,7 @@ function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: 
                     {held > 0 && <span className="sk-pill" title={SKILL_HELD_TIP}>{held} held</span>}
                     <span className="sk-count">{narrowed && g.visible.length < n ? `${g.visible.length} of ${plural(n, 'skill')}` : plural(n, 'skill')}</span>
                     {/* Update library / Delete library live in the side panel until a Sources view replaces it (#6596) */}
-                    {g.repo && <button type="button" className="btn ghost sk-act" title={canWrite ? 'Update or delete this library' : 'The library this group was installed from'} aria-label={`Library ${g.title}`} onClick={() => setLibraryKey(g.key)}>{canWrite ? 'Manage' : 'Details'}</button>}
+                    {g.repo && <button type="button" className="btn ghost sk-act" title={canManage ? 'Update or delete this library' : 'The library this group was installed from'} aria-label={`Library ${g.title}`} onClick={() => setLibraryKey(g.key)}>{canManage ? 'Manage' : 'Details'}</button>}
                   </span>
                 </div>
                 {isOpen && g.visible.map((s) => (
@@ -4980,7 +5073,7 @@ function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: 
                         ? null
                         : managed
                           ? <span className="sk-ro" title={managedText}>Managed</span>
-                          : canWrite && <button type="button" className="sk-icon-btn" aria-label={`Delete ${s.name}`} title="Delete" onClick={() => setDeleteSkill(s)}><Icon name="trash" /></button>}
+                          : canDelete && <button type="button" className="sk-icon-btn" aria-label={`Delete ${s.name}`} title="Delete" onClick={() => setDeleteSkill(s)}><Icon name="trash" /></button>}
                     </span>
                   </div>
                 ))}
@@ -5012,7 +5105,8 @@ function SkillsTab({ feed, workflows, agents }: { feed: Feed<Skill>; workflows: 
       {openLibrary && !editName && (
         <SkillLibraryPanel
           skills={openLibrary.skills}
-          canWrite={canWrite}
+          canUpdate={canUpdateLibrary}
+          canDelete={canDeleteLibrary}
           onClose={() => setLibraryKey(null)}
           onOpenSkill={(name) => { setLibraryKey(null); setEditName(name) }}
           onChanged={() => { setLibraryKey(null); reload() }}

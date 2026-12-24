@@ -2932,8 +2932,8 @@ export interface paths {
          * Acknowledge Case Route
          * @description Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
          *
-         *     Only the owner may, while the handoff that gave it to them is waiting; a
-         *     case with nothing waiting is a 409.
+         *     Only the owner may, while the handoff that gave it to them, or a confirmed
+         *     attack, waits on them; a case with nothing waiting is a 409.
          */
         post: operations["post_api_cases_case_id_acknowledge"];
         delete?: never;
@@ -3008,8 +3008,9 @@ export interface paths {
          * Claim Case Route
          * @description Assign to me. Beta, and left out of the frozen snapshot.
          *
-         *     A current member of the case's team takes it when it is unowned or the
-         *     stored owner is not a current account.
+         *     A current member of the case's team takes it when it is unowned, the stored
+         *     owner is not a current account, or (with cases.assign) the owner has not
+         *     acknowledged its confirmed attack. That claim ends the case's alarm.
          */
         post: operations["post_api_cases_case_id_claim"];
         delete?: never;
@@ -11649,8 +11650,8 @@ export interface paths {
          * Acknowledge Case Route
          * @description Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
          *
-         *     Only the owner may, while the handoff that gave it to them is waiting; a
-         *     case with nothing waiting is a 409.
+         *     Only the owner may, while the handoff that gave it to them, or a confirmed
+         *     attack, waits on them; a case with nothing waiting is a 409.
          */
         post: operations["post_api_v1_cases_case_id_acknowledge"];
         delete?: never;
@@ -11672,8 +11673,9 @@ export interface paths {
          * Claim Case Route
          * @description Assign to me. Beta, and left out of the frozen snapshot.
          *
-         *     A current member of the case's team takes it when it is unowned or the
-         *     stored owner is not a current account.
+         *     A current member of the case's team takes it when it is unowned, the stored
+         *     owner is not a current account, or (with cases.assign) the owner has not
+         *     acknowledged its confirmed attack. That claim ends the case's alarm.
          */
         post: operations["post_api_v1_cases_case_id_claim"];
         delete?: never;
@@ -13998,6 +14000,32 @@ export interface components {
             /** Title */
             title?: string | null;
         };
+        /**
+         * CaseAlarmView
+         * @description A confirmed attack's alarm on the case (#7019). Read only.
+         *
+         *     ``owed``: its owner has yet to acknowledge it. ``unclaimed``: nobody current
+         *     has it. ``held``: ``holder`` has it. ``ended``: closed or cleared, with how.
+         */
+        CaseAlarmView: {
+            /** Conclusion */
+            conclusion?: string | null;
+            /** Ended By */
+            ended_by?: string | null;
+            /** Ended How */
+            ended_how?: ("claimed" | "acknowledged" | "closed" | "cleared") | null;
+            /** Holder */
+            holder?: string | null;
+            /** Opened At */
+            opened_at?: string | null;
+            /** Owes */
+            owes?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "owed" | "unclaimed" | "held" | "ended";
+        };
         /** CaseAnswer */
         CaseAnswer: {
             /** Disposition */
@@ -14010,6 +14038,7 @@ export interface components {
         /** CaseCloseResponse */
         CaseCloseResponse: {
             closure: components["schemas"]["CaseClosureInfoSchema"];
+            standing_conclusion?: components["schemas"]["StandingConclusion"] | null;
             /** Success */
             success: boolean;
         };
@@ -14099,6 +14128,11 @@ export interface components {
             closure_category: string;
             /** False Positive Cause */
             false_positive_cause?: string | null;
+            /**
+             * Person Conclusion
+             * @default false
+             */
+            person_conclusion: boolean;
             /**
              * Verdict
              * @default
@@ -14216,6 +14250,7 @@ export interface components {
              * @default []
              */
             activities: unknown[];
+            alarm?: components["schemas"]["CaseAlarmView"] | null;
             /**
              * Alerts Since Last Run
              * @default 0
@@ -15455,6 +15490,11 @@ export interface components {
         CaseUpdate: {
             /** Assignee */
             assignee?: string | null;
+            /**
+             * Conclusion No Longer Holds
+             * @description On a reopen by a person: their conclusion no longer holds, so it is cleared. Otherwise a person's conclusion stays on the reopened case. Not read from anyone but a person (#7004).
+             */
+            conclusion_no_longer_holds?: boolean | null;
             /** Description */
             description?: string | null;
             expected?: components["schemas"]["CaseExpected"] | null;
@@ -15472,12 +15512,14 @@ export interface components {
         /**
          * CaseUpdateResponse
          * @description A case edit. ``reason_note`` says a sent reason was not recorded, and why.
+         *     ``standing_conclusion`` is a person's conclusion this reopen kept (#7004).
          */
         CaseUpdateResponse: {
             /** After Close */
             after_close?: string | null;
             /** Reason Note */
             reason_note?: string | null;
+            standing_conclusion?: components["schemas"]["StandingConclusion"] | null;
             /** Success */
             success: boolean;
         };
@@ -23387,6 +23429,16 @@ export interface components {
             current: components["schemas"]["PolicyOut"];
             /** Detail */
             detail: string;
+        };
+        /**
+         * StandingConclusion
+         * @description A person's conclusion that stands on the case in place of the caller's (#7004).
+         */
+        StandingConclusion: {
+            /** Closed By */
+            closed_by: string;
+            /** Closure Category */
+            closure_category: string;
         };
         /** StartBody */
         StartBody: {

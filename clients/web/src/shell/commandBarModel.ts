@@ -664,7 +664,30 @@ export function lookupWanted(line: Line | null): { kind: RefKind; word: string }
   return kind ? { kind, word: line.word } : null
 }
 
-export async function fetchRefs(kind: RefKind, word: string, signal: AbortSignal): Promise<Pick<RefLookup, 'exact' | 'hits'>> {
+/** The bar's line for a hidden-identity person typing text: GET /search is closed to them (#6998). */
+export const SEARCH_OFF = 'Search by name or value is off for hidden-identity roles: a match would confirm a real name. A case or alert ID still finds it.'
+
+/** A hidden-identity person's free text: only an exact case or alert id, read from the covered single reads. */
+export async function exactHits(word: string, can: Can, signal: AbortSignal): Promise<SearchHits> {
+  const id = encodeURIComponent(word)
+  const [kase, finding] = await Promise.all([
+    can('get /api/cases/{case_id}') ? casesApi.getById(id, signal).then((r) => r.data, () => null) : null,
+    can('get /api/findings/{finding_id}') ? findingsApi.getById(id, signal).then((r) => r.data as { finding_id?: string; title?: string | null; data_source?: string | null; severity?: string | null }, () => null) : null,
+  ])
+  return {
+    cases_hidden: 0,
+    case_exact: kase?.case_id ? { id: kase.case_id, title: kase.title ?? kase.case_id, priority: kase.priority } : null,
+    finding_exact: finding?.finding_id ? { id: finding.finding_id, title: finding.title || finding.finding_id, data_source: finding.data_source, severity: finding.severity } : null,
+  }
+}
+
+/** `exactOnly` (a hidden-identity person) looks a typed word up by id alone, never by GET /search. */
+export async function fetchRefs(kind: RefKind, word: string, signal: AbortSignal, exactOnly?: Can): Promise<Pick<RefLookup, 'exact' | 'hits'>> {
+  if (word && exactOnly) {
+    const hits = await exactHits(word, exactOnly, signal)
+    const exact = (kind === 'case' ? hits.case_exact : hits.finding_exact) ?? null
+    return { exact, hits: exact ? [exact] : [] }
+  }
   if (word) {
     const { data } = await searchApi.query(word, signal)
     return { exact: (kind === 'case' ? data.case_exact : data.finding_exact) ?? null, hits: argumentHits(kind, data) }

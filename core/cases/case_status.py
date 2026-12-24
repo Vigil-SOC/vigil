@@ -36,12 +36,14 @@ def record_status_change(
     take_ownership: bool = True,
     reason: Optional[str] = None,
     authority: Optional[dict] = None,
+    no_longer_holds: bool = False,
 ) -> None:
     """Record a status edit's close with no category stated, or its reopen.
 
     ``by_model`` is a close that passed the autonomy check (#4819).
     ``take_ownership`` is false when the same save named an owner (#4983).
-    ``reason`` goes beside the hash on the close's or the reopen's entry."""
+    ``reason`` goes beside the hash on the close's or the reopen's entry.
+    ``no_longer_holds`` is a person's reopen withdrawing their conclusion (#7004)."""
     from core.cases.case_workflow_service import CaseWorkflowService
 
     workflow = CaseWorkflowService()
@@ -57,7 +59,7 @@ def record_status_change(
             authority=authority,
         )
     else:
-        workflow.reopen_case(session, case_id, reason)
+        workflow.reopen_case(session, case_id, reason, no_longer_holds=no_longer_holds)
 
 
 def record_created_closed(session: Session, case_id: str, *, closed_by: str) -> None:

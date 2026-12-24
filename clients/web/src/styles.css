@@ -3798,6 +3798,16 @@
    }
 
    .sel-row.is-disabled { cursor: default; }
+   .sel-row.is-disabled:has(.sel-row-mark:not(.on)) .sel-row-label { color: var(--tx2); }
+
+   /* a reader's plain value in place of the checkbox: a tick when selected */
+   .sel-row-mark {
+      flex: none;
+      width: 13px;
+      height: 13px;
+      margin-top: 3px;
+      color: var(--ac);
+   }
 
    .sel-row input {
       flex: none;

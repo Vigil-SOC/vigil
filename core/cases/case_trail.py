@@ -42,6 +42,8 @@ CLAIM = "case.claim"
 # A handed-over case's new owner said they have it; its hander told it is overdue (#6750).
 ACKNOWLEDGE = "case.acknowledge"
 HANDOFF_OVERDUE = "case.handoff.overdue"
+# A confirmed attack's alarm: opened, told, ended, reopened, a failed send (#7019).
+ALARM = "case.alarm"
 REOPEN = "case.reopen"
 TASK = "case.task"
 TASK_UPDATE = "case.task.update"

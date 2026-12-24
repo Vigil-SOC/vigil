@@ -44,6 +44,7 @@ from core.auth.permissions import (
     permission_gate,
 )
 from core.cases import (
+    case_alarm,
     case_journal_service,
     case_readers,
     case_records_service,
@@ -402,6 +403,12 @@ class CaseUpdate(BaseModel):
     # Why a close or reopen was made; beside the hash on its Record entry (#7003).
     # Only with a status change.
     reason: Optional[str] = None
+    conclusion_no_longer_holds: Optional[bool] = Field(
+        default=None,
+        description="On a reopen by a person: their conclusion no longer holds, "
+        "so it is cleared. Otherwise a person's conclusion stays on the reopened "
+        "case. Not read from anyone but a person (#7004).",
+    )
 
 
 class EvidenceAdd(BaseModel):
@@ -863,6 +870,7 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     )
     with_owner_state(session, [case])
     with_handoff(session, [case], utcnow())
+    case["alarm"] = case_alarm.view(session, case)
     if session is not None:
         case["alerts_since_last_run"] = case_records_service.alerts_since_last_run(
             session, case_id
@@ -1234,6 +1242,11 @@ def update_case(
             new=updates["assignee"],
         )
         note_hand_back(session, case_id, handed_back)
+        if not data_service.is_demo_mode() and change is not StatusChange.CLOSE:
+            # A hand back or a reassignment reopens a live alarm (#7019).
+            case_alarm.on_owner_change(
+                session, case_id, case.get("assignee"), updates["assignee"]
+            )
 
     if change:
         record_status_change(
@@ -1243,7 +1256,17 @@ def update_case(
             closed_by=current_user.username,
             take_ownership="assignee" not in updates,
             reason=reason,
+            no_longer_holds=bool(case_data.conclusion_no_longer_holds),
         )
+    from core.cases.case_workflow_service import standing_conclusion
+
+    # A person's conclusion this reopen kept on the case (#7004).
+    standing = (
+        standing_conclusion(session, case_id)
+        if change is StatusChange.REOPEN and not data_service.is_demo_mode()
+        else None
+    )
+    kept = {"standing_conclusion": standing} if standing else {}
 
     # Fire upstream SIEM status sync when status changes
     if case_data.status is not None:
@@ -1258,6 +1281,7 @@ def update_case(
     result: dict = {
         "success": True,
         "after_close": landed_after_close(session, case_id),
+        **kept,
     }
     if reason and not change:
         result["reason_note"] = (
@@ -1318,8 +1342,9 @@ def claim_case_route(
 ):
     """Assign to me. Beta, and left out of the frozen snapshot.
 
-    A current member of the case's team takes it when it is unowned or the
-    stored owner is not a current account.
+    A current member of the case's team takes it when it is unowned, the stored
+    owner is not a current account, or (with cases.assign) the owner has not
+    acknowledged its confirmed attack. That claim ends the case's alarm.
     """
     case = claim_case(session, case_id, current_user)
     return CaseSchema.dump(case)
@@ -1339,8 +1364,8 @@ def acknowledge_case_route(
 ):
     """Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
 
-    Only the owner may, while the handoff that gave it to them is waiting; a
-    case with nothing waiting is a 409.
+    Only the owner may, while the handoff that gave it to them, or a confirmed
+    attack, waits on them; a case with nothing waiting is a 409.
     """
     case = acknowledge_case(session, case_id, current_user.username)
     return CaseSchema.dump(case)
@@ -1709,7 +1734,10 @@ def close_case(
 ):
     """Close case with closure metadata."""
 
-    from core.cases.case_workflow_service import CaseWorkflowService
+    from core.cases.case_workflow_service import (
+        CaseWorkflowService,
+        standing_conclusion,
+    )
 
     # Always through the read check: without it, omitting expected would close
     # a restricted case the caller may not read (#6602). A person may Agree or
@@ -1759,7 +1787,20 @@ def close_case(
         "closed",
         _sync_actor(session, current_user.username),
     )
-    return {"success": True, "closure": CaseClosureInfoSchema.dump(closure)}
+    # A person's conclusion stood over this one's (#7004).
+    stood = data.closure_category not in (
+        ClosureCategory.UNSPECIFIED,
+        closure.closure_category,
+    )
+    return {
+        "success": True,
+        "closure": CaseClosureInfoSchema.dump(closure),
+        **(
+            {"standing_conclusion": standing_conclusion(session, case_id)}
+            if stood
+            else {}
+        ),
+    }
 
 
 @router.post(
