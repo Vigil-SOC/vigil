@@ -479,6 +479,15 @@ async def poll() -> int:
 def _author(session, reply: dict) -> str:
     from core.storage.models import User
 
+    # An account an admin bound to this Slack user wins (#7102).
+    if reply.get("user"):
+        username = session.execute(
+            select(User.username).where(
+                User.slack_user_id == reply["user"], User.is_active.is_(True)
+            )
+        ).scalar()
+        if username:
+            return username[:_NAME_MAX]
     email = (reply.get("email") or "").strip()
     if email:
         username = session.execute(

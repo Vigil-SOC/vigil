@@ -705,6 +705,7 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
                 "reversibility": "reversible",
                 "case_id": case["case_id"],
                 "case_ids": [case["case_id"]],
+                "case_title": case.get("case_title") or case.get("title"),
                 "run_id": None,
                 "closed_case": False,
             }
