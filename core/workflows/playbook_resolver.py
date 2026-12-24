@@ -292,9 +292,31 @@ def _investigate_scope(tool: Dict[str, Any]) -> Dict[str, Any]:
         return tool
     from core.integrations.entity_facts import INVESTIGATE_SCOPE
 
+    params = dict(tool.get("parameters") or {})
+    props = dict(params.get("properties") or {})
+    if "entities" in props:
+        props["entities"] = {
+            **props["entities"],
+            "description": "Internal IP Entity Keys as `ip:<address>`",
+        }
+    if "at" in props:
+        props["at"] = {
+            **props["at"],
+            "description": (
+                "Required ISO 8601 time to answer `ip:` keys for, "
+                "e.g. 2026-12-17T09:00:00Z; a time with no zone is UTC"
+            ),
+        }
+        required = list(params.get("required") or [])
+        if "at" not in required:
+            required.append("at")
+        params["required"] = required
+    if props:
+        params["properties"] = props
     return {
         **tool,
         "description": f"{tool['description'].rstrip()}\n\n{INVESTIGATE_SCOPE}",
+        "parameters": params,
     }
 
 

@@ -53,3 +53,17 @@ export const RECORD_ACCEPT_BODY =
 export function recordAcceptTitle(title: string): string {
   return `Accept: ${title}`
 }
+
+/** What a rejection's reason does, by what is being rejected (`decide_reject`): a run's checkpoint
+ *  hands it to the run when it resumes; a containment keeps it as a note on the target and holds
+ *  the target for 7 days; any other step keeps it on the case. No later run is promised it. */
+export function rejectWords(kind: 'checkpoint' | 'containment' | 'other'): string {
+  switch (kind) {
+    case 'checkpoint':
+      return 'Why? The run reads your reason when it picks up again, and the case Record keeps it.'
+    case 'containment':
+      return 'Why? The case Record keeps your reason, with a note on the target. For 7 days only a person may act on that target here.'
+    default:
+      return 'Why? The case Record keeps your reason.'
+  }
+}

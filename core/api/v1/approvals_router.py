@@ -165,6 +165,32 @@ class ApprovalAttempt(BaseModel):
     unanswered_by: Optional[str] = None
 
 
+class ApprovalInForce(BaseModel):
+    """Whether an act holds now, derived at each read from the row's own result and
+    last reading (#7012). Nothing is stored and no vendor is asked."""
+
+    state: Literal["in_force", "no_longer_in_force", "cant_tell", "not_applicable"] = (
+        Field(
+            description=(
+                "in_force: the tool confirmed it and nothing since says otherwise. "
+                "no_longer_in_force: an undo the tool confirmed. cant_tell: Vigil has no "
+                "reading that says (still running, no way to read it back, no recorded answer). "
+                "not_applicable: nothing lasting, or the step was not carried out by Vigil."
+            )
+        )
+    )
+    words: str = Field(
+        description="The answer in the words the console shows, with its time or reason."
+    )
+    at: Optional[str] = Field(
+        default=None,
+        description="in_force: when Vigil last confirmed it. no_longer_in_force: when it was undone.",
+    )
+    by: Optional[str] = Field(
+        default=None, description="no_longer_in_force: who undid it, when recorded."
+    )
+
+
 class PendingActionResponse(BaseModel):
     """Frozen shape of an approval action.
 
@@ -236,6 +262,18 @@ class PendingActionResponse(BaseModel):
             "whether an attempt has no recorded answer. Null for anything else."
         ),
     )
+    in_force: Optional[ApprovalInForce] = Field(
+        default=None,
+        description="Whether the act holds now. Absent on a restricted placeholder.",
+    )
+    permitted_by: Optional[str] = Field(
+        default=None,
+        description=(
+            "What permitted the act: a person's acceptance, or the autonomy level and "
+            "limits read when a run no person started released it. 'not recorded' on an "
+            "older row; null before it is accepted, and on a restricted placeholder."
+        ),
+    )
     review: Optional[ApprovalReview] = Field(
         default=None,
         description=(
@@ -300,6 +338,10 @@ class NeedsYouJira(BaseModel):
         default_factory=list,
         description="What a close would leave: runs, response work, containment in force, unread alerts.",
     )
+    look: Optional[str] = Field(
+        default=None,
+        description="Why no agent has looked at the resolution: automatic runs are off, a run was on the case, the case was looked at within the hour, a Parallel Run is on, Vigil could not check whether one is, or the queued look has not started.",
+    )
 
 
 class NeedsYouItem(BaseModel):
@@ -328,6 +370,10 @@ class NeedsYouItem(BaseModel):
     reversibility: Literal["reversible", "irreversible"]
     case_id: Optional[str] = Field(
         default=None, description="The first of case_ids: the case that asked."
+    )
+    case_title: Optional[str] = Field(
+        default=None,
+        description="The title of case_id, when readable. Absent on caseless items and restricted placeholders.",
     )
     case_ids: List[str] = Field(
         default_factory=list,

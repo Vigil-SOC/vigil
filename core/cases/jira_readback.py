@@ -12,7 +12,9 @@ Cursor keys, plain JSON: ``history_id``, ``comment_id``, ``updated``, ``status``
 ``resolver``, ``resolver_account_type`` (absent on Data Center), ``resolver_is_vigil``
 (null when unreadable), ``resolved_at``. ``reopened_at`` once a resolution was cleared,
 ``kept_open`` {``by``, ``at``, ``history_id``}, ``unreadable_since``, and ``look``
-{``history_id``, ``at``} (written elsewhere).
+{``history_id``, ``at``, ``refused``}: the look queued for a new resolution (#6945), when
+it was queued, and why none was when a gate refused (``off``, ``live``, ``recent``, ``hold``,
+``unreadable``); a refusal keeps the ``at`` of the look before it.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 
@@ -45,6 +47,8 @@ RESOLUTION = "case.jira.resolution"
 _NAME_MAX = 100
 # An unreadable issue is surfaced once it has been unreadable this long.
 UNREADABLE_AFTER = timedelta(days=1)
+# A case is looked at once an hour: a second resolution inside it goes to a person.
+LOOK_EVERY = timedelta(hours=1)
 # Vigil's own Jira account id, read once per process (with the credentials it was
 # read with); a failed read is not kept.
 _account: Optional[tuple[tuple[str, str], str]] = None
@@ -131,8 +135,10 @@ def fetch_issue(url: str, auth: tuple[str, str], key: str) -> dict[str, Any]:
     return response.json()
 
 
-def poll() -> int:
-    """Read every open case's link once; returns how many were read. A failed read waits for the next tick."""
+def poll(automatic_runs: Callable[[], bool]) -> int:
+    """Read every open case's link once; returns how many were read. A failed read
+    waits for the next tick. ``automatic_runs`` says whether the daemon launches runs.
+    """
     jira = resolve(JIRA)
     url, username, token = jira.get("url"), jira.get("username"), jira.get("api_token")
     if not all([url, username, token]):
@@ -157,7 +163,7 @@ def poll() -> int:
             except Exception as exc:  # noqa: BLE001
                 _mark_unreadable(link_id, key, exc)
                 continue
-            _apply(link_id, issue, mapping, account)
+            _apply(link_id, issue, mapping, account, automatic_runs)
             read += 1
         # One issue's failure is not the tick's.
         except Exception as exc:  # noqa: BLE001
@@ -200,7 +206,11 @@ def _latest_resolution(histories: list[dict]) -> Optional[dict]:
 
 
 def _apply(
-    link_id: int, issue: dict, mapping: dict[str, str], account: Optional[str]
+    link_id: int,
+    issue: dict,
+    mapping: dict[str, str],
+    account: Optional[str],
+    automatic_runs: Callable[[], bool],
 ) -> None:
     """Record what is new on one issue, in one transaction with its cursor."""
     from core.cases.case_collaboration_service import CaseCollaborationService
@@ -283,7 +293,15 @@ def _apply(
 
         status = fields.get("status") or {}
         _record_resolution(
-            session, cursor, case_id, key, fields, histories, mapping, account
+            session,
+            cursor,
+            case_id,
+            key,
+            fields,
+            histories,
+            mapping,
+            account,
+            (case.priority, automatic_runs),
         )
         cursor["updated"] = fields.get("updated")
         cursor["status"] = status.get("name")
@@ -328,9 +346,11 @@ def resolved_as(
 
 
 def _record_resolution(
-    session, cursor, case_id, key, fields, histories, mapping, account
+    session, cursor, case_id, key, fields, histories, mapping, account, look
 ) -> None:
-    """Keep the issue's resolution in ``cursor``, and note a new or withdrawn one."""
+    """Keep the issue's resolution in ``cursor``, note a new or withdrawn one, and
+    queue the one look at the case a new one starts (``look``: priority, automatic_runs).
+    """
     found = resolved_as(fields, histories, account)
     was = cursor.get("resolution")
 
@@ -385,6 +405,49 @@ def _record_resolution(
             cursor["resolved_at"],
             **({"category": mapped} if mapped else {}),
         )
+        _queue_look(session, cursor, case_id, *look)
+
+
+def _look_refused(session, case_id, automatic_runs) -> Optional[str]:
+    """Why no look is queued now, from the first gate that refuses; None when none does."""
+    from core.cases.case_records_service import run_liveness
+    from core.memory import parallel_hold
+
+    if not automatic_runs():
+        return "off"
+    if run_liveness(session, [case_id]).get(case_id):
+        return "live"
+    now = utcnow()
+    # The hour is the case's: any of its issues may have been looked at.
+    for (raw,) in session.query(CaseExternalLink.cursor).filter(
+        CaseExternalLink.case_id == case_id, CaseExternalLink.system == SYSTEM
+    ):
+        at = when((cursor_of(raw).get("look") or {}).get("at"))
+        if at is not None and now - at < LOOK_EVERY:
+            return "recent"
+    hold = parallel_hold.current()
+    if hold is None:
+        return None
+    return "hold" if hold.run_id else "unreadable"  # unreadable: held everything
+
+
+def _queue_look(session, cursor, case_id, priority, automatic_runs) -> None:
+    """Queue one review of the case for the resolution just recorded. With no route
+    the drain runs its fallback workflow, the built-in investigation, which can read
+    the ticket. What a refusing gate or a queued look leaves is ``cursor["look"]``."""
+    from core.storage.intake_queue import intake_severity_band, queue_case_review
+
+    look = {"history_id": cursor.get("resolution_history_id")}
+    # A refusal keeps when the case was last looked at, which the next gate reads.
+    if (cursor.get("look") or {}).get("at"):
+        look["at"] = cursor["look"]["at"]
+    if refused := _look_refused(session, case_id, automatic_runs):
+        cursor["look"] = {**look, "refused": refused}
+        return
+    queue_case_review(
+        session, case_id, [], intake_severity_band(None, priority=priority)
+    )
+    cursor["look"] = {**look, "at": _stamp()}
 
 
 # What a reopen withdraws from the cursor; ``kept_open`` and ``look`` stay.

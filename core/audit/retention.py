@@ -111,6 +111,12 @@ def free_identifiers(session, principal_id: str) -> None:
     them. Plain SQL: an upgrade step runs it on its own connection too."""
     if not _table(session, "users"):
         return
+    # The Slack member ID is freed too (#7102); absent before 0203.
+    slack = (
+        ", slack_user_id = NULL"
+        if "slack_user_id" in _columns(session, "users")
+        else ""
+    )
     params = {
         "id": principal_id,
         "prefix": ERASED_PREFIX,
@@ -125,11 +131,11 @@ def free_identifiers(session, principal_id: str) -> None:
     if username and username != trail.SYSTEM and not is_erased(username, principal_id):
         _rename_records(session, username, principal_id)
     session.execute(
-        text("""
+        text(f"""
             UPDATE public.users SET
                 username = :prefix || principal_id,
                 email = :prefix || principal_id || '@' || :domain,
-                full_name = :name
+                full_name = :name{slack}
             WHERE principal_id = :id
             """),
         params,
