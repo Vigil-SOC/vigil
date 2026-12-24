@@ -137,7 +137,8 @@ def fetch_issue(url: str, auth: tuple[str, str], key: str) -> dict[str, Any]:
 
 def poll(automatic_runs: Callable[[], bool]) -> int:
     """Read every open case's link once; returns how many were read. A failed read
-    waits for the next tick. ``automatic_runs`` says whether the daemon launches runs."""
+    waits for the next tick. ``automatic_runs`` says whether the daemon launches runs.
+    """
     jira = resolve(JIRA)
     url, username, token = jira.get("url"), jira.get("username"), jira.get("api_token")
     if not all([url, username, token]):
@@ -348,7 +349,8 @@ def _record_resolution(
     session, cursor, case_id, key, fields, histories, mapping, account, look
 ) -> None:
     """Keep the issue's resolution in ``cursor``, note a new or withdrawn one, and
-    queue the one look at the case a new one starts (``look``: priority, automatic_runs)."""
+    queue the one look at the case a new one starts (``look``: priority, automatic_runs).
+    """
     found = resolved_as(fields, histories, account)
     was = cursor.get("resolution")
 
