@@ -3,16 +3,20 @@ import { INVESTIGATION_STATUSES, INVESTIGATION_STATUS_PROPS } from './sharedFact
 
 export type PillTone = 'idle' | 'live' | 'needs' | 'closed'
 
-const IDLE_CASE = new Set(['new', 'open', 'investigating'])
+// A parked run nobody is asked about reads as Idle: Needs you alone says a person is waited on.
+const IDLE_CASE: ReadonlySet<string> = new Set([
+  'new', 'open', 'investigating',
+  ...INVESTIGATION_STATUSES.filter((s) => INVESTIGATION_STATUS_PROPS[s].parked),
+])
 // A live case state an agent is on, not one parked on a person: from the declared statuses.
 const LIVE: ReadonlySet<string> = new Set(
   INVESTIGATION_STATUSES.filter((s) => INVESTIGATION_STATUS_PROPS[s].live && !INVESTIGATION_STATUS_PROPS[s].parked),
 )
 export const agentWorking = (state: string): boolean => LIVE.has(state)
 
-/** Colour pair and word for a case's combined state; any state shows Needs you while a decision is pending. */
+/** Colour pair and word for a case's combined state; Needs you only when the needs-you read lists the case. */
 export function statePill(state: string, needs = false): { tone: PillTone; label: string } {
-  if (needs || state === 'waiting_approval') return { tone: 'needs', label: 'Needs you' }
+  if (needs) return { tone: 'needs', label: 'Needs you' }
   if (state === 'closed') return { tone: 'closed', label: 'Closed' }
   if (IDLE_CASE.has(state)) return { tone: 'idle', label: 'Idle' }
   const word = state.replace(/_/g, ' ')
