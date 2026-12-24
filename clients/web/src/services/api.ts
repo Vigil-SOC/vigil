@@ -1039,9 +1039,9 @@ export const configApi = {
     unclaimed_alarm_minutes: number
     workdir_base: string
   }) => {
-    // GET also carries profiles, defaults and bounds; none are stored
+    // GET also carries profiles, defaults, bounds and paging; none are stored
     const rest: Record<string, unknown> = { ...data }
-    for (const key of ['profiles', 'defaults', 'bounds']) delete rest[key]
+    for (const key of ['profiles', 'defaults', 'bounds', 'paging']) delete rest[key]
     return afterWrite('orchestrator', api.post('/config/orchestrator', rest))
   },
 }

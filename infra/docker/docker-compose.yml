@@ -372,6 +372,8 @@ services:
       # localhost, is this container. Without --profile daemon the name doesn't
       # resolve, which the checks report as not running.
       DAEMON_HEALTH_HOST: soc-daemon
+      # The daemon pages; the case page and Settings say when paging is off (#7020).
+      DAEMON_PAGERDUTY_ENABLED: ${DAEMON_PAGERDUTY_ENABLED:-false}
       # MCP servers run in mcp-runner, not here (#2303). The token comes from the
       # file mcp-runner-token writes unless MCP_RUNNER_TOKEN is set.
       MCP_RUNNER_URL: http://mcp-runner:6991

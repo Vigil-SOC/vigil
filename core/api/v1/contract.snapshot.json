@@ -1166,6 +1166,28 @@
             ],
             "title": "Ended How"
           },
+          "follow_up_due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follow Up Due At"
+          },
+          "followed_up_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Followed Up At"
+          },
           "holder": {
             "anyOf": [
               {
@@ -1176,6 +1198,11 @@
               }
             ],
             "title": "Holder"
+          },
+          "late": {
+            "default": false,
+            "title": "Late",
+            "type": "boolean"
           },
           "opened_at": {
             "anyOf": [
@@ -1198,6 +1225,34 @@
               }
             ],
             "title": "Owes"
+          },
+          "page_failed": {
+            "default": false,
+            "title": "Page Failed",
+            "type": "boolean"
+          },
+          "page_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owed",
+                  "sending",
+                  "sent",
+                  "failed",
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page State"
+          },
+          "paging": {
+            "default": false,
+            "title": "Paging",
+            "type": "boolean"
           },
           "state": {
             "enum": [

@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type React
 import { parseUtc, utcDay, utcWhen } from '../../shared/utc'
 import { UtcTime } from '../../shared/UtcTime'
 import { spanText } from '../../shared/duration'
+import { PAGING_OFF } from '../../shared/paging'
 import { Link } from 'react-router-dom'
 import { CopyButton } from '../../shared/CopyButton'
 import { analyticsApi, approvalsApi, auditApi, autonomyApi, casesApi, orchestratorApi, workflowApi, type CaseRecordRow, type Ceiling, type NeedsYouItem, type WorkflowAgreement } from '../../services/api'
@@ -2329,6 +2330,13 @@ export function CasePage({
                     ? `waiting for ${alarm.owes} to acknowledge it`
                     : 'nobody has claimed it'}
                 {alarmAgo && ` · opened ${alarmAgo} ago`}
+                {alarmWaits && alarm.follow_up_due_at && ` · follow-up due ${utcWhen(alarm.follow_up_due_at) ?? alarm.follow_up_due_at} UTC`}
+                {alarmWaits && alarm.followed_up_at && ` · followed up ${spanText(Math.round((Date.now() - (parseUtc(alarm.followed_up_at)?.getTime() ?? Date.now())) / 1000))} ago${alarm.late ? ', late: Vigil was down when it fell due' : ''}`}
+              </p>
+            )}
+            {alarm && ((alarmWaits && !alarm.paging) || alarm.page_failed) && (
+              <p className="case-handoff case-alarm">
+                {alarm.page_failed ? <span className="err">A PagerDuty page or resolve failed; Vigil retries it each minute.</span> : `${PAGING_OFF}.`}
               </p>
             )}
             <RecordOutageBanner />

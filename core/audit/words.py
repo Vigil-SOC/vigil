@@ -233,6 +233,24 @@ _ALARM_TOLD = {
     "team": "its team",
     "leads": "the people who manage teams",
 }
+_ALARM_CHAT = {
+    "delivered": "Posted {} to chat",
+    "not_delivered": "Could not post {} to chat",
+    "restricted": "Posted {} nowhere: a restricted case gets no chat",
+    "off": "Posted {} nowhere: chat is off",
+}
+_ALARM_SENT = {
+    "page_sent": "Paged PagerDuty: nobody took the attack in time",
+    "page_failed": "Could not page PagerDuty; Vigil retries each minute",
+    "page_off": "Paged nobody: paging is off",
+    "resolve_sent": "Resolved the PagerDuty incident",
+    "resolve_failed": "Could not resolve the PagerDuty incident; Vigil retries each minute",
+    "resolve_off": "Left the PagerDuty incident: paging is off",
+    "timer_cancelled": "Stopped the alarm's timer: the timer is set to 0",
+    "timer_restarted": "Started the alarm's timer again: the timer was turned back on",
+    "holder_lost": "Started the alarm's timer again: whoever had the attack no longer can",
+    "no_lead": "Could tell no SOC lead: nobody who manages teams reads the case",
+}
 _ALARM_ENDED = {
     "claimed": "the case was claimed",
     "acknowledged": "its owner acknowledged it",
@@ -248,6 +266,21 @@ def _alarm(p: Mapping[str, Any]) -> str:
         return "Opened an alarm for a confirmed attack"
     if event == "evidence":
         return "Confirmed the attack again on new evidence"
+    if event == "followed_up":
+        late = (
+            " late, Vigil having been down when it fell due"
+            if p.get("sent_late")
+            else ""
+        )
+        return f"Followed up{late}: told its owner, team and SOC leads nobody took it"
+    if event == "chat":
+        about = {"opened": "the alarm", "followed_up": "the follow-up"}.get(
+            str(p.get("about")), "the alarm's ending"
+        )
+        said = _ALARM_CHAT.get(str(p.get("outcome")), "Tried to post {} to chat")
+        return said.format(about)
+    if event in _ALARM_SENT:
+        return _ALARM_SENT[str(event)]
     if event == "notified":
         told = _ALARM_TOLD.get(str(p.get("who")), "people")
         return f"Told {told} about the alarm"

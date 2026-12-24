@@ -154,6 +154,16 @@ class CaseAlarmView(BaseModel):
     holder: Optional[str] = None
     ended_how: Optional[Literal["claimed", "acknowledged", "closed", "cleared"]] = None
     ended_by: Optional[str] = None
+    # The follow-up (#7020): when the running timer falls due, else None; the
+    # last follow-up and whether it went late (Vigil was down past due).
+    follow_up_due_at: OptDateTime = None
+    followed_up_at: OptDateTime = None
+    late: bool = False
+    page_state: Optional[Literal["owed", "sending", "sent", "failed", "off"]] = None
+    # A page or a resolve failed and is retried each tick.
+    page_failed: bool = False
+    # Whether PagerDuty would be paged: connected, keyed and DAEMON_PAGERDUTY_ENABLED.
+    paging: bool = False
 
 
 class CaseQueueItem(BaseModel):

@@ -599,12 +599,13 @@ export type OrchestratorBounds = Partial<Record<keyof OrchestratorConfig, Orches
  * They are not stored.
  */
 export function stripOrchestratorProfiles<T>(
-  data: T & { profiles?: unknown; defaults?: unknown; bounds?: unknown },
+  data: T & { profiles?: unknown; defaults?: unknown; bounds?: unknown; paging?: unknown },
 ): T {
   const rest = { ...data }
   delete rest.profiles
   delete rest.defaults
   delete rest.bounds
+  delete rest.paging
   return rest
 }
 
@@ -647,6 +648,8 @@ export function useOrchestrator() {
   const [defaults, setDefaults] = useState<OrchestratorConfig | null>(null)
   const [bounds, setBounds] = useState<OrchestratorBounds>({})
   const [profiles, setProfiles] = useState<InvestigationProfiles>({})
+  // Whether an unclaimed attack's follow-up would page PagerDuty (#7020)
+  const [paging, setPaging] = useState<boolean | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
@@ -658,12 +661,14 @@ export function useOrchestrator() {
       .getOrchestrator()
       .then((cfgRes) => {
         if (cancelled) return
-        const { profiles: nextProfiles, defaults: nextDefaults, bounds: nextBounds, ...rest } =
+        const { profiles: nextProfiles, defaults: nextDefaults, bounds: nextBounds, paging: nextPaging, ...rest } =
           cfgRes.data as OrchestratorConfig & {
             profiles?: InvestigationProfiles
             defaults?: OrchestratorConfig
             bounds?: OrchestratorBounds
+            paging?: boolean
           }
+        setPaging(nextPaging ?? null)
         setProfiles(nextProfiles ?? {})
         setDefaults(nextDefaults ?? null)
         setBounds(nextBounds ?? {})
@@ -684,7 +689,7 @@ export function useOrchestrator() {
     [],
   )
 
-  return { config, setConfig, defaults, bounds, profiles, phase, reload, save, purgeAll }
+  return { config, setConfig, defaults, bounds, profiles, paging, phase, reload, save, purgeAll }
 }
 
 export const AUTONOMY_CHANGED = 'vigil:autonomy-changed'

@@ -14014,12 +14014,33 @@ export interface components {
             ended_by?: string | null;
             /** Ended How */
             ended_how?: ("claimed" | "acknowledged" | "closed" | "cleared") | null;
+            /** Follow Up Due At */
+            follow_up_due_at?: string | null;
+            /** Followed Up At */
+            followed_up_at?: string | null;
             /** Holder */
             holder?: string | null;
+            /**
+             * Late
+             * @default false
+             */
+            late: boolean;
             /** Opened At */
             opened_at?: string | null;
             /** Owes */
             owes?: string | null;
+            /**
+             * Page Failed
+             * @default false
+             */
+            page_failed: boolean;
+            /** Page State */
+            page_state?: ("owed" | "sending" | "sent" | "failed" | "off") | null;
+            /**
+             * Paging
+             * @default false
+             */
+            paging: boolean;
             /**
              * State
              * @enum {string}
@@ -19998,6 +20019,11 @@ export interface components {
              * @default 20
              */
             max_total_hourly_cost: number;
+            /**
+             * Paging
+             * @default false
+             */
+            paging: boolean;
             profiles: components["schemas"]["InvestigationProfiles"];
             /**
              * Stale Threshold
