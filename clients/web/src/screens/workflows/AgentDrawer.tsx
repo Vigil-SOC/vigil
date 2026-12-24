@@ -3,15 +3,19 @@ import { Icon } from '../../shared/icons'
 import { OverlayPortal } from '../../shared/ui'
 import { agentsApi } from '../../services/api'
 import { errMsg } from './runRead'
+import { readRefused } from './refused'
 
 /** A built-in, read only: what it is and the tools it may use. */
 function BuiltIn({ agentId }: { agentId: string }) {
   const [agent, setAgent] = useState<{ name?: string; description?: string; manifest?: string; recommended_tools?: string[] } | null>(null)
   const [err, setErr] = useState<string | null>(null)
   useEffect(() => {
-    agentsApi.getAgent(agentId).then((r) => setAgent(r.data)).catch((e) => setErr(errMsg(e)))
+    agentsApi.getAgent(agentId).then((r) => setAgent(r.data)).catch((e) => {
+      const no = readRefused(e, 'agents')
+      setErr(no ? `This agent is not shown. ${no}` : `Couldn’t load agent: ${errMsg(e)}`)
+    })
   }, [agentId])
-  if (!agent) return err ? <div className="vg-side-err">Couldn’t load agent: {err}</div> : <p className="text-[13px] text-tx-3">Loading agent…</p>
+  if (!agent) return err ? <div className="vg-side-err">{err}</div> : <p className="text-[13px] text-tx-3">Loading agent…</p>
   return (
     <>
       {agent.description && <p className="text-[13px] leading-[1.5] text-tx-1">{agent.description}</p>}

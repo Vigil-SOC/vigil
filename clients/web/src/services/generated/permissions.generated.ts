@@ -651,6 +651,8 @@ export const HIDDEN_IDENTITY_ROUTES: ReadonlySet<string> = new Set([
   "get /api/mcp/oauth/{server_name}/callback",
   "get /api/notices",
   "get /api/oauth/authorizations/{request_id}",
+  "get /api/overview",
+  "get /api/overview/alerts/{finding_id}",
   "get /api/tokens",
   "get /api/v1/cases",
   "get /api/v1/cases/owners",

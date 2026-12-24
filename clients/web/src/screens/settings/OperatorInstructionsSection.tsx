@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { configApi } from '../../services/api'
 import { useAuth } from '../../contexts/AuthContext'
-import { errorText } from '../../shared/errorText'
+import { AccessNote, CHANGES_PLATFORM, readFailure, useWriteFailure } from './access'
 import { Icon } from '../../shared/icons'
 import { SettingsCard } from '../../shared/ui'
 import type { SectionProps } from './types'
@@ -22,12 +22,15 @@ const bytes = (text: string) => new TextEncoder().encode(text).length
  * every model call an agent run makes (investigations, hunts, root cause, compose phases, Ask Vigil).
  * Runs started after a save carry it; a run in progress keeps what it started with. */
 export default function OperatorInstructionsSection({ notify }: SectionProps) {
-  const { hasPermission } = useAuth()
-  const canEdit = hasPermission('platform.write')
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canEdit = can('post /api/config/operator-instructions')
   const [saved, setSaved] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [max, setMax] = useState(8192)
-  const [failed, setFailed] = useState<string | null>(null)
+  const [failed, setFailed] = useState<{ text: string; refused: boolean } | null>(null)
+  // a save refused for a missing permission: the typed text stays, with no Save to retry it
+  const [lost, setLost] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -39,7 +42,7 @@ export default function OperatorInstructionsSection({ notify }: SectionProps) {
         setDraft(data.text)
         setMax(data.max_bytes)
       })
-      .catch((e) => { if (live) setFailed(errorText(e, 'Could not load the operator instructions. Reload to try again.')) })
+      .catch((e) => { if (live) setFailed(readFailure(e, 'The operator instructions are not shown: your role can’t read them.', 'Could not load the operator instructions. Reload to try again.')) })
     return () => { live = false }
   }, [])
 
@@ -56,7 +59,9 @@ export default function OperatorInstructionsSection({ notify }: SectionProps) {
       setDraft(data.text)
       notify('ok', data.text ? 'Operator instructions saved. Runs started from now on follow them.' : 'Operator instructions cleared.')
     } catch (e) {
-      notify('err', errorText(e, 'Failed to save the operator instructions.'))
+      const { text, refused } = writeFailure(e, 'Your role can no longer change the operator instructions. What you typed was not saved; it stays below so you can copy it.', 'Failed to save the operator instructions.')
+      if (refused) setLost(text)
+      notify('err', text)
     } finally {
       setSaving(false)
     }
@@ -75,10 +80,17 @@ export default function OperatorInstructionsSection({ notify }: SectionProps) {
         </>
       )}
     >
-      {failed && (
+      {failed?.refused && <p className="text-sm text-tx-3">{failed.text}</p>}
+      {failed && !failed.refused && (
         <div className="settings-banner err">
           <Icon name="alert" size={14} />
-          <span>{failed}</span>
+          <span>{failed.text}</span>
+        </div>
+      )}
+      {lost && !canEdit && (
+        <div className="settings-banner warn" role="alert">
+          <Icon name="alert" size={14} />
+          <span>{lost}</span>
         </div>
       )}
       {saved === null && !failed && <p className="text-sm text-tx-3">Loading…</p>}
@@ -108,11 +120,10 @@ export default function OperatorInstructionsSection({ notify }: SectionProps) {
             />
             <span id="oi-hint" className={`field-hint${over ? ' err' : ''}`}>
               {used.toLocaleString()} of {max.toLocaleString()} bytes.{' '}
-              {canEdit
-                ? 'They change how agents write and what they emphasise. Tool grants, approvals and the autonomy ceiling are enforced whatever they say.'
-                : 'Only an administrator can change these.'}
+              They change how agents write and what they emphasise. Tool grants, approvals and the autonomy ceiling are enforced whatever they say.
             </span>
           </div>
+          {!canEdit && <AccessNote>{CHANGES_PLATFORM}</AccessNote>}
         </div>
       )}
     </SettingsCard>

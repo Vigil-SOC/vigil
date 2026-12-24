@@ -37,7 +37,7 @@ from core.cases.closure import (
 )
 from core.detections.inventory.accurate import MIN_JUDGED, _closes, verdict_of
 from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
-from core.storage.models import Finding
+from core.storage.models import Case, Finding
 from core.storage.models.auth import Principal
 from core.storage.models.base import case_findings
 from core.storage.models.case_entities import CaseClosureInfo
@@ -211,6 +211,10 @@ def _count_closes(session: Session, start: datetime, end: datetime, *extra) -> i
             CaseClosureInfo.closed_at < end,
             CaseClosureInfo.close_channel.in_(PERSON_CHANNELS),
             CaseClosureInfo.closure_category.in_(_DETERMINED),
+            # A reopen may keep a person's category (#7004): closed cases only.
+            exists().where(
+                Case.case_id == CaseClosureInfo.case_id, Case.status == "closed"
+            ),
             ~sample,
             *extra,
         )

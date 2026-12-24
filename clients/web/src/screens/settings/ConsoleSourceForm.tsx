@@ -4,7 +4,7 @@
 // left blank keeps its template and a blank credential keeps its stored value.
 import { useState } from 'react'
 import { configApi, type DeclaredSource, type DeclaredSources } from '../../services/api'
-import { errorText } from '../../shared/errorText'
+import { useWriteFailure } from './access'
 import { PasswordInput, TextInput } from '../../shared/ui'
 
 type HeaderRow = { name: string; value: string; kept: boolean }
@@ -34,6 +34,9 @@ export default function ConsoleSourceForm({
     source ? source.credentials.map((c) => ({ field: c.field, value: '', set: c.set })) : [],
   )
   const [saving, setSaving] = useState(false)
+  // refused for a missing permission: the form and what was typed stay, with no Save to retry it
+  const [refused, setRefused] = useState<string | null>(null)
+  const writeFailure = useWriteFailure()
 
   const setHeader = (i: number, patch: Partial<HeaderRow>) =>
     setHeaders((rows) => rows.map((r, j) => (j === i ? { ...r, ...patch } : r)))
@@ -60,7 +63,11 @@ export default function ConsoleSourceForm({
         notify('ok', `${name.trim()}: ${source ? 'saved' : 'added'}. It connects in a few seconds.`)
         onSaved(res.data)
       })
-      .catch((e) => notify('err', errorText(e, `${name.trim() || 'The source'} was not saved.`)))
+      .catch((e) => {
+        const failure = writeFailure(e, 'Your role can no longer add or change sources. What you typed was not saved.', `${name.trim() || 'The source'} was not saved.`)
+        if (failure.refused) setRefused(failure.text)
+        notify('err', failure.text)
+      })
       .finally(() => setSaving(false))
   }
 
@@ -143,7 +150,8 @@ export default function ConsoleSourceForm({
       </div>
 
       <div className="flex flex-wrap items-center gap-2.5 mt-1">
-        <button className="btn primary" type="submit" disabled={saving || !name.trim() || !url.trim()}>
+        {refused && <span className="src-meta" role="alert">{refused}</span>}
+        <button className="btn primary" type="submit" disabled={saving || !!refused || !name.trim() || !url.trim()}>
           {saving ? 'Saving…' : source ? 'Save' : 'Add source'}
         </button>
         <button className="btn ghost" type="button" onClick={onCancel} disabled={saving}>

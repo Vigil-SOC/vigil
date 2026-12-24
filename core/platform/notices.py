@@ -293,7 +293,7 @@ def _finish(notice_id: int, *, sent: bool, error: Optional[str] = None) -> None:
                 return
             meta = dict(row.notification_metadata or {})
             if error:
-                failed = (row.user_id, row.notification_type)
+                failed = (row.user_id, row.notification_type, meta.get("case_id"))
                 meta["mail"] = _MAIL_FAILED
                 meta["mail_error"] = error
             else:
@@ -317,20 +317,29 @@ def _finish(notice_id: int, *, sent: bool, error: Optional[str] = None) -> None:
         ).start()
 
 
-def _record_mail_failed(principal: str, kind: str, error: str) -> None:
+def _record_mail_failed(
+    principal: str, kind: str, case_id: Optional[str], error: str
+) -> None:
     """A notice's email that could not be sent: who, which kind, the error's type.
 
-    Best effort and never held: a trail that is refusing must not make this
-    fail again through the alert notice's own email.
+    An alarm's goes on its case's record (#7019). Best effort and never held: a
+    trail that is refusing must not make this fail again through the alert
+    notice's own email.
     """
+    alarm = kind == "case_alarm" and isinstance(case_id, str)
     try:
         with get_db_manager().session_scope() as session:
             if trail.in_use(session):
                 trail.append(
                     session,
                     {
-                        trail.ACTION: "notice.email_failed",
+                        trail.ACTION: "case.alarm" if alarm else "notice.email_failed",
                         trail.ACTOR: trail.SYSTEM,
+                        **(
+                            {"case_id": case_id, "event": "email_failed"}
+                            if alarm
+                            else {}
+                        ),
                         "principal": principal,
                         "kind": kind,
                         "error": error,
@@ -462,6 +471,20 @@ def listing(user: User) -> Dict[str, Any]:
             "total": total,
             "conditions": conditions(user),
         }
+
+
+def end_notices(session: Session, ids: List[int], line: str) -> None:
+    """Mark these notices read for whoever holds them, and add ``line`` saying how
+    what they were about ended (#7019). In the caller's transaction."""
+    if not ids:
+        return
+    now = utcnow()
+    for row in session.query(CaseNotification).filter(
+        CaseNotification.notification_id.in_(ids)
+    ):
+        row.message = f"{row.message}\n{line}"
+        if not row.is_read:
+            row.is_read, row.read_at = True, now
 
 
 def mark_read(user: User, ids: Optional[List[int]] = None) -> Dict[str, Any]:

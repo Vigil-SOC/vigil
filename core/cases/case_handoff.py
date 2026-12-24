@@ -23,7 +23,7 @@ from core.auth.permissions import (
     missing_permission,
     permission_refusal,
 )
-from core.cases import case_trail
+from core.cases import case_alarm, case_trail
 from core.cases.agent_closure import (
     actor_identity,
     close_channel,
@@ -491,8 +491,31 @@ def move_case(
     return case
 
 
+def _off_team(session: Session, case_id: str, team_name: str, user: User):
+    """A claim by someone not on the case's team, naming what they may do instead."""
+    can = [
+        text
+        for permission, text in (
+            ("cases.move", "move the case to your team and claim it"),
+            ("cases.assign", f"assign someone on {team_name}"),
+        )
+        if missing_permission(user.user_id, permission, session) is None
+    ]
+    instead = (
+        f"You can {' or '.join(can)}."
+        if can
+        else f"Ask someone on {team_name}, or someone who can move or assign cases."
+    )
+    return MoveRefused(
+        f"You're not on {team_name}, so you can't claim case {case_id}. {instead}",
+        400,
+        "OWNER_OFF_TEAM",
+    )
+
+
 def claim_case(session: Session, case_id: str, user: User):
-    """Assign to me: a current member takes an unowned or stale case."""
+    """Assign to me: a current member takes an unowned or stale case, or, with
+    cases.assign, one whose owner has not acknowledged its confirmed attack."""
     if (
         user.service_account
         or owner_states(session, [user.username]).get(user.username) != CURRENT
@@ -501,10 +524,14 @@ def claim_case(session: Session, case_id: str, user: User):
     case = _taken(session, case_id)  # an owner change: sealed when closed
     team_name = case.team.name if case.team is not None else case.team_id
     if not _member(session, user.username, case.team_id):
-        raise OwnerOffTeam(case_id, team_name)
+        raise _off_team(session, case_id, team_name, user)
     stored = _blank(case.assignee)
+    displaced = None
     if stored and owner_states(session, [stored]).get(stored) == CURRENT:
-        raise MoveRefused(f"Already claimed by {stored}.", 409, "ALREADY_CLAIMED")
+        if stored == user.username or not case_alarm.owed_by(session, case, stored):
+            raise MoveRefused(f"Already claimed by {stored}.", 409, "ALREADY_CLAIMED")
+        deny_unless(user.user_id, "cases.assign", session)
+        displaced = stored
     require_owner_can_write(session, user.username)
     require_owner_reads(session, case, user.username)
     case.assignee = user.username
@@ -519,15 +546,30 @@ def claim_case(session: Session, case_id: str, user: User):
         new=user.username,
         owner_changed=True,
     )
+    case_alarm.on_claim(session, case, user.username, displaced)
+    if displaced:
+        principal_id = session.scalar(
+            select(User.principal_id).where(User.username == displaced)
+        )
+        if principal_id is not None:
+            _notice_after_commit(
+                session,
+                principal_id,
+                case_id,
+                f"{user.username} claimed this case: its confirmed attack was "
+                "waiting on your acknowledgment.",
+            )
     logger.info("Claimed case %s", case_id)
     return case
 
 
 def acknowledge_case(session: Session, case_id: str, username: str) -> Case:
-    """The owner acknowledges the handoff that gave them this case.
+    """The owner acknowledges whatever they owe on this case: the handoff that
+    gave it to them, a confirmed attack, or new evidence of one (#7019).
 
-    Locks the row, clears the live handoff, and records one ``case.acknowledge``.
-    Someone other than the owner is refused; nothing pending is a 409.
+    Locks the row, clears the live handoff, ends the alarm waiting on them, and
+    records one ``case.acknowledge``. Someone other than the owner is refused;
+    nothing pending is a 409.
     """
     # Nothing waits on a closed case's owner, which the check below answers.
     case = _taken(session, case_id, OPEN)
@@ -538,22 +580,27 @@ def acknowledge_case(session: Session, case_id: str, username: str) -> Case:
             f"{held}: only its owner can acknowledge it.", 403, "NOT_CASE_OWNER"
         )
     handoff = live_handoff(case.handoff, case.assignee, case.status)
-    if handoff is None:
+    attack = case_alarm.owed_by(session, case, username)
+    if handoff is None and not attack:
         raise MoveRefused(
             "Nothing is waiting for your acknowledgment on this case.",
             409,
             "NOTHING_TO_ACKNOWLEDGE",
         )
-    due = handoff_due(handoff, unclaimed_alarm_minutes(session))
+    due = handoff_due(handoff, unclaimed_alarm_minutes(session)) if handoff else None
     case.handoff = None
     session.flush()
     _append(
         session,
         case_trail.ACKNOWLEDGE,
         case_id,
-        operator_text=f"handed over by {handoff.get('hander')}",
+        operator_text=(
+            f"handed over by {handoff.get('hander')}" if handoff else "confirmed attack"
+        ),
         overdue=due is not None and utcnow() >= due,
     )
+    if attack:
+        case_alarm.on_acknowledge(session, case, username)
     logger.info("Acknowledged case %s", case_id)
     return case
 
@@ -732,13 +779,20 @@ def record_handoff_chat(case_id: str, outcome: str) -> None:
             case.handoff = {**live, "chat": outcome}
 
 
-def record_reopen(session: Session, case_id: str, reason: Optional[str]) -> None:
+def record_reopen(
+    session: Session,
+    case_id: str,
+    reason: Optional[str],
+    *,
+    kept: Optional[bool] = None,
+) -> None:
     """The reopen's one ``case.reopen`` entry, naming the reopener (#7003).
 
     The reason sits beside the hash; the payload says whether one was given,
     and the channel it came through. A case whose team is archived lands on the
     default team, owner kept, in this same entry (``team_archived``): the only
-    team change nobody chose.
+    team change nobody chose. ``kept`` is whether a person's conclusion that
+    stood was kept through the reopen (#7004); None when none stood.
     """
     reason = (reason or "").strip() or None
     moved: dict = {}
@@ -769,6 +823,7 @@ def record_reopen(session: Session, case_id: str, reason: Optional[str]) -> None
         operator_text=reason,
         reason_given=reason is not None,
         channel=close_channel(),
+        **({"conclusion_kept": kept} if kept is not None else {}),
         **moved,
     )
 

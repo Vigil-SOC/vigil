@@ -61,10 +61,20 @@ CLOSED_RESPONSE: dict = {
 }
 
 
+class StandingConclusion(BaseModel):
+    """A person's conclusion that stands on the case in place of the caller's (#7004)."""
+
+    closure_category: str
+    # Who made it, as the case page names them.
+    closed_by: str
+
+
 class CaseUpdateResponse(CaseSuccessResponse):
-    """A case edit. ``reason_note`` says a sent reason was not recorded, and why."""
+    """A case edit. ``reason_note`` says a sent reason was not recorded, and why.
+    ``standing_conclusion`` is a person's conclusion this reopen kept (#7004)."""
 
     reason_note: Optional[str] = None
+    standing_conclusion: Optional[StandingConclusion] = None
 
 
 class CaseHeldImportsResponse(BaseModel):
@@ -85,6 +95,9 @@ class CaseClosureView(BaseModel):
     # Who gave it, and ``given``, ``none`` or ``before`` (may be from an earlier close).
     verdict_by: str = ""
     verdict_state: str = "none"
+    # A person's conclusion: it stands through a reopen until a person says it
+    # no longer holds, so an open case may carry it (#7004).
+    person_conclusion: bool = False
 
 
 class CaseFieldConflict(BaseModel):
@@ -125,6 +138,22 @@ class CaseHandoffView(BaseModel):
     due_at: OptDateTime = None
     state: Literal["pending", "overdue"]
     outcome: Optional[Literal["notified", "no_recipient"]] = None
+
+
+class CaseAlarmView(BaseModel):
+    """A confirmed attack's alarm on the case (#7019). Read only.
+
+    ``owed``: its owner has yet to acknowledge it. ``unclaimed``: nobody current
+    has it. ``held``: ``holder`` has it. ``ended``: closed or cleared, with how.
+    """
+
+    state: Literal["owed", "unclaimed", "held", "ended"]
+    opened_at: OptDateTime = None
+    conclusion: Optional[str] = None
+    owes: Optional[str] = None
+    holder: Optional[str] = None
+    ended_how: Optional[Literal["claimed", "acknowledged", "closed", "cleared"]] = None
+    ended_by: Optional[str] = None
 
 
 class CaseQueueItem(BaseModel):
@@ -293,6 +322,7 @@ class CaseDetailResponse(CaseSchema):
     owner_on_team: Optional[bool] = None
     owner_cannot_read: Optional[bool] = None
     handoff: Optional[CaseHandoffView] = None
+    alarm: Optional[CaseAlarmView] = None
 
 
 class CaseRuleCard(BaseModel):
@@ -469,6 +499,8 @@ class ClosureDispositionsResponse(BaseModel):
 class CaseCloseResponse(BaseModel):
     success: bool
     closure: CaseClosureInfoSchema
+    # Set when this close's conclusion did not stand: a person's stands (#7004).
+    standing_conclusion: Optional[StandingConclusion] = None
 
 
 class CaseEscalationsResponse(BaseModel):

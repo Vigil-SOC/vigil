@@ -102,7 +102,7 @@ import {
   integrationsHref,
 } from './caseFold'
 import './cases.css'
-import { type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
+import { CLOSURE_CATEGORIES, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
@@ -330,10 +330,13 @@ function CaseNeeds({
   onReject,
   foldOf,
   onTab,
+  alarmAction,
 }: {
   items: NeedsYouItem[]
   busy: boolean
   error: string | null
+  /** Claim or Acknowledge, on a confirmed attack's entry: beside any approval that waits. */
+  alarmAction?: ReactNode
   /** The run's explanations, to say which one an approval tests against when the queue does not. */
   board: HypothesisRow[]
   onApprove: (item: NeedsYouItem, candidate?: string) => void
@@ -353,7 +356,9 @@ function CaseNeeds({
   const rows = fullCards.length > 0 ? rest : rest.slice(1)
   const visible = showAll ? rows : rows.slice(0, ROWS_SHOWN)
   const openFirst = items[0]?.kind === 'open_case'
-  const openBlock = openCases.map((item) => <OpenCaseNeed key={item.source_id} item={item} />)
+  const openBlock = openCases.map((item) => (
+    <OpenCaseNeed key={item.source_id} item={item} action={item.group === 'alarm' ? alarmAction : undefined} />
+  ))
   const decisionBlock = lead.map((item) => (
     <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
   ))
@@ -454,7 +459,7 @@ function RejectForm({ item, busy, onReject }: NeedProps) {
 }
 
 /** Why this case waits. Nothing to approve: opening it is the answer. A demo case has no group. */
-function OpenCaseNeed({ item }: { item: NeedsYouItem }) {
+function OpenCaseNeed({ item, action }: { item: NeedsYouItem; action?: ReactNode }) {
   const { can } = useAuth()
   const [again, setAgain] = useState<{ busy: boolean; said: string }>({ busy: false, said: '' })
   const group = isNeedsYouGroup(item.group) ? item.group : null
@@ -485,9 +490,10 @@ function OpenCaseNeed({ item }: { item: NeedsYouItem }) {
         )}
       </span>
       {reason && <p className="needs-why">{reason}</p>}
-      {canAgain && (
+      {(action || canAgain) && (
         <div className="needs-actions">
-          <button type="button" className="btn neutral" disabled={again.busy} onClick={runAgain}>Run investigation again</button>
+          {action}
+          {canAgain && <button type="button" className="btn neutral" disabled={again.busy} onClick={runAgain}>Run investigation again</button>}
           {again.said && <span className="needs-blocked" role="status">{again.said}</span>}
         </div>
       )}
@@ -1486,11 +1492,19 @@ export function CasePage({
   const handoff = c?.handoff ?? null
   const handedAt = parseUtc(handoff?.handed_at)
   const handedAgo = handedAt ? spanText(Math.round((Date.now() - handedAt.getTime()) / 1000)) : ''
+  // A confirmed attack's alarm, as the server judges it (#7019).
+  const alarm = c?.alarm ?? null
+  const alarmOpenedAt = parseUtc(alarm?.opened_at)
+  const alarmAgo = alarmOpenedAt ? spanText(Math.round((Date.now() - alarmOpenedAt.getTime()) / 1000)) : ''
+  const alarmWaits = alarm?.state === 'owed' || alarm?.state === 'unclaimed'
+  const alarmOwesMe = alarmWaits && !!me && storedOwner === me && c?.ownerState === 'current' && c?.ownerOnTeam !== false
   const [reopenOwner, setReopenOwner] = useState<string | null>(null)
   const [reopenStale, setReopenStale] = useState('') // the owner a Reopen was refused over
   // Reopen asks why first (#7003): null until Reopen is pressed; the refusal shows at the field.
   const [reopenWhy, setReopenWhy] = useState<string | null>(null)
   const [reopenWhyErr, setReopenWhyErr] = useState('')
+  // A person's conclusion stays on the reopened case unless the reopener says it no longer holds (#7004).
+  const [noLongerHolds, setNoLongerHolds] = useState(false)
   // Agree or Reopen refused because the case moved since it was shown; `again` resends without the comparison.
   const [moved, setMoved] = useState<{ lead: string; conflicts: CaseConflict[]; again: () => void } | null>(null)
   const [needsItems, setNeedsItems] = useState<NeedsYouItem[]>([])
@@ -1535,6 +1549,11 @@ export function CasePage({
     void loadNeeds()
     return pollWhileVisible(() => void loadNeeds(), NEEDS_POLL_MS)
   }, [loadNeeds])
+  // A claim, an acknowledgement or a new owner changes the alarm: read Needs you again at once.
+  const alarmKey = `${c?.alarm?.state}:${c?.alarm?.owes}:${c?.alarm?.holder}`
+  useEffect(() => {
+    void loadNeeds()
+  }, [alarmKey, loadNeeds])
 
   useEffect(() => {
     const served = needsItems.flatMap((it) => (it.checkpoint_id ? [it.checkpoint_id] : []))
@@ -1575,6 +1594,7 @@ export function CasePage({
     setReopenStale('')
     setReopenWhy(null)
     setReopenWhyErr('')
+    setNoLongerHolds(false)
     setMoved(null)
     setChip('all')
     setRunFilter(openRun ?? null)
@@ -1978,6 +1998,15 @@ export function CasePage({
     }
   }
 
+  // Claim sits beside any approval: approving an action isn't taking the case.
+  const alarmAction = alarmWaits ? (
+    alarmOwesMe ? (
+      <button type="button" className="btn" onClick={() => void acknowledge()} disabled={busy}>Acknowledge</button>
+    ) : onClaim && storedOwner !== me && (!storedOwner || c?.ownerState !== 'current' || canAssign) ? (
+      <button type="button" className="btn" onClick={onClaim} disabled={busy}>Claim</button>
+    ) : undefined
+  ) : undefined
+
   const handBack = async () => {
     if (!storedOwner || busy) return
     setBusy(true)
@@ -2011,6 +2040,7 @@ export function CasePage({
     setAssessed(null)
     setReopenOwner(null)
     setReopenWhy(null)
+    setNoLongerHolds(false)
     onChanged()
   }
   // "Reopen and save" after a refused change (#6968): this Reopen; the refused write is sent again after it.
@@ -2039,6 +2069,7 @@ export function CasePage({
     const sent: Schema<'CaseUpdate'> = body ?? {
       status: 'open',
       reason: why,
+      ...(noLongerHolds && closure?.person_conclusion ? { conclusion_no_longer_holds: true } : {}),
       ...(owner !== storedOwner ? { assignee: owner } : {}),
       expected: seenClose,
     }
@@ -2213,6 +2244,7 @@ export function CasePage({
       onReject={reject}
       foldOf={(run) => reads[run]?.fold ?? null}
       onTab={chooseTab}
+      alarmAction={alarmAction}
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
@@ -2257,10 +2289,10 @@ export function CasePage({
             <div className="case-title-row">
               <h2>{c.title}</h2>
               <div className="case-title-actions">
-                {handoff && handoff.recipient === me && (
+                {((handoff && handoff.recipient === me) || alarmOwesMe) && (
                   <button type="button" className="btn" onClick={() => void acknowledge()} disabled={busy}>Acknowledge</button>
                 )}
-                {onClaim && (!storedOwner || c.ownerState === 'not_current') && (
+                {onClaim && member && (!storedOwner || c.ownerState === 'not_current') && (
                   <button type="button" className="btn" onClick={onClaim} disabled={busy}>Assign to me</button>
                 )}
                 {canWrite && storedOwner && (storedOwner === me || canAssign) && (
@@ -2287,6 +2319,18 @@ export function CasePage({
               </p>
             )}
             {!handoff && ackError && <p className="case-handoff"><span className="err">{ackError}</span></p>}
+            {alarm && alarm.state !== 'ended' && (
+              <p className="case-handoff case-alarm" role="status">
+                <strong className={alarm.state === 'held' ? undefined : 'overdue'}>Confirmed attack</strong>
+                {' · '}
+                {alarm.state === 'held'
+                  ? `${alarm.holder} has it`
+                  : alarm.state === 'owed'
+                    ? `waiting for ${alarm.owes} to acknowledge it`
+                    : 'nobody has claimed it'}
+                {alarmAgo && ` · opened ${alarmAgo} ago`}
+              </p>
+            )}
             <RecordOutageBanner />
             {recheck && (
               <p className="case-recheck">
@@ -2409,9 +2453,16 @@ export function CasePage({
                           error={reopenWhyErr}
                           busy={busy}
                           label="Reopen"
-                          onCancel={() => { setReopenWhy(null); setReopenWhyErr('') }}
+                          onCancel={() => { setReopenWhy(null); setReopenWhyErr(''); setNoLongerHolds(false) }}
                           onSubmit={() => void reopen()}
-                        />
+                        >
+                          {closure?.person_conclusion && (
+                            <label className="case-reopen-holds">
+                              <input type="checkbox" checked={noLongerHolds} onChange={(e) => setNoLongerHolds(e.target.checked)} disabled={busy} />
+                              <span>The conclusion no longer holds: clear {CLOSURE_CATEGORIES.find((item) => item.value === closure.closure_category)?.label ?? closure.closure_category}, by {closure.closed_by}. Unticked, it stays on the reopened case.</span>
+                            </label>
+                          )}
+                        </ReopenPanel>
                       )}
                       {reopenStale && <OwnerFix owner={reopenStale} canChange={canAssign} onAssignToMe={member ? onClaim : undefined} />}
                     </div>
@@ -2427,6 +2478,14 @@ export function CasePage({
               <>
                 {needsBlock}
                 {containBlock}
+                {closure?.person_conclusion && (
+                  // Kept through a reopen (#7004): a person's conclusion stands on the open case.
+                  <section className="case-closed" aria-label="Conclusion that stands">
+                    <span className="case-closed-line">Conclusion that stands · {closedLine(closure)}</span>
+                    <p className="case-closed-verdict">{closure.verdict || 'No reason given'}</p>
+                    {closure.verdict && reasonSource(closure) && <span className="case-closed-line">{reasonSource(closure)}</span>}
+                  </section>
+                )}
                 {verdict && <VerdictBlock verdict={verdict} card />}
                 {startedCard}
                 {running && <NowCard fold={fold} phase={foldPhase} watch={watch} />}

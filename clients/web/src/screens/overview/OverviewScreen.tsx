@@ -31,6 +31,7 @@ import {
 import { errorText } from '../../shared/errorText'
 import { refusalOf } from '../../shared/decisionOffer'
 import { useAuth } from '../../contexts/AuthContext'
+import { useOpensScreen } from '../../shell/consoleNav'
 import { overviewCache } from './overviewCache'
 import FindingDetails from '../../shared/FindingDetails'
 import { caseLabel } from '../../shared/caseLabel'
@@ -161,6 +162,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
   const canExport = can('post /api/cases/{case_id}/export/jira')
   // Export sends the configured project key, so without reading the Jira settings it can't succeed.
   const canReadJira = can('get /api/config/integrations')
+  const opens = useOpensScreen()
   // A refused action says so in words, re-reads the person's permissions (so the control goes) and offers no Retry.
   const failText = (error: unknown, refused: string, fallback: string) => {
     if (refusalOf(error) !== 'permission') return errorText(error, fallback)
@@ -511,9 +513,7 @@ export default function OverviewScreen({ go, goSettings, openCase, setViewFull, 
               </span>
             </div>
             {launchNote && (
-              <p>
-                <Link to={withRange('/triage', range)}>{launchNote}</Link>
-              </p>
+              <p>{opens('/triage') ? <Link to={withRange('/triage', range)}>{launchNote}</Link> : launchNote}</p>
             )}
             {open.case_id && canExport && !canReadJira && <p>Creating a Jira ticket also needs access to read integration settings.</p>}
             {ticketNote && <p>{ticketNote}</p>}

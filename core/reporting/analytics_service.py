@@ -135,10 +135,15 @@ def _case_period(
         or 0
     )
     false_positives = (
-        db.query(func.count(CaseClosureInfo.case_id))
-        .join(Case, Case.case_id == CaseClosureInfo.case_id)
-        .filter(*in_window, CaseClosureInfo.closure_category == "false_positive")
-        .scalar()
+        db.query(func.count(CaseClosureInfo.case_id)).join(
+            Case, Case.case_id == CaseClosureInfo.case_id
+        )
+        # Closed only, as the denominator: a reopen may keep a category (#7004).
+        .filter(
+            *in_window,
+            Case.status == "closed",
+            CaseClosureInfo.closure_category == "false_positive",
+        ).scalar()
         or 0
     )
     rate = round((false_positives / closed * 100) if closed > 0 else 0, 1)
