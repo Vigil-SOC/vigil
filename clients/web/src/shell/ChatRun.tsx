@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { approvalsApi, casesApi } from '../services/api'
+import { useAuth } from '../contexts/AuthContext'
 import type { Schema } from '../services/apiTypes'
 import { Icon } from '../shared/icons'
 import { StopLine } from '../shared/StopLine'
@@ -35,9 +36,15 @@ const statusWord = (status: string) => PHASE_WORD[status] ?? moveWord(status)
 /** The case's runs, newest first, as /replay finds them; re-read so a run started elsewhere shows up. */
 function useCaseRuns(caseId: string, refresh: number): CaseRead {
   const [read, setRead] = useState<CaseRead>({ kind: 'loading' })
+  // a role without entities.clear is refused the case and its runs: said once, not polled (#6999)
+  const readable = useAuth().can('get /api/cases/{case_id}')
   // a new case starts blank; a refresh of the same one keeps the block, and what is typed in it, on screen
   useEffect(() => { setRead({ kind: 'loading' }) }, [caseId])
   useEffect(() => {
+    if (!readable) {
+      setRead({ kind: 'refused', message: 'your role hides identities, and cases don’t hide them yet' })
+      return
+    }
     let live = true
     const pull = () => casesApi.getById(caseId)
       .then((res) => { if (live) setRead({ kind: 'ready', runs: res.data.investigations ?? [] }) })
@@ -46,7 +53,7 @@ function useCaseRuns(caseId: string, refresh: number): CaseRead {
     void pull()
     const timer = setInterval(() => { void pull() }, CASE_POLL_MS)
     return () => { live = false; clearInterval(timer) }
-  }, [caseId, refresh])
+  }, [caseId, refresh, readable])
   return read
 }
 
