@@ -206,6 +206,12 @@ Unblock, Release or Enable, with the decider `system`:
   cases ends once every one of them is closed. The close marks the act
   `parameters.ended`; the undo itself runs from the daemon.
 
+A merge is not a close. Merging a case into another moves its timed acts to the
+surviving case, however they were tied to the merged case (by the cases they
+name, or only through their run or investigation), in place of the merged case
+and once. They then end by the rules above. Merged into a case that is already
+closed, an act whose every case is closed ends at once.
+
 The daemon looks every minute (`end_acts` in `services/daemon/scheduler.py`).
 An act still `requested` waits until it reads done. An undo that fails stays on
 the case as failed and is tried again on the next look, then after 2, 4, 8
