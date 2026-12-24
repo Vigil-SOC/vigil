@@ -1,8 +1,10 @@
 """The Jira ``resolution_map``: which resolutions are a person's determination.
 
 One plain string, ``Name=category; Name=category``, e.g.
-``Won't Do=false_positive; Done=resolved``. One rule for the declared parse
-and the Settings save. Vigil ships no mapping.
+``Won't Do=false_alarm; Done=attack_confirmed``. One rule for the declared parse
+and the Settings save. Vigil ships no mapping. A mapping saved in the older
+words (``resolved``, ``false_positive``, ``unable_to_resolve``) still loads
+and saves; it prepares a close with the outcome left for the person (#7007).
 """
 
 from __future__ import annotations
@@ -12,7 +14,8 @@ from typing import Any, Dict, Optional
 from core.cases.closure import ClosureCategory
 
 FIELD = "resolution_map"
-# ``unspecified`` is not a determination, so no resolution may map to it.
+# ``unspecified`` is not a determination, so no resolution may map to it. The
+# six outcomes and duplicate first, then the older words.
 CATEGORIES = tuple(
     c.value for c in ClosureCategory if c is not ClosureCategory.UNSPECIFIED
 )

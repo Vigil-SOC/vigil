@@ -19,6 +19,7 @@ from core.agents.run_record import FIRST_TERMINAL
 from core.auth.permissions import case_read_clause
 from core.cases.closure import (
     CHANNEL_JIRA,
+    NOT_REAL_CATEGORIES,
     closed_by_agent,
     closed_by_person,
     closure_says_real,
@@ -147,7 +148,7 @@ def _case_period(
         .filter(
             *in_window,
             Case.status == "closed",
-            CaseClosureInfo.closure_category == "false_positive",
+            CaseClosureInfo.closure_category.in_(NOT_REAL_CATEGORIES),
         ).scalar()
         or 0
     )
