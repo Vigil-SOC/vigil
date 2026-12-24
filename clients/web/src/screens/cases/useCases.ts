@@ -39,6 +39,8 @@ export interface CaseClosureView {
   verdict_by: string
   /** given | none | before: "before" is text that may be from an earlier close. */
   verdict_state: string
+  /** A person's conclusion: it stands through a reopen, so an open case may carry it (#7004). */
+  person_conclusion: boolean
 }
 
 export type CaseStatus = NonNullable<Schema<'CaseUpdate'>['status']>
@@ -280,6 +282,7 @@ function asClosure(raw: unknown): CaseClosureView | null {
     verdict: typeof o.verdict === 'string' ? o.verdict : '',
     verdict_by: typeof o.verdict_by === 'string' ? o.verdict_by : '',
     verdict_state: typeof o.verdict_state === 'string' ? o.verdict_state : 'none',
+    person_conclusion: o.person_conclusion === true,
   }
 }
 

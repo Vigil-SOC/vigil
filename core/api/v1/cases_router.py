@@ -383,6 +383,12 @@ class CaseUpdate(BaseModel):
     # Why a close or reopen was made; beside the hash on its Record entry (#7003).
     # Only with a status change.
     reason: Optional[str] = None
+    conclusion_no_longer_holds: Optional[bool] = Field(
+        default=None,
+        description="On a reopen by a person: their conclusion no longer holds, "
+        "so it is cleared. Otherwise a person's conclusion stays on the reopened "
+        "case. Not read from anyone but a person (#7004).",
+    )
 
 
 class EvidenceAdd(BaseModel):
@@ -1198,7 +1204,17 @@ def update_case(
             closed_by=current_user.username,
             take_ownership="assignee" not in updates,
             reason=reason,
+            no_longer_holds=bool(case_data.conclusion_no_longer_holds),
         )
+    from core.cases.case_workflow_service import standing_conclusion
+
+    # A person's conclusion this reopen kept on the case (#7004).
+    standing = (
+        standing_conclusion(session, case_id)
+        if change is StatusChange.REOPEN and not data_service.is_demo_mode()
+        else None
+    )
+    kept = {"standing_conclusion": standing} if standing else {}
 
     # Fire upstream SIEM status sync when status changes
     if case_data.status is not None:
@@ -1212,6 +1228,7 @@ def update_case(
     if reason and not change:
         return {
             "success": True,
+            **kept,
             "reason_note": (
                 f"The case was already {case_data.status}; the rest was saved "
                 "and the reason was not recorded."
@@ -1225,7 +1242,7 @@ def update_case(
             "success": True,
             "reason_note": "Demo mode keeps no record; the reason was not kept.",
         }
-    return {"success": True}
+    return {"success": True, **kept}
 
 
 @router.post(
@@ -1652,7 +1669,10 @@ def close_case(
 ):
     """Close case with closure metadata."""
 
-    from core.cases.case_workflow_service import CaseWorkflowService
+    from core.cases.case_workflow_service import (
+        CaseWorkflowService,
+        standing_conclusion,
+    )
 
     # Always through the read check: without it, omitting expected would close
     # a restricted case the caller may not read (#6602).
@@ -1701,7 +1721,20 @@ def close_case(
         "closed",
         _sync_actor(session, current_user.username),
     )
-    return {"success": True, "closure": CaseClosureInfoSchema.dump(closure)}
+    # A person's conclusion stood over this one's (#7004).
+    stood = data.closure_category not in (
+        ClosureCategory.UNSPECIFIED,
+        closure.closure_category,
+    )
+    return {
+        "success": True,
+        "closure": CaseClosureInfoSchema.dump(closure),
+        **(
+            {"standing_conclusion": standing_conclusion(session, case_id)}
+            if stood
+            else {}
+        ),
+    }
 
 
 @router.post(

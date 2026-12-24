@@ -436,7 +436,7 @@ function CaseVerdict({ target, closers }: { target: Target; closers: Map<string,
     if (target.kind !== 'case_id') return
     let cancelled = false
     casesApi.getById(target.id)
-      .then((r) => !cancelled && setClosure(r.data.closure ? { verdict: r.data.closure.verdict, category: r.data.closure.closure_category } : null))
+      .then((r) => !cancelled && setClosure(r.data.closure && r.data.status === 'closed' ? { verdict: r.data.closure.verdict, category: r.data.closure.closure_category } : null))
       .catch((e) => !cancelled && setErr(errMsg(e)))
     return () => { cancelled = true }
   }, [target])

@@ -1129,6 +1129,16 @@
           "closure": {
             "$ref": "#/components/schemas/CaseClosureInfoSchema"
           },
+          "standing_conclusion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StandingConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "success": {
             "title": "Success",
             "type": "boolean"
@@ -1378,6 +1388,11 @@
               }
             ],
             "title": "False Positive Cause"
+          },
+          "person_conclusion": {
+            "default": false,
+            "title": "Person Conclusion",
+            "type": "boolean"
           },
           "verdict": {
             "default": "",
@@ -3859,6 +3874,18 @@
             ],
             "title": "Assignee"
           },
+          "conclusion_no_longer_holds": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a reopen by a person: their conclusion no longer holds, so it is cleared. Otherwise a person's conclusion stays on the reopened case. Not read from anyone but a person (#7004).",
+            "title": "Conclusion No Longer Holds"
+          },
           "description": {
             "anyOf": [
               {
@@ -3946,7 +3973,7 @@
         "type": "object"
       },
       "CaseUpdateResponse": {
-        "description": "A case edit. ``reason_note`` says a sent reason was not recorded, and why.",
+        "description": "A case edit. ``reason_note`` says a sent reason was not recorded, and why.\n``standing_conclusion`` is a person's conclusion this reopen kept (#7004).",
         "properties": {
           "reason_note": {
             "anyOf": [
@@ -3958,6 +3985,16 @@
               }
             ],
             "title": "Reason Note"
+          },
+          "standing_conclusion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StandingConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "success": {
             "title": "Success",
@@ -6696,6 +6733,25 @@
           "provenance"
         ],
         "title": "SourceEvidence",
+        "type": "object"
+      },
+      "StandingConclusion": {
+        "description": "A person's conclusion that stands on the case in place of the caller's (#7004).",
+        "properties": {
+          "closed_by": {
+            "title": "Closed By",
+            "type": "string"
+          },
+          "closure_category": {
+            "title": "Closure Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "closure_category",
+          "closed_by"
+        ],
+        "title": "StandingConclusion",
         "type": "object"
       },
       "StartRunRequest": {

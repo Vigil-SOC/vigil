@@ -47,6 +47,7 @@ from core.cases.case_status import (
 )
 from core.cases.closure import (
     ClosedByKind,
+    ConclusionStands,
     FalsePositiveCause,
     false_positive_cause_value,
 )
@@ -820,6 +821,38 @@ def held_close(
     return {"error": message}
 
 
+def conclusion_refusal(case_id: str, category: Optional[str] = None) -> Optional[Args]:
+    """Vigil's own agent refused where a person's conclusion stands (#7004): a
+    reopen (no ``category``), or a close naming another conclusion. Read before
+    anything is written; ``close_case``/``reopen_case`` check again under the lock.
+    """
+    if current_claims() is None or not _data().is_using_database():
+        return None
+    from core.cases.case_workflow_service import standing_conclusion
+
+    with service_session() as session:
+        stands = standing_conclusion(session, case_id)
+    if not stands or category in ("unspecified", stands["closure_category"]):
+        return None
+    return conclusion_stands(
+        ConclusionStands(
+            stands["closure_category"], stands["closed_by"], reopen=category is None
+        )
+    )
+
+
+def conclusion_stands(exc: ConclusionStands) -> Args:
+    """The refusal as a tool answers it."""
+    return {
+        "error": str(exc),
+        "code": "conclusion_stands",
+        "standing_conclusion": {
+            "closure_category": exc.category,
+            "closed_by": exc.author,
+        },
+    }
+
+
 def _resolve_assignee(
     raw: str, current: Optional[str] = None
 ) -> Tuple[Optional[str], Optional[Args]]:
@@ -1003,6 +1036,9 @@ def update_case(
     # A close needs cases.close; a reopen stays on cases.write (#6996).
     if change is StatusChange.CLOSE and (refusal := permission_refusal("cases.close")):
         return refusal
+    # Only a person reopens over a person's conclusion (#7004).
+    if change is StatusChange.REOPEN and (refusal := conclusion_refusal(case_id)):
+        return refusal
     # Vigil's own agent (a run's or console chat's signed claims) says why it
     # reopens; an outside /mcp client may leave it out (#7003).
     if change is StatusChange.REOPEN and not reason and current_claims() is not None:
@@ -1110,42 +1146,53 @@ def update_case(
         authority = close_authority_now()
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
-    with service_session() if change or guarded else nullcontext() as session:
-        if guarded and updates:
-            from core.storage.models import Case
-            from core.storage.service import case_for_write
+    try:
+        with service_session() if change or guarded else nullcontext() as session:
+            if guarded and updates:
+                from core.storage.models import Case
+                from core.storage.service import case_for_write
 
-            # Read under the lock the write below takes again in this session.
-            row = case_for_write(session, case_id)
-            if isinstance(row, Case):
-                held = person_edits.refused(session, row, guarded, updates)
-            for field in held:
-                updates.pop(field)
-            # From the locked row: the case may have moved since the read above.
-            if isinstance(row, Case):
-                change = status_change(row.status, updates.get("status"))
-            if held and not (updates or entries or run_title):
-                return {
-                    "error": person_edits.refusal_text(held),
-                    "code": "edited_by_person",
-                    "refused": held,
-                }
-        if (updates or entries) and not data.append_to_case(
-            case_id, entries, session=session, **updates
-        ):
-            return {"error": "Failed to update case"}
-        if change:
-            record_status_change(
-                session,
-                case_id,
-                change,
-                closed_by=actor(),
-                by_model=change is StatusChange.CLOSE,
-                take_ownership=assignee is None,
-                reason=reason,
-                authority=authority,
-            )
+                # Read under the lock the write below takes again in this session.
+                row = case_for_write(session, case_id)
+                if isinstance(row, Case):
+                    held = person_edits.refused(session, row, guarded, updates)
+                for field in held:
+                    updates.pop(field)
+                # From the locked row: the case may have moved since the read above.
+                if isinstance(row, Case):
+                    change = status_change(row.status, updates.get("status"))
+                if held and not (updates or entries or run_title):
+                    return {
+                        "error": person_edits.refusal_text(held),
+                        "code": "edited_by_person",
+                        "refused": held,
+                    }
+            if (updates or entries) and not data.append_to_case(
+                case_id, entries, session=session, **updates
+            ):
+                return {"error": "Failed to update case"}
+            if change:
+                record_status_change(
+                    session,
+                    case_id,
+                    change,
+                    closed_by=actor(),
+                    by_model=change is StatusChange.CLOSE,
+                    take_ownership=assignee is None,
+                    reason=reason,
+                    authority=authority,
+                )
+    except ConclusionStands as exc:
+        # The reopen's lock found a person's conclusion: nothing was written.
+        return conclusion_stands(exc)
     result: Args = {"success": True, "case_id": case_id}
+    if change is StatusChange.REOPEN and data.is_using_database():
+        from core.cases.case_workflow_service import standing_conclusion
+
+        # An outside caller's reopen keeps a person's conclusion on the case.
+        with service_session() as session:
+            if standing := standing_conclusion(session, case_id):
+                result["standing_conclusion"] = standing
     # A status a person's edit held back is explained by refused_note.
     if reason and not change and "status" not in held:
         result["reason_note"] = (

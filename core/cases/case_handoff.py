@@ -637,13 +637,20 @@ def escalate_overdue_handoffs() -> int:
     return told
 
 
-def record_reopen(session: Session, case_id: str, reason: Optional[str]) -> None:
+def record_reopen(
+    session: Session,
+    case_id: str,
+    reason: Optional[str],
+    *,
+    kept: Optional[bool] = None,
+) -> None:
     """The reopen's one ``case.reopen`` entry, naming the reopener (#7003).
 
     The reason sits beside the hash; the payload says whether one was given,
     and the channel it came through. A case whose team is archived lands on the
     default team, owner kept, in this same entry (``team_archived``): the only
-    team change nobody chose.
+    team change nobody chose. ``kept`` is whether a person's conclusion that
+    stood was kept through the reopen (#7004); None when none stood.
     """
     reason = (reason or "").strip() or None
     moved: dict = {}
@@ -673,6 +680,7 @@ def record_reopen(session: Session, case_id: str, reason: Optional[str]) -> None
         operator_text=reason,
         reason_given=reason is not None,
         channel=close_channel(),
+        **({"conclusion_kept": kept} if kept is not None else {}),
         **moved,
     )
 

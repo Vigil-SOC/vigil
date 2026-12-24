@@ -11,8 +11,10 @@ from core.cases.agent_closure import (
     activity_actor,
     actor_identity,
     close_channel,
+    closer_is_person,
     closing_person,
     current_credential_id,
+    own_agent,
     record_close,
 )
 from core.cases.case_collaboration_service import remove_watchers_who_cannot_read
@@ -24,11 +26,15 @@ from core.cases.case_handoff import (
 from core.cases.closure import (
     CHANNEL_AGENT,
     CHANNEL_COOKIE,
+    CHANNEL_JIRA,
     REASON_GIVEN,
     REASON_NONE,
     ClosureCategory,
+    ConclusionStands,
     closed_by_person,
+    conclusion_author,
     false_positive_cause_value,
+    person_concluded,
     trust_word,
 )
 from core.cases.closure_block import append_closure_block
@@ -127,6 +133,40 @@ def close_authority_now(run_id: Optional[str] = None) -> Optional[dict]:
     from core.response.ceiling import close_authority
 
     return close_authority(run_id or run_agent()[1])
+
+
+def _stored_close(session: Session, closure) -> dict:
+    """A stored close for a trail entry: category, channel, time, and the closer
+    only as a principal id. A stored closer that is text may be a name, which
+    the hash must never hold, so it is marked unresolved instead."""
+    from core.storage.models import Principal
+
+    resolved = bool(closure.closed_by) and (
+        session.get(Principal, closure.closed_by) is not None
+    )
+    return {
+        "category": closure.closure_category,
+        "channel": closure.close_channel,
+        "closed_at": closure.closed_at.isoformat() if closure.closed_at else None,
+        **(
+            {"closed_by": closure.closed_by}
+            if resolved
+            else {"closed_by_unresolved": True}
+        ),
+    }
+
+
+def standing_conclusion(session: Session, case_id: str) -> Optional[dict]:
+    """A person's conclusion standing on the case, as callers report it (#7004)."""
+    from core.storage.models import CaseClosureInfo
+
+    closure = session.get(CaseClosureInfo, case_id)
+    if not person_concluded(session, closure):
+        return None
+    return {
+        "closure_category": closure.closure_category,
+        "closed_by": conclusion_author(closure),
+    }
 
 
 class CaseWorkflowService:
@@ -233,6 +273,14 @@ class CaseWorkflowService:
         entry's authority; ``no_conclusion`` marks a case created closed.
         ``authority`` is what let a model close, read by a caller before it
         locked anything; else it is read here, before the case's lock.
+
+        **A person's conclusion stands** (#7004, ``person_concluded``) until a
+        person closes over it: another close leaves its category, closer,
+        channel and standing reason as they are. One that names a different
+        conclusion raises ``ConclusionStands`` before anything is written when
+        it is Vigil's own agent (``own_agent``); an outside caller's closes the
+        case, writes none of its write-up, and its category goes on its trail
+        entry beside the conclusion that ``stood``.
         """
         if false_positive_cause is _CAUSE_OMITTED:
             stated_cause: object = _CAUSE_OMITTED
@@ -257,6 +305,27 @@ class CaseWorkflowService:
         principal, actor_text = actor_identity(session, closed_by)
         stored_by = principal or actor_text
         channel = close_channel()
+
+        # Updated in place rather than merged over: merging a fresh row nulls
+        # every field this call did not state, so a re-close would erase the
+        # root cause and lessons learned of the close before it.
+        closure = session.get(CaseClosureInfo, case_id, populate_existing=True)
+        # A person's conclusion stands until a person changes it (#7004). Read
+        # under the case's lock. Jira's closes are left as they were (#6941).
+        kept = (
+            channel != CHANNEL_JIRA
+            and person_concluded(session, closure)
+            and not closer_is_person()
+        )
+        # A different conclusion from anyone else: refused to Vigil's own agent,
+        # before anything is written; an outside caller's closes the case and is
+        # kept on its trail entry only.
+        overridden = kept and category.value not in (
+            ClosureCategory.UNSPECIFIED.value,
+            closure.closure_category,
+        )
+        if overridden and own_agent(run_id):
+            raise ConclusionStands(closure.closure_category, conclusion_author(closure))
         if closed_by_person(channel):
             from core.response.ceiling import drop_after_commit
 
@@ -265,42 +334,28 @@ class CaseWorkflowService:
 
         case.status = "closed"
 
-        # Updated in place rather than merged over: merging a fresh row nulls
-        # every field this call did not state, so a re-close would erase the
-        # root cause and lessons learned of the close before it.
-        closure = session.get(CaseClosureInfo, case_id, populate_existing=True)
         # The branch that writes the category and the channel. An unspecified
-        # status edit over a standing determination is not it.
-        determining = closure is None or (
-            category is not ClosureCategory.UNSPECIFIED
-            or closure.closure_category == ClosureCategory.UNSPECIFIED.value
+        # status edit over a standing determination is not it, and nor is any
+        # close that leaves a person's conclusion standing.
+        determining = not kept and (
+            closure is None
+            or (
+                category is not ClosureCategory.UNSPECIFIED
+                or closure.closure_category == ClosureCategory.UNSPECIFIED.value
+            )
         )
+        # The person's conclusion that stood over this close's, for its entry.
+        stood = _stored_close(session, closure) if overridden else None
         # The determination this close overwrites, as stored. The closer only as
         # a principal id: a stored closer that is text may be a name, which the
         # hash must never hold, so it is marked unresolved instead.
-        replaces = None
-        if (
-            determining
+        replaces = (
+            _stored_close(session, closure)
+            if determining
             and closure is not None
             and closure.closure_category != ClosureCategory.UNSPECIFIED.value
-        ):
-            from core.storage.models import Principal
-
-            resolved = bool(closure.closed_by) and (
-                session.get(Principal, closure.closed_by) is not None
-            )
-            replaces = {
-                "category": closure.closure_category,
-                "channel": closure.close_channel,
-                "closed_at": (
-                    closure.closed_at.isoformat() if closure.closed_at else None
-                ),
-                **(
-                    {"closed_by": closure.closed_by}
-                    if resolved
-                    else {"closed_by_unresolved": True}
-                ),
-            }
+            else None
+        )
         # Whether this close agrees with the one that stands: the same category
         # and no reopen between (a reopen clears the state).
         agrees = (
@@ -334,7 +389,7 @@ class CaseWorkflowService:
             closure.close_channel = channel
 
         stated = None
-        if determining:
+        if determining or overridden:
             stated = next(
                 (
                     text.strip()
@@ -352,6 +407,7 @@ class CaseWorkflowService:
                 ),
                 None,
             )
+        if determining:
             if stated is not None:
                 closure.standing_reason = stated
                 closure.standing_reason_by = stored_by
@@ -375,9 +431,13 @@ class CaseWorkflowService:
             elif stated_cause is not _CAUSE_OMITTED:
                 closure.false_positive_cause = stated_cause
 
-        closure.closed_at = utcnow()
+        # A kept conclusion keeps its close time too: the row is still the
+        # person's close, and readers date their judgment by it (#7004).
+        if not kept:
+            closure.closed_at = utcnow()
         # Stated fields only. None means this call had nothing to say about the
-        # field, which is not the same as saying it is empty.
+        # field, which is not the same as saying it is empty. A conclusion that
+        # did not stand writes none of its own: its reason is on its entry.
         for field, value in (
             ("root_cause", root_cause),
             ("lessons_learned", lessons_learned),
@@ -385,12 +445,12 @@ class CaseWorkflowService:
             ("executive_summary", executive_summary),
             ("false_positive_reason", false_positive_reason),
         ):
-            if value is not None:
+            if value is not None and not overridden:
                 setattr(closure, field, value)
         # Notes accumulate. A stated note is added after what is already there:
         # replacing the field would drop an earlier disposition block and any
         # text a person had written (#6483).
-        if closure_notes is not None and closure_notes.strip():
+        if not overridden and closure_notes is not None and closure_notes.strip():
             existing = closure.closure_notes or ""
             added = closure_notes.strip()
             closure.closure_notes = (
@@ -416,6 +476,7 @@ class CaseWorkflowService:
                 channel=channel,
                 reason=(reason or "").strip() or stated,
                 replaces=replaces,
+                stood=stood,
                 run_id=run_id,
                 no_conclusion=no_conclusion,
                 authority=authority if by_model else None,
@@ -476,7 +537,12 @@ class CaseWorkflowService:
         )
 
     def reopen_case(
-        self, session: Session, case_id: str, reason: Optional[str] = None
+        self,
+        session: Session,
+        case_id: str,
+        reason: Optional[str] = None,
+        *,
+        no_longer_holds: bool = False,
     ) -> None:
         """Retract what closing the Case determined, keeping what it wrote.
 
@@ -492,13 +558,26 @@ class CaseWorkflowService:
         reopened the Case to overturn. ``sampled_at`` is cleared so a later
         agent dismissal can be drawn again. The cause is cleared with the
         category. ``evidence_opened`` stays.
+
+        **A person's conclusion is kept** (#7004): its category, closer and
+        standing reason stay on the open case unless a person reopening says
+        it ``no_longer_holds``. Vigil's own agent may not reopen over one
+        (``ConclusionStands``, before anything is written). The entry says
+        whether it was kept.
         """
         from core.storage.models import CaseClosureInfo
 
         # The status write calling this holds the case already.
         case_for_write(session, case_id, wait=True)
         closure = session.get(CaseClosureInfo, case_id)
-        if closure is not None:
+        stands = person_concluded(session, closure)
+        if stands and own_agent():
+            raise ConclusionStands(
+                closure.closure_category, conclusion_author(closure), reopen=True
+            )
+        # Only a person withdraws it; anyone else's flag is not read.
+        kept = stands and not (no_longer_holds and closer_is_person())
+        if closure is not None and not kept:
             # The reason went with the determination it explained.
             closure.standing_reason = None
             closure.standing_reason_by = None
@@ -508,7 +587,7 @@ class CaseWorkflowService:
             closure.sampled_at = None
             closure.false_positive_cause = None
         # One entry, with the reason beside the hash and any archived-team move.
-        record_reopen(session, case_id, reason)
+        record_reopen(session, case_id, reason, kept=kept if stands else None)
         from core.response.approval_service import reopen_settled
 
         # What the close settled is asked again (#5107).
@@ -653,7 +732,8 @@ class CaseWorkflowService:
             reparent_for_merge(session, source_case_id, target_case_id, merged_by)
             standing = session.get(CaseClosureInfo, source_case_id)
             stated = (standing.closure_category or "").strip() if standing else ""
-            if stated not in ("", ClosureCategory.UNSPECIFIED.value):
+            determined = stated not in ("", ClosureCategory.UNSPECIFIED.value)
+            if determined and source.status == "closed":
                 logger.info(
                     "Case %s closed as %s is being merged into %s; the merge "
                     "records the relationship and leaves the determination",
@@ -662,10 +742,16 @@ class CaseWorkflowService:
                     target_case_id,
                 )
             else:
+                # An open source may carry a person's conclusion through a
+                # reopen (#7004): closed with none, so it keeps it.
                 self.close_case(
                     session,
                     source_case_id,
-                    closure_category=ClosureCategory.DUPLICATE,
+                    closure_category=(
+                        ClosureCategory.UNSPECIFIED
+                        if determined
+                        else ClosureCategory.DUPLICATE
+                    ),
                     closed_by=merged_by,
                     closure_notes=f"Merged into {target_case_id}",
                     on_trail=False,
