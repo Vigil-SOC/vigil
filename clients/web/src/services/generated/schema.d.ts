@@ -15401,6 +15401,8 @@ export interface components {
          * @description A case edit. ``reason_note`` says a sent reason was not recorded, and why.
          */
         CaseUpdateResponse: {
+            /** After Close */
+            after_close?: string | null;
             /** Reason Note */
             reason_note?: string | null;
             /** Success */
