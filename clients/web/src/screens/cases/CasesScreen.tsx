@@ -79,13 +79,8 @@ const TIME_LEFT_TIP = {
 // what the status cards count (strip in core/storage/case_repository.py, read by get_cases in cases_router.py)
 const NEEDS_YOU_TIP = {
   source: 'Open cases waiting on a person — an alarm, a run that did not settle, or a held dismissal — plus pending approvals and hunts stopped at a limit, matched to their cases.',
-  calculation: 'Open cases in that set. A case counts once. A case whose run awaits approval or is paused is also counted under Waiting.',
+  calculation: 'Open cases in that set. A case counts once.',
   limit: 'Counts cases on the teams in the team filter. Only the alerts-from filter narrows it further.',
-}
-const WAITING_TIP = {
-  source: 'Open cases and the newest live run on each.',
-  calculation: 'Unowned cases with no assigned or executing run, plus cases whose live run is waiting for approval or paused. Those last can also count under Needs you, so the cards need not add up to the open count.',
-  limit: 'Closed cases are not counted. The team filter and the alerts-from filter narrow it.',
 }
 const WORKING_TIP = {
   source: 'Open cases and the newest live run on each.',
@@ -612,11 +607,6 @@ function CasesTable({
             value={strip.needs_you.toLocaleString()}
             onClick={() => pickState(filters.needsYou ? '' : NEEDS_YOU)}
             pressed={filters.needsYou}
-          />
-          <StatCard
-            label="Waiting"
-            info={<InfoTip label="How waiting is counted" {...WAITING_TIP} />}
-            value={(strip.waiting ?? 0).toLocaleString()}
           />
           <StatCard
             label="Still working"

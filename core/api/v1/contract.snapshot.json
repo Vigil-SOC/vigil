@@ -3168,10 +3168,6 @@
             "title": "Sla At Risk",
             "type": "integer"
           },
-          "waiting": {
-            "title": "Waiting",
-            "type": "integer"
-          },
           "working": {
             "default": 0,
             "title": "Working",
@@ -3183,8 +3179,7 @@
           "sla_at_risk",
           "closed_today",
           "agent_closure_share",
-          "needs_you",
-          "waiting"
+          "needs_you"
         ],
         "title": "CaseQueueStrip",
         "type": "object"

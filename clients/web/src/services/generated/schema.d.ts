@@ -14757,8 +14757,6 @@ export interface components {
             needs_you: number;
             /** Sla At Risk */
             sla_at_risk: number;
-            /** Waiting */
-            waiting: number;
             /**
              * Working
              * @default 0
