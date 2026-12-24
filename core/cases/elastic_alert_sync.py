@@ -209,7 +209,7 @@ def _note(
     case_id: str, actor: tuple, what: str, reasons: Counter | dict, sent: str = ""
 ) -> None:
     """An entry on the case: an update that was due and did not happen."""
-    from core.storage.models import Case
+    from core.storage.service import append_to_case
 
     principal, text, _ = actor
     entry = {
@@ -226,11 +226,7 @@ def _note(
     logger.warning("case %s: %s %s", case_id, entry["description"], dict(reasons))
     session = get_db_session()
     try:
-        case = session.scalars(
-            select(Case).where(Case.case_id == case_id).with_for_update()
-        ).first()
-        if case is not None:
-            case.activities = [*(case.activities or []), entry]
+        if append_to_case(session, case_id, {"activities": entry}, wait=True):
             session.commit()
     except Exception:
         session.rollback()
