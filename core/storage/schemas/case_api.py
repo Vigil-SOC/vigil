@@ -195,7 +195,9 @@ class CaseQueueItem(BaseModel):
     # group is absent when that item is an ask.
     needs_you_reason: Optional[str] = None
     needs_you_group: Optional[
-        Literal["alarm", "not_settled", "held_dismissal", "challenge"]
+        Literal[
+            "alarm", "not_settled", "held_dismissal", "challenge", "jira_resolution"
+        ]
     ] = None
     description: Optional[str] = None
     sla_paused: bool = False
@@ -314,6 +316,34 @@ class RecheckMarkView(BaseModel):
     run_id: str
 
 
+class CaseJiraKeptOpen(BaseModel):
+    """A person's answer to the issue's resolution: the case stays open."""
+
+    by: Optional[str] = None
+    at: Optional[str] = None
+
+
+class CaseJiraTicket(BaseModel):
+    """One Jira issue of the case, as Vigil last read it (#6942). The resolution
+    is null while the issue is unresolved or after a reopen."""
+
+    key: str
+    status: Optional[str] = None
+    last_read: Optional[str] = None
+    resolution: Optional[str] = None
+    resolver: Optional[str] = None
+    resolved_at: Optional[str] = None
+    # Set once the issue has been unreadable for a day.
+    unreadable_since: Optional[str] = None
+    kept_open: Optional[CaseJiraKeptOpen] = None
+
+
+class CaseKeepOpenResponse(BaseModel):
+    success: bool
+    # The issue keys whose resolution this answers.
+    issue_keys: list[str]
+
+
 class CaseDetailResponse(CaseSchema):
     """``GET /cases/{id}`` — the case, its combined state, and the runs on it."""
 
@@ -336,6 +366,8 @@ class CaseDetailResponse(CaseSchema):
     owner_cannot_read: Optional[bool] = None
     handoff: Optional[CaseHandoffView] = None
     alarm: Optional[CaseAlarmView] = None
+    # The case's Jira issues; empty when it has none.
+    jira: list[CaseJiraTicket] = []
 
 
 class CaseRuleCard(BaseModel):
