@@ -62,9 +62,11 @@ CLOSED_RESPONSE: dict = {
 
 
 class StandingConclusion(BaseModel):
-    """A person's conclusion that stands on the case in place of the caller's (#7004)."""
+    """A person's conclusion that stands on the case in place of the caller's (#7004).
+    ``closure_category`` is the old word; ``outcome`` the exact one (#7007)."""
 
     closure_category: str
+    outcome: Optional[str] = None
     # Who made it, as the case page names them.
     closed_by: str
 

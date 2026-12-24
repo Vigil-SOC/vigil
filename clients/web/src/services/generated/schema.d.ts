@@ -23998,12 +23998,15 @@ export interface components {
         /**
          * StandingConclusion
          * @description A person's conclusion that stands on the case in place of the caller's (#7004).
+         *     ``closure_category`` is the old word; ``outcome`` the exact one (#7007).
          */
         StandingConclusion: {
             /** Closed By */
             closed_by: string;
             /** Closure Category */
             closure_category: string;
+            /** Outcome */
+            outcome?: string | null;
         };
         /** StartBody */
         StartBody: {

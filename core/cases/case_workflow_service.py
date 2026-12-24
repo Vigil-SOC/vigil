@@ -38,8 +38,10 @@ from core.cases.closure import (
     ChallengeRefused,
     ClosureCategory,
     ConclusionStands,
+    api_category,
     closed_by_person,
     conclusion_author,
+    exact_outcome,
     false_positive_cause_value,
     open_challenge,
     person_concluded,
@@ -173,8 +175,10 @@ def standing_conclusion(session: Session, case_id: str) -> Optional[dict]:
     closure = session.get(CaseClosureInfo, case_id)
     if not person_concluded(session, closure):
         return None
+    # The old word callers read, beside the exact outcome (#7007).
     return {
-        "closure_category": closure.closure_category,
+        "closure_category": api_category(closure.closure_category),
+        "outcome": exact_outcome(closure.closure_category),
         "closed_by": conclusion_author(closure),
     }
 
@@ -428,9 +432,13 @@ class CaseWorkflowService:
                     "changed.",
                     "reason_required",
                 )
+            # An outcome under an older conclusion's word keeps it (#7007).
             same = category.value in (
                 ClosureCategory.UNSPECIFIED.value,
                 closure.closure_category,
+            ) or (
+                exact_outcome(closure.closure_category) is None
+                and api_category(category.value) == closure.closure_category
             )
             self._answer(
                 session,

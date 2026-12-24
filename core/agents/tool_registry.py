@@ -55,6 +55,8 @@ from core.cases.closure import (
     ClosureCategory,
     ConclusionStands,
     FalsePositiveCause,
+    api_category,
+    exact_outcome,
     false_positive_cause_value,
     same_conclusion,
 )
@@ -852,7 +854,9 @@ def conclusion_refusal(case_id: str, category: Optional[str] = None) -> Optional
         return None
     return conclusion_stands(
         ConclusionStands(
-            stands["closure_category"], stands["closed_by"], reopen=category is None
+            stands["outcome"] or stands["closure_category"],
+            stands["closed_by"],
+            reopen=category is None,
         )
     )
 
@@ -879,7 +883,8 @@ def conclusion_stands(exc: ConclusionStands) -> Args:
         "error": str(exc),
         "code": exc.code,
         "standing_conclusion": {
-            "closure_category": exc.category,
+            "closure_category": api_category(exc.category),
+            "outcome": exact_outcome(exc.category),
             "closed_by": exc.author,
         },
     }

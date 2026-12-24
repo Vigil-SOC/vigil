@@ -1993,7 +1993,7 @@ def _left_open_by_conclusion(
 ) -> None:
     from core.cases.closure import CHALLENGE_TOOL
 
-    standing = stands["closure_category"].replace("_", " ")
+    standing = (stands.get("outcome") or stands["closure_category"]).replace("_", " ")
     challenged = bool(stands.pop("challenge", False))
     said = (
         f"a challenge to a person's {standing}, by {stands['closed_by']}, is open "

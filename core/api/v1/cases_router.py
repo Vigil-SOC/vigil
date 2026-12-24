@@ -85,6 +85,7 @@ from core.cases.closure import (
     FalsePositiveCause,
     api_closure,
     requested_category,
+    same_conclusion,
 )
 from core.cases.closure_block import preview_closure_block
 from core.cases.combined_state import queue_item
@@ -1665,9 +1666,8 @@ def close_case(
     # A person's close sends again even on a closed case, to redo a failed update.
     elastic_alert_sync.queue(session, case_id, current_user.username)
     # A person's conclusion stood over this one's (#7004).
-    stood = category.value not in (
-        ClosureCategory.UNSPECIFIED.value,
-        closure.closure_category,
+    stood = category is not ClosureCategory.UNSPECIFIED and not same_conclusion(
+        category.value, closure.closure_category
     )
     return {
         "success": True,

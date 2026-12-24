@@ -8379,7 +8379,7 @@
         "type": "object"
       },
       "StandingConclusion": {
-        "description": "A person's conclusion that stands on the case in place of the caller's (#7004).",
+        "description": "A person's conclusion that stands on the case in place of the caller's (#7004).\n``closure_category`` is the old word; ``outcome`` the exact one (#7007).",
         "properties": {
           "closed_by": {
             "title": "Closed By",
@@ -8388,6 +8388,17 @@
           "closure_category": {
             "title": "Closure Category",
             "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
           }
         },
         "required": [

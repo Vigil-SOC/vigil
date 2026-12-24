@@ -1772,7 +1772,12 @@ def close_case(
         return refused
     try:
         from core.cases.case_workflow_service import CaseWorkflowService
-        from core.cases.closure import OUTCOMES, ClosureCategory, requested_category
+        from core.cases.closure import (
+            OUTCOMES,
+            ClosureCategory,
+            requested_category,
+            same_conclusion,
+        )
 
         # Stated here rather than left to the mapping. An unknown category
         # closes the Case and then reaches memory as nothing -- the Distil has
@@ -1860,7 +1865,8 @@ def close_case(
             # An outside caller's close is accepted; a person's conclusion stood.
             stood = (
                 standing_conclusion(session, case_id)
-                if category.value not in ("unspecified", closure.closure_category)
+                if category.value != "unspecified"
+                and not same_conclusion(category.value, closure.closure_category)
                 else None
             )
 
