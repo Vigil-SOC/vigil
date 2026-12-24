@@ -6,6 +6,7 @@ Handles user CRUD operations, role assignment, and user administration.
 
 import asyncio
 import logging
+import re
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
@@ -16,6 +17,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import and_
 from sqlalchemy import case as sql_case
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core import teams
@@ -151,6 +153,8 @@ class UpdateUserRequest(BaseModel):
     full_name: Optional[str] = None
     email: Optional[EmailStr] = None
     role_id: Optional[str] = None
+    # Slack member ID (#7102); an empty string clears it.
+    slack_user_id: Optional[str] = None
 
 
 class CreateRoleRequest(BaseModel):
@@ -2490,9 +2494,31 @@ def _disable_alone(
         return revoked, links
 
 
+SLACK_ID_FORMAT = re.compile(r"^[UW][A-Z0-9]+$")
+SLACK_ID_TAKEN = "This Slack user ID is already linked to another account"
+
+
+def _check_slack_id(session: Session, user: User, slack_id: Optional[str]) -> None:
+    """400 for a malformed Slack member ID, 409 when another account holds it."""
+    if slack_id is None:
+        return
+    if not SLACK_ID_FORMAT.match(slack_id):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "A Slack user ID is U or W followed by capital letters and digits",
+        )
+    holder = session.execute(
+        select(User.user_id).where(
+            User.slack_user_id == slack_id, User.user_id != user.user_id
+        )
+    ).first()
+    if holder:
+        raise HTTPException(status.HTTP_409_CONFLICT, SLACK_ID_TAKEN)
+
+
 def _profile_sent(request: UpdateUserRequest) -> bool:
     """A profile field in the body, changed or not. That request is not a demotion."""
-    return bool({"full_name", "email"} & request.model_fields_set)
+    return bool({"full_name", "email", "slack_user_id"} & request.model_fields_set)
 
 
 def _strictly_narrower(change: Optional[tuple]) -> bool:
@@ -2605,6 +2631,13 @@ def _apply_user_update(
             changed.append("full_name")
         user.full_name = request.full_name
 
+    if request.slack_user_id is not None:
+        slack_id = request.slack_user_id.strip() or None
+        if slack_id != user.slack_user_id:
+            _check_slack_id(session, user, slack_id)
+            changed.append("slack_user_id")
+        user.slack_user_id = slack_id
+
     if changed:
         entries.append(
             (
@@ -2633,7 +2666,13 @@ def _apply_user_update(
 
     # Flush so the read-back sees server defaults; the request's unit
     # of work commits, entries included: a trail failure rolls this back.
-    session.flush()
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        # A concurrent save bound the same Slack ID first.
+        if "slack_user_id" in str(exc.orig):
+            raise HTTPException(status.HTTP_409_CONFLICT, SLACK_ID_TAKEN) from exc
+        raise
     session.refresh(user)
     for action, beside, fields in entries:
         trail_events.record(
@@ -2991,6 +3030,8 @@ def _delete_committed(user_id: str, actor: str, by_person: bool) -> None:
         with unit_of_work() as own:
             user = own.get(User, user_id)
             principals.mark_deleted(own, user.principal_id)
+            # A deleted account can't be edited: free its Slack ID (#7102).
+            user.slack_user_id = None
             deactivate_account(
                 own,
                 user,
@@ -3028,6 +3069,7 @@ def _delete_user(session: Session, current_user: User, user_id: str) -> User:
         session.expire(user)
         return user
     principals.mark_deleted(session, user.principal_id)
+    user.slack_user_id = None
     deactivate_account(
         session,
         user,
