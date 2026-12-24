@@ -23,6 +23,8 @@ from core.auth.permissions import (
     permission_refusal,
     run_content_refusal,
 )
+from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
+from core.cases import person_edits
 from core.cases.agent_closure import actor, service_session, title_edited_activity
 from core.cases.assignee import OwnerNotReader, require_owner_reads
 from core.cases.case_handoff import (
@@ -1074,9 +1076,39 @@ def update_case(
         except OwnerNotCurrent as exc:
             return {"error": exc.message, "code": exc.code}
 
+    # A run's own call (not chat, not /mcp) leaves a field a person set since the
+    # run began, unless it names the value standing (#6966).
+    guarded = (
+        claims.run_id
+        if claims
+        and claims.run_id
+        and claims.agent_id != agent_principal_id(CHAT_PLUGIN_ID)
+        and data.is_using_database()
+        else None
+    )
+    held: Args = {}
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
-    with service_session() if change else nullcontext() as session:
+    with service_session() if change or guarded else nullcontext() as session:
+        if guarded and updates:
+            from core.storage.models import Case
+            from core.storage.service import case_for_write
+
+            # Read under the lock the write below takes again in this session.
+            row = case_for_write(session, case_id)
+            if isinstance(row, Case):
+                held = person_edits.refused(session, row, guarded, updates)
+            for field in held:
+                updates.pop(field)
+            # From the locked row: the case may have moved since the read above.
+            if isinstance(row, Case):
+                change = status_change(row.status, updates.get("status"))
+            if held and not (updates or entries or run_title):
+                return {
+                    "error": person_edits.refusal_text(held),
+                    "code": "edited_by_person",
+                    "refused": held,
+                }
         if (updates or entries) and not data.append_to_case(
             case_id, entries, session=session, **updates
         ):
@@ -1091,6 +1123,9 @@ def update_case(
                 take_ownership=assignee is None,
             )
     result: Args = {"success": True, "case_id": case_id}
+    if held:
+        result["refused"] = held
+        result["refused_note"] = person_edits.refusal_text(held)
     if run_title:
         from core.workflows.run_bridge_router import _retitle_case
 

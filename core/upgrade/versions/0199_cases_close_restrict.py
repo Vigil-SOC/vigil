@@ -2,13 +2,13 @@
 
 Both were part of cases.write until now, so after this no one's access changes.
 
-Chains after ``0197_indicator_confirmations``.
+Chains after ``0198_ioc_mark_maker``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0198_cases_close_restrict"
-down_revision = "0197_indicator_confirmations"
+revision = "0199_cases_close_restrict"
+down_revision = "0198_ioc_mark_maker"
 
 
 def upgrade() -> None:

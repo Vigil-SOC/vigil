@@ -27,7 +27,12 @@ from sqlalchemy.orm import Session
 
 from core.audit import outside, trail
 from core.auth.current_user import get_current_user
-from core.auth.permissions import deny_unless, may_read_case, permission_gate
+from core.auth.permissions import (
+    covered,
+    deny_unless,
+    may_read_case,
+    permission_gate,
+)
 from core.cases import (
     case_journal_service,
     case_readers,
@@ -1301,7 +1306,9 @@ def remove_finding_from_case(case_id: str, finding_id: str):
     return data_service.get_case(case_id)
 
 
+# Counts by status and priority: no identity values (#6994).
 @router.get("/stats/summary", response_model=CaseSummaryResponse)
+@covered
 def get_cases_summary():
     """
     Get summary statistics for cases.
@@ -1427,7 +1434,9 @@ def mark_ioc_false_positive(
 
     While marked, no alert joins the case or links to it on that value. It
     covers the value under any spelling, and a value a linked alert names gets
-    a recorded, marked row.
+    a recorded, marked row. Unless the case is closed as a false positive, its
+    Verdict in memory won't list a marked value, and hunts count it as already
+    checked for a time. Clearing may list it again.
     """
     try:
         rows, _ = CaseIOCService().set_false_positive(

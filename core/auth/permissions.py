@@ -520,10 +520,32 @@ HIDDEN_ROUTE = (
 )
 
 
-def covered(endpoint: Callable) -> Callable:
-    """Mark a route a hidden-identity caller may reach. Put it under the route decorator."""
-    endpoint.hidden_identity_covered = True  # type: ignore[attr-defined]
-    return endpoint
+# Free-text search confirms a guessed real value by what it finds: a hidden
+# caller sending it to a route that hides identities is refused (#6994).
+SEARCH_HIDDEN = (
+    "Search is off for hidden-identity roles: a search by a real name or "
+    "address would confirm it. Filter by severity, source or state instead"
+)
+# Set on the request scope when this reply is to be hidden; read by the reply
+# edge (services/api/middleware/hidden_identities.py), never by a handler.
+HIDE_SCOPE_KEY = "vigil.hide_identities"
+
+
+def covered(endpoint: Optional[Callable] = None, *, hides: bool = False) -> Callable:
+    """Mark a route a hidden-identity caller may reach. Put it under the route decorator.
+
+    ``@covered`` is for a route holding no identity values (a person's own
+    account, counts). ``@covered(hides=True)`` is for one that does: its reply
+    to a hidden caller is rewritten by ``core.auth.hidden_identities``.
+    """
+
+    def mark(fn: Callable) -> Callable:
+        fn.hidden_identity_covered = True  # type: ignore[attr-defined]
+        if hides:
+            fn.hides_identities = True  # type: ignore[attr-defined]
+        return fn
+
+    return mark(endpoint) if endpoint is not None else mark
 
 
 def hidden_identity_gate(user_dependency: Callable) -> Callable[..., None]:
@@ -533,13 +555,23 @@ def hidden_identity_gate(user_dependency: Callable) -> Callable[..., None]:
     the caller once. The caller is whoever the credential names: a session, an
     API token, a service account. Run tokens never reach a gated router
     (``/internal/*``), so an agent working for a hidden person is never refused.
+    On a route that hides identities, a hidden caller's reply is marked to be
+    hidden and their ``search`` is refused.
     """
 
     def _gate(request: Request, user: User = Depends(user_dependency)) -> None:
-        if getattr(request.scope.get("endpoint"), "hidden_identity_covered", False):
+        endpoint = request.scope.get("endpoint")
+        if getattr(endpoint, "hidden_identity_covered", False) and not getattr(
+            endpoint, "hides_identities", False
+        ):
             return
-        if missing_permission(user.user_id, ENTITIES_CLEAR) is not None:
+        if missing_permission(user.user_id, ENTITIES_CLEAR) is None:
+            return
+        if not getattr(endpoint, "hides_identities", False):
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=HIDDEN_ROUTE)
+        if (request.query_params.get("search") or "").strip():
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail=SEARCH_HIDDEN)
+        request.scope[HIDE_SCOPE_KEY] = True
 
     # Read by the generated route table: a route behind this gate and not
     # covered is closed to a hidden-identity caller.

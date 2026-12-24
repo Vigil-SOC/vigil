@@ -106,6 +106,11 @@ class Case(Base):
         DateTime, nullable=True
     )
 
+    # When a false-positive mark or clear last reached a closed Case that its
+    # Verdict reads. The Case memory job compares it with the one its marker saw;
+    # its own column because ``updated_at`` and ``closed_at`` must not move.
+    ioc_marks_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=utcnow, server_default=text("now()")

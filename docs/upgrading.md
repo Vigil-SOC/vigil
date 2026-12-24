@@ -225,6 +225,16 @@ Afterwards the old release serves the database as it was at the restore point. E
 - **Argo CD.** It runs the chart's pre-install and pre-upgrade hooks as `PreSync` on every sync, not only on a new version. A sync with no revision pending, the same image version as the last upgrade and unchanged `vigil_app`/`vigil_agent` passwords stops nothing and takes no restore point: the apply Job logs `verdict restart, passwords unchanged: nothing stopped` and the sync is an ordinary rolling update, so automated sync and self-heal are safe to leave on. The stop (and, with backups on, the restore point) happens only when a revision or a version change is pending, or when `vigil_app` or `vigil_agent` does not log in with the password the Job reads; a retried sync of such a change stops again.
 - **Flux.** A HelmRelease runs the hooks as Helm does, on each upgrade it performs.
 
+## Release notes are written once the tool confirms the release
+
+A person's Release, Enable, Unblock or Restore now writes its analyst note when the security tool confirms it, not when it is asked for. A refused, failed, held or unconfirmed release writes none, and the 7-day hold's reason says the person asked and what became of it.
+
+**Notes written by an earlier version may be untrue.** A note saying a host was released (or an account enabled, an address unblocked, a file restored) was written when the release was asked for, so the release may have failed. Nothing corrects them.
+
+To check one: on the case, find the same act on the same target and read the line under it, which says whether the release worked, failed or is still waiting, and who asked. That line shows only the newest release, and the case does not show an act's ID, so where several acts match, read the act through the API by the ID in the note (`GET /approvals/{action_id}`): if its state is still the contained one, no release of it was confirmed. Withdraw a false note under *Known about these entities* on the case.
+
+A release asked for before the upgrade and confirmed after it has two notes, the early one and the confirmed one.
+
 ## Postgres 19: the bundled database migrates on upgrade (1.4.0)
 
 From 1.4.0 the bundled Postgres is `postgres:19-alpine` (Compose, the desktop app, `start.sh`/systemd, and the chart's in-chart StatefulSet). A 19 server cannot open 16's data, so the first start of the new release carries the database across. It runs automatically; there is nothing to run by hand.

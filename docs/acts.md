@@ -136,8 +136,8 @@ its vendor ID `<server>/<tool>`. Scoped, the agent resolves as `block_agent`
 does, one candidate per literal identity; with none, the row says why and also
 points at `block_tool` without the agent. A person's reversal hold matches the
 whole target, so it holds the same tool and scope and nothing else; an Unblock
-of a scoped block writes its note on the agent's key, an unscoped one writes
-none. The crown-jewel hold reads the scope's agent key and identity.
+of a scoped block writes its note on the agent's key once the vendor confirms
+it, an unscoped one writes none. The crown-jewel hold reads the scope's agent key and identity.
 agentgateway carries it.
 
 ### Carrying `block_tool`
@@ -212,6 +212,17 @@ the case as failed and is tried again on the next look, then after 2, 4, 8
 minutes and so on, never more than an hour apart, until it holds. One refused
 because a lift of the act is still open is tried again on the next look. An undo by `system` places no
 reversal hold and writes no note: only a person's does.
+
+A person's undo writes its analyst note when the vendor confirms it, never
+when it is asked for, held, refused or failed, and a rejected held undo writes
+none. The note names the person who asked and when, that the tool reported the
+act undone and when Vigil read that, then the act and the person's reason (cut,
+and said to be cut, if it does not fit); it is written by Vigil, in the same
+transaction that records the confirmation and the original's change, so a
+confirmed undo gets one note. Targets that get no note (a network, an unscoped
+tool block) get none. The 7-day hold starts when the person decides, and its
+reason says what became of the request: confirmed, failed or not confirmed,
+and, once the vendor confirms it, that Vigil undid the act later.
 
 ## When an act is done
 
