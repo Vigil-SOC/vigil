@@ -412,7 +412,7 @@ def update_case(
 
 
 @tool("Restrict case", destructive=True)
-@requires("cases.write")
+@requires("cases.write", "cases.restrict")
 def restrict_case(
     case_id: str, readers: Optional[list] = None, reader_teams: Optional[list] = None
 ) -> str:
@@ -428,7 +428,7 @@ def restrict_case(
 
 
 @tool("Remove case readers", destructive=True)
-@requires("cases.write")
+@requires("cases.write", "cases.restrict")
 def change_case_readers(
     case_id: str,
     remove: Optional[list] = None,
@@ -1533,7 +1533,7 @@ def escalate_case(
 
 
 @tool("Close case", destructive=True)
-@requires("cases.write")
+@requires("cases.write", "cases.close")
 def close_case(
     case_id: str,
     closure_category: str,
