@@ -35,7 +35,7 @@ const rank = (s: Sensor) => (s.state === 'reporting' ? 2 : s.state === 'off' ? 1
 
 export function SensorsTab({ status, open }: { status: StatusRead; open: (id: string) => void }) {
   const running = status.state === 'running'
-  const { list, phase, failedSince, lastGood, reload } = useSensors(running)
+  const { list, phase, failedSince, lastGood, refused, reload } = useSensors(running)
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 15_000)
@@ -113,7 +113,7 @@ export function SensorsTab({ status, open }: { status: StatusRead; open: (id: st
       )}
       <div className="mdc-bar">
         <span className="mdc-rate">
-          {asOf && <>As of {stamp(asOf)} · </>}{items.length} sensor{items.length === 1 ? '' : 's'}
+          {asOf && <>As of {stamp(asOf)} · </>}{refused ? 'Sensors not shown' : `${items.length} sensor${items.length === 1 ? '' : 's'}`}
           {cantSee > 0 && <> · <span className="mdc-cant">{cantSee} Medic can't see</span></>}
           {unknown > 0 && <> · {unknown} unknown</>}
           <InfoTip
@@ -132,8 +132,8 @@ export function SensorsTab({ status, open }: { status: StatusRead; open: (id: st
           rows={items}
           rowKey={(s) => safeText(s.id)}
           phase={phase}
-          error="Couldn't load sensors."
-          onRetry={reload}
+          error={refused ? "Sensors are not shown: your role can't read Medic." : "Couldn't load sensors."}
+          onRetry={refused ? undefined : reload}
           loadingMessage="Loading sensors…"
           emptyMessage={<EmptyState table compact icon="info" title="Medic lists no sensors." body={emptyBody} />}
         />

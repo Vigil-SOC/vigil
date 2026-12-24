@@ -21,6 +21,8 @@ import { NotMeasured } from '../../shared/NotMeasured'
 import { Select, TextInput } from '../../shared/ui'
 import { RESIDENCY_LABEL, type ResidencyClass } from '../../shared/residency'
 import { utcDayClock } from '../../shared/utc'
+import { useAuth } from '../../contexts/AuthContext'
+import { readFailure, useWriteFailure } from './access'
 import { heldWord, outcomeOf, scenarioCost, took, written } from '../../shared/useCase'
 
 type Result = InvestigationReplayResponse
@@ -194,7 +196,8 @@ function Picker({ picks, setPicks, models, classOf, providerName, disabled }: {
 
 /* ---------------- kept results ---------------- */
 
-function Status({ r, onStop, stopping }: { r: Result; onStop: () => void; stopping: boolean }) {
+// onStop absent: the reader can't stop a comparison, so no Stop
+function Status({ r, onStop, stopping }: { r: Result; onStop?: () => void; stopping: boolean }) {
   switch (r.status) {
     case 'pending':
       return <p className="aim-replay-line">Waiting for an earlier candidate in this comparison.</p>
@@ -205,11 +208,13 @@ function Status({ r, onStop, stopping }: { r: Result; onStop: () => void; stoppi
             Running · {r.replayed} replayed · {r.skipped} skipped · {r.false_closes} {r.false_closes === 1 ? 'false close' : 'false closes'} · {r.total} total · {r.scenarios.length} {r.scenarios.length === 1 ? 'scenario' : 'scenarios'} · {money(r.cost_usd)}
           </p>
           {r.reason && <p className="aim-replay-line">{r.reason}</p>}
-          <div className="aim-replay-top">
-            <button type="button" className="btn ghost" disabled={stopping} onClick={onStop}>
-              {stopping ? 'Stopping…' : 'Stop'}
-            </button>
-          </div>
+          {onStop && (
+            <div className="aim-replay-top">
+              <button type="button" className="btn ghost" disabled={stopping} onClick={onStop}>
+                {stopping ? 'Stopping…' : 'Stop'}
+              </button>
+            </div>
+          )}
         </>
       )
     case 'failed':
@@ -328,7 +333,7 @@ function ScenarioTable({ results }: { results: Result[] }) {
   )
 }
 
-function SideBySideTable({ results, onStop, stopping }: { results: Result[]; onStop: (r: Result) => void; stopping: boolean }) {
+function SideBySideTable({ results, onStop, stopping }: { results: Result[]; onStop?: (r: Result) => void; stopping: boolean }) {
   return (
     <div className="table-wrap aim-cmp-wrap">
       <table className="tbl aim-cmp-table">
@@ -349,7 +354,7 @@ function SideBySideTable({ results, onStop, stopping }: { results: Result[]; onS
             <th scope="row">Status</th>
             {results.map((r) => (
               <td key={r.id}>
-                <Status r={r} onStop={() => onStop(r)} stopping={stopping} />
+                <Status r={r} onStop={onStop && (() => onStop(r))} stopping={stopping} />
                 {r.old.length > 0 && <p className="aim-replay-line">Old: {r.old.join('; ')}.</p>}
               </td>
             ))}
@@ -495,6 +500,11 @@ const OUTCOME_TEXT: Record<string, string> = {
 /** The site's daily window, off by default, and what the last one did. Wider,
     narrower and none are the admin's choice; each save is audited. */
 function Schedule() {
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canSet = can('put /api/ai/model-comparisons/schedule')
+  // a save refused for a missing permission: the typed window stays, without Save
+  const [refused, setRefused] = useState(false)
   const [sched, setSched] = useState<ComparisonSchedule | null>(null)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
@@ -511,7 +521,7 @@ function Schedule() {
     aiConfigApi
       .getComparisonSchedule()
       .then((res) => take(res.data))
-      .catch((e: unknown) => setNote(apiDetail(e, 'Could not load the scheduled window.')))
+      .catch((e: unknown) => setNote(readFailure(e, 'The scheduled window is not shown: your role can’t read it.', () => apiDetail(e, 'Could not load the scheduled window.')).text))
   }, [])
 
   const save = async (window: string) => {
@@ -520,7 +530,9 @@ function Schedule() {
       take((await aiConfigApi.setComparisonSchedule(window)).data)
       setNote(null)
     } catch (e: unknown) {
-      setNote(apiDetail(e, 'Could not save the window.'))
+      const failure = writeFailure(e, 'Your role can no longer set the window; the times you typed were not saved.', () => apiDetail(e, 'Could not save the window.'))
+      setRefused(failure.refused)
+      setNote(failure.text)
     } finally {
       setSaving(false)
     }
@@ -531,6 +543,7 @@ function Schedule() {
   return (
     <div className="aim-cmp-sched">
       <p className="aim-cmp-title">Scheduled comparisons</p>
+      {canSet || refused ? (
       <div className="aim-replay-top">
         {/* each time stays beside its words when the row wraps */}
         <span className="aim-cmp-when">
@@ -542,15 +555,22 @@ function Schedule() {
           <TextInput className="aim-cmp-time" aria-label="Window end (UTC)" placeholder="05:00" maxLength={5} value={to} disabled={saving} onChange={(e) => setTo(e.target.value)} />
           <span className="aim-replay-line">UTC</span>
         </span>
-        <button type="button" className="btn ghost" disabled={saving || !sched || typed === sched.window || !from || !to} onClick={() => void save(typed)}>
-          Save
-        </button>
-        {sched?.window && (
-          <button type="button" className="btn ghost" disabled={saving} onClick={() => void save('')}>
-            Clear
-          </button>
+        {!refused && (
+          <>
+            <button type="button" className="btn ghost" disabled={saving || !sched || typed === sched.window || !from || !to} onClick={() => void save(typed)}>
+              Save
+            </button>
+            {sched?.window && (
+              <button type="button" className="btn ghost" disabled={saving} onClick={() => void save('')}>
+                Clear
+              </button>
+            )}
+          </>
         )}
       </div>
+      ) : (
+        sched?.window && <p className="aim-replay-line">Each day from {sched.window.replace('-', ' to ')} UTC.</p>
+      )}
       <p className="aim-replay-line">
         {sched?.window
           ? `In the window Vigil starts one comparison: the assigned model as the baseline and up to 3 models of its class or nearer whose evidence is missing or old. It stops at the window's end.`
@@ -576,6 +596,10 @@ export function ModelComparison({ assignment, models, classOf, providerName }: {
   classOf: (m: AIModelInfo) => ResidencyClass
   providerName: (providerId: string) => string
 }) {
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const mayStart = can('post /api/ai/model-comparisons')
+  const mayStop = can('post /api/ai/model-comparisons/{comparison_id}/stop')
   const [results, setResults] = useState<Result[] | null>(null)
   const [selected, setSelected] = useState<number[]>([])
   const [read, setRead] = useState<SideBySide | null>(null)
@@ -608,7 +632,7 @@ export function ModelComparison({ assignment, models, classOf, providerName }: {
         }
       })
       .catch((e: unknown) => {
-        if (mine === listGen.current && !resultsRef.current) setNote(apiDetail(e, 'Could not load the kept results.'))
+        if (mine === listGen.current && !resultsRef.current) setNote(readFailure(e, 'Kept results are not shown: your role can’t read them.', () => apiDetail(e, 'Could not load the kept results.')).text)
       })
   }
 
@@ -646,7 +670,7 @@ export function ModelComparison({ assignment, models, classOf, providerName }: {
         setRead(res.data)
         setReadNote(null)
       })
-      .catch((e: unknown) => mine === readGen.current && setReadNote(apiDetail(e, 'Could not compare the results.')))
+      .catch((e: unknown) => mine === readGen.current && setReadNote(readFailure(e, 'The comparison is not shown: your role can’t read it.', () => apiDetail(e, 'Could not compare the results.')).text))
   }, [stamp, selected])
 
   const running = !!results?.some(isLive)
@@ -670,7 +694,7 @@ export function ModelComparison({ assignment, models, classOf, providerName }: {
       load()
     } catch (e: unknown) {
       if (httpStatus(e) === 409) setNote('A comparison is already running. Start this one when it ends.')
-      else setNote(apiDetail(e, 'Could not start the comparison.'))
+      else setNote(writeFailure(e, 'Your role can no longer start a comparison.', () => apiDetail(e, 'Could not start the comparison.')).text)
     } finally {
       setStarting(false)
     }
@@ -683,7 +707,7 @@ export function ModelComparison({ assignment, models, classOf, providerName }: {
       await aiConfigApi.stopComparison(r.comparison_id)
       load()
     } catch (e: unknown) {
-      setNote(apiDetail(e, 'Could not stop the comparison.'))
+      setNote(writeFailure(e, 'Your role can no longer stop a comparison.', () => apiDetail(e, 'Could not stop the comparison.')).text)
     } finally {
       setStopping(false)
     }
@@ -713,13 +737,18 @@ export function ModelComparison({ assignment, models, classOf, providerName }: {
     <div className="aim-replay aim-cmp">
       <Schedule />
       <p className="aim-cmp-title">Compare models on replayed cases and use case scenarios</p>
-      <Picker picks={picks} setPicks={setPicks} models={models} classOf={classOf} providerName={providerName} disabled={running || starting} />
-      <div className="aim-replay-top">
-        <button type="button" className="btn ghost" disabled={!canStart} onClick={() => void start()}>
-          {running || starting ? 'Replaying…' : picks.length > 1 ? `Compare ${picks.length} candidates` : 'Replay cases'}
-        </button>
-        {picks.length === 0 && <span className="aim-note">Add a candidate to replay.</span>}
-      </div>
+      {mayStart && (
+        <>
+          <Picker picks={picks} setPicks={setPicks} models={models} classOf={classOf} providerName={providerName} disabled={running || starting} />
+          <div className="aim-replay-top">
+            <button type="button" className="btn ghost" disabled={!canStart} onClick={() => void start()}>
+              {running || starting ? 'Replaying…' : picks.length > 1 ? `Compare ${picks.length} candidates` : 'Replay cases'}
+            </button>
+            {picks.length === 0 && <span className="aim-note">Add a candidate to replay.</span>}
+          </div>
+        </>
+      )}
+      {!(mayStart && mayStop) && <p className="aim-note">Starting or stopping a comparison, or setting its window, takes access to change platform settings.</p>}
       {note && <p className="aim-replay-reason">{note}</p>}
 
       {liveRows.length > 0 && (
@@ -727,7 +756,7 @@ export function ModelComparison({ assignment, models, classOf, providerName }: {
           {liveRows.map((r) => (
             <Fragment key={r.id}>
               <p className="aim-replay-line"><span className="aim-replay-id">{name(r)}</span></p>
-              <Status r={r} onStop={() => void stop(r)} stopping={stopping} />
+              <Status r={r} onStop={mayStop ? () => void stop(r) : undefined} stopping={stopping} />
             </Fragment>
           ))}
         </div>
@@ -756,7 +785,7 @@ export function ModelComparison({ assignment, models, classOf, providerName }: {
               </li>
             )}
           </ul>
-          {picked.length > 0 && <SideBySideTable results={picked} onStop={(r) => void stop(r)} stopping={stopping} />}
+          {picked.length > 0 && <SideBySideTable results={picked} onStop={mayStop ? (r) => void stop(r) : undefined} stopping={stopping} />}
           {picked.length > 0 && <ScenarioTable results={picked} />}
           {picked.length === 1 && <p className="aim-replay-line">Tick a second result to compare them on the cases both replayed.</p>}
           {readNote && <p className="aim-replay-reason">{readNote}</p>}

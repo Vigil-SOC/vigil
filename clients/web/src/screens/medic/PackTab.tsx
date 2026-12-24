@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import { InfoTip } from '../../shared/InfoTip'
 import { HoldButton } from '../../shared/HoldButton'
 import { ConfirmDialog, EmptyState, Popup } from '../../shared/ui'
@@ -106,9 +107,15 @@ type Action = 'import' | 'override' | 'revert' | 'switch' | 'remove' | null
 
 /** UX-25…27: the active and previous packs, what the suppression list held back, and the admin's pack actions. */
 export function PackTab({ running, reloadStatus }: { running: boolean; reloadStatus: () => void }) {
-  const { hasPermission } = useAuth()
-  const admin = hasPermission('medic.admin')
-  const { pack, phase, unavailable, reload, set } = usePack(running)
+  const { can, refreshUser } = useAuth()
+  const may = {
+    import: can('post /api/medic/pack/import'),
+    revert: can('post /api/medic/pack/revert'),
+    switch: can('post /api/medic/pack/switch-to-bundled'),
+    remove: can('post /api/medic/pack/remove-addon'),
+  }
+  const mayLevel = can('post /api/medic/fix-level')
+  const { pack, phase, unavailable, refused, reload, set } = usePack(running)
   const fileRef = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [sha, setSha] = useState('')
@@ -118,6 +125,8 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
   const [busy, setBusy] = useState(false)
   const [refusal, setRefusal] = useState<{ code: string; reason: string } | null>(null)
   const [done, setDone] = useState('')
+  // a write refused for a missing permission: the form stays with what was typed, its buttons off
+  const [lost, setLost] = useState(false)
 
   if (!running) {
     return <div className="mdc-body"><EmptyState error icon="alert" title="Medic isn't answering" body="The content pack is read from Medic, so it shows again once Medic answers." /></div>
@@ -126,7 +135,9 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
     return <div className="mdc-body"><EmptyState icon="info" title="This Medic has no content pack to manage" body="It is running the source pack (dev mode), or its pack store could not be opened." /></div>
   }
   if (!pack) {
-    return <div className="mdc-body">{phase === 'error'
+    return <div className="mdc-body">{refused
+      ? <EmptyState icon="info" title="The content pack is not shown" body="Your role can't read Medic." />
+      : phase === 'error'
       ? <EmptyState error icon="alert" title="Couldn't load the content pack" primary={{ label: 'Retry', onClick: () => { reload() }, icon: 'refresh' }} />
       : <EmptyState loading icon="clock" title="Loading the content pack…" />}</div>
   }
@@ -134,6 +145,7 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
   const { active, previous, bundled, addon } = pack
   const addonRefused = pack.addon_refused ?? []
   const canSwitch = !!active && active.in_vigil_range === false && !!bundled
+  const showActions = may.import || may.revert || may.switch || may.remove || lost
 
   const choose = async (f: File | null) => {
     setDone(''); setRefusal(null); setFile(null); setIncoming(null)
@@ -176,6 +188,7 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
     } catch (e) {
       const { status, code, packCode } = packProblem(e)
       setAction(null)
+      if (refusalOf(e) === 'permission') { void refreshUser(); setLost(true); return }
       // a withdrawn version, or another id or channel, may be imported once the admin confirms the override
       if (kind === 'import' && status === 409 && (packCode === 'P-WITHDRAWN' || packCode === 'P-LINEAGE')) {
         setRefusal({ code: packCode, reason: REASON[packCode] })
@@ -196,6 +209,7 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
   return (
     <div className="mdc-body">
       {done && <div className="mdc-strip good" role="status">{done}</div>}
+      {lost && <div className="mdc-strip poor" role="alert">Your role can no longer change the pack. The active pack stays.</div>}
       {refusal && (
         <div className="mdc-strip poor" role="alert">
           Refused: <span className="mdc-mono">{safeText(refusal.code)}</span> · {safeText(refusal.reason)} The active pack stays.
@@ -217,21 +231,24 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
         />
       </div>
 
-      {admin && (
+      {!showActions && <p className="mdc-quiet">Changing the pack needs Medic admin access.</p>}
+      {showActions && (
         <section className="mdc-card" aria-label="Pack actions">
           <h3>Change the pack<InfoTip label="About pack changes" source="Medic's own pack store; the change is logged there." calculation="A change takes effect at Medic's next cycle (up to about 20 s). Nothing needs a restart." limit="Importing needs the sha256 you expect from outside the file; Vigil does not work it out for you." /></h3>
           <div className="mdc-import">
+            {(may.import || lost) && <>
             <label className="mdc-quiet" htmlFor="mdc-pack-file">Pack file (.json, up to 4 MB)</label>
             <input id="mdc-pack-file" ref={fileRef} type="file" accept=".json,application/json" onChange={(e) => choose(e.target.files?.[0] ?? null)} />
             <label className="mdc-quiet" htmlFor="mdc-pack-sha">Expected sha256</label>
             <input id="mdc-pack-sha" className="field-input mdc-mono" value={sha} spellCheck={false} autoComplete="off" maxLength={64} placeholder="64 hex digits" onChange={(e) => setSha(e.target.value)} />
+            </>}
             {formError && <p className="mdc-save-failed" role="alert">{formError}</p>}
             <div className="mdc-actions">
-              <button type="button" className="btn primary" disabled={!file || busy} onClick={review}>Import pack…</button>
-              {previous && <button type="button" className="btn" disabled={busy} onClick={() => { setDone(''); setRefusal(null); setAction('revert') }}>Revert to previous pack…</button>}
-              {canSwitch && <button type="button" className="btn" disabled={busy} onClick={() => { setDone(''); setRefusal(null); setAction('switch') }}>Switch to bundled pack…</button>}
+              {(may.import || lost) && <button type="button" className="btn primary" disabled={!file || busy || lost} onClick={review}>Import pack…</button>}
+              {may.revert && previous && <button type="button" className="btn" disabled={busy || lost} onClick={() => { setDone(''); setRefusal(null); setAction('revert') }}>Revert to previous pack…</button>}
+              {may.switch && canSwitch && <button type="button" className="btn" disabled={busy || lost} onClick={() => { setDone(''); setRefusal(null); setAction('switch') }}>Switch to bundled pack…</button>}
               {/* removing an unreadable file is refused P-NO-ADDON, so the button needs a stored add-on Medic can read */}
-              {addon && <button type="button" className="btn" disabled={busy} onClick={() => { setDone(''); setRefusal(null); setAction('remove') }}>Remove add-on…</button>}
+              {may.remove && addon && <button type="button" className="btn" disabled={busy || lost} onClick={() => { setDone(''); setRefusal(null); setAction('remove') }}>Remove add-on…</button>}
             </div>
           </div>
         </section>
@@ -249,7 +266,7 @@ export function PackTab({ running, reloadStatus }: { running: boolean; reloadSta
           : <ul className="mdc-list">{pack.suppression_7d.map((s) => <li key={s.rule}>{s.suppressed} incident{s.suppressed === 1 ? '' : 's'} suppressed by rule <span className="mdc-mono">{safeText(s.rule)}</span> (last 7 d)</li>)}</ul>}
       </section>
 
-      <FixTypes types={pack.fix_types} admin={admin} onChanged={(next) => set({ ...pack, fix_types: (pack.fix_types ?? []).map((f) => (f.fix_type === next.fix_type ? next : f)) })} />
+      <FixTypes types={pack.fix_types} may={mayLevel} onChanged={(next) => set({ ...pack, fix_types: (pack.fix_types ?? []).map((f) => (f.fix_type === next.fix_type ? next : f)) })} />
 
       <ConfirmDialog
         open={action === 'import'} danger={false} busy={busy} confirmLabel="Import pack"

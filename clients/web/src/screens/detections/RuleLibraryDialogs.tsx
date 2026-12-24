@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { Popup, Select, TextInput } from '../../shared/ui'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
+import { useAuth } from '../../contexts/AuthContext'
 import {
   detectionRulesApi,
   type RuleLibraryChange,
@@ -19,6 +21,7 @@ const ruleCount = (files: RuleLibraryFile[]) => files.reduce((n, f) => n + f.key
 const isMoved = (msg: string | null) => !!msg && msg.includes('since it was read')
 const where = (r: RuleLibraryRead) => [r.repo, r.ref, r.path].filter(Boolean).join(' · ')
 const TECHNIQUES_SHOWN = 4
+const REFUSED = 'Your role can no longer import or update rule libraries.'
 
 // Language and techniques, or why the file can't be picked.
 function ruleMeta(r: Pick<RuleLibraryFile, 'language' | 'techniques' | 'problem'>, verb: string) {
@@ -98,6 +101,15 @@ function FolderRow({
 
 // Detections' Import rules: read a repo, pick its rules by folder, import them as a rule library.
 export function RuleImportDialog({ onClose, onImported }: { onClose: () => void; onImported: (name: string, n: number) => void }) {
+  const { refreshUser } = useAuth()
+  // A missing permission re-reads who the person is and offers no retry; the typed repo stays.
+  const [refused, setRefused] = useState(false)
+  const failed = (e: unknown, fallback: string) => {
+    if (refusalOf(e) !== 'permission') return errorText(e, fallback)
+    void refreshUser()
+    setRefused(true)
+    return REFUSED
+  }
   const [repo, setRepo] = useState('')
   const [format, setFormat] = useState('auto')
   const [read, setRead] = useState<{ repo: string; format: string; got: RuleLibraryRead } | null>(null)
@@ -116,7 +128,7 @@ export function RuleImportDialog({ onClose, onImported }: { onClose: () => void;
         setRead({ repo: text, format: fmt, got: data })
         setPicked(new Set(data.folders.flatMap((f) => f.rules.filter((r) => !r.problem).map((r) => r.path))))
       })
-      .catch((e) => setError(errorText(e, 'Could not read the repo')))
+      .catch((e) => setError(failed(e, 'Could not read the repo')))
       .finally(() => setBusy(null))
   }
 
@@ -132,7 +144,7 @@ export function RuleImportDialog({ onClose, onImported }: { onClose: () => void;
       .importLibrary({ repo: read.repo, format: read.format, commit: read.got.commit, picks })
       .then(({ data }) => onImported(data?.source?.name || read.got.repo, pickedRules))
       .catch((e) => {
-        setError(errorText(e, 'Could not import the rules'))
+        setError(failed(e, 'Could not import the rules'))
         setBusy(null)
       })
   }
@@ -163,7 +175,7 @@ export function RuleImportDialog({ onClose, onImported }: { onClose: () => void;
             <div className="rl-format">
               <Select value={format} options={FORMAT_OPTIONS} label="Rule format" onSelect={(v) => { setFormat(v); setRead(null) }} disabled={busy !== null} />
             </div>
-            <button type="submit" className="btn ghost shrink-0" disabled={busy !== null || !repo.trim()}>
+            <button type="submit" className="btn ghost shrink-0" disabled={busy !== null || !repo.trim() || refused}>
               {busy === 'read' ? 'Reading…' : 'Read repo'}
             </button>
           </div>
@@ -211,7 +223,7 @@ export function RuleImportDialog({ onClose, onImported }: { onClose: () => void;
         <div className="flex flex-wrap justify-end gap-2.5 pt-1">
           <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
           {read && (
-            <button type="button" className="btn primary" disabled={busy !== null} onClick={importRules}>
+            <button type="button" className="btn primary" disabled={busy !== null || refused} onClick={importRules}>
               {busy === 'import' ? 'Importing…' : `Import ${rulesWord(pickedRules)}`}
             </button>
           )}
@@ -223,6 +235,14 @@ export function RuleImportDialog({ onClose, onImported }: { onClose: () => void;
 
 // Settings' Update library: what changed in the repo since the library was taken, each a tick.
 export function RuleLibraryDialog({ id, name, onClose, onUpdated }: { id: string; name: string; onClose: () => void; onUpdated: (n: number) => void }) {
+  const { refreshUser } = useAuth()
+  const [refused, setRefused] = useState(false)
+  const failed = (e: unknown, fallback: string) => {
+    if (refusalOf(e) !== 'permission') return errorText(e, fallback)
+    void refreshUser()
+    setRefused(true)
+    return REFUSED
+  }
   const [got, setGot] = useState<RuleLibraryRead | null>(null)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState<'read' | 'update' | null>('read')
@@ -243,9 +263,11 @@ export function RuleLibraryDialog({ id, name, onClose, onUpdated }: { id: string
         const lib = data.library
         setPicked(new Set([...(lib?.changed ?? []), ...(lib?.gone ?? [])].filter((c) => !c.problem).map((c) => c.path)))
       })
-      .catch((e) => { if (!cancelled) setError(errorText(e, 'Could not read the library')) })
+      .catch((e) => { if (!cancelled) setError(failed(e, 'Could not read the library')) })
       .finally(() => { if (!cancelled) setBusy(null) })
     return () => { cancelled = true }
+    // failed only re-reads the person and sets local state
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, readKey])
 
   const lib = got?.library
@@ -266,7 +288,7 @@ export function RuleLibraryDialog({ id, name, onClose, onUpdated }: { id: string
       .importLibrary({ source_id: id, commit: got.commit, picks })
       .then(() => onUpdated(picks.length))
       .catch((e) => {
-        setError(errorText(e, 'Could not update the library'))
+        setError(failed(e, 'Could not update the library'))
         setBusy(null)
       })
   }
@@ -338,7 +360,7 @@ export function RuleLibraryDialog({ id, name, onClose, onUpdated }: { id: string
         <div className="flex justify-end gap-2.5 pt-1">
           <button type="button" className="btn ghost" onClick={onClose}>{empty ? 'Close' : 'Cancel'}</button>
           {lib && !empty && (
-            <button type="button" className="btn primary" disabled={busy !== null || picks.length === 0} onClick={update}>
+            <button type="button" className="btn primary" disabled={busy !== null || picks.length === 0 || refused} onClick={update}>
               {busy === 'update' ? 'Updating…' : `Take ${picks.length.toLocaleString()} ${picks.length === 1 ? 'change' : 'changes'}`}
             </button>
           )}

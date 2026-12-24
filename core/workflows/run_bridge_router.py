@@ -19,13 +19,16 @@ from core.agents.internal_auth import authorise_run
 from core.auth import tool_principal
 from core.auth.permissions import builtin_reader_request
 from core.auth.tool_principal import Claims
+from core.cases import case_alarm
 from core.cases.agent_closure import TITLE_EDITED, activity_actor
 from core.cases.closure import ClosureCategory, FalsePositiveCause
 from core.deps import provide_approvals, provide_mcp_registry, provide_workflow_runs
+from core.exceptions import CaseClosed
 from core.integrations.mcp.registry import MCPRegistry
 from core.integrations.pagerduty.page import page_proposed_containment
 from core.response.approval_service import (
     ApprovalService,
+    cleared_by,
     proposal_case_ids,
     review_of_run_id,
 )
@@ -46,6 +49,7 @@ from core.workflows.handoff_cases import (
     handoff_keys,
     resolve_cases,
 )
+from core.workflows.run_cancel import EMERGENCY_STOP_MARK, emergency_stopper
 from core.workflows.run_status import LIVE_RUN_STATUSES, STOPPED_RUN_STATUSES
 from core.workflows.workflow_run_service import WorkflowRunService
 
@@ -429,6 +433,23 @@ def deliver_terminal(
         return True
 
 
+# The terminal's ending, marked when the emergency Stop ended the run (#7021): read from
+# the abort on its record, for the worker's terminal and a forced one alike.
+def _ending(run_id: str, update: TerminalUpdate) -> Optional[Dict[str, str]]:
+    ending = update.ending() or {}
+    if update.outcome == "completed":
+        return ending or None
+    try:
+        who = emergency_stopper(run_id, update.reason, ending.get("stopped_by"))
+    except Exception:  # noqa: BLE001 - the ending lands unmarked rather than not at all
+        logger.exception("could not read how run %s was stopped", run_id)
+        who = None
+    if who:
+        ending = {**ending, "stopped_by": ending.get("stopped_by") or who[:200]}
+        ending[EMERGENCY_STOP_MARK] = "true"
+    return ending or None
+
+
 def _deliver(
     run_id: str,
     update: TerminalUpdate,
@@ -462,7 +483,7 @@ def _deliver(
         outcome=update.outcome,
         reason=update.reason or None,
         stop_cause=update.stop_cause,
-        ending=update.ending(),
+        ending=_ending(run_id, update),
         finished_at=_parse_finished_at(update.finished_at),
         facts=update.facts(),
     )
@@ -484,10 +505,16 @@ def _deliver(
 
     failed: List[str] = []
 
-    def step(name: str, fn: Any, *args: Any) -> Any:
+    sealed: List[str] = []
+
+    def step(name: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
         # One step failing leaves the delivery pending and does not stop the rest.
         try:
-            return fn(*args)
+            return fn(*args, **kwargs)
+        except CaseClosed:
+            # The case closed under the delivery (#6967): final, never retried.
+            logger.info("run %s: step %s refused, the case is closed", run_id, name)
+            sealed.append(name)
         except Exception:  # noqa: BLE001
             logger.exception("run %s: delivery step %s failed", run_id, name)
             failed.append(name)
@@ -499,6 +526,11 @@ def _deliver(
         f"the run ended before this was answered: {update.reason or update.outcome}",
         approvals,
     )
+
+    # A hunt or adjudication that proved a hypothesis says so on its row (#7022),
+    # read once here from its record. Before the need step below, which reads it.
+    if update.outcome == "completed":
+        step("proven", _mark_proven, run_id, run_service)
 
     # The case the run was started from, so its report reaches the case rather than
     # living only in the run row. One an operator deleted is not recreated.
@@ -559,10 +591,36 @@ def _deliver(
                 ),
                 update.standing(),
             )
+        # An upheld malicious call is a confirmed attack: its case's alarm (#7019).
+        if (
+            update.outcome == "completed"
+            and (update.disposition or "").strip().lower() == "malicious"
+            and review_of_run_id(run_id) == "upheld"
+        ):
+            step(
+                "alarm",
+                case_alarm.confirm,
+                origin,
+                run_id,
+                conclusion=case_alarm.INVESTIGATED,
+            )
+        # A lesser alarm, or a proven hypothesis, tells its case's owner or team once.
+        if update.outcome == "completed":
+            step("need", _tell_need, origin, run_id)
         # Only a run that reached its conclusion can dismiss its case.
         if update.outcome == "completed":
             step("retitle", _retitle_case, origin, run_id, update.title)
             step("close", _close_dismissed, origin, run_id, update)
+            step(
+                "alarm_cleared",
+                case_alarm.clear_if_cleared,
+                origin,
+                run_id,
+                lambda alarm: cleared_by(origin, run_id, alarm),
+            )
+        # Closed after the read above: the one note a late run leaves, as if late.
+        if sealed:
+            step("after_close", _note_after_close, origin, run_id, update)
 
     # A threat hunt that proved a compromise tees up the backward root-cause run.
     # Computed once: an RCA's own handoff
@@ -789,8 +847,10 @@ def _add_activity(
     details: Dict[str, Any],
     once: bool = False,
     session: Any = None,
+    write: Optional[str] = None,
 ) -> None:
     from core.storage.database_data_service import DatabaseDataService
+    from core.storage.service import EDIT
 
     entry = {
         "timestamp": utcnow().isoformat() + "Z",
@@ -800,8 +860,13 @@ def _add_activity(
         **activity_actor(),
     }
     # Added under the case's lock, so an entry written meanwhile stays.
+    # ``write``: what the seal on a closed case makes of it (#6967), an edit unless said.
     written = DatabaseDataService().append_to_case(
-        case_id, {"activities": entry}, once=once, session=session
+        case_id,
+        {"activities": entry},
+        once=once,
+        session=session,
+        write=write or EDIT,
     )
     if written is None:
         logger.warning("case %s is gone; %s not recorded on it", case_id, activity_type)
@@ -1084,6 +1149,41 @@ def _in_force(
         return None
 
 
+# Marks the row when the run's record proved a hypothesis and handed none off, read on
+# the app's loop. A failed read raises: the delivery stays pending, nothing is guessed.
+def _mark_proven(run_id: str, run_service: WorkflowRunService) -> None:
+    from functools import partial
+
+    from anyio import from_thread
+
+    from core.agents.projections import read_projection
+    from core.response.approval_service import _HYPOTHESIS_KINDS, PROVEN_MARK
+    from core.response.completion_notice import _hypothesis_outcome
+
+    with get_db_manager().session_scope() as session:
+        kind = session.execute(
+            text(
+                "SELECT trigger_context->>'run_kind' FROM workflow_runs WHERE run_id = :r"
+            ),
+            {"r": run_id},
+        ).scalar()
+    if kind not in _HYPOTHESIS_KINDS:
+        return
+    projection = from_thread.run(partial(read_projection, run_id, strict=True))
+    # Only proven: a handoff already opened the confirmed attack's alarm.
+    if projection and _hypothesis_outcome(projection) == "a hypothesis was proven":
+        run_service.mark_ending(run_id, PROVEN_MARK)
+
+
+# Needs you's own read of the run: a lesser kind tells the case once (#7022).
+def _tell_need(case_id: str, run_id: str) -> None:
+    from core.response.approval_service import lesser_need
+
+    said = lesser_need(run_id)
+    if said:
+        case_alarm.tell(case_id, run_id, *said)
+
+
 # A vendor lookup's word for a target the act no longer holds on: a released
 # host, an enabled account.
 def _undone_word(action_type: str) -> Optional[str]:
@@ -1301,7 +1401,7 @@ def _names_something(title: str) -> bool:
 def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[str]:
     from core.cases.agent_closure import service_session
     from core.storage.models import Case
-    from core.storage.service import append_to_case, case_for_write, in_database
+    from core.storage.service import OPEN, append_to_case, case_for_write, in_database
 
     new = " ".join((title or "").split())[:TITLE_MAX]
     if not new:
@@ -1311,7 +1411,8 @@ def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[s
         # edit made meanwhile is waited for and then seen, never overwritten.
         # A run's own write, so waited for without a limit; Postgres in demo mode too.
         with service_session() as session:
-            case = case_for_write(in_database(session), case_id, wait=True)
+            # Not sealed: a closed case keeps its title by the rule below.
+            case = case_for_write(in_database(session), case_id, wait=True, write=OPEN)
             if not isinstance(case, Case):
                 return "the case is gone"
             if str(case.status or "").lower() == "closed":
@@ -1355,7 +1456,12 @@ def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[s
                 **activity_actor(session=session),
             }
             append_to_case(
-                session, case_id, {"activities": entry}, wait=True, **changes
+                session,
+                case_id,
+                {"activities": entry},
+                wait=True,
+                write=OPEN,
+                **changes,
             )
             return refusal
     except Exception:
@@ -1461,6 +1567,8 @@ def _stopped_by(run_id: str, update: TerminalUpdate) -> Optional[str]:
 # What a run that delivers to a closed case leaves: one activity, once, and
 # nothing else on the case. Its report, proposals and cited alerts stay with the run.
 def _note_after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None:
+    from core.storage.service import OPEN
+
     stopped_by = _stopped_by(run_id, update) if update.outcome != "completed" else None
     link = f"/workflows?run={run_id}"
     lines = [
@@ -1502,6 +1610,7 @@ def _note_after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None
             "run_link": link,
         },
         once=True,
+        write=OPEN,  # Vigil's note about ending the work: never sealed (#6967)
     )
 
 
@@ -1595,6 +1704,11 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     # not stored as a close; _close_by_run checks again under the lock.
     if said := _status_held(case_id, run_id):
         _left_open_by_person(case_id, run_id, disposition, said, None)
+        return
+    # A person's conclusion stands and this one differs (#7004): no agent is
+    # left to read a refusal, so the case stays open and says why.
+    if stands := _conclusion_held(case_id, category):
+        _left_open_by_conclusion(case_id, run_id, disposition, stands, None)
         return
     # Scored whatever the tier (#5275); the workflow's bar reads it last (#5276).
     step_score = safe_score(step, case_id, update.standing())
@@ -1730,6 +1844,71 @@ def _status_held(case_id: str, run_id: str) -> Optional[Dict[str, Any]]:
     return held.get("status")
 
 
+def _conclusion_held(
+    case_id: str, category: ClosureCategory
+) -> Optional[Dict[str, Any]]:
+    """A person's conclusion standing on the case that this close's differs
+    from, or any while a challenge is open (``challenge``, #7005); None when
+    none, or unread: the close checks again under the lock."""
+    from core.cases.agent_closure import service_session
+    from core.cases.case_workflow_service import standing_conclusion
+    from core.cases.closure import conclusion_author, open_challenge
+    from core.storage.models import CaseClosureInfo
+
+    try:
+        with service_session() as session:
+            closure = session.get(CaseClosureInfo, case_id)
+            if open_challenge(closure) is not None:
+                return {
+                    "closure_category": closure.closure_category,
+                    "closed_by": conclusion_author(closure),
+                    "challenge": True,
+                }
+            stands = standing_conclusion(session, case_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("could not read the conclusion of case %s", case_id)
+        return None
+    if stands and stands["closure_category"] != category.value:
+        return stands
+    return None
+
+
+def _left_open_by_conclusion(
+    case_id: str,
+    run_id: str,
+    disposition: str,
+    stands: Dict[str, Any],
+    quoted: Optional[Dict[str, Any]],
+) -> None:
+    from core.cases.closure import CHALLENGE_TOOL
+
+    standing = stands["closure_category"].replace("_", " ")
+    challenged = bool(stands.pop("challenge", False))
+    said = (
+        f"a challenge to a person's {standing}, by {stands['closed_by']}, is open "
+        "until a person answers it"
+        if challenged
+        else f"a person's conclusion stands: {standing}, by {stands['closed_by']}. "
+        f"An agent disputes it only with {CHALLENGE_TOOL}"
+    )
+    _add_activity(
+        case_id,
+        "agent_run_left_open",
+        f"Left open for a person: the investigation concluded {disposition}, "
+        f"and {said}",
+        {
+            "run_id": run_id,
+            "disposition": disposition,
+            "closure_category": CLOSES[disposition][0].value,
+            "reason": (
+                "a challenge is open" if challenged else "a person's conclusion stands"
+            ),
+            "standing_conclusion": stands,
+            "step_score": quoted,
+        },
+    )
+
+
 def _left_open_by_person(
     case_id: str,
     run_id: str,
@@ -1768,44 +1947,59 @@ def _close_by_run(
     from core.cases import person_edits
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import CaseWorkflowService
+    from core.cases.closure import ChallengeOpen, ConclusionStands
     from core.storage.models import Case
-    from core.storage.service import case_for_write
+    from core.storage.service import OPEN, case_for_write
 
     category, cause, _, _ = CLOSES[disposition]
+    stood: Optional[Dict[str, Any]] = None
     with service_session() as session:
-        case = case_for_write(session, case_id)
+        # A closed case is left as it stands, below: not refused, not retried.
+        case = case_for_write(session, case_id, write=OPEN)
         # Checked again on the session that closes: it may have closed since.
         if not isinstance(case, Case) or case.status == "closed":
             return False
         # A person set the status since the run began: theirs stands (#6966).
         held = person_edits.refused(session, case, run_id, {"status": "closed"})
         if not held:
-            # A cause only where the disposition names one; omitted, it stores null.
-            CaseWorkflowService().close_case(
-                session,
-                case_id,
-                closure_category=category,
-                closed_by=run_id,
-                closure_notes=notes,
-                by_model=True,
-                step_score=quoted,
-                **({"false_positive_cause": cause.value} if cause else {}),
-            )
-            # In the close's own transaction: an entry of the close, not after it.
-            _add_activity(
-                case_id,
-                "agent_run_closed",
-                closed_text,
-                {
-                    "run_id": run_id,
-                    "disposition": disposition,
-                    "closure_category": category.value,
-                    "false_positive_cause": cause.value if cause else None,
-                    "step_score": quoted,
-                    **details,
-                },
-                session=session,
-            )
+            try:
+                # A cause only where the disposition names one; omitted, it stores null.
+                CaseWorkflowService().close_case(
+                    session,
+                    case_id,
+                    closure_category=category,
+                    closed_by=run_id,
+                    closure_notes=notes,
+                    by_model=True,
+                    run_id=run_id,
+                    step_score=quoted,
+                    **({"false_positive_cause": cause.value} if cause else {}),
+                )
+            except ConclusionStands as exc:
+                # A person's differing conclusion stands (#7004), or a challenge
+                # is open (#7005): nothing written.
+                stood = {"closure_category": exc.category, "closed_by": exc.author}
+                if isinstance(exc, ChallengeOpen):
+                    stood["challenge"] = True
+            else:
+                # In the close's own transaction: an entry of the close, not after it.
+                _add_activity(
+                    case_id,
+                    "agent_run_closed",
+                    closed_text,
+                    {
+                        "run_id": run_id,
+                        "disposition": disposition,
+                        "closure_category": category.value,
+                        "false_positive_cause": cause.value if cause else None,
+                        "step_score": quoted,
+                        **details,
+                    },
+                    session=session,
+                )
+    if stood:
+        _left_open_by_conclusion(case_id, run_id, disposition, stood, quoted)
+        return False
     if held:
         _left_open_by_person(case_id, run_id, disposition, held["status"], quoted)
         return False
@@ -2106,6 +2300,8 @@ def _open_case(run_id: str, handoff: TerminalHandoff) -> Optional[str]:
     case_id = _handoff_case_id(run_id, handoff)
     data = DatabaseDataService()
     if _case_exists(data, case_id):
+        # Again on a second arrival: each half is idempotent, and the alarm may not have landed.
+        _record_handoff(case_id, run_id, handoff)
         return case_id
 
     try:
@@ -2308,13 +2504,21 @@ def _filed(
 # False when it could not be written, for a delivery to try again.
 def _record_handoff(case_id: str, run_id: str, handoff: TerminalHandoff) -> bool:
     try:
-        if _filed(case_id, "agent_run_handoff", run_id, handoff):
-            return True
-        _add_activity(
+        if not _filed(case_id, "agent_run_handoff", run_id, handoff):
+            _add_activity(
+                case_id,
+                "agent_run_handoff",
+                f"Handed off to incident response: {handoff.title}",
+                {"run_id": run_id, "handoff_id": handoff.case_id},
+            )
+        # A handoff to incident response is a confirmed attack (#7019). Each
+        # handoff is its own evidence; one already told sends nothing.
+        case_alarm.confirm(
             case_id,
-            "agent_run_handoff",
-            f"Handed off to incident response: {handoff.title}",
-            {"run_id": run_id, "handoff_id": handoff.case_id},
+            run_id,
+            conclusion=case_alarm.HANDED_OFF,
+            evidence=[_triggered_by(run_id, handoff)],
+            key=_triggered_by(run_id, handoff),
         )
         return True
     except Exception:  # noqa: BLE001 — the handoff is filed either way

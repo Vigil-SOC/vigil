@@ -205,8 +205,144 @@ def _move(p: Mapping[str, Any]) -> str:
 
 
 def _reopen_team(p: Mapping[str, Any]) -> str:
+    """A reopen, and the move onto the default team when its team was archived.
+
+    Before #7003 the move was an entry of its own beside the reopen's status
+    change (``automatic``), so it reads as the move, not a second reopen.
+    """
     dest = str(p.get("to_team_name") or "").strip() or "the default team"
-    return f"Reopened the case onto {dest}, team archived, automatic"
+    if p.get("automatic"):
+        return f"Moved the reopened case onto {dest}, team archived, automatic"
+    if p.get("team_archived"):
+        return f"Reopened the case onto {dest}, its team archived"
+    return "Reopened the case"
+
+
+def _close(p: Mapping[str, Any]) -> str:
+    """A close, with what it concluded; a case created closed concluded nothing."""
+    if p.get("no_conclusion"):
+        return "Closed the case with no conclusion"
+    category = p.get("category")
+    if category and category != "unspecified":
+        return f"Closed the case as {_word(category)}"
+    return "Closed the case"
+
+
+_ALARM_TOLD = {
+    "owner": "its owner",
+    "team": "its team",
+    "leads": "the people who manage teams",
+}
+_ALARM_CHAT = {
+    "open": "the alarm's opening",
+    "followup": "the follow-up",
+    "end": "the alarm's ending",
+}
+_ALARM_CHAT_OUTCOME = {
+    "delivered": "Posted to chat",
+    "not_delivered": "Could not post to chat",
+    "off": "Posted nothing, as chat is off",
+    "restricted": "Posted nothing to chat, as the case is restricted",
+}
+_ALARM_ENDED = {
+    "claimed": "the case was claimed",
+    "acknowledged": "its owner acknowledged it",
+    "closed": "the case was closed",
+    "cleared": "a later investigation cleared the case",
+}
+
+
+def _alarm(p: Mapping[str, Any]) -> str:
+    """A confirmed attack's alarm (#7019). Who, by name, is beside the hash."""
+    event = p.get("event")
+    if event == "opened":
+        return "Opened an alarm for a confirmed attack"
+    if event == "evidence":
+        return "Confirmed the attack again on new evidence"
+    if event == "notified":
+        told = _ALARM_TOLD.get(str(p.get("who")), "people")
+        return f"Told {told} about the alarm"
+    if event == "no_recipient":
+        return "Could tell nobody about the alarm"
+    if event in ("send_failed", "email_failed"):
+        how = "by email " if event == "email_failed" else ""
+        return f"Could not tell a person {how}about the alarm"
+    if event == "ended":
+        how = _ALARM_ENDED.get(str(p.get("how")), "")
+        took = ", taking it from an owner who had not acknowledged it"
+        return f"Ended the alarm{': ' + how if how else ''}" + (
+            took if p.get("displaced") else ""
+        )
+    if event == "reopened":
+        return "Reopened the alarm: whoever had the attack no longer does"
+    if event == "reassigned":
+        return "Gave the alarm to the case's new owner, or its team"
+    # The follow-up (#7020).
+    if event == "followed_up":
+        late = (
+            " late, as Vigil was not running when it fell due"
+            if p.get("sent_late")
+            else ""
+        )
+        return (
+            f"Followed up{late}: nobody took the attack within "
+            f"{p.get('minutes')} minutes, so its owner, team and SOC lead were told"
+        )
+    if event == "no_lead":
+        return "Found no SOC lead to tell: nobody who manages teams reads the case"
+    if event == "timer_started":
+        return "Started the alarm's timer again: nobody current has the attack"
+    if event == "timer_cancelled":
+        return "Cancelled the alarm's timer: the timer was set to 0"
+    if event == "not_paged":
+        return "Paged nobody: PagerDuty paging is off"
+    if event == "paged":
+        again = f" after {p.get('tries')} tries" if p.get("tries") else ""
+        return f"Paged PagerDuty about the attack{again}"
+    if event == "page_failed":
+        return "Could not page PagerDuty; Vigil keeps trying"
+    if event == "resolved":
+        again = f" after {p.get('tries')} tries" if p.get("tries") else ""
+        return f"Resolved the earlier PagerDuty page{again}"
+    if event == "resolve_failed":
+        return "Could not resolve a PagerDuty page; Vigil keeps trying"
+    if event == "chat":
+        what = _ALARM_CHAT.get(str(p.get("slot")), "a message")
+        said = _ALARM_CHAT_OUTCOME.get(str(p.get("outcome")), "Could not post to chat")
+        return f"{said}: {what}"
+    return "Updated the alarm"
+
+
+def _need(p: Mapping[str, Any]) -> str:
+    """A lesser alarm's notice (#7022). Who, by name, is beside the hash."""
+    event = p.get("event")
+    if event == "notified":
+        told = _ALARM_TOLD.get(str(p.get("who")), "people")
+        return f"Told {told} the case needs them"
+    if event == "no_recipient":
+        return "Could tell nobody the case needs them"
+    if event in ("send_failed", "email_failed"):
+        how = "by email " if event == "email_failed" else ""
+        return f"Could not tell a person {how}the case needs them"
+    return "Noted the case needs someone"
+
+
+def _challenge(p: Mapping[str, Any]) -> str:
+    """An agent's challenge to a person's conclusion (#7005); its evidence is beside the hash."""
+    would = _word(str(p.get("conclusion") or "")) or "otherwise"
+    if p.get("event") == "evidence":
+        return f"Added evidence to the challenge: it would conclude {would}" + (
+            ", and reopened the case" if p.get("reopened") else ""
+        )
+    stood = p.get("stood")
+    was = (
+        f" {_word(str(stood.get('category')))}"
+        if isinstance(stood, Mapping) and stood.get("category")
+        else ""
+    )
+    return f"Challenged a person's{was or ' conclusion'}: it would conclude {would}" + (
+        ", and reopened the case" if p.get("reopened") else ""
+    )
 
 
 def _findings(verb: str, key: str) -> Callable[[Mapping[str, Any]], str]:
@@ -649,7 +785,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.watcher.add": "Added a watcher to the case",
     "case.watcher.remove": "Removed a watcher from the case",
     "case.escalate": "Escalated the case",
-    "case.close": "Closed the case",
+    "case.close": _close,
     "case.create": "Opened the case",
     "team.created": "Created a team",
     "team.renamed": "Renamed a team",
@@ -703,7 +839,10 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
         if p.get("outcome") == "notified"
         else ": the person who handed it over could not be told"
     ),
+    "case.alarm": _alarm,
+    "case.need": _need,
     "case.reopen": _reopen_team,
+    "case.challenge": _challenge,
     "case.edit": lambda p: "Edited the case" + _fields(p.get("changed")),
     "case.findings.link": _findings("Linked", "linked"),
     "case.findings.unlink": _findings("Unlinked", "unlinked"),

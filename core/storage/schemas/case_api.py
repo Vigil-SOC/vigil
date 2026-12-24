@@ -32,6 +32,49 @@ class CaseSuccessResponse(BaseModel):
     """Mutation that only reports whether it landed."""
 
     success: bool
+    # Set when an API token's write landed on a closed case (#6967): the time
+    # of the close it followed, as its After-close mark.
+    after_close: Optional[str] = None
+
+
+class CaseClosedResponse(BaseModel):
+    """A write refused because the case is closed (#6967). Nothing was written,
+    and nothing retries it: reopening the case is the way to change it."""
+
+    detail: str
+    code: Literal["CASE_CLOSED"]
+    case_id: str
+    closed_by: Optional[str] = None
+    # person, agent, jira, ... as the closure banner names it.
+    closed_by_kind: Optional[str] = None
+    closed_at: Optional[str] = None
+    reopen: bool = True
+    trace_id: Optional[str] = None
+
+
+# A route's 409 when the seal refuses its write (#6967).
+CLOSED_RESPONSE: dict = {
+    409: {
+        "model": CaseClosedResponse,
+        "description": "The case is closed (`CASE_CLOSED`): reopen it to change it.",
+    }
+}
+
+
+class StandingConclusion(BaseModel):
+    """A person's conclusion that stands on the case in place of the caller's (#7004)."""
+
+    closure_category: str
+    # Who made it, as the case page names them.
+    closed_by: str
+
+
+class CaseUpdateResponse(CaseSuccessResponse):
+    """A case edit. ``reason_note`` says a sent reason was not recorded, and why.
+    ``standing_conclusion`` is a person's conclusion this reopen kept (#7004)."""
+
+    reason_note: Optional[str] = None
+    standing_conclusion: Optional[StandingConclusion] = None
 
 
 class CaseHeldImportsResponse(BaseModel):
@@ -52,6 +95,9 @@ class CaseClosureView(BaseModel):
     # Who gave it, and ``given``, ``none`` or ``before`` (may be from an earlier close).
     verdict_by: str = ""
     verdict_state: str = "none"
+    # A person's conclusion: it stands through a reopen until a person says it
+    # no longer holds, so an open case may carry it (#7004).
+    person_conclusion: bool = False
 
 
 class CaseFieldConflict(BaseModel):
@@ -94,6 +140,33 @@ class CaseHandoffView(BaseModel):
     outcome: Optional[Literal["notified", "no_recipient"]] = None
 
 
+class CaseAlarmView(BaseModel):
+    """A confirmed attack's alarm on the case (#7019). Read only.
+
+    ``owed``: its owner has yet to acknowledge it. ``unclaimed``: nobody current
+    has it. ``held``: ``holder`` has it. ``ended``: closed or cleared, with how.
+    """
+
+    state: Literal["owed", "unclaimed", "held", "ended"]
+    opened_at: OptDateTime = None
+    conclusion: Optional[str] = None
+    owes: Optional[str] = None
+    holder: Optional[str] = None
+    ended_how: Optional[Literal["claimed", "acknowledged", "closed", "cleared"]] = None
+    ended_by: Optional[str] = None
+    # The follow-up (#7020): when the running timer falls due, the last
+    # follow-up while it still waits (``late`` when sent past a tick after due),
+    # its PagerDuty page, a page or resolve that keeps failing, and whether
+    # paging is on at all.
+    due_at: OptDateTime = None
+    followed_up_at: OptDateTime = None
+    followed_up_late: bool = False
+    page: Optional[Literal["owed", "sent", "failed", "off"]] = None
+    page_error: Optional[str] = None
+    resolve_error: Optional[str] = None
+    paging_on: bool = False
+
+
 class CaseQueueItem(BaseModel):
     """One row of the case queue.
 
@@ -121,7 +194,9 @@ class CaseQueueItem(BaseModel):
     # The most urgent Needs you item on this case, from the same read as needs_you.
     # group is absent when that item is an ask.
     needs_you_reason: Optional[str] = None
-    needs_you_group: Optional[Literal["alarm", "not_settled", "held_dismissal"]] = None
+    needs_you_group: Optional[
+        Literal["alarm", "not_settled", "held_dismissal", "challenge"]
+    ] = None
     description: Optional[str] = None
     sla_paused: bool = False
     owner_state: OwnerStateField
@@ -147,9 +222,6 @@ class CaseQueueStrip(BaseModel):
     closed_today: int
     agent_closure_share: float
     needs_you: int
-    # Unowned cases with no assigned or executing run, plus cases whose live
-    # run is waiting on a person. Open cases only.
-    waiting: int
     # Open cases with an assigned or executing run that do not need you.
     working: int = 0
     # The other open cases that do not need you.
@@ -263,6 +335,7 @@ class CaseDetailResponse(CaseSchema):
     owner_on_team: Optional[bool] = None
     owner_cannot_read: Optional[bool] = None
     handoff: Optional[CaseHandoffView] = None
+    alarm: Optional[CaseAlarmView] = None
 
 
 class CaseRuleCard(BaseModel):
@@ -439,6 +512,8 @@ class ClosureDispositionsResponse(BaseModel):
 class CaseCloseResponse(BaseModel):
     success: bool
     closure: CaseClosureInfoSchema
+    # Set when this close's conclusion did not stand: a person's stands (#7004).
+    standing_conclusion: Optional[StandingConclusion] = None
 
 
 class CaseEscalationsResponse(BaseModel):

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import { approvalsApi, findingsApi, workflowApi } from '../../services/api'
 import type { ApiFinding, ApiWorkflow } from '../../data/mappers'
 import { errorText } from '../../shared/errorText'
 
-export type Phase = 'loading' | 'ready' | 'error'
+/** `refused`: the server refused the read for a missing permission; no Retry, and never shown as empty. */
+export type Phase = 'loading' | 'ready' | 'error' | 'refused'
 
 /** `other` catches a status the console does not know, so every run still lands in a bucket. */
 export const RUN_STATUSES = ['completed', 'failed', 'cancelled', 'running', 'paused', 'other'] as const
@@ -58,6 +61,7 @@ function bucketRunOutcomes(
 /** There is no all-runs endpoint and none is added: list workflows, then the
  *  recent runs of each, and join in the browser. Bounded by RUNS_PER_WORKFLOW. */
 export function useRunOutcomes() {
+  const { refreshUser } = useAuth()
   const [rows, setRows] = useState<RunKindOutcomes[]>([])
   /** workflows whose run listing failed; their runs are missing from the counts */
   const [unread, setUnread] = useState<string[]>([])
@@ -85,11 +89,20 @@ export function useRunOutcomes() {
         if (cancelled) return
         const runsByWorkflow: Record<string, RunSummary[]> = {}
         const failed: string[] = []
+        let refused = false
         workflows.forEach((wf, i) => {
           const s = settled[i]
           if (s.status === 'fulfilled') runsByWorkflow[wf.id] = s.value
-          else failed.push(wf.name || wf.id)
+          else {
+            failed.push(wf.name || wf.id)
+            refused ||= refusalOf(s.reason) === 'permission'
+          }
         })
+        if (refused) {
+          void refreshUser()
+          setPhase('refused')
+          return
+        }
         if (workflows.length > 0 && failed.length === workflows.length) {
           setError('Failed to load workflow runs')
           setPhase('error')
@@ -101,13 +114,14 @@ export function useRunOutcomes() {
       })
       .catch((e) => {
         if (cancelled) return
+        if (refusalOf(e) === 'permission') { void refreshUser(); setPhase('refused'); return }
         setError((e as { message?: string })?.message || 'Failed to load workflows')
         setPhase('error')
       })
     return () => {
       cancelled = true
     }
-  }, [reloadKey])
+  }, [reloadKey, refreshUser])
 
   return { rows, unread, phase, error, reload }
 }
@@ -182,6 +196,7 @@ export function summarizeProbes(rows: ApiFinding[], now: number = Date.now()): P
 
 /** Probe rows are ordinary findings with `data_source = "probe"`; one read covers a week. */
 export function useProbeScores() {
+  const { refreshUser } = useAuth()
   const [data, setData] = useState<ProbeScores>({ probes: [], tally: { hit: 0, miss: 0, silent: 0 } })
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
@@ -201,13 +216,14 @@ export function useProbeScores() {
       })
       .catch((e) => {
         if (cancelled) return
+        if (refusalOf(e) === 'permission') { void refreshUser(); setPhase('refused'); return }
         setError((e as { message?: string })?.message || 'Failed to load probe findings')
         setPhase('error')
       })
     return () => {
       cancelled = true
     }
-  }, [reloadKey])
+  }, [reloadKey, refreshUser])
 
   return { ...data, phase, error, reload }
 }
@@ -234,6 +250,7 @@ export interface ApprovalAction {
 const APPROVALS_POLL_MS = 20_000
 
 export function usePendingApprovals() {
+  const { refreshUser } = useAuth()
   const [actions, setActions] = useState<ApprovalAction[]>([])
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
@@ -253,19 +270,27 @@ export function usePendingApprovals() {
         })
         .catch((e) => {
           if (cancelled) return
+          // refused: drop the old count and stop polling; Refresh asks again
+          if (refusalOf(e) === 'permission') {
+            clearInterval(timer)
+            void refreshUser()
+            setActions([])
+            setPhase('refused')
+            return
+          }
           // A poll that failed is not an empty queue: keep what was last shown
           // rather than reporting that nothing is waiting.
           setError(errorText(e, 'Failed to load approvals'))
           setPhase((p) => (p === 'ready' ? p : 'error'))
         })
 
-    void tick()
     const timer = setInterval(tick, APPROVALS_POLL_MS)
+    void tick()
     return () => {
       cancelled = true
       clearInterval(timer)
     }
-  }, [reloadKey])
+  }, [reloadKey, refreshUser])
 
   return { actions, phase, error, reload }
 }

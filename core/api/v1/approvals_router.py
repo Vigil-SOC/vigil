@@ -263,6 +263,14 @@ class NeedsYouItem(BaseModel):
         description="The run's own checkpoint this item answers, so a page reading the run can tell it was answered.",
     )
     checkpoint_class: Optional[str] = None
+    interrupted: bool = Field(
+        default=False,
+        description="open_case: the emergency Stop interrupted the case's run, and it waits to be started again.",
+    )
+    investigation_id: Optional[str] = Field(
+        default=None,
+        description="An interrupted open_case's investigation, which POST /api/orchestrator/investigations/{id}/wake runs again.",
+    )
     hypotheses: List[NeedsYouHypothesis] = Field(
         default_factory=list,
         description="A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.",
@@ -289,12 +297,15 @@ class NeedsYouItem(BaseModel):
             "lowest factor, the line on what would raise it, and the factors."
         ),
     )
-    group: Optional[Literal["alarm", "not_settled", "held_dismissal"]] = Field(
-        default=None,
-        description=(
-            "Which wait an open_case run ending is: an alarm, a run that did not "
-            "settle, or a held dismissal. Absent on an ask and on a demo case."
-        ),
+    group: Optional[Literal["alarm", "not_settled", "held_dismissal", "challenge"]] = (
+        Field(
+            default=None,
+            description=(
+                "Which wait an open_case is: an alarm, a run that did not settle, a "
+                "held dismissal, or an agent's open challenge to a person's "
+                "conclusion. Absent on an ask, a demo case and a restricted placeholder."
+            ),
+        )
     )
     restricted: bool = Field(
         default=False,

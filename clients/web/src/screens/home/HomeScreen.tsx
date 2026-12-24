@@ -4,7 +4,7 @@ import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import type { ConsoleScreenProps } from '../../shared/types'
-import { approvalsApi, configApi, day1Api, ingestionApi, parallelRunApi, productionReportApi, productionStartApi, triageApi, type CountRange, type NeedsYouItem } from '../../services/api'
+import { approvalsApi, casesApi, configApi, day1Api, ingestionApi, parallelRunApi, productionReportApi, productionStartApi, triageApi, type CountRange, type NeedsYouItem } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { CallArgs } from '../../shared/CallArgs'
 import { visibleText } from '../../shared/visibleText'
@@ -27,6 +27,7 @@ import {
   readSetupHidden,
 } from './setupHidden'
 import { errorText, responseStatus } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { spanText } from '../../shared/duration'
 import { parseUtc } from '../../shared/utc'
 import { useAuth } from '../../contexts/AuthContext'
@@ -507,6 +508,19 @@ function DecisionCard({
   )
 }
 
+type Assigned = Schema<'CaseQueueItem'>
+const ASSIGNED_LIMIT = 10
+type Read<T> = { ok: true; data: T } | { ok: false; err: unknown } | null
+
+/** A section's read, or null without asking when can() refuses its route: the section is not offered. */
+const readIf = <T,>(allowed: boolean, call: () => Promise<{ data: T }>): Promise<Read<T>> =>
+  allowed
+    ? call().then(
+        (res) => ({ ok: true as const, data: res.data }),
+        (err: unknown) => ({ ok: false as const, err }),
+      )
+    : Promise.resolve(null)
+
 export default function HomeScreen({ openCase, startTour, fillCommand, onCommandHost, goSettings }: ConsoleScreenProps) {
   const autoOpsOff = useAutoOpsOff()
   const [items, setItems] = useState<NeedsYouItem[]>([])
@@ -526,8 +540,25 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   const busyRef = useRef<string | null>(null)
   const loadTicket = useRef(0)
   const { notify, pending, settled } = useToast()
-  const { hasPermission, can } = useAuth()
-  const canRunReport = hasPermission('platform.write')
+  const { can, user, refreshUser } = useAuth()
+  const me = user?.username ?? ''
+  // Each section is offered only when can() allows its read, so nobody sees a refusal (#6998).
+  const canNeeds = can('get /api/approvals/needs-you')
+  const canTriage = can('get /api/triage')
+  const canReady = can('get /api/install-readiness')
+  const canSetup = can('get /api/config/setup-steps')
+  const canDay1 = can('get /api/day1-report/status')
+  const canProduction = can('get /api/production-start')
+  const canProductionReport = can('get /api/production-report/status')
+  const canParallel = can('get /api/parallel-run')
+  const canAssigned = Boolean(me) && can('get /api/cases')
+  const [assigned, setAssigned] = useState<{ cases: Assigned[]; total: number } | null>(null)
+  const [assignedError, setAssignedError] = useState<string | null>(null)
+  // each report control on the route it calls
+  const canRerunDay1 = can('post /api/day1-report')
+  const canRunProduction = can('post /api/production-report')
+  const canDeclare = can('put /api/production-start')
+  const canChangeParallel = can('post /api/parallel-run')
   const canClearSamples = can('delete /api/ingest/sample-alerts')
   const canUploadTickets = can('post /api/parallel-run/{run_id}/tickets')
   const [reportLine, setReportLine] = useState<Schema<'Day1Status'> | null>(null)
@@ -552,42 +583,25 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
 
   const load = useCallback(async () => {
     const ticket = ++loadTicket.current
-    const needs = approvalsApi.needsYou().then(
-      (res) => ({ ok: true as const, data: res.data }),
-      (err: unknown) => ({ ok: false as const, err }),
-    )
-    const shareRead = triageApi.get({ range: 'today' }).then(
-      (res) => {
-        const { share: value, launched_or_merged: launched, created_today: today } = res.data.strip.picked_up
-        return typeof value === 'number' ? { share: value, launched, today, range: res.data.range } : null
-      },
-      () => null,
-    )
-    const readyRead = configApi.getInstallReadiness().then(
-      (res) => ({ ok: true as const, data: res.data }),
-      (err: unknown) => ({ ok: false as const, err }),
-    )
-    const setupRead = configApi.getSetupSteps().then(
-      (res) => ({ ok: true as const, data: res.data }),
-      (err: unknown) => ({ ok: false as const, err }),
-    )
-    const reportRead = day1Api.status().then(
-      (res) => ({ ok: true as const, data: res.data }),
-      (err: unknown) => ({ ok: false as const, err }),
-    )
-    const productionRead = productionStartApi.get().then(
-      (res) => ({ ok: true as const, data: res.data }),
-      (err: unknown) => ({ ok: false as const, err }),
-    )
-    const productionReportRead = productionReportApi.status().then(
-      (res) => ({ ok: true as const, data: res.data }),
-      (err: unknown) => ({ ok: false as const, err }),
-    )
-    const parallelRead = parallelRunApi.get().then(
-      (res) => ({ ok: true as const, data: res.data }),
-      (err: unknown) => ({ ok: false as const, err }),
-    )
-    const [needsResult, pickup, readyResult, setupResult, reportResult, productionResult, productionReportResult, parallelResult] =
+    const needs = readIf(canNeeds, () => approvalsApi.needsYou())
+    const shareRead = canTriage
+      ? triageApi.get({ range: 'today' }).then(
+          (res) => {
+            const { share: value, launched_or_merged: launched, created_today: today } = res.data.strip.picked_up
+            return typeof value === 'number' ? { share: value, launched, today, range: res.data.range } : null
+          },
+          () => null,
+        )
+      : Promise.resolve(null)
+    const readyRead = readIf(canReady, () => configApi.getInstallReadiness())
+    const setupRead = readIf(canSetup, () => configApi.getSetupSteps())
+    const reportRead = readIf(canDay1, () => day1Api.status())
+    const productionRead = readIf(canProduction, () => productionStartApi.get())
+    const productionReportRead = readIf(canProductionReport, () => productionReportApi.status())
+    const parallelRead = readIf(canParallel, () => parallelRunApi.get())
+    // the same owner filter as the Cases screen's Assigned to me; open cases by default
+    const assignedRead = readIf(canAssigned, () => casesApi.getAll({ assignee: me, limit: ASSIGNED_LIMIT }))
+    const [needsResult, pickup, readyResult, setupResult, reportResult, productionResult, productionReportResult, parallelResult, assignedResult] =
       await Promise.all([
         needs,
         shareRead,
@@ -597,22 +611,39 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
         productionRead,
         productionReportRead,
         parallelRead,
+        assignedRead,
       ])
     if (ticket !== loadTicket.current) return
     setShare(pickup)
-    if (readyResult.ok) {
+    if (assignedResult?.ok) {
+      setAssigned({ cases: assignedResult.data.cases ?? [], total: assignedResult.data.total })
+      setAssignedError(null)
+    } else if (assignedResult) {
+      setAssignedError(errorText(assignedResult.err, 'Could not load your cases'))
+    }
+    if (!readyResult) {
+      // not offered
+    } else if (readyResult.ok) {
       setReadiness(readyResult.data)
       setReadinessError(null)
     } else {
       setReadinessError(errorText(readyResult.err, 'Could not load install readiness'))
     }
-    if (setupResult.ok) {
+    if (!setupResult) {
+      // not offered
+    } else if (setupResult.ok) {
       setSetup(setupResult.data)
       setSetupError(null)
     } else {
-      setSetupError(errorText(setupResult.err, 'Could not load setup steps'))
+      setSetupError(
+        refusalOf(setupResult.err) === 'permission'
+          ? 'Setup steps not shown: your role can’t read them.'
+          : errorText(setupResult.err, 'Could not load setup steps'),
+      )
     }
-    if (reportResult.ok) {
+    if (!reportResult) {
+      // not offered
+    } else if (reportResult.ok) {
       setReportLine(reportResult.data)
       setReportError(null)
     } else if ((reportResult.err as { response?: { status?: number } })?.response?.status === 403) {
@@ -621,7 +652,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
     } else {
       setReportError(errorText(reportResult.err, 'Could not load the Day 1 Report'))
     }
-    if (productionResult.ok) {
+    if (!productionResult) {
+      // not offered
+    } else if (productionResult.ok) {
       setProduction(productionResult.data)
       setProductionError(null)
     } else if ((productionResult.err as { response?: { status?: number } })?.response?.status === 403) {
@@ -630,7 +663,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
     } else {
       setProductionError(errorText(productionResult.err, 'Could not load the production start'))
     }
-    if (productionReportResult.ok) {
+    if (!productionReportResult) {
+      // not offered
+    } else if (productionReportResult.ok) {
       setProductionReport(productionReportResult.data)
       setProductionReportError(null)
     } else if ((productionReportResult.err as { response?: { status?: number } })?.response?.status === 403) {
@@ -639,7 +674,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
     } else {
       setProductionReportError(errorText(productionReportResult.err, 'Could not load the Production Start Report'))
     }
-    if (parallelResult.ok) {
+    if (!parallelResult) {
+      // not offered
+    } else if (parallelResult.ok) {
       setParallel(parallelResult.data)
       setParallelError(null)
     } else if ((parallelResult.err as { response?: { status?: number } })?.response?.status === 403) {
@@ -648,6 +685,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
     } else {
       setParallelError(errorText(parallelResult.err, 'Could not load the Parallel Run'))
     }
+    if (!needsResult) return
     if (!needsResult.ok) {
       setError(errorText(needsResult.err, 'Could not load what needs you'))
       return
@@ -655,7 +693,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
     setItems(needsResult.data.items ?? [])
     setNeedsCount(needsResult.data.count)
     setError(null)
-  }, [])
+  }, [canNeeds, canTriage, canReady, canSetup, canDay1, canProduction, canProductionReport, canParallel, canAssigned, me])
 
   useEffect(() => {
     void load()
@@ -674,8 +712,14 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
   // Hide setup hides every served step; a step the server starts serving later shows up again
   const hideAll = () => setHidden(hideSetupSteps(hidden, (setup?.steps ?? []).map((step) => step.id)))
   const showHidden = () => setHidden(clearSetupHidden())
-  // Not needed is for the install (platform.write), kept on the server; Not now stays per browser
-  const canMarkNotNeeded = hasPermission('platform.write')
+  // Not needed is for the install, kept on the server; Not now stays per browser
+  const canMarkNotNeeded = can('put /api/config/setup-steps/not-needed')
+  // a missing permission re-reads who this is, so the control goes; anything else keeps its words
+  const refusedText = (err: unknown, refused: string, fallback: string) => {
+    if (refusalOf(err) !== 'permission') return errorText(err, fallback)
+    void refreshUser()
+    return refused
+  }
   const notNeeded = setup?.not_needed ?? []
   const [notNeededBusy, setNotNeededBusy] = useState(false)
   const markNotNeeded = async (ids: string[], value: boolean) => {
@@ -686,7 +730,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       await load()
       window.dispatchEvent(new Event(SETUP_NOT_NEEDED_CHANGED))
     } catch (err) {
-      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not save Not needed'))
+      if (!stepUpDetailOf(err)) notify('err', refusedText(err, 'Your role can no longer mark steps Not needed.', 'Could not save Not needed'))
     } finally {
       setNotNeededBusy(false)
     }
@@ -850,7 +894,8 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       setDeclareOpen(false)
       await load()
     } catch (err) {
-      if (!stepUpDetailOf(err)) setDeclareError(errorText(err, 'Could not save the production start'))
+      // the typed time stays in the form's state
+      if (!stepUpDetailOf(err)) setDeclareError(refusedText(err, 'Your role can no longer change the production start.', 'Could not save the production start'))
     } finally {
       setDeclaring(false)
     }
@@ -897,7 +942,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       notify('ok', 'Production Start Report is ready.')
       await load()
     } catch (err) {
-      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not run the Production Start Report'))
+      if (!stepUpDetailOf(err)) notify('err', refusedText(err, 'Your role can no longer run the Production Start Report.', 'Could not run the Production Start Report'))
     } finally {
       setRunningProduction(false)
     }
@@ -910,7 +955,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
       notify('ok', 'Day 1 Report is ready.')
       await load()
     } catch (err) {
-      if (!stepUpDetailOf(err)) notify('err', errorText(err, 'Could not run the Day 1 Report'))
+      if (!stepUpDetailOf(err)) notify('err', refusedText(err, 'Your role can no longer run the Day 1 Report.', 'Could not run the Day 1 Report'))
     } finally {
       setRerunning(false)
     }
@@ -933,7 +978,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
         <IntakeBanners autoOpsOff={autoOpsOff} goSettings={goSettings} />
         {(shownCount !== null || share !== null || shownChips.length > 0 || onCommandHost) && (
           <div className="home-top">
-            {shownCount !== null && (setup !== null || setupError !== null) && (
+            {shownCount !== null && (setup !== null || setupError !== null || !canSetup) && (
               <p className="home-headline">
                 {noAlerts && shownCount === 0 ? FIRST_RUN_HEADLINE : headline(shownCount, autoOpsOff === true)}
               </p>
@@ -973,8 +1018,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
           </div>
         )}
         {error && <p role="alert">{error}</p>}
+        {(canNeeds || noAlerts) && (
         <section aria-label="Needs your attention">
-          {sectionHead(
+          {canNeeds && sectionHead(
             'Needs your attention',
             shownCount === null
               ? null
@@ -1122,6 +1168,38 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
             </div>
           )}
         </section>
+        )}
+        {canAssigned && (assigned !== null || assignedError !== null) && (
+          <section aria-label="Assigned to you">
+            {sectionHead(
+              'Assigned to you',
+              assigned ? `${assigned.total} open` : null,
+              null,
+              <Link to={`/cases?owner=${encodeURIComponent(me)}`}>Your cases →</Link>,
+            )}
+            {assignedError && <p role="alert">{assignedError}</p>}
+            {assigned && (
+              <div className="home-readiness home-assigned">
+                {assigned.cases.length === 0 ? (
+                  <p className="home-readiness-line">No open cases are assigned to you.</p>
+                ) : (
+                  <ul>
+                    {assigned.cases.map((c) => (
+                      <li key={c.case_id}>
+                        <button type="button" className="home-assigned-open" onClick={() => openCase(c.case_id)}>
+                          {c.title || caseLabel(c.case_id)}
+                        </button>
+                        <p className="home-assigned-meta">
+                          {[caseLabel(c.case_id), c.priority, c.needs_you ? 'needs you' : null].filter(Boolean).join(' · ')}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </section>
+        )}
         {(production !== null || productionError !== null) && (
           <section aria-label="Production start">
             {productionError && <p role="alert">{productionError}</p>}
@@ -1131,7 +1209,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                   {production.started_at
                     ? `In production since ${reportStamp(production.started_at)}`
                     : 'Not in production'}
-                  {canRunReport && (
+                  {canDeclare && (
                     <button
                       type="button"
                       className="btn ghost"
@@ -1145,8 +1223,9 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                 </p>
                 <p className="home-report-line">
                   The Production Start Report, and the report sections that need a start, count from this time.
+                  {!canDeclare && ' Setting it needs access to change platform settings.'}
                 </p>
-                {declareOpen && canRunReport && (
+                {declareOpen && canDeclare && (
                   <form
                     className="home-production-form"
                     onSubmit={(event) => {
@@ -1188,7 +1267,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                 {productionReport?.incomplete_since && (
                   <p className="home-report-line">
                     Didn't complete.
-                    {canRunReport && production.started_at && (
+                    {canRunProduction && production.started_at && (
                       <button
                         type="button"
                         className="btn ghost"
@@ -1204,7 +1283,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                   !sameInstant(production.started_at, productionReport.latest_started_at) && (
                     <p className="home-report-line">
                       The latest report used a different start.
-                      {canRunReport && production.started_at && (
+                      {canRunProduction && production.started_at && (
                         <button
                           type="button"
                           className="btn ghost"
@@ -1215,7 +1294,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                         </button>
                       )}
                       {/* plain text, not a disabled button: name the action and why it is unavailable */}
-                      {canRunReport && !production.started_at && (
+                      {canRunProduction && !production.started_at && (
                         <span>Run is unavailable: no Production Start is declared.</span>
                       )}
                     </p>
@@ -1229,7 +1308,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                 {parallel && (
                   <ParallelRunBlock
                     parallel={parallel}
-                    canWrite={canRunReport}
+                    canWrite={canChangeParallel}
                     canUpload={canUploadTickets}
                     form={parallelForm}
                     days={parallelDays}
@@ -1297,7 +1376,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                 {reportLine.incomplete_since && (
                   <p className="home-report-line">
                     Didn't complete.
-                    {canRunReport && (
+                    {canRerunDay1 && (
                       <button
                         type="button"
                         className="btn ghost"
@@ -1316,7 +1395,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
             )}
           </section>
         )}
-        {!noAlerts && (
+        {!noAlerts && canSetup && (
           <section aria-label="Setup" id={HOME_SETUP_ID}>
             {sectionHead(
               'Get more from Vigil',

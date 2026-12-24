@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { utcDayClock } from '../../shared/utc'
 import { detectionEngineeringApi, detectionRulesApi, type ImportCheck, type RuleDetail } from '../../services/api'
 import { proposalHref } from './proposalLinks'
@@ -10,10 +11,12 @@ import { IMPORT_STATE, who } from './ruleStage'
 const SIEM: Record<string, string> = { elastic: 'Elastic', splunk: 'Splunk', wazuh: 'Wazuh' }
 
 /** A repo rule's import check, read from its detail when the panel opens: Held from
- * coverage with its state and reason (absent fields per SIEM), Approve for a holder
- * of detections.write, and Propose for a Sigma rule that is not a correlation. */
+ * coverage with its state and reason (absent fields per SIEM), Approve and Propose
+ * (a Sigma rule that is not a correlation), each where its route is allowed. */
 export default function RuleImport({ ruleId, onChanged }: { ruleId: number; onChanged: () => void }) {
-  const canWrite = useAuth().hasPermission('detections.write')
+  const { can, refreshUser } = useAuth()
+  const mayApprove = can('post /api/detection-rules/rules/{rule_id}/approve')
+  const mayPropose = can('post /api/detection-engineering/proposals/from-rule')
   const navigate = useNavigate()
   const [rule, setRule] = useState<RuleDetail | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -23,7 +26,7 @@ export default function RuleImport({ ruleId, onChanged }: { ruleId: number; onCh
   const load = () =>
     detectionRulesApi.rule(ruleId)
       .then((res) => { setRule(res.data); setError(null) })
-      .catch((e) => setError(errorText(e, 'Its import check did not load.')))
+      .catch((e) => setError(refusalOf(e) === 'permission' ? 'Its import check not shown: your role can’t read detection rules.' : errorText(e, 'Its import check did not load.')))
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load() }, [ruleId])
 
@@ -40,13 +43,17 @@ export default function RuleImport({ ruleId, onChanged }: { ruleId: number; onCh
   // What lint found, as the import check words it: "keyed to <kind> <value>, …".
   const keyed = ((lint?.findings as { kind?: string; value?: string }[] | undefined) ?? []).map((f) => `${f.kind} ${f.value}`).join(', ')
   const held = rule.held
-  const canPropose = canWrite && rule.tool === 'repo' && rule.source === 'sigma' && !('correlation' in (rule.content ?? {}))
+  const canPropose = mayPropose && rule.tool === 'repo' && rule.source === 'sigma' && !('correlation' in (rule.content ?? {}))
   const propose = () => {
     setProposing(true)
     setProposeError(null)
     detectionEngineeringApi.fromRule(ruleId)
       .then((res) => navigate(proposalHref(res.data.proposal_id)))
-      .catch((e) => { setProposeError(errorText(e, 'Could not propose it.')); setProposing(false) })
+      .catch((e) => {
+        if (refusalOf(e) === 'permission') { void refreshUser(); setProposeError('Your role can no longer propose rules.') }
+        else setProposeError(errorText(e, 'Could not propose it.'))
+        setProposing(false)
+      })
   }
   return (
     <div className="de-x" data-testid="rule-import">
@@ -55,9 +62,9 @@ export default function RuleImport({ ruleId, onChanged }: { ruleId: number; onCh
           {held ? 'Held from coverage' : check ? 'Counts as coverage' : 'Import check'}
           {check && <span> · {IMPORT_STATE[check.result] ?? check.result}</span>}
         </b>
-        {((canWrite && held && !asking) || canPropose) && (
+        {((mayApprove && held && !asking) || canPropose) && (
           <span className="de-x-add de-x-acts">
-            {canWrite && held && !asking && (
+            {mayApprove && held && !asking && (
               <button type="button" className="x1-link" disabled={lintFails} title={lintFails ? 'Approval cannot pass a lint failure' : undefined} onClick={() => setAsking(true)}>Approve</button>
             )}
             {canPropose && (
@@ -84,13 +91,13 @@ export default function RuleImport({ ruleId, onChanged }: { ruleId: number; onCh
           ))}
         </ul>
       )}
-      {held && lintFails && canWrite && (
+      {held && lintFails && mayApprove && (
         <p className="de-x-miss">Approve is off: approval cannot pass a lint failure{keyed && !check?.reason?.includes('fails lint') ? ` (it is keyed to ${keyed})` : ''}. Fix the rule in its repo; the next version is checked again.</p>
       )}
       {proposeError && <span className="de-x-err" role="alert">{proposeError}</span>}
       <p className="de-x-none">
         {held
-          ? `Held from coverage: it is listed but not counted on the coverage map until the import check finds its data in a SIEM Vigil reads${canWrite ? ', or a person approves it' : ''}. A new version is held again.`
+          ? `Held from coverage: it is listed but not counted on the coverage map until the import check finds its data in a SIEM Vigil reads${mayApprove ? ', or a person approves it' : ''}. A new version is held again.`
           : !check
             ? 'Stored before the import check: it counts as coverage.'
             : 'It counts as coverage. A new version from its repo is held again until it is checked.'}
@@ -100,6 +107,8 @@ export default function RuleImport({ ruleId, onChanged }: { ruleId: number; onCh
 }
 
 function Approve({ ruleId, onDone }: { ruleId: number; onDone: (changed: boolean) => void }) {
+  const { refreshUser } = useAuth()
+  const [refused, setRefused] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -110,14 +119,19 @@ function Approve({ ruleId, onDone }: { ruleId: number; onDone: (changed: boolean
     detectionRulesApi.approveRule(ruleId, reason.trim())
       .then(() => onDone(true))
       // A 409 (lint fails, or no longer held) reads as the server says it.
-      .catch((err) => { setError(errorText(err, 'Could not approve it.')); setBusy(false) })
+      .catch((err) => {
+        // A missing permission re-reads who the person is; the typed reason stays, with no retry.
+        if (refusalOf(err) === 'permission') { void refreshUser(); setRefused(true); setError('Your role can no longer approve imported rules.') }
+        else setError(errorText(err, 'Could not approve it.'))
+        setBusy(false)
+      })
   }
   return (
     <form className="de-x-form de-x-remove" onSubmit={submit}>
       <input className="de-x-in" aria-label="Reason" maxLength={2000} placeholder="Why it should count as coverage (required)" value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
       {error && <span className="de-x-err" role="alert">{error}</span>}
       <div className="de-x-actions">
-        <button type="submit" className="btn primary de-x-btn" disabled={busy}>{busy ? 'Saving…' : 'Approve'}</button>
+        <button type="submit" className="btn primary de-x-btn" disabled={busy || refused}>{busy ? 'Saving…' : 'Approve'}</button>
         <button type="button" className="btn ghost de-x-btn" onClick={() => onDone(false)}>Cancel</button>
       </div>
     </form>

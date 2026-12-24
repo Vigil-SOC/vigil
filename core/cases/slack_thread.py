@@ -130,13 +130,15 @@ def _outcome(server: str, data: dict) -> tuple[str, Optional[str]]:
     return "unknown", reason or "no readable answer came back"
 
 
-async def _note(chat: str, data: dict, destination: Optional[str] = None) -> None:
-    """Keep the latest outcome, or end the warning on a delivery. Never raises."""
+async def _note(chat: str, data: dict, destination: Optional[str] = None) -> str:
+    """Keep the latest outcome, or end the warning on a delivery. Never raises.
+    Returns the outcome."""
     outcome, reason = _outcome(chat, data)
     try:
         await asyncio.to_thread(record, chat, outcome, reason, destination)
     except Exception:  # noqa: BLE001 - the investigation carries on
         logger.warning("Could not record the %s delivery", chat, exc_info=True)
+    return outcome
 
 
 def record(
@@ -229,9 +231,11 @@ def read_notice(
     message: str,
     case_id: Optional[str] = None,
     run_id: Optional[str] = None,
+    with_title: bool = True,
 ) -> Notice:
     """The case of ``inv_id`` (or of ``case_id`` when there is no investigation),
-    its thread, and the text every chat gets."""
+    its thread, and the text every chat gets. ``with_title=False`` names the
+    case by id alone (#7018)."""
     from core.agents.projections import run_id_for
     from core.response.approval_service import ActionStatus
     from core.storage.models import ApprovalAction, Investigation
@@ -274,7 +278,8 @@ def read_notice(
             else None
         )
         if case:
-            lines = [f"Case: {case.title} ({case.case_id})", f"Status: {case.status}"]
+            named = f"{case.title} ({case.case_id})" if with_title else case.case_id
+            lines = [f"Case: {named}", f"Status: {case.status}"]
         elif inv_id:
             lines = [f"Investigation {inv_id} has no case."]
         elif run_id:
@@ -313,15 +318,16 @@ async def send(
     teams: bool,
     case_id: Optional[str] = None,
     run_id: Optional[str] = None,
-) -> None:
+    with_title: bool = True,
+) -> list[str]:
     """Post one notice to each chat asked for. The caller has checked the
-    switches and that the case is not restricted."""
+    switches and that the case is not restricted. Returns each chat's outcome."""
     sends = []
     if slack:
-        sends.append(_send_slack(inv_id, title, message, case_id, run_id))
+        sends.append(_send_slack(inv_id, title, message, case_id, run_id, with_title))
     if teams:
-        sends.append(_send_teams(inv_id, title, message, case_id, run_id))
-    await asyncio.gather(*sends)
+        sends.append(_send_teams(inv_id, title, message, case_id, run_id, with_title))
+    return list(await asyncio.gather(*sends))
 
 
 async def _send_slack(
@@ -330,9 +336,12 @@ async def _send_slack(
     message: str,
     case_id: Optional[str] = None,
     run_id: Optional[str] = None,
-) -> None:
+    with_title: bool = True,
+) -> str:
     async with _posting:
-        notice = await asyncio.to_thread(read_notice, inv_id, message, case_id, run_id)
+        notice = await asyncio.to_thread(
+            read_notice, inv_id, message, case_id, run_id, with_title
+        )
         args: dict[str, Any] = {"message": notice.text, "title": title}
         if notice.thread:
             args["channel"], args["thread_ts"] = notice.thread.split(":", 1)
@@ -345,10 +354,11 @@ async def _send_slack(
         who = inv_id or run_id or case_id
         if data.get("error"):
             logger.warning("Slack notice for %s not sent: %s", who, data["error"])
-        await _note(SLACK, data, destination)
+        outcome = await _note(SLACK, data, destination)
         if notice.case_id and not notice.thread and data.get("ts"):
             ref = f"{data.get('channel')}:{data['ts']}"
             await asyncio.to_thread(_add_thread, notice.case_id, ref)
+        return outcome
 
 
 async def _send_teams(
@@ -357,8 +367,11 @@ async def _send_teams(
     message: str,
     case_id: Optional[str] = None,
     run_id: Optional[str] = None,
-) -> None:
-    notice = await asyncio.to_thread(read_notice, inv_id, message, case_id, run_id)
+    with_title: bool = True,
+) -> str:
+    notice = await asyncio.to_thread(
+        read_notice, inv_id, message, case_id, run_id, with_title
+    )
     args = {"title": title, "message": notice.text, "severity": "high"}
     if notice.link:
         args["link"] = notice.link
@@ -369,7 +382,7 @@ async def _send_teams(
             inv_id or run_id or case_id,
             data["error"],
         )
-    await _note(TEAMS, data)
+    return await _note(TEAMS, data)
 
 
 # --- Read-back -------------------------------------------------------------
@@ -499,7 +512,7 @@ def _apply(link_id: int, replies: list[dict], seen: list[dict]) -> int:
         case = session.get(Case, link.case_id)
         if case is None or case.status == "closed" or case_restricted(case):
             return 0
-        from core.storage.service import in_database
+        from core.storage.service import OPEN, in_database
 
         # The comment's gate takes the Postgres case whatever the demo toggle.
         in_database(session)
@@ -514,6 +527,7 @@ def _apply(link_id: int, replies: list[dict], seen: list[dict]) -> int:
                 session=session,
                 notice_ids=notices,
                 source=SYSTEM,
+                write=OPEN,  # a readback: lands marked on a closed case (#6967)
             )
             if comment is None:
                 raise RuntimeError(

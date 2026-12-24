@@ -7,18 +7,12 @@ import api, { teamsApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import type { User } from './useSettings'
 import type { SectionProps } from './types'
+import { readFailText, useFailText } from './refusals'
 
 type Team = Schema<'TeamOut'>
 type Detail = Schema<'TeamDetail'>
 type Member = Schema<'TeamMemberOut'>
 type Naming = { mode: 'create' } | { mode: 'rename'; team: Team }
-
-function errText(e: unknown, fallback: string): string {
-  const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-  if (typeof detail === 'string') return detail
-  if (Array.isArray(detail)) return detail.map((d) => (d as { msg?: string })?.msg || JSON.stringify(d)).join(', ')
-  return (e as { message?: string })?.message || fallback
-}
 
 const personName = (p: { display_name?: string | null; username: string; full_name?: string }) => {
   const name = (p.display_name ?? p.full_name ?? '').trim()
@@ -58,7 +52,7 @@ function usePersonSearch(query: string, excludeKey: string, enabled: boolean) {
         .catch((e) => {
           if (!live) return
           setHits([])
-          setError(errText(e, 'Couldn’t search people'))
+          setError(readFailText(e, 'People aren’t shown: your role can’t read accounts.', 'Couldn’t search people'))
         })
         .finally(() => {
           if (live) setSearching(false)
@@ -72,10 +66,20 @@ function usePersonSearch(query: string, excludeKey: string, enabled: boolean) {
   return { hits, searching, error }
 }
 
-/** Teams on Team & access: list and open them, and change them with teams.manage. */
+/** Teams on Team & access: list and open them, and change them where the server allows. */
 export default function TeamsCard({ notify }: SectionProps) {
-  const { hasPermission } = useAuth()
-  const canManage = hasPermission('teams.manage')
+  const { can } = useAuth()
+  const failText = useFailText()
+  const may = {
+    create: can('post /api/users/teams'),
+    rename: can('post /api/users/teams/{team_id}/rename'),
+    archive: can('post /api/users/teams/{team_id}/archive'),
+    unarchive: can('post /api/users/teams/{team_id}/unarchive'),
+    // adding finds people through the accounts list
+    add: can('post /api/users/teams/{team_id}/members') && can('get /api/users/'),
+    remove: can('delete /api/users/teams/{team_id}/members/{user_id}'),
+  }
+  const canManage = Object.values(may).some(Boolean)
   const [teams, setTeams] = useState<Team[] | null>(null)
   const [loadError, setLoadError] = useState('')
   const [opened, setOpened] = useState<Team | null>(null)
@@ -100,7 +104,7 @@ export default function TeamsCard({ notify }: SectionProps) {
         setTeams(data)
         setLoadError('')
       })
-      .catch((e) => setLoadError(errText(e, 'Couldn’t load teams')))
+      .catch((e) => setLoadError(readFailText(e, 'Teams aren’t shown: your role can’t read them.', 'Couldn’t load teams')))
   }, [])
   useEffect(reload, [reload])
 
@@ -122,7 +126,7 @@ export default function TeamsCard({ notify }: SectionProps) {
         if (openGen.current === gen) setDetail(data)
       },
       (e) => {
-        if (openGen.current === gen) setOpenError(errText(e, 'Couldn’t open this team'))
+        if (openGen.current === gen) setOpenError(readFailText(e, 'Its members aren’t shown: your role can’t read them.', 'Couldn’t open this team'))
       },
     )
   }
@@ -162,7 +166,7 @@ export default function TeamsCard({ notify }: SectionProps) {
       notify('ok', naming.mode === 'create' ? `Created ${data.name}.` : `Renamed to ${data.name}.`)
       reload()
     } catch (e) {
-      setNameError(errText(e, naming.mode === 'create' ? 'Couldn’t create the team' : 'Couldn’t rename the team'))
+      setNameError(failText(e, naming.mode === 'create' ? 'Couldn’t create the team' : 'Couldn’t rename the team'))
     } finally {
       setBusy(false)
     }
@@ -179,7 +183,7 @@ export default function TeamsCard({ notify }: SectionProps) {
       notify('ok', `Archived ${data.name}.`)
       reload()
     } catch (e) {
-      setArchiveError(errText(e, 'Couldn’t archive the team'))
+      setArchiveError(failText(e, 'Couldn’t archive the team'))
     } finally {
       setBusy(false)
     }
@@ -195,7 +199,7 @@ export default function TeamsCard({ notify }: SectionProps) {
       notify('ok', `Brought ${data.name} back.`)
       reload()
     } catch (e) {
-      setOpenError(errText(e, 'Couldn’t bring the team back'))
+      setOpenError(failText(e, 'Couldn’t bring the team back'))
     } finally {
       setBusy(false)
     }
@@ -214,7 +218,7 @@ export default function TeamsCard({ notify }: SectionProps) {
       setQuery('')
       notify('ok', `Added ${personName(user)} to ${data.name}.`)
     } catch (e) {
-      if (openGen.current === gen) setOpenError(errText(e, 'Couldn’t add this person'))
+      if (openGen.current === gen) setOpenError(failText(e, 'Couldn’t add this person'))
     } finally {
       setAddingId(null)
     }
@@ -236,7 +240,7 @@ export default function TeamsCard({ notify }: SectionProps) {
       setWarning(data.warning ?? null)
       if (!data.warning) notify('ok', `Removed ${who} from ${teamName}.`)
     } catch (e) {
-      if (openGen.current === gen) setOpenError(errText(e, 'Couldn’t remove this person'))
+      if (openGen.current === gen) setOpenError(failText(e, 'Couldn’t remove this person'))
       return
     } finally {
       setBusy(false)
@@ -245,12 +249,12 @@ export default function TeamsCard({ notify }: SectionProps) {
       const { data: fresh } = await teamsApi.get(teamId)
       if (openGen.current === gen) setDetail(fresh)
     } catch (e) {
-      if (openGen.current === gen) setOpenError(errText(e, 'Couldn’t refresh members'))
+      if (openGen.current === gen) setOpenError(readFailText(e, 'Its members aren’t shown: your role can’t read them.', 'Couldn’t refresh members'))
     }
   }
 
   const excludeKey = (detail?.members ?? []).map((m) => m.user_id).join('\n')
-  const searchOn = !!opened && canManage && !!detail && !detail.archived
+  const searchOn = !!opened && may.add && !!detail && !detail.archived && !detail.synced
   const { hits, searching, error: searchError } = usePersonSearch(query, excludeKey, searchOn)
 
   return (
@@ -264,7 +268,7 @@ export default function TeamsCard({ notify }: SectionProps) {
             <button className="btn ghost" onClick={reload}>
               <Icon name="refresh" /> Refresh
             </button>
-            {canManage && (
+            {may.create && (
               <button className="btn primary" onClick={startCreate}>
                 <Icon name="plus" /> New team
               </button>
@@ -272,6 +276,7 @@ export default function TeamsCard({ notify }: SectionProps) {
           </>
         }
       >
+        {!canManage && <p className="text-xs text-tx-3 mb-3">Creating teams or changing who is on them needs access to manage teams.</p>}
         {loadError && (
           <div className="settings-banner err mb-3" role="alert">
             <Icon name="alert" size={14} /> {loadError}
@@ -382,7 +387,7 @@ export default function TeamsCard({ notify }: SectionProps) {
                           <div className="break-words">{personName(m)}</div>
                           {personName(m) !== m.username && <div className="muted text-xs break-all">{m.username}</div>}
                         </div>
-                        {canManage && (
+                        {may.remove && !detail.synced && (
                           <button
                             className="btn ghost shrink-0"
                             onClick={() => setRemoving(m)}
@@ -439,12 +444,14 @@ export default function TeamsCard({ notify }: SectionProps) {
                 )}
               </>
             )}
-            {canManage && (
+            {(may.rename || may.archive || may.unarchive) && (
               <div className="flex flex-wrap justify-end gap-2">
-                <button className="btn ghost" onClick={startRename} disabled={busy}>
-                  <Icon name="edit" size={14} /> Rename
-                </button>
-                {!opened.is_default && !opened.archived && (
+                {may.rename && (
+                  <button className="btn ghost" onClick={startRename} disabled={busy}>
+                    <Icon name="edit" size={14} /> Rename
+                  </button>
+                )}
+                {may.archive && !opened.is_default && !opened.archived && (
                   <button
                     className="btn ghost"
                     disabled={busy}
@@ -456,7 +463,7 @@ export default function TeamsCard({ notify }: SectionProps) {
                     Archive
                   </button>
                 )}
-                {opened.archived && (
+                {may.unarchive && opened.archived && (
                   <button className="btn ghost" onClick={unarchive} disabled={busy}>
                     {busy ? 'Working…' : 'Unarchive'}
                   </button>

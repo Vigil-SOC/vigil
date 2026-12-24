@@ -516,6 +516,7 @@
 .side-ents { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
 .side-ent { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; }
 .side-ent-head { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+.side-ent.wrap { white-space: normal; overflow-wrap: anywhere; }
 .side-ent.long .side-ent-head { max-width: calc(100% - var(--ent-tail, 4.2em)); } /* room for the six-character tail, as measured */
 
 .side-cards { display: grid; gap: 6px; font-size: 12.5px; line-height: 1.45; }
@@ -2251,6 +2252,11 @@
 .case-edit-conflicts p { margin: 0; }
 .case-edit-conflict { display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
 .case-edit-conflict > p { max-height: 120px; overflow-y: auto; }
+/* A change the closed case refused (#6968): who closed it, then "Reopen and save" with the reason. */
+.case-closed-refusal .case-closed-line { font-size: inherit; color: var(--tx0); font-weight: 600; }
+.case-closed-refusal .case-reopen-why { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.case-closed-refusal .case-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: 0; }
+.case-page .case-refused-strip { flex-shrink: 0; padding: 8px 24px 0; }
 
 /* reflow tier (.main under 700px): the head's search takes its own line; on the case page the
    side panel drops under the tab and the two scroll as one. The list and a case are already
@@ -2275,25 +2281,23 @@
 .task-meta .field-select, .task-meta .person-pick-input { padding: 3px 8px; font-size: 12px; }
 
 /* Reopen: the owner the case reopens with, beside the button. */
-/* Five cards: five across, then three, then two. A fifth card must not leave the others on the four-column grid. */
-.stat-cards.cases-strip { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* Four cards on the kit's own grid. */
 .stat-cards.cases-strip .stat-card-sub {
   display: flex;
   flex-direction: column;
   gap: 2px;
   overflow-wrap: anywhere;
 }
-@container main (max-width: 1099px) {
-  .stat-cards.cases-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@container main (max-width: 699px) {
-  .stat-cards.cases-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .stat-cards.cases-strip > :last-child { grid-column: 1 / -1; }
-}
 
 .case-page .case-reopen { align-items: center; }
 .case-page .case-reopen-owner { display: flex; width: 220px; max-width: 100%; }
 .case-page .case-assess .owner-fix { flex: 1 1 100%; margin-top: 0; }
+/* Reopen asks why on its own full-width row (#7003). */
+.case-page .case-assess .case-reopen-why { flex: 1 1 100%; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.case-page .case-assess .case-reopen-why .case-actions { justify-content: flex-end; margin-left: 0; }
+/* A person's conclusion withdrawn with the reopen (#7004). */
+.case-page .case-reopen-holds { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--tx1); overflow-wrap: anywhere; cursor: pointer; }
+.case-page .case-reopen-holds input { margin-top: 2px; flex: none; }
 
 /* Restricted cases (#4361): the marker, the reader picker and the help text. */
 .restricted-mark { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; vertical-align: middle; }

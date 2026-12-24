@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
 import { mcpApi, type ServerOAuth } from '../../services/api'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
+import { AccessNote, useWriteFailure } from './access'
 import { ConfirmDialog, PasswordInput } from '../../shared/ui'
 import { UtcTime } from '../../shared/UtcTime'
 import type { SectionProps } from './types'
@@ -30,8 +32,12 @@ export default function OAuthSignIn({ server, outcome, notify, onChanged }: {
   /** after a Disconnect: the section re-reads servers and health */
   onChanged?: () => void
 }) {
-  const { hasPermission } = useAuth()
-  const canWrite = hasPermission('integrations.write')
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canConnect = can('post /api/mcp/servers/{server_name}/oauth/connect')
+  const canDisconnect = can('delete /api/mcp/servers/{server_name}/oauth')
+  // a Connect refused for a missing permission: the form and the typed client stay, without Connect
+  const [refused, setRefused] = useState<string | null>(null)
   const [status, setStatus] = useState<ServerOAuth | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
@@ -48,7 +54,7 @@ export default function OAuthSignIn({ server, outcome, notify, onChanged }: {
         setStatus(r.data)
         setFailed(null)
       },
-      (e) => live && setFailed(errorText(e, 'the request failed')),
+      (e) => live && setFailed(refusalOf(e) === 'permission' ? 'Its sign-in is not shown: your role can’t read it.' : `Could not read its sign-in: ${errorText(e, 'the request failed')}`),
     )
     return () => {
       live = false
@@ -65,7 +71,9 @@ export default function OAuthSignIn({ server, outcome, notify, onChanged }: {
       // same tab: the binding cookie was set on this response
       window.location.assign(data.authorization_url)
     } catch (e) {
-      notify('err', errorText(e, `${server}: the sign-in did not start.`))
+      const failure = writeFailure(e, `Your role can no longer connect ${server}.`, `${server}: the sign-in did not start.`)
+      if (failure.refused) setRefused(failure.text)
+      notify('err', failure.text)
       setBusy(false)
     }
   }
@@ -78,14 +86,14 @@ export default function OAuthSignIn({ server, outcome, notify, onChanged }: {
       setReloadKey((k) => k + 1)
       onChanged?.()
     } catch (e) {
-      notify('err', errorText(e, `${server}: not disconnected.`))
+      notify('err', writeFailure(e, `Your role can no longer disconnect ${server}.`, `${server}: not disconnected.`).text)
     } finally {
       setBusy(false)
       setAsking(false)
     }
   }
 
-  if (failed) return <div className="src-meta">Could not read its sign-in: {failed}</div>
+  if (failed) return <div className="src-meta">{failed}</div>
   if (!status) return <div className="src-meta">Reading its sign-in…</div>
 
   const [label, color] = STATE[status.state]
@@ -150,14 +158,14 @@ export default function OAuthSignIn({ server, outcome, notify, onChanged }: {
         )}
       </dl>
       {!connected && status.pending && <div className="src-meta">A sign-in was started and has not come back yet.</div>}
-      {canWrite && connected && (
+      {canDisconnect && connected && (
         <div>
           <button type="button" className="btn" disabled={busy} onClick={() => setAsking(true)}>
             Disconnect
           </button>
         </div>
       )}
-      {canWrite && !connected && (
+      {(canConnect || refused) && !connected && (
         <form
           className="flex flex-col gap-2"
           onSubmit={(e) => {
@@ -189,13 +197,20 @@ export default function OAuthSignIn({ server, outcome, notify, onChanged }: {
             </label>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <button className="btn primary" type="submit" disabled={busy || !!status.redirect_refused}>
-              {busy ? 'Opening sign-in…' : 'Connect'}
-            </button>
-            <span className="src-meta">A client ID the vendor issued wins over dynamic registration.</span>
+            {refused ? (
+              <span className="src-meta" role="alert">{refused}</span>
+            ) : (
+              <>
+                <button className="btn primary" type="submit" disabled={busy || !!status.redirect_refused}>
+                  {busy ? 'Opening sign-in…' : 'Connect'}
+                </button>
+                <span className="src-meta">A client ID the vendor issued wins over dynamic registration.</span>
+              </>
+            )}
           </div>
         </form>
       )}
+      {!refused && !(connected ? canDisconnect : canConnect) && <AccessNote>{connected ? 'Disconnecting' : 'Connecting'} it takes access to change integrations.</AccessNote>}
       <ConfirmDialog
         open={asking}
         title={`Disconnect ${server}?`}

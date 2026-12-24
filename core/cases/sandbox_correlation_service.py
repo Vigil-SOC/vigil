@@ -30,7 +30,7 @@ from core.cases import case_trail
 from core.cases.case_ioc_service import mark_fields
 from core.integrations.cape_sandbox.report import extract_iocs
 from core.storage.models import Case, CaseEvidence, CaseIOC, case_findings
-from core.storage.service import case_for_write, in_database
+from core.storage.service import OPEN, case_for_write, in_database
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -70,12 +70,16 @@ class SandboxCorrelationService:
                     )
                 )
             )
-            # Waits: nothing would retry the poller's attach.
+            # Waits: nothing would retry the poller's attach. The result of an
+            # action under way: a closed case takes it, marked (#6967).
             taken = [
                 case_id
                 for case_id in case_ids
                 if isinstance(
-                    case_for_write(in_database(session), case_id, wait=True), Case
+                    case_for_write(
+                        in_database(session), case_id, wait=True, write=OPEN
+                    ),
+                    Case,
                 )
             ]
             normalised = _normalise_report(sandbox_name, report)

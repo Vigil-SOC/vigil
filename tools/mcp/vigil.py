@@ -36,7 +36,11 @@ from core.cases.assignee import (
 from core.cases.case_handoff import ESCALATE_REPLACED
 from core.cases.case_handoff import move_case as move_case_row
 from core.cases.case_status import CaseStatus
-from core.cases.closure import FalsePositiveCause, false_positive_cause_value
+from core.cases.closure import (
+    ConclusionStands,
+    FalsePositiveCause,
+    false_positive_cause_value,
+)
 from core.integrations.mcp.surface import surface_user
 from core.response.approval_service import ActionStatus, ActionType, ApprovalService
 from core.response.ceiling import CeilingRefusal, CeilingWriteError, ceiling_read
@@ -537,8 +541,14 @@ def update_case(
     priority: Optional[str] = None,
     assignee: Optional[str] = None,
     add_note: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> str:
-    """Update a case. Closing or reopening records the closure row."""
+    """Update a case. Closing or reopening records the closure row.
+
+    When you close or reopen it, say why in ``reason``: it goes on the case's
+    Record. A reason sent without a status is refused. Where a person's
+    conclusion stands, Vigil's own agent may not reopen the case, and any other
+    caller's reopen keeps the conclusion, named in ``standing_conclusion``."""
     return _call(
         tool_registry.update_case,
         case_id=case_id,
@@ -548,6 +558,7 @@ def update_case(
         priority=priority,
         assignee=assignee,
         add_note=add_note,
+        reason=reason,
     )
 
 
@@ -1700,6 +1711,7 @@ def close_case(
     false_positive_reason: Optional[str] = None,
     closure_notes: Optional[str] = None,
     false_positive_cause: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> str:
     """
     Properly close a case with closure metadata.
@@ -1716,6 +1728,13 @@ def close_case(
         false_positive_cause: Optional cause (expected, too_broad, data, other).
             Omit it to leave a standing cause. A value outside that set closes nothing.
             A valid cause on any other category is dropped.
+        reason: Why you close it, for the case's Record. Left out, the first of
+            the false-positive reason, root cause, executive summary and notes.
+
+    Where a person's conclusion stands, Vigil's own agent may close only with
+    the same category; another is refused, as is any close of its while a
+    challenge is open. Any other caller's close is accepted and the person's
+    conclusion stands, named in ``standing_conclusion``.
 
     Example:
         close_case("case-123", "resolved",
@@ -1758,6 +1777,13 @@ def close_case(
                     }
                 )
 
+        # Vigil's own agent closes over a person's conclusion only with the
+        # same one, or none (#7004); before the autonomy check leaves it open.
+        if refusal := tool_registry.conclusion_refusal(case_id, category.value):
+            return jdump(refusal)
+        # Nor while a challenge is open, whatever it concludes (#7005).
+        if refusal := tool_registry.challenge_refusal(case_id):
+            return jdump(refusal)
         # After the arguments are checked, before anything is written. A
         # re-close of a closed case is held too, with no "left open" activity.
         stored = get_data_service().get_case(case_id) or {}
@@ -1765,45 +1791,66 @@ def close_case(
         if (held := tool_registry.held_close(case_id, left_open=left_open)) is not None:
             return jdump(held)
 
+        from core.cases.case_workflow_service import standing_conclusion
+
         with service_session() as session:
             # Through the service rather than writing the rows here. This tool
             # had its own copy of the close, so the SLA clock, the IOC index and
             # anything added to a close later were the service's alone -- and a
             # case closed by an agent was a different shape of closed from one
             # closed through the API.
-            closure = CaseWorkflowService().close_case(
-                session,
-                case_id,
-                closure_category=category,
-                closed_by=actor(),
-                root_cause=root_cause,
-                lessons_learned=lessons_learned,
-                recommendations=recommendations,
-                executive_summary=executive_summary,
-                false_positive_reason=false_positive_reason,
-                closure_notes=closure_notes,
-                by_model=True,
-                **cause_arg,
-            )
+            try:
+                closure = CaseWorkflowService().close_case(
+                    session,
+                    case_id,
+                    closure_category=category,
+                    closed_by=actor(),
+                    root_cause=root_cause,
+                    lessons_learned=lessons_learned,
+                    recommendations=recommendations,
+                    executive_summary=executive_summary,
+                    false_positive_reason=false_positive_reason,
+                    closure_notes=closure_notes,
+                    by_model=True,
+                    reason=reason,
+                    **cause_arg,
+                )
+            except ConclusionStands as exc:
+                # Found under the lock: nothing was written.
+                return jdump(tool_registry.conclusion_stands(exc))
             if closure is None:
                 raise tool_registry.no_such_case(case_id)
 
             payload = CaseClosureInfoSchema.dump(closure)
+            # An outside caller's close is accepted; a person's conclusion stood.
+            stood = (
+                standing_conclusion(session, case_id)
+                if category.value not in ("unspecified", closure.closure_category)
+                else None
+            )
 
         # After the closure has committed, so a failure to note it cannot
         # leave a Case that closed and says nothing about it.
         add_case_activity(
             case_id,
             "case_closed",
-            f"Case closed as {category.value}",
+            f"Case closed as {category.value}"
+            + (f"; a person's {stood['closure_category']} stands" if stood else ""),
             {"closure_category": category.value, "closed_by": actor()},
         )
 
         return jdump(
             {
                 "success": True,
-                "message": f"Closed {case_id} as {category.value}",
+                "message": f"Closed {case_id} as {category.value}"
+                + (
+                    f"; a person's conclusion stands: {stood['closure_category']}, "
+                    f"by {stood['closed_by']}"
+                    if stood
+                    else ""
+                ),
                 "closure": payload,
+                **({"standing_conclusion": stood} if stood else {}),
             }
         )
     except Exception as e:

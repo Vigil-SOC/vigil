@@ -3798,6 +3798,16 @@
    }
 
    .sel-row.is-disabled { cursor: default; }
+   .sel-row.is-disabled:has(.sel-row-mark:not(.on)) .sel-row-label { color: var(--tx2); }
+
+   /* a reader's plain value in place of the checkbox: a tick when selected */
+   .sel-row-mark {
+      flex: none;
+      width: 13px;
+      height: 13px;
+      margin-top: 3px;
+      color: var(--ac);
+   }
 
    .sel-row input {
       flex: none;
@@ -5245,6 +5255,13 @@
    .lim-floor .field-input {
       width: 84px;
    }
+
+   /* Resume after a Stop (#7021): the offer to start its interrupted runs again, and what started. */
+   .resume-offer { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; color: var(--tx0); cursor: pointer; }
+   .resume-offer input { margin-top: 3px; flex-shrink: 0; }
+   .resume-head { margin: 14px 0 0; font-size: 12.5px; font-weight: 600; color: var(--tx1); }
+   .resume-list { margin: 6px 0 0; padding: 0 0 0 22px; max-height: 180px; overflow-y: auto; list-style: disc; display: grid; gap: 2px; overflow-wrap: anywhere; }
+   .resume-list a { color: var(--tx0); text-decoration: underline; text-underline-offset: 2px; }
 
    /* Stop's prompt when live rules run only in Vigil: the consequences, then those rules in a scrolling table. */
    .stop-lines { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; color: var(--tx1); }

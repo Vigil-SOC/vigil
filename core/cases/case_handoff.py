@@ -9,7 +9,6 @@ who is not a current member of the case's team.
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
 from typing import Optional
 from urllib.parse import quote
 
@@ -21,11 +20,10 @@ from core.auth.deactivation import when_committed
 from core.auth.permissions import (
     case_restricted,
     deny_unless,
-    may_read_case,
     missing_permission,
     permission_refusal,
 )
-from core.cases import case_trail
+from core.cases import case_alarm, case_trail
 from core.cases.agent_closure import (
     actor_identity,
     close_channel,
@@ -36,17 +34,18 @@ from core.cases.assignee import (
     CURRENT,
     handoff_due,
     live_handoff,
+    owner_reads_case,
     owner_states,
     principal_reads_case,
     require_owner_reads,
     resolve_assignee,
 )
 from core.cases.case_status import CLOSED
-from core.cases.closure import CHANNEL_COOKIE
 from core.exceptions import NotFoundError, SOCError, TeamRefused
-from core.integrations.mcp.surface import current_caller
+from core.orchestrator_settings import unclaimed_alarm_minutes
 from core.platform.notices import notify, send_notices
 from core.storage.models import Case, Principal, Team, TeamMembership, User
+from core.storage.service import EDIT, OPEN, case_for_write
 from core.teams import clean_name, default_team
 from core.time import utcnow
 
@@ -57,9 +56,12 @@ ESCALATE_REPLACED = (
     "POST /api/v1/cases/{case_id}/move, and the move_case tool."
 )
 
-# How long a new owner has to acknowledge a handoff before its hander is told.
-HANDOFF_WINDOW = timedelta(minutes=30)
+# How long a new owner has to acknowledge a handoff is the orchestrator setting
+# ``unclaimed_alarm_minutes`` (#7018), read at each use.
 OUTCOME_NOTIFIED, OUTCOME_NO_RECIPIENT = "notified", "no_recipient"
+# A handoff's chat message: owed when it starts, posting once a tick took it,
+# then what the send did (services.daemon.orchestrator.send_chat).
+CHAT_OWED, CHAT_POSTING = "owed", "posting"
 
 
 class MoveRefused(SOCError):
@@ -294,15 +296,14 @@ def note_owner(
     previous: Optional[str],
     new: Optional[str],
 ) -> None:
-    """After commit, tell a person a cookie session handed them this case.
+    """After commit, tell a person whoever handed them this case (#7018).
 
-    A failure is logged and the save stays committed. Skips a claim, a clear,
-    an echo, an unowned arrival, a machine, and a bound MCP or agent caller.
+    Any caller: the console, an API token, an MCP client or an agent; the hander
+    is what ``actor_identity`` names. A failure is logged and the save stays
+    committed. Skips a claim, a clear, an echo and an owner with no user row.
     """
     owner = newly_set_owner(previous, new)
-    if owner is None or current_caller() is not None or run_agent()[1]:
-        return
-    if close_channel() != CHANNEL_COOKIE:
+    if owner is None:
         return
     caller = actor_identity(session)[1]
     if owner == _blank(caller):
@@ -346,13 +347,15 @@ def _start_handoff(
     case = session.get(Case, case_id)
     if case is None or case.status == CLOSED:
         return
-    now = utcnow()
+    # Due at handed_at plus the current timer, so no due time is stored. The
+    # chat message is owed here and posted by the daemon's handoff tick, where
+    # the chat switches and MCP client live.
     case.handoff = {
         "recipient": recipient,
         "hander": hander,
-        "handed_at": now.isoformat(),
-        "due_at": (now + HANDOFF_WINDOW).isoformat(),
+        "handed_at": utcnow().isoformat(),
         "outcome": None,
+        "chat": CHAT_OWED,
     }
     session.flush()
 
@@ -382,6 +385,16 @@ def note_hand_back(session: Session, case_id: str, handoff: Optional[dict]) -> N
     )
 
 
+def _taken(session: Session, case_id: str, write: str = EDIT) -> Case:
+    """The case through the gate, sealed when closed (#6967); a restricted case
+    the caller can't read is not there (#4354). Its findings load on use."""
+    case = case_for_write(session, case_id, write=write)
+    if not isinstance(case, Case):
+        raise NotFoundError(f"Case {case_id} not found")
+    session.expire(case, ["findings"])
+    return case
+
+
 def move_case(
     session: Session,
     case_id: str,
@@ -401,10 +414,7 @@ def move_case(
     Naming someone else needs ``cases.assign``, and that person is on the
     destination and holds ``cases.write``. A closed case is refused.
     """
-    case = session.get(Case, case_id, with_for_update=True)
-    # A restricted case the caller can't read is not there (#4354).
-    if case is None or not may_read_case(case):
-        raise NotFoundError(f"Case {case_id} not found")
+    case = _taken(session, case_id)
     if case.team_id != source_team_id:
         current = case.team.name if case.team is not None else case.team_id
         raise MoveRefused(f"This case moved to {current}.", 409, "CASE_MOVED")
@@ -481,23 +491,47 @@ def move_case(
     return case
 
 
+def _off_team(session: Session, case_id: str, team_name: str, user: User):
+    """A claim by someone not on the case's team, naming what they may do instead."""
+    can = [
+        text
+        for permission, text in (
+            ("cases.move", "move the case to your team and claim it"),
+            ("cases.assign", f"assign someone on {team_name}"),
+        )
+        if missing_permission(user.user_id, permission, session) is None
+    ]
+    instead = (
+        f"You can {' or '.join(can)}."
+        if can
+        else f"Ask someone on {team_name}, or someone who can move or assign cases."
+    )
+    return MoveRefused(
+        f"You're not on {team_name}, so you can't claim case {case_id}. {instead}",
+        400,
+        "OWNER_OFF_TEAM",
+    )
+
+
 def claim_case(session: Session, case_id: str, user: User):
-    """Assign to me: a current member takes an unowned or stale case."""
+    """Assign to me: a current member takes an unowned or stale case, or, with
+    cases.assign, one whose owner has not acknowledged its confirmed attack."""
     if (
         user.service_account
         or owner_states(session, [user.username]).get(user.username) != CURRENT
     ):
         raise MoveRefused("Assign to me is for a current person.", 400, "NOT_A_PERSON")
-    case = session.get(Case, case_id, with_for_update=True)
-    # A restricted case the caller can't read is not there (#4354).
-    if case is None or not may_read_case(case):
-        raise NotFoundError(f"Case {case_id} not found")
+    case = _taken(session, case_id)  # an owner change: sealed when closed
     team_name = case.team.name if case.team is not None else case.team_id
     if not _member(session, user.username, case.team_id):
-        raise OwnerOffTeam(case_id, team_name)
+        raise _off_team(session, case_id, team_name, user)
     stored = _blank(case.assignee)
+    displaced = None
     if stored and owner_states(session, [stored]).get(stored) == CURRENT:
-        raise MoveRefused(f"Already claimed by {stored}.", 409, "ALREADY_CLAIMED")
+        if stored == user.username or not case_alarm.owed_by(session, case, stored):
+            raise MoveRefused(f"Already claimed by {stored}.", 409, "ALREADY_CLAIMED")
+        deny_unless(user.user_id, "cases.assign", session)
+        displaced = stored
     require_owner_can_write(session, user.username)
     require_owner_reads(session, case, user.username)
     case.assignee = user.username
@@ -512,20 +546,33 @@ def claim_case(session: Session, case_id: str, user: User):
         new=user.username,
         owner_changed=True,
     )
+    case_alarm.on_claim(session, case, user.username, displaced)
+    if displaced:
+        principal_id = session.scalar(
+            select(User.principal_id).where(User.username == displaced)
+        )
+        if principal_id is not None:
+            _notice_after_commit(
+                session,
+                principal_id,
+                case_id,
+                f"{user.username} claimed this case: its confirmed attack was "
+                "waiting on your acknowledgment.",
+            )
     logger.info("Claimed case %s", case_id)
     return case
 
 
 def acknowledge_case(session: Session, case_id: str, username: str) -> Case:
-    """The owner acknowledges the handoff that gave them this case.
+    """The owner acknowledges whatever they owe on this case: the handoff that
+    gave it to them, a confirmed attack, or new evidence of one (#7019).
 
-    Locks the row, clears the live handoff, and records one ``case.acknowledge``.
-    Someone other than the owner is refused; nothing pending is a 409.
+    Locks the row, clears the live handoff, ends the alarm waiting on them, and
+    records one ``case.acknowledge``. Someone other than the owner is refused;
+    nothing pending is a 409.
     """
-    case = session.get(Case, case_id, with_for_update=True)
-    # A restricted case the caller can't read is not there (#4354).
-    if case is None or not may_read_case(case):
-        raise NotFoundError(f"Case {case_id} not found")
+    # Nothing waits on a closed case's owner, which the check below answers.
+    case = _taken(session, case_id, OPEN)
     owner = _blank(case.assignee)
     if owner != username:
         held = f"{owner} holds this case" if owner else "Nobody holds this case"
@@ -533,74 +580,126 @@ def acknowledge_case(session: Session, case_id: str, username: str) -> Case:
             f"{held}: only its owner can acknowledge it.", 403, "NOT_CASE_OWNER"
         )
     handoff = live_handoff(case.handoff, case.assignee, case.status)
-    if handoff is None:
+    attack = case_alarm.owed_by(session, case, username)
+    if handoff is None and not attack:
         raise MoveRefused(
             "Nothing is waiting for your acknowledgment on this case.",
             409,
             "NOTHING_TO_ACKNOWLEDGE",
         )
-    due = handoff_due(handoff)
+    due = handoff_due(handoff, unclaimed_alarm_minutes(session)) if handoff else None
     case.handoff = None
     session.flush()
     _append(
         session,
         case_trail.ACKNOWLEDGE,
         case_id,
-        operator_text=f"handed over by {handoff.get('hander')}",
+        operator_text=(
+            f"handed over by {handoff.get('hander')}" if handoff else "confirmed attack"
+        ),
         overdue=due is not None and utcnow() >= due,
     )
+    if attack:
+        case_alarm.on_acknowledge(session, case, username)
     logger.info("Acknowledged case %s", case_id)
     return case
 
 
 def overdue_handoffs(session: Session) -> list[str]:
-    """Open cases whose live handoff is past due and its hander not yet told."""
+    """Open cases whose live handoff is past due and nobody yet told."""
+    minutes = unclaimed_alarm_minutes(session)
+    if minutes <= 0:
+        return []  # the reminder is off
     rows = session.execute(
         select(Case.case_id, Case.handoff, Case.assignee, Case.status).where(
             Case.handoff.is_not(None), Case.status != CLOSED
         )
     )
-    return [case_id for case_id, *rest in rows if _due_untold(*rest)]
+    return [case_id for case_id, *rest in rows if _due_untold(*rest, minutes)]
 
 
-def _due_untold(handoff, assignee, status) -> bool:
+def _due_untold(handoff, assignee, status, minutes: int) -> bool:
     live = live_handoff(handoff, assignee, status)
     if live is None or live.get("outcome"):
         return False
-    due = handoff_due(live)
+    due = handoff_due(live, minutes)
     return due is not None and utcnow() >= due
+
+
+def team_claimants(
+    session: Session, case: Case, exclude: Optional[str] = None
+) -> list[User]:
+    """The case team's people who could claim it, as ``claim_case`` judges them:
+    current, a member of the team, holding ``cases.write``, and reading the case."""
+    names = session.scalars(
+        select(User.username)
+        .join(TeamMembership, TeamMembership.principal_id == User.principal_id)
+        .where(TeamMembership.team_id == case.team_id)
+    ).all()
+    states = owner_states(session, names)
+    out = []
+    for name in names:
+        if name == exclude or states.get(name) != CURRENT:
+            continue
+        user = session.scalar(select(User).where(User.username == name))
+        if missing_permission(user.user_id, "cases.write", session):
+            continue
+        if owner_reads_case(session, case, name):
+            out.append(user)
+    return out
 
 
 def escalate_overdue_handoff(
     session: Session, case_id: str
-) -> tuple[Optional[str], Optional[int]]:
+) -> tuple[Optional[str], list[int]]:
     """Claim one overdue handoff and tell its hander, in this transaction.
 
-    The outcome and the notice row commit together, so a second tick or a
+    A hander who is not a current person (an agent, a token's service account,
+    someone who left) is replaced by the team's people who could claim it. The
+    outcome and the notice rows commit together, so a second tick or a
     restarted daemon finds it told. Returns the outcome written (None when
-    another tick holds or settled it) and the notice id to mail after commit.
+    another tick holds or settled it) and the notice ids to mail after commit.
     """
     case = session.get(
         Case, case_id, with_for_update={"skip_locked": True}, populate_existing=True
     )
-    if case is None or not _due_untold(case.handoff, case.assignee, case.status):
-        return None, None
+    minutes = unclaimed_alarm_minutes(session)
+    if case is None or not _due_untold(
+        case.handoff, case.assignee, case.status, minutes
+    ):
+        return None, []
     handoff = dict(case.handoff)
-    hander = handoff.get("hander")
+    hander, recipient = handoff.get("hander"), handoff["recipient"]
     user = session.scalar(select(User).where(User.username == hander))
-    notice_id = None
     if user is not None and owner_states(session, [hander]).get(hander) == CURRENT:
-        notice_id = notify(
-            user.principal_id,
-            "case_handoff",
-            f"Case {case_id}",
-            f"{handoff['recipient']} has not acknowledged this case within "
-            f"{int(HANDOFF_WINDOW.total_seconds() // 60)} minutes of your handing it over.",
-            link=_link(case_id),
-            session=session,
-            about_case=case_id,
+        told = [user]
+        message = (
+            f"{recipient} has not acknowledged this case within "
+            f"{minutes} minutes of your handing it over."
         )
-    outcome = OUTCOME_NOTIFIED if notice_id is not None else OUTCOME_NO_RECIPIENT
+    else:
+        told = team_claimants(session, case, exclude=recipient)
+        message = (
+            f"{recipient} has not acknowledged this case within "
+            f"{minutes} minutes of {hander} handing it over."
+        )
+    notice_ids = [
+        notice_id
+        for person in told
+        if (
+            notice_id := notify(
+                person.principal_id,
+                "case_handoff",
+                f"Case {case_id}",
+                message,
+                link=_link(case_id),
+                session=session,
+                about_case=case_id,
+            )
+        )
+        is not None
+    ]
+    outcome = OUTCOME_NOTIFIED if notice_ids else OUTCOME_NO_RECIPIENT
     case.handoff = {**handoff, "outcome": outcome}
     session.flush()
     if trail.in_use(session):
@@ -612,9 +711,9 @@ def escalate_overdue_handoff(
                 "case_id": case_id,
                 "outcome": outcome,
             },
-            operator_text=f"{hander} handed it to {handoff['recipient']}",
+            operator_text=f"{hander} handed it to {recipient}",
         )
-    return outcome, notice_id
+    return outcome, notice_ids
 
 
 def escalate_overdue_handoffs() -> int:
@@ -627,47 +726,106 @@ def escalate_overdue_handoffs() -> int:
     for case_id in due:
         try:
             with unit_of_work() as session:
-                outcome, notice_id = escalate_overdue_handoff(session, case_id)
+                outcome, notice_ids = escalate_overdue_handoff(session, case_id)
         except Exception:  # noqa: BLE001 - one case never stops the rest
             logger.exception("overdue handoff on case %s not recorded", case_id)
             continue
         told += outcome is not None
-        if notice_id is not None:
-            send_notices([notice_id])
+        if notice_ids:
+            send_notices(notice_ids)
     return told
 
 
-def move_reopened_archived_team(session: Session, case_id: str) -> None:
-    """A reopen whose team is archived lands on the default team, owner kept.
+def claim_handoff_chats() -> list[tuple[str, str]]:
+    """``(case_id, message)`` for each live handoff whose chat is owed, marked
+    as posting in this transaction so no other tick posts it. Never the title."""
+    from core.storage.unit_of_work import unit_of_work
 
-    One entry names the reopener. The reason is ``team archived`` and the
-    entry is marked automatic. This is the only team change nobody chose.
+    owed = []
+    with unit_of_work() as session:
+        rows = session.execute(
+            select(Case.case_id).where(Case.handoff.is_not(None), Case.status != CLOSED)
+        ).scalars()
+        for case_id in list(rows):
+            case = session.get(
+                Case,
+                case_id,
+                with_for_update={"skip_locked": True},
+                populate_existing=True,
+            )
+            live = (
+                live_handoff(case.handoff, case.assignee, case.status) if case else None
+            )
+            if live is None or live.get("chat") != CHAT_OWED:
+                continue
+            case.handoff = {**live, "chat": CHAT_POSTING}
+            owed.append(
+                (
+                    case_id,
+                    f"{live['hander']} assigned this case to {live['recipient']}.",
+                )
+            )
+    return owed
+
+
+def record_handoff_chat(case_id: str, outcome: str) -> None:
+    """Keep what the handoff's chat message did on the handoff, if still live."""
+    from core.storage.unit_of_work import unit_of_work
+
+    with unit_of_work() as session:
+        case = session.get(Case, case_id, with_for_update=True)
+        live = live_handoff(case.handoff, case.assignee, case.status) if case else None
+        if live is not None and live.get("chat") == CHAT_POSTING:
+            case.handoff = {**live, "chat": outcome}
+
+
+def record_reopen(
+    session: Session,
+    case_id: str,
+    reason: Optional[str],
+    *,
+    kept: Optional[bool] = None,
+) -> None:
+    """The reopen's one ``case.reopen`` entry, naming the reopener (#7003).
+
+    The reason sits beside the hash; the payload says whether one was given,
+    and the channel it came through. A case whose team is archived lands on the
+    default team, owner kept, in this same entry (``team_archived``): the only
+    team change nobody chose. ``kept`` is whether a person's conclusion that
+    stood was kept through the reopen (#7004); None when none stood.
     """
-    case = session.get(Case, case_id, with_for_update=True)
-    if case is None:
+    reason = (reason or "").strip() or None
+    moved: dict = {}
+    # The reopen calling this holds the case already.
+    case = case_for_write(session, case_id, wait=True, write=OPEN)
+    if not isinstance(case, Case):
         return
-    source = _lock_team(session, case.team_id)
-    if source.archived_at is None:
-        return
-    destination = _lock_team(session, default_team(session).team_id)
-    if source.team_id == destination.team_id:
-        return
-    case.team_id = destination.team_id
-    case.team = destination
-    case.updated_at = utcnow()
-    session.flush()
+    source = _lock_team(session, case.team_id) if case.team_id else None
+    if source is not None and source.archived_at is not None:
+        destination = _lock_team(session, default_team(session).team_id)
+        if source.team_id != destination.team_id:
+            case.team_id = destination.team_id
+            case.team = destination
+            case.updated_at = utcnow()
+            session.flush()
+            moved = {
+                "from_team": source.team_id,
+                "to_team": destination.team_id,
+                "from_team_name": source.name,
+                "to_team_name": destination.name,
+                "team_archived": True,
+            }
+            logger.info("Reopened case %s onto %s", case_id, destination.team_id)
     _append(
         session,
         case_trail.REOPEN,
         case_id,
-        from_team=source.team_id,
-        to_team=destination.team_id,
-        from_team_name=source.name,
-        to_team_name=destination.name,
-        reason="team archived",
-        automatic=True,
+        operator_text=reason,
+        reason_given=reason is not None,
+        channel=close_channel(),
+        **({"conclusion_kept": kept} if kept is not None else {}),
+        **moved,
     )
-    logger.info("Reopened case %s onto %s", case_id, destination.team_id)
 
 
 def require_merge_source(session: Session, username: str, team_id: str) -> None:

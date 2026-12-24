@@ -108,6 +108,8 @@ export interface CaseRow {
   ownerOnTeam?: boolean | null
   /** A handover the owner hasn't acknowledged; the server decides pending/overdue. Null when none. */
   handoff?: Schema<'CaseHandoffView'> | null
+  /** A confirmed attack's alarm and where it stands; read on the case page only. Null when none. */
+  alarm?: Schema<'CaseAlarmView'> | null
   /** True when the case is restricted and its owner isn't a reader. */
   ownerCannotRead?: boolean | null
   /** Restricted: only ``readers`` (principal ids) and members of ``readerTeams`` (team ids) open it. */
@@ -138,7 +140,7 @@ export interface CaseRow {
   /** The most urgent Needs you item's reason, when the row needs you. */
   needsReason?: string
   /** That item's group, when it is a run ending. Absent on an ask and in demo mode. */
-  needsGroup?: 'alarm' | 'not_settled' | 'held_dismissal'
+  needsGroup?: 'alarm' | 'not_settled' | 'held_dismissal' | 'challenge'
 }
 
 /** A case read, not a queue row. `stored` is unformatted, so a display default is never taken for someone's change. */

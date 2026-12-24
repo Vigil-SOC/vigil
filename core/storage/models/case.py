@@ -71,6 +71,10 @@ class Case(Base):
     # case (core.cases.assignee.live_handoff); null otherwise or once acknowledged.
     handoff: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
+    # A confirmed attack's alarm (#7019): the runs and evidence it rests on, who
+    # has it, who owes it, its notices and how it last ended (core.cases.case_alarm).
+    alarm: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+
     # Tags (array of strings)
     tags: Mapped[List[str]] = mapped_column(ARRAY(String), nullable=True, default=list)
 

@@ -29,6 +29,7 @@ import IntentReportCard from './IntentReportCard'
 import SiteContextCard from './SiteContextCard'
 import RolloutLimitsCard from './RolloutLimitsCard'
 import EmulatorsBlock, { CEILING_CARD_ID } from './EmulatorsBlock'
+import ResumeDialog from './ResumeDialog'
 import {
   aiConfigApi,
   approvalsApi,
@@ -672,7 +673,7 @@ const RESUME_LEAVES_OFF = 'Resuming does not turn automatic investigation back o
 const STOP_LINES = [
   'No tool acts on its own; reads continue.',
   'Unattended writes, proposals and outside actions are off until you resume.',
-  'Automatic investigation turns off; investigations in progress are marked failed.',
+  'Automatic investigation turns off; investigations in progress stop, and their cases wait in Needs you; Resume offers to start them again.',
 ]
 
 const pendingCopy = (pending: PendingSave): { title: string; body: string } => {
@@ -695,7 +696,7 @@ const pendingCopy = (pending: PendingSave): { title: string; body: string } => {
     case 'stop':
       return {
         title: 'Stop autonomy?',
-        body: `No tool acts on its own, and unattended writes, proposals, outside actions and Vigil’s own detection rules are off until you resume; runs no person started can’t reach restricted cases, and other reads continue. Automatic investigation turns off and investigations in progress are marked failed. ${TURN_BACK_ON} ${RESUME_LEAVES_OFF}`,
+        body: `No tool acts on its own, and unattended writes, proposals, outside actions and Vigil’s own detection rules are off until you resume; runs no person started can’t reach restricted cases, and other reads continue. Automatic investigation turns off and investigations in progress are stopped: their cases wait in Needs you, and Resume offers to start them again. ${TURN_BACK_ON} ${RESUME_LEAVES_OFF}`,
       }
     case 'disable':
       return {
@@ -773,8 +774,12 @@ const PROFILE_SUMMARY: Partial<Record<string, string>> = {
 }
 
 interface LimitRow {
-  // storm_threshold and case_review_threshold are fleet rows but no profile sets them
-  field: (keyof OrchestratorConfig & keyof InvestigationProfileValues) | 'storm_threshold' | 'case_review_threshold'
+  // storm_threshold, case_review_threshold and unclaimed_alarm_minutes are fleet rows but no profile sets them
+  field:
+    | (keyof OrchestratorConfig & keyof InvestigationProfileValues)
+    | 'storm_threshold'
+    | 'case_review_threshold'
+    | 'unclaimed_alarm_minutes'
   title: string
   hint: string
   label: string
@@ -792,7 +797,11 @@ const FLEET_ROWS: LimitRow[] = [
   { field: 'max_total_hourly_cost', title: 'Spend per hour, whole fleet', hint: 'Intake pauses when the last hour reaches this', label: 'Hourly cap', prefix: '$', unit: 'per hour' },
   { field: 'storm_threshold', title: 'Alerts per detection each hour before a storm case', hint: 'Past this, the rest of that hour’s alerts from one detection share one case. 0 turns storms off', label: 'Storm', unit: 'per hour' },
   { field: 'case_review_threshold', title: 'Alerts since the last run before a Case is looked at again', hint: 'An open Case gets another run once this many alerts have joined since its last run and it has at least doubled since then. 0 turns it off', label: 'Look again', unit: 'alerts' },
+  { field: 'unclaimed_alarm_minutes', title: 'Minutes to take a handover or a confirmed attack', hint: 'Unacknowledged this long, a handover tells whoever assigned it, or the team when that wasn’t a current person. A confirmed attack nobody has taken this long is followed up once with its owner, its team and the SOC lead, and paged. Applies to timers already running. 0 turns both off', label: 'Alarm', unit: 'minutes' },
 ]
+
+// Beside the alarm row while an untaken attack would page nobody (#7020)
+const PAGING_OFF = 'PagerDuty paging is off, so nothing is paged: connect PagerDuty in Integrations and set DAEMON_PAGERDUTY_ENABLED, which also turns on containment pages'
 
 /** Stop, for a role that may stop autonomy but not read it: nothing here shows its limits or state. */
 function StopOnly({ notify }: SectionProps) {
@@ -845,7 +854,7 @@ export default function AutoInvestigateSection(props: SectionProps) {
 }
 
 function AutoInvestigateFull({ notify, openChat }: SectionProps) {
-  const { config, setConfig, defaults, bounds, profiles, phase, reload, save } = useOrchestrator()
+  const { config, setConfig, defaults, bounds, profiles, pagingOn, phase, reload, save } = useOrchestrator()
   const ceiling = useCeiling()
   const investigate = useInvestigateWorkflows()
   // The investigation model's newest succeeded replay, shown per workflow apart from live
@@ -878,6 +887,8 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
   // the site routes declare no gate; the platform read is what the AI config read needs
   const canReadSite = can('get /api/ai/config')
   const [rejectFor, setRejectFor] = useState<HeldRow | null>(null)
+  // Resume opens its dialog: it offers to start the runs the Stop interrupted again (#7021)
+  const [resuming, setResuming] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
   const [heldBusy, setHeldBusy] = useState<string | null>(null)
   const lastSaved = useRef<OrchestratorConfig | null>(null)
@@ -1126,14 +1137,6 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
     reload()
   }
 
-  const resume = async () => {
-    try {
-      await ceiling.resume()
-      notify('ok', 'Resumed. Automatic investigation stays off until you turn it on.')
-    } catch (err) {
-      notify('err', errorText(err, 'Failed to resume.'))
-    }
-  }
 
   // Always sends the hash of the definition shown; a 409 reloads the list with the current one, never retries.
   const classifyTool = async (name: string, to: EffectClass, hash?: string | null) => {
@@ -2051,7 +2054,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
               readOnly={!canRaise}
             />,
           )}
-        {FLEET_ROWS.map((r) => row(r.title, r.hint, r.field, scrub(r)))}
+        {FLEET_ROWS.map((r) => row(r.title, r.field === 'unclaimed_alarm_minutes' && !pagingOn ? `${r.hint}. ${PAGING_OFF}` : r.hint, r.field, scrub(r)))}
       </SettingsCard>
 
       <RolloutLimitsCard notify={notify} canWrite={canRaise} />
@@ -2065,7 +2068,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
           ceil &&
           (ceil.stopped
             ? canRaise && (
-                <button className="btn" onClick={resume}>
+                <button className="btn" onClick={() => setResuming(true)}>
                   <Icon name="play" /> Resume
                 </button>
               )
@@ -2411,6 +2414,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
         onConfirm={confirmPending}
         onClose={dismissPending}
       />
+      <ResumeDialog open={resuming} onClose={() => setResuming(false)} onResume={ceiling.resume} notify={notify} />
       <ConfirmDialog
         open={rejectFor != null}
         title="Reject this action?"

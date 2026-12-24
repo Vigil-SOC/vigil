@@ -598,6 +598,30 @@ def close_held(
         return f"the autonomy setting could not be read ({type(exc).__name__})"
 
 
+def close_authority(run_id: Optional[str]) -> Optional[dict[str, Any]]:
+    """What let a model close a case on its own, for its trail entry (#7003).
+
+    The run's workflow and its tier when the workflow has one, else the fleet's
+    ``act_reversible``; the run beside either. Read again here, so
+    ``close_held``'s falsy "allowed" stays as it is. None when unread.
+    """
+    try:
+        stored = read_ceiling()
+        workflow_id = workflow_of(run_id)
+    except Exception:  # noqa: BLE001 — the close stands; the entry says not recorded
+        logger.exception("autonomy not read; close authority for run %s", run_id)
+        return None
+    tier = workflow_tier(stored, workflow_id)
+    authority: dict[str, Any] = (
+        {"setting": "workflow", "workflow_id": workflow_id, "tier": tier}
+        if tier is not None
+        else {"setting": "fleet", "act_reversible": stored.act_reversible}
+    )
+    if run_id:
+        authority["run_id"] = run_id
+    return authority
+
+
 def ceiling_view(stored: Ceiling, settings: Optional[Settings] = None) -> CeilingView:
     return CeilingView(
         act_reversible=stored.act_reversible,
@@ -874,6 +898,11 @@ def stop_ceiling(user_id: str) -> Ceiling:
     return _locked_update(change, user_id, after=hold, gated=False)
 
 
+# The change reason a resume's trail entry gives; the Stop's caseless runs are named
+# from the last one on (#7021).
+RESUMED = "Autonomy resumed"
+
+
 def resume_ceiling(*, user_id: str, caller_is_service: bool) -> Ceiling:
     """Clear ``stopped``. Act flags already lowered during the stop stay off.
 
@@ -884,10 +913,10 @@ def resume_ceiling(*, user_id: str, caller_is_service: bool) -> Ceiling:
 
     def change(current: Ceiling) -> tuple[Ceiling, str]:
         if not current.stopped:
-            return current, "Autonomy resumed"
+            return current, RESUMED
         return (
             replace(current, stopped=False, stopped_by=None, stopped_at=None),
-            "Autonomy resumed",
+            RESUMED,
         )
 
     return _locked_update(change, user_id)

@@ -10,7 +10,7 @@ edited.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Mapping, Sequence
+from typing import Mapping, Optional, Sequence
 
 # No repo imports there, so no cycle back into memory.
 from core.memory.recall_contract import VerdictOutcome
@@ -110,6 +110,108 @@ def closed_by_person(channel: str | None) -> bool:
     return trust_word(channel) == ClosedByKind.ANALYST.value
 
 
+def _dev_principal(session) -> str | None:
+    """The principal the DEV_MODE bypass closes as, or None off dev mode."""
+    # Lazy: no repo import at module level (see the memory import above).
+    from core.config import get_settings
+
+    if not get_settings().dev_mode:
+        return None
+    from core.auth.current_user import dev_principal
+
+    if bound := dev_principal.get():
+        return bound
+    # Outside a request (a run's or /mcp tool call): the admin the bypass resolves to.
+    from core.storage.models import User
+
+    row = session.query(User.principal_id).filter(User.username == "admin").first()
+    return row[0] if row else None
+
+
+def person_concluded(session, closure) -> bool:
+    """Whether a person's conclusion stands on this closure row (#7004).
+
+    A console close (``cookie``), or one through the dev-mode bypass, whose
+    stored channel is ``agent`` and whose closer is the dev principal. Jira is
+    not a person here. ``unspecified`` concluded nothing, so it never stands.
+    """
+    if closure is None or closure.closure_category == ClosureCategory.UNSPECIFIED.value:
+        return False
+    if closure.close_channel == CHANNEL_COOKIE:
+        return True
+    return (
+        closure.close_channel == CHANNEL_AGENT
+        and bool(closure.closed_by)
+        and closure.closed_by == _dev_principal(session)
+    )
+
+
+def conclusion_author(closure) -> str:
+    """Who made the standing conclusion, as the console names them."""
+    return (closure.closed_by_text or closure.closed_by or "a person").strip()
+
+
+# The one agent tool that disputes a person's conclusion (#7005).
+CHALLENGE_TOOL = "challenge_conclusion"
+
+
+class ConclusionStands(Exception):
+    """A close or reopen by Vigil's own agent refused: a person's conclusion stands."""
+
+    code = "conclusion_stands"
+
+    def __init__(
+        self,
+        category: str,
+        author: str,
+        *,
+        reopen: bool = False,
+        message: Optional[str] = None,
+    ):
+        self.category, self.author = category, author
+        act = "reopen the case or change it" if reopen else "change it"
+        super().__init__(
+            message
+            or f"A person's conclusion stands on this case: {category}, by {author}. "
+            f"Only a person can {act}. If your evidence says otherwise, call "
+            f"{CHALLENGE_TOOL} with the conclusion you would reach and that "
+            "evidence: it reopens the case with your challenge for a person to "
+            "answer. Nothing was changed."
+        )
+
+
+class ChallengeOpen(ConclusionStands):
+    """Any agent's close refused while a challenge on the case is open (#7005)."""
+
+    code = "challenge_open"
+
+    def __init__(self, category: str, author: str):
+        super().__init__(
+            category,
+            author,
+            message=f"A challenge to a person's conclusion on this case ({category}, "
+            f"by {author}) is open, so no agent may close the case until a person "
+            f"answers it. Add any new evidence with {CHALLENGE_TOOL}. Nothing was "
+            "changed.",
+        )
+
+
+class ChallengeRefused(Exception):
+    """A challenge refused before anything is written, with what to do instead."""
+
+    def __init__(self, message: str, code: str):
+        super().__init__(message)
+        self.message, self.code = message, code
+
+
+def open_challenge(closure) -> Optional[dict]:
+    """The challenge on this closure row while no person has answered it (#7005)."""
+    challenge = getattr(closure, "challenge", None)
+    if not isinstance(challenge, dict) or challenge.get("answered"):
+        return None
+    return challenge
+
+
 def closure_says_real(category: str | None) -> bool | None:
     """Real or not by the closure vocabulary; None when it determined neither."""
     try:
@@ -127,13 +229,20 @@ __all__: Sequence[str] = (
     "CHANNEL_AGENT",
     "CHANNEL_COOKIE",
     "CHANNEL_JIRA",
+    "CHALLENGE_TOOL",
     "CLOSURE_OUTCOMES",
+    "ChallengeOpen",
+    "ChallengeRefused",
     "ClosedByKind",
     "ClosureCategory",
+    "ConclusionStands",
     "FalsePositiveCause",
     "PERSON_CHANNELS",
     "closed_by_person",
     "closure_says_real",
+    "conclusion_author",
     "false_positive_cause_value",
+    "open_challenge",
+    "person_concluded",
     "trust_word",
 )

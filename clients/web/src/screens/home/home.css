@@ -758,6 +758,30 @@
   overflow-wrap: anywhere;
 }
 
+/* Assigned to you: each case's title opens its drawer */
+.home-screen .home-assigned-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ac);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.45;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.home-screen .home-assigned-open:hover {
+  text-decoration: underline;
+}
+
+.home-screen .home-readiness li p.home-assigned-meta {
+  color: var(--tx2);
+  font-size: 12px;
+}
+
 .home-screen .home-readiness-notes li {
   color: var(--tx2);
   font-size: 12px;

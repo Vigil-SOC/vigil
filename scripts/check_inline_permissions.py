@@ -28,7 +28,6 @@ SCANNED = (ROOT / "core", ROOT / "services")
 
 # Deliberate exceptions: "path" (every route in the file) or "path::function".
 EXCEPTIONS = {
-    "services/api/routers/users.py": "each denial is put on the audit trail by _denials, which a gate cannot do",
     "services/api/routers/config.py::put_source": "refuses a machine with its own message before the permission",
 }
 

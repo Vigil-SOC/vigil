@@ -136,6 +136,8 @@ from core.workflows.routing import (
     SHADOW_WORKFLOW_ID,
 )
 from core.workflows.run_cancel import (
+    EMERGENCY_STOP_MARK,
+    EMERGENCY_STOP_REASON,
     NO_WORKER,
     RUNTIME_BACKSTOP,
     escalate_overdue,
@@ -212,7 +214,6 @@ def _count_investigations_in_flight() -> int:
 RUNNING_INVESTIGATION_STATUSES = ("executing",)
 ASSIGNED_INVESTIGATION_STATUSES = ("assigned",)
 # The reasons an operator's stop gives the runs it ends.
-EMERGENCY_STOP_REASON = "Emergency stop"
 PURGE_STOP_REASON = "Investigations purged"
 # What the supervision loop reconciles: every live row but one not yet claimed.
 SUPERVISED_INVESTIGATION_STATUSES = tuple(
@@ -278,15 +279,76 @@ def _on_restricted_case(inv_id: Optional[str], case_id: Optional[str] = None) ->
         return True
 
 
+# What send_chat did, kept on a handoff (#7018): no chat is switched on, the
+# case is restricted, every chat delivered, or one did not.
+CHAT_OFF, CHAT_RESTRICTED = "off", "restricted"
+CHAT_DELIVERED, CHAT_NOT_DELIVERED = "delivered", "not_delivered"
+
+
+async def _end_slack_warning() -> None:
+    """Slack case messages are switched off, so nothing would ever end a warning."""
+    try:
+        await asyncio.to_thread(slack_thread.forget, "slack")
+    except Exception:  # noqa: BLE001
+        logger.warning("Slack delivery warning not ended", exc_info=True)
+
+
+async def send_chat(
+    inv_id: Optional[str],
+    title: str,
+    message: str,
+    *,
+    case_id: Optional[str] = None,
+    run_id: Optional[str] = None,
+    with_title: bool = True,
+) -> str:
+    """Forward a notice to Slack and Teams through their MCP tools (#6224).
+
+    Never raises. Returns one of the ``CHAT_*`` outcomes.
+    """
+    try:
+        slack = get_settings().daemon_slack_enabled is True
+        teams = is_integration_enabled("microsoft-teams")
+        if not slack:
+            await _end_slack_warning()  # only the daemon sees this switch
+        if not (slack or teams):
+            return CHAT_OFF
+        # No reader check is possible on a channel: a restricted case's
+        # notices stay on its readers' bell (#4357).
+        if await asyncio.to_thread(_on_restricted_case, inv_id, case_id):
+            return CHAT_RESTRICTED
+        slack = slack and is_integration_enabled("slack")
+        if not (slack or teams):
+            return CHAT_OFF
+        outcomes = await slack_thread.send(
+            inv_id,
+            title,
+            message,
+            slack=slack,
+            teams=teams,
+            case_id=case_id,
+            run_id=run_id,
+            with_title=with_title,
+        )
+        delivered = all(o == "delivered" for o in outcomes)
+        return CHAT_DELIVERED if delivered else CHAT_NOT_DELIVERED
+    except Exception as e:
+        logger.warning(
+            "Chat notification for %s failed: %s", inv_id or run_id or case_id, e
+        )
+        return CHAT_NOT_DELIVERED
+
+
 # related_to: the type the case screen labels and an analyst's link defaults to.
 def _link_cases(case_a: str, case_b: str, notes: str) -> None:
     from core.auth.permissions import builtin_reader
     from core.cases.case_records_service import link_cases
     from core.storage.connection import get_db_manager
-    from core.storage.service import in_database
+    from core.storage.service import OPEN, in_database
 
     # Intake's own work: the built-in reader, which links restricted cases too,
     # on the Postgres cases whatever the demo toggle (#2236); nothing retries it.
+    # A link to a new case reaches a closed one too (#6967).
     with builtin_reader(), get_db_manager().session_scope() as session:
         link_cases(
             in_database(session),
@@ -296,6 +358,7 @@ def _link_cases(case_a: str, case_b: str, notes: str) -> None:
             created_by=ORCHESTRATOR_ACTOR,
             notes=notes,
             wait=True,
+            write=OPEN,
         )
 
 
@@ -456,6 +519,39 @@ def _caller(investigation_id: str) -> tuple[Optional[str], Optional[str]]:
     username = name if isinstance(name, str) and name else None
     principal = token if isinstance(token, str) and token else None
     return username, principal
+
+
+def _case_status(case_id: str) -> Optional[str]:
+    from core.storage.models import Case
+
+    with get_db_manager().session_scope() as session:
+        return session.query(Case.status).filter(Case.case_id == case_id).scalar()
+
+
+def _starter_row(investigation_id: str, case_id: Optional[str]) -> Optional[int]:
+    """A queued copy of the Human Ask that started the investigation, for a run
+    started again as that person (``_caller`` reads it once launched). None for
+    a run no person started: it starts as Vigil's again."""
+    from core.storage.intake_queue import insert_intake_trigger
+    from core.storage.models import IntakeTrigger
+
+    with get_db_manager().session_scope() as session:
+        row = (
+            session.query(IntakeTrigger)
+            .filter(IntakeTrigger.investigation_id == investigation_id)
+            .order_by(IntakeTrigger.id.desc())
+            .first()
+        )
+        payload = row.payload if row is not None else None
+        if not isinstance(payload, dict) or not payload.get("started_by"):
+            return None
+        # On the case it is started on, should anything else launch it first.
+        return insert_intake_trigger(
+            kind=row.kind,
+            priority=row.priority,
+            payload={**payload, "case_id": case_id},
+            session=session,
+        )
 
 
 def caseless_run_of(investigation_id: str) -> Optional[Dict[str, Any]]:
@@ -1089,10 +1185,12 @@ def _record_case_activity(
     """Add an entry to the Case's activity. Raises on failure."""
     from core.auth.permissions import builtin_reader
     from core.cases.agent_closure import activity_actor
-    from core.storage.service import append_to_case, in_database
+    from core.storage.service import OPEN, append_to_case, in_database
 
     # Intake reaches a restricted case too, as the attach does (#4354). Nothing
     # retries this note, so it waits for the case however long it is held.
+    # Vigil's note about an alert or a new linked case: a closed case takes it,
+    # marked After close (#6967).
     with builtin_reader(), get_db_manager().session_scope() as session:
         in_database(session)
         entry = {
@@ -1102,7 +1200,12 @@ def _record_case_activity(
             "details": details,
             **activity_actor(ORCHESTRATOR_ACTOR, session),
         }
-        if append_to_case(session, case_id, {"activities": entry}, wait=True) is None:
+        if (
+            append_to_case(
+                session, case_id, {"activities": entry}, wait=True, write=OPEN
+            )
+            is None
+        ):
             raise LookupError(f"case {case_id} is gone")
 
 
@@ -1214,16 +1317,20 @@ def _notify_holders(
     metadata: Dict[str, Any],
     case_id: Optional[str] = None,
     link: Optional[str] = None,
+    alarm_run: Optional[str] = None,
 ) -> None:
     """Write a notice for each active person holding ``permission``. A notice
     ``case_id`` is about goes only to that case's readers (``notify``'s
     ``about_case``). The case id stays in the metadata: a row with a case column
-    is hidden from the bell. ``link`` is the bell's Open. Blocking: call from a
+    is hidden from the bell. ``link`` is the bell's Open. Whoever already got the
+    alarm notice for ``alarm_run`` is skipped (#7019). Blocking: call from a
     thread."""
     from core.auth.permissions import holders
+    from core.cases.case_alarm import suppressed_for_run
     from core.platform.notices import notify, send_notices
 
     with get_db_manager().session_scope() as session:
+        told = suppressed_for_run(session, alarm_run) if alarm_run else set()
         sent = [
             notify(
                 principal,
@@ -1237,6 +1344,7 @@ def _notify_holders(
                 about_case=case_id,
             )
             for principal in holders(permission)
+            if principal not in told
         ]
     # Mail goes out only once the rows have committed.
     send_notices([i for i in sent if i is not None])
@@ -1247,6 +1355,7 @@ def _raise_case_priority(case_id: str, severity: Optional[str]) -> bool:
     True when it raised it."""
     from core.auth.permissions import builtin_reader
     from core.cases.case_workflow_service import preferred_merge_priority
+    from core.exceptions import CaseClosed
     from core.storage import case_trail_hook
     from core.storage.models import Case
     from core.storage.service import case_for_write
@@ -1254,7 +1363,10 @@ def _raise_case_priority(case_id: str, severity: Optional[str]) -> bool:
     rated = (severity or "").strip().lower()
     # Intake reaches a restricted case too, as the attach does (#4354).
     with builtin_reader(), get_db_manager().session_scope() as session:
-        case = case_for_write(session, case_id)
+        try:
+            case = case_for_write(session, case_id)
+        except CaseClosed:
+            return False  # closed since intake chose it: sealed (#6967)
         if not isinstance(case, Case):
             return False
         # Judged against the priority under the lock: a person's Critical saved
@@ -1390,14 +1502,18 @@ def _record_human_ask_document(
     if not case_id or not document:
         return
     from core.auth.permissions import builtin_reader
+    from core.exceptions import CaseClosed
     from core.storage.models import Case, CaseEvidence
     from core.storage.service import case_for_write, in_database
 
     # Through the gate (#6965), a restricted case included, as intake reaches it.
+    # A closed case takes no document (#6967); the launch goes on without it.
     with builtin_reader():
-        if not isinstance(
-            case_for_write(in_database(session), case_id, wait=True), Case
-        ):
+        try:
+            taken = case_for_write(in_database(session), case_id, wait=True)
+        except CaseClosed:
+            return
+        if not isinstance(taken, Case):
             return
     now = utcnow()
     session.add(
@@ -1486,7 +1602,7 @@ class Orchestrator:
         """Main orchestrator entry point, called by SOCDaemon."""
         self._shutdown_event = shutdown_event
         if get_settings().daemon_slack_enabled is not True:
-            await self._end_slack_warning()
+            await _end_slack_warning()
 
         # The loops run whether AutoOps is on or off; only a launch reads the switch.
         loops = {
@@ -2608,8 +2724,12 @@ class Orchestrator:
         gap_proposal_ids: Optional[List[str]] = None,
         open_links: Optional[List[CaseMatch]] = None,
         trigger_reason: Optional[str] = None,
+        limits: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict]:
-        """Core investigation creation logic. The saved record, or None when not saved."""
+        """Core investigation creation logic. The saved record, or None when not saved.
+
+        ``limits`` (max_iterations, max_cost_usd, max_runtime_seconds) replace
+        today's for a run started again with the limits it had."""
         if mint_case is not None:
             case_id = case_id or mint_case.case_id or _new_case_id()
             mint_case = replace(mint_case, case_id=case_id)
@@ -2712,6 +2832,7 @@ class Orchestrator:
             "max_iterations": self._max_iterations(),
             "max_cost_usd": self._max_cost(),
             "max_runtime_seconds": self._max_runtime(),
+            **{k: v for k, v in (limits or {}).items() if v is not None},
             "otel_traceparent": _tp,
             "run_id": run_id_for(inv_id),
         }
@@ -3187,8 +3308,17 @@ class Orchestrator:
                     owned[run_id], "failed", LIVE_INVESTIGATION_STATUSES, reason
                 )
             else:
+                # No record to derive the Stop from: its ending says it here (#7021).
+                stop = reason == EMERGENCY_STOP_REASON
                 WorkflowRunService().finalize_run(
-                    run_id, status="cancelled", error=reason
+                    run_id,
+                    status="cancelled",
+                    error=reason,
+                    ending=(
+                        {"stopped_by": actor, EMERGENCY_STOP_MARK: "true"}
+                        if stop
+                        else None
+                    ),
                 )
         return stopped
 
@@ -3898,17 +4028,8 @@ class Orchestrator:
             ]
             if not findings:
                 continue
-            workflow_id = item["workflow_id"]
-            # A custom agent turned off or deleted is not a workflow is_enabled sees.
-            if not is_enabled(workflow_id) or (
-                workflow_id.startswith(f"{AGENT_RUN_PREFIX}{CUSTOM_AGENT_ID_PREFIX}")
-                and await asyncio.to_thread(
-                    _agent_cannot_run, workflow_id.removeprefix(AGENT_RUN_PREFIX)
-                )
-            ):
-                workflow_id = FALLBACK_WORKFLOW
             await self._create_investigation(
-                workflow_id=workflow_id,
+                workflow_id=await self._launchable_workflow(item["workflow_id"]),
                 findings=findings,
                 trigger_type=item.get("trigger_type") or "finding",
                 priority=item["priority"],
@@ -3933,6 +4054,134 @@ class Orchestrator:
             )
             launched += 1
         return launched
+
+    async def _launchable_workflow(self, workflow_id: str) -> str:
+        """The workflow a run again launches on: its own, else the fallback."""
+        # A custom agent turned off or deleted is not a workflow is_enabled sees.
+        if not is_enabled(workflow_id) or (
+            workflow_id.startswith(f"{AGENT_RUN_PREFIX}{CUSTOM_AGENT_ID_PREFIX}")
+            and await asyncio.to_thread(
+                _agent_cannot_run, workflow_id.removeprefix(AGENT_RUN_PREFIX)
+            )
+        ):
+            return FALLBACK_WORKFLOW
+        return workflow_id
+
+    async def restart_interrupted(self, cases: List[Dict]) -> Dict[str, List[Dict]]:
+        """Start again each case's run the emergency Stop interrupted (#7021).
+
+        Called on a person's resume, after it: each launches through the same path
+        as a retry, whether or not automatic investigation is on, and never turns
+        it on. ``cases`` are ``stop_interrupted``'s. Each run takes its workflow,
+        findings, case, starter and limits again. A closed or parked case is
+        skipped, and capacity or the hourly budget holds a run back: each is said,
+        with why, and nothing is queued for later.
+        """
+        started: List[Dict] = []
+        not_started: List[Dict] = []
+        for item in cases:
+            said = {
+                "case_id": item.get("case_id"),
+                "title": item.get("title") or item.get("case_id") or "",
+            }
+            try:
+                new_id, why = await self._restart_one(
+                    item.get("investigation_id"),
+                    item.get("case_id"),
+                    item.get("run_id"),
+                )
+            except Exception:  # noqa: BLE001 - one run must not keep the rest back
+                logger.exception("could not start %s again", item.get("case_id"))
+                new_id, why = None, "It could not be started"
+            if new_id:
+                started.append({**said, "investigation_id": new_id})
+            else:
+                not_started.append({**said, "reason": why})
+        return {"started": started, "not_started": not_started}
+
+    async def _restart_one(
+        self, inv_id: Optional[str], case_id: Optional[str], run_id: Optional[str]
+    ) -> Tuple[Optional[str], str]:
+        """The new investigation's id, or None and why it did not start. What the
+        run was asked is read from its row, not the workdir, which the API may not
+        share with the daemon."""
+        from core.cases.run_retry import IDLE_CASE_STATUSES
+
+        inv = (
+            await asyncio.to_thread(self.get_investigation, inv_id) if inv_id else None
+        )
+        if not inv or not case_id:
+            return None, "Its run was not an investigation Vigil can start again"
+        status = await asyncio.to_thread(_case_status, case_id)
+        if status is None:
+            return None, "The case is gone"
+        if status in IDLE_CASE_STATUSES:
+            return None, f"The case is {status}"
+        if self._dry_run():
+            return None, "Dry run is on, so no run starts"
+        cap = self._max_agents()
+        if self._running(cap) >= cap:
+            return None, f"At capacity: the limit of {cap} running at once is reached"
+        if self._hourly_budget_exhausted():
+            return None, "The hourly cost limit is reached"
+        finding_ids = inv.get("trigger_ids") or []
+        findings = [
+            lift_ai_enrichment(f)
+            for f in await asyncio.to_thread(
+                lambda: [_load_finding(i) for i in finding_ids]
+            )
+            if f
+        ]
+        if finding_ids and not findings:
+            return None, "Its alerts are no longer on record"
+        run = (
+            await asyncio.to_thread(WorkflowRunService().get_run, run_id)
+            if run_id
+            else None
+        )
+        context = (run or {}).get("trigger_context") or {}
+        subjects = context.get("hypothesis_subjects")
+        trigger_id = await asyncio.to_thread(_starter_row, inv_id, case_id)
+        try:
+            record = await self._create_investigation(
+                workflow_id=await self._launchable_workflow(inv["workflow_id"]),
+                findings=findings,
+                trigger_type=inv.get("trigger_type") or "manual",
+                priority=inv.get("priority") or "medium",
+                case_id=case_id,
+                hypothesis=context.get("hypothesis") or None,
+                hypothesis_subjects=subjects if isinstance(subjects, dict) else None,
+                shutdown_event=self._shutdown_event,
+                trigger_id=trigger_id,
+                limits={
+                    "max_iterations": inv.get("max_iterations"),
+                    "max_cost_usd": inv.get("max_cost_usd"),
+                    "max_runtime_seconds": inv.get("max_runtime_seconds"),
+                },
+            )
+        finally:
+            # The copy only carries the starter: unlaunched, it must not launch later.
+            self._decide_trigger(
+                trigger_id, state="expired", reason="restart_not_saved"
+            )
+        if record is None:
+            return None, "It could not be saved"
+        # The enqueue fails the row itself (a sign-in ended, a queue refused it).
+        saved = await asyncio.to_thread(
+            self.get_investigation, record["investigation_id"]
+        )
+        if (saved or {}).get("status") == "failed":
+            return (
+                None,
+                f"It failed to start: {(saved or {}).get('last_error') or 'see its run'}",
+            )
+        logger.info(
+            "Case %s: %s started again as %s",
+            case_id,
+            inv_id,
+            record["investigation_id"],
+        )
+        return record["investigation_id"], ""
 
     async def _case_distil_tick(self):
         """Turn closed Cases into Verdicts (#733).
@@ -4149,6 +4398,12 @@ class Orchestrator:
                 priority,
                 metadata,
                 case_id,
+                # One notice per event: the alarm's, for whoever it told (#7019).
+                alarm_run=(
+                    run_id_for(inv_id)
+                    if inv_id and notification_type == "investigation_complete"
+                    else None
+                ),
             )
 
         try:
@@ -4156,13 +4411,6 @@ class Orchestrator:
             logger.debug(f"Notification created for {inv_id}: {notification_type}")
         except Exception as e:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
-
-    async def _end_slack_warning(self) -> None:
-        """Slack case messages are switched off, so nothing would ever end a warning."""
-        try:
-            await asyncio.to_thread(slack_thread.forget, "slack")
-        except Exception:  # noqa: BLE001
-            logger.warning("Slack delivery warning not ended", exc_info=True)
 
     async def _send_chat_for_notification(
         self,
@@ -4173,32 +4421,7 @@ class Orchestrator:
         run_id: Optional[str] = None,
     ):
         """Forward an urgent notice to Slack and Teams through their MCP tools (#6224)."""
-        try:
-            slack = get_settings().daemon_slack_enabled is True
-            teams = is_integration_enabled("microsoft-teams")
-            if not slack:
-                await self._end_slack_warning()  # only the daemon sees this switch
-            if not (slack or teams):
-                return
-            # No reader check is possible on a channel: a restricted case's
-            # notices stay on its readers' bell (#4357).
-            if await asyncio.to_thread(_on_restricted_case, inv_id, case_id):
-                return
-            slack = slack and is_integration_enabled("slack")
-            if slack or teams:
-                await slack_thread.send(
-                    inv_id,
-                    title,
-                    message,
-                    slack=slack,
-                    teams=teams,
-                    case_id=case_id,
-                    run_id=run_id,
-                )
-        except Exception as e:
-            logger.warning(
-                "Chat notification for %s failed: %s", inv_id or run_id or case_id, e
-            )
+        await send_chat(inv_id, title, message, case_id=case_id, run_id=run_id)
 
     # -------------------------------------------------------------------------
     # Database Helpers

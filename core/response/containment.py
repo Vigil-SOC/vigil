@@ -1245,6 +1245,7 @@ def _note_held(action: PendingAction, why: str, run_id: str) -> None:
     """Say on the case which person's decision keeps the row pending (#5273).
     Never raises: the row waits for a person either way."""
     from core.response.approval_service import case_ids_for
+    from core.storage.service import OPEN
     from core.workflows.run_bridge_router import _add_activity
 
     try:
@@ -1254,6 +1255,7 @@ def _note_held(action: PendingAction, why: str, run_id: str) -> None:
                 "approval_held",
                 f"{action.title} waits for a person: {why}",
                 {"action_id": action.action_id, "run_id": run_id, "held_by": why},
+                write=OPEN,  # an action's own result or decision: lands marked (#6967)
             )
     except Exception:  # noqa: BLE001 — the row waits either way
         logger.exception("hold of %s not noted on its case", action.action_id)
@@ -1297,6 +1299,7 @@ def _note_bar_hold(action: PendingAction, why: str, run_id: str) -> None:
 def _note_released(action: PendingAction, run_id: str, join=None) -> None:
     """Never raises: the row is approved, and carry_out must still run it."""
     from core.response.approval_service import case_ids_for
+    from core.storage.service import OPEN
     from core.workflows.run_bridge_router import _add_activity
 
     details = {
@@ -1318,6 +1321,7 @@ def _note_released(action: PendingAction, run_id: str, join=None) -> None:
                 f"{action.title} released by the autonomy ceiling for run {run_id},"
                 " which no person started",
                 details,
+                write=OPEN,  # an action's own result or decision: lands marked (#6967)
             )
     except Exception:  # noqa: BLE001 — the act runs either way
         logger.exception("release of %s not noted on its case", action.action_id)
@@ -1347,6 +1351,7 @@ def released_last_hour() -> int:
 def _note_capped(action: PendingAction, released: int, cap: int) -> None:
     """Never raises: the row waits for a person either way."""
     from core.response.approval_service import case_ids_for
+    from core.storage.service import OPEN
     from core.workflows.run_bridge_router import _add_activity
 
     try:
@@ -1367,6 +1372,7 @@ def _note_capped(action: PendingAction, released: int, cap: int) -> None:
                     "released_per_hour": cap,
                     "status": action.status,
                 },
+                write=OPEN,  # an action's own result or decision: lands marked (#6967)
             )
     except Exception:  # noqa: BLE001 — the row stays pending either way
         logger.exception("hold of %s not noted on its case", action.action_id)

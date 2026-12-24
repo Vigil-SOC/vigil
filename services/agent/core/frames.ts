@@ -91,6 +91,7 @@ export class Framer {
       emit: seen.emit === null ? null : hash(stable(seen.emit)),
       input: seen.input,
       masked: true,
+      ...(seen.personal ? { personal: true as const } : {}),
     };
     return [...content, this.event("frame", payload)];
   }

@@ -8,6 +8,7 @@ import { invitesApi, teamsApi } from '../../services/api'
 import { stepUpDetailOf } from '../../services/stepUp'
 import type { Schema } from '../../services/apiTypes'
 import type { SectionProps } from './types'
+import { NO_LONGER, ROLES_LEFT_OUT, readFailText, useFailText } from './refusals'
 
 type Entry = Schema<'InviteEntry'>
 type Channel = Entry['channel']
@@ -45,13 +46,6 @@ function TeamNames({ ids, teams }: { ids: string[]; teams: Team[] | null }) {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
-function errText(e: unknown, fallback: string): string {
-  const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-  if (typeof detail === 'string') return detail
-  if (Array.isArray(detail)) return detail.map((d) => (d as { msg?: string })?.msg || JSON.stringify(d)).join(', ')
-  return (e as { message?: string })?.message || fallback
-}
-
 // UTC, 24-hour, as the rest of the console writes time
 const utc = (iso: string) => `${new Date(iso).toISOString().slice(0, 16).replace('T', ' ')} UTC`
 
@@ -71,16 +65,26 @@ const fullLink = (issued: Schema<'InviteIssued'>) =>
 export default function InvitesCard({
   notify,
   roleOptions,
+  rolesLeftOut,
   roleName,
   defaultRoleId,
 }: SectionProps & {
   /** only the roles the caller may hand out */
   roleOptions: Option[]
+  /** whether some roles were left out of roleOptions */
+  rolesLeftOut: boolean
   roleName: (id: string) => string
   defaultRoleId?: string
 }) {
-  const { hasPermission } = useAuth()
-  const canPickTeams = hasPermission('teams.manage')
+  const { can } = useAuth()
+  const failText = useFailText()
+  const canInvite = can('post /api/users/invites') && roleOptions.length > 0
+  const canResend = can('post /api/users/invites/{link_id}/resend')
+  const canRevoke = can('delete /api/users/invites/{link_id}')
+  const canReadTeams = can('get /api/users/teams')
+  const canRead = can('get /api/users/invites')
+  // refused once: the form stays, with what was typed, but is not sent again until reopened
+  const [refused, setRefused] = useState(false)
   const [teams, setTeams] = useState<Team[] | null>(null)
   const [teamsError, setTeamsError] = useState('')
   const [picked, setPicked] = useState<string[]>([])
@@ -101,6 +105,7 @@ export default function InvitesCard({
   const [resending, setResending] = useState<string | null>(null)
 
   const reload = useCallback(() => {
+    if (!canRead) return
     invitesApi
       .list()
       .then(({ data }) => {
@@ -108,24 +113,30 @@ export default function InvitesCard({
         setEmailMissing(data.email_missing)
         setLoadError('')
       })
-      .catch((e) => setLoadError(errText(e, 'Failed to load invites')))
+      .catch((e) => setLoadError(readFailText(e, 'Invites aren’t shown: your role can’t read them.', 'Failed to load invites')))
       .finally(() => setLoaded(true))
-  }, [])
+  }, [canRead])
   useEffect(reload, [reload])
 
   const loadTeams = useCallback(() => {
+    if (!canReadTeams) return
     teamsApi.list().then(
       ({ data }) => {
         setTeams(data)
         setTeamsError('')
       },
-      (e) => setTeamsError(errText(e, 'Couldn’t load teams')),
+      (e) => setTeamsError(readFailText(e, 'Teams aren’t shown: your role can’t read them.', 'Couldn’t load teams')),
     )
-  }, [])
+  }, [canReadTeams])
   useEffect(loadTeams, [loadTeams])
 
   const emailOn = emailMissing.length === 0
-  const choosable = (teams ?? []).filter((t) => !t.archived)
+  // the server's answer for each team: whether this person's invite may name it
+  const choosable = (teams ?? []).filter((t) => t.can_invite)
+  const live = (teams ?? []).filter((t) => !t.archived)
+  // no team may be named without access to manage teams; some, only by who can read their restricted cases
+  const canPickTeams = canReadTeams && live.length > 0 && !live.every((t) => t.invite_blocked === 'permission')
+  const teamsLeftOut = canPickTeams && choosable.length < live.length
 
   const openInvite = () => {
     setEmail('')
@@ -133,6 +144,7 @@ export default function InvitesCard({
     setChannel('copy')
     setPicked([])
     setError('')
+    setRefused(false)
     loadTeams()
     setOpen(true)
   }
@@ -168,7 +180,10 @@ export default function InvitesCard({
       setOpen(false)
       issued(data)
     } catch (e) {
-      if (!stepUpDetailOf(e)) setError(errText(e, 'Failed to invite'))
+      if (stepUpDetailOf(e)) return
+      const text = failText(e, 'Failed to invite')
+      setError(text)
+      setRefused(text === NO_LONGER)
     } finally {
       setBusy(false)
     }
@@ -183,7 +198,7 @@ export default function InvitesCard({
       const { data } = await invitesApi.resend(row.link_id, via)
       issued(data)
     } catch (e) {
-      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to resend'))
+      if (!stepUpDetailOf(e)) notify('err', failText(e, 'Failed to resend'))
     } finally {
       setResending(null)
     }
@@ -198,7 +213,7 @@ export default function InvitesCard({
       setRevoking(null)
       reload()
     } catch (e) {
-      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to revoke'))
+      if (!stepUpDetailOf(e)) notify('err', failText(e, 'Failed to revoke'))
     } finally {
       setBusy(false)
     }
@@ -214,17 +229,24 @@ export default function InvitesCard({
     }
   }
 
+  if (!canRead && !open) return null
+
   return (
     <SettingsCard
       wide
       title="Invites"
       desc="People set their own username and password through a single-use link. Nobody types a password for them."
       actions={
-        <button className="btn primary" onClick={openInvite} disabled={roleOptions.length === 0}>
-          <Icon name="plus" /> Invite
-        </button>
+        canInvite && (
+          <button className="btn primary" onClick={openInvite}>
+            <Icon name="plus" /> Invite
+          </button>
+        )
       }
     >
+      {can('post /api/users/invites') && roleOptions.length === 0 && (
+        <p className="text-xs text-tx-3 mb-3">{ROLES_LEFT_OUT}</p>
+      )}
       {loadError && (
         <div className="settings-banner err mb-3">
           <Icon name="alert" size={14} /> {loadError}
@@ -274,6 +296,7 @@ export default function InvitesCard({
                 </td>
                 <td className="col-act" style={{ textAlign: 'right' }}>
                   <div className="inline-flex gap-1.5">
+                    {canResend && (
                     <button
                       className="btn ghost icon"
                       disabled={resending === r.link_id}
@@ -283,6 +306,8 @@ export default function InvitesCard({
                     >
                       <Icon name="refresh" size={15} />
                     </button>
+                    )}
+                    {canRevoke && (
                     <button
                       className="btn ghost icon"
                       onClick={() => setRevoking(r)}
@@ -291,6 +316,7 @@ export default function InvitesCard({
                     >
                       <Icon name="close" size={15} />
                     </button>
+                    )}
                   </div>
                 </td>
               </tr>
@@ -309,7 +335,7 @@ export default function InvitesCard({
           <Field label="Email" hint="They choose their own username and password. Inviting an address again replaces its pending invite.">
             <TextInput type="email" value={email} onChange={(e) => setEmail(e.target.value)} disabled={busy} />
           </Field>
-          <Field label="Role">
+          <Field label="Role" hint={rolesLeftOut ? ROLES_LEFT_OUT : undefined}>
             <Select
               value={roleId}
               options={roleOptions}
@@ -318,6 +344,14 @@ export default function InvitesCard({
               onSelect={setRoleId}
             />
           </Field>
+          {!canPickTeams && teamsError && (
+            <div className="settings-banner err" role="alert">
+              <Icon name="alert" size={14} /> <span className="min-w-0">{teamsError}</span>
+            </div>
+          )}
+          {!canPickTeams && canReadTeams && teams !== null && (
+            <span className="text-xs text-tx-3">They join the default team. Choosing teams needs access to manage teams.</span>
+          )}
           {canPickTeams && (
             <fieldset className="flex flex-col gap-2 border-0 p-0 m-0 min-w-0">
               <legend className="field-label mb-1">Teams</legend>
@@ -330,6 +364,11 @@ export default function InvitesCard({
                 </div>
               )}
               {teams === null && !teamsError && <span className="text-xs text-tx-3">Loading teams…</span>}
+              {teamsLeftOut && (
+                <span className="text-xs text-tx-3">
+                  Teams named on restricted cases you can’t read are left out: inviting to one would give access you don’t hold.
+                </span>
+              )}
               {choosable.length > 0 && (
                 <div className="flex flex-col gap-1.5 min-w-0" style={{ maxHeight: 160, overflowY: 'auto' }}>
                   {choosable.map((t) => (
@@ -390,7 +429,7 @@ export default function InvitesCard({
             <button className="btn ghost" onClick={() => setOpen(false)} disabled={busy}>
               Cancel
             </button>
-            <button className="btn primary" onClick={handleInvite} disabled={busy}>
+            <button className="btn primary" onClick={handleInvite} disabled={busy || refused}>
               {busy ? 'Working…' : channel === 'email' ? 'Send invite' : 'Create link'}
             </button>
           </div>

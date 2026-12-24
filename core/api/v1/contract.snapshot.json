@@ -1124,10 +1124,183 @@
         "title": "ByStatusResponse",
         "type": "object"
       },
+      "CaseAlarmView": {
+        "description": "A confirmed attack's alarm on the case (#7019). Read only.\n\n``owed``: its owner has yet to acknowledge it. ``unclaimed``: nobody current\nhas it. ``held``: ``holder`` has it. ``ended``: closed or cleared, with how.",
+        "properties": {
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "ended_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended By"
+          },
+          "ended_how": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claimed",
+                  "acknowledged",
+                  "closed",
+                  "cleared"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended How"
+          },
+          "followed_up_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Followed Up At"
+          },
+          "followed_up_late": {
+            "default": false,
+            "title": "Followed Up Late",
+            "type": "boolean"
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holder"
+          },
+          "opened_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opened At"
+          },
+          "owes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owes"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owed",
+                  "sent",
+                  "failed",
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "page_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Error"
+          },
+          "paging_on": {
+            "default": false,
+            "title": "Paging On",
+            "type": "boolean"
+          },
+          "resolve_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolve Error"
+          },
+          "state": {
+            "enum": [
+              "owed",
+              "unclaimed",
+              "held",
+              "ended"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "CaseAlarmView",
+        "type": "object"
+      },
       "CaseCloseResponse": {
         "properties": {
           "closure": {
             "$ref": "#/components/schemas/CaseClosureInfoSchema"
+          },
+          "standing_conclusion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StandingConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "success": {
             "title": "Success",
@@ -1139,6 +1312,80 @@
           "closure"
         ],
         "title": "CaseCloseResponse",
+        "type": "object"
+      },
+      "CaseClosedResponse": {
+        "description": "A write refused because the case is closed (#6967). Nothing was written,\nand nothing retries it: reopening the case is the way to change it.",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "closed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed By"
+          },
+          "closed_by_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed By Kind"
+          },
+          "code": {
+            "const": "CASE_CLOSED",
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "reopen": {
+            "default": true,
+            "title": "Reopen",
+            "type": "boolean"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          }
+        },
+        "required": [
+          "detail",
+          "code",
+          "case_id"
+        ],
+        "title": "CaseClosedResponse",
         "type": "object"
       },
       "CaseClosureInfoSchema": {
@@ -1379,6 +1626,11 @@
             ],
             "title": "False Positive Cause"
           },
+          "person_conclusion": {
+            "default": false,
+            "title": "Person Conclusion",
+            "type": "boolean"
+          },
           "verdict": {
             "default": "",
             "title": "Verdict",
@@ -1515,6 +1767,16 @@
             "items": {},
             "title": "Activities",
             "type": "array"
+          },
+          "alarm": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseAlarmView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "alerts_since_last_run": {
             "default": 0,
@@ -2995,7 +3257,8 @@
                 "enum": [
                   "alarm",
                   "not_settled",
-                  "held_dismissal"
+                  "held_dismissal",
+                  "challenge"
                 ],
                 "type": "string"
               },
@@ -3168,10 +3431,6 @@
             "title": "Sla At Risk",
             "type": "integer"
           },
-          "waiting": {
-            "title": "Waiting",
-            "type": "integer"
-          },
           "working": {
             "default": 0,
             "title": "Working",
@@ -3183,8 +3442,7 @@
           "sla_at_risk",
           "closed_today",
           "agent_closure_share",
-          "needs_you",
-          "waiting"
+          "needs_you"
         ],
         "title": "CaseQueueStrip",
         "type": "object"
@@ -3774,20 +4032,6 @@
         "title": "CaseSearchResult",
         "type": "object"
       },
-      "CaseSuccessResponse": {
-        "description": "Mutation that only reports whether it landed.",
-        "properties": {
-          "success": {
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "success"
-        ],
-        "title": "CaseSuccessResponse",
-        "type": "object"
-      },
       "CaseSummaryResponse": {
         "properties": {
           "by_priority": {
@@ -3878,6 +4122,18 @@
             ],
             "title": "Assignee"
           },
+          "conclusion_no_longer_holds": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a reopen by a person: their conclusion no longer holds, so it is cleared. Otherwise a person's conclusion stays on the reopened case. Not read from anyone but a person (#7004).",
+            "title": "Conclusion No Longer Holds"
+          },
           "description": {
             "anyOf": [
               {
@@ -3921,6 +4177,17 @@
             ],
             "title": "Priority"
           },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
           "status": {
             "anyOf": [
               {
@@ -3951,6 +4218,52 @@
           }
         },
         "title": "CaseUpdate",
+        "type": "object"
+      },
+      "CaseUpdateResponse": {
+        "description": "A case edit. ``reason_note`` says a sent reason was not recorded, and why.\n``standing_conclusion`` is a person's conclusion this reopen kept (#7004).",
+        "properties": {
+          "after_close": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Close"
+          },
+          "reason_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Note"
+          },
+          "standing_conclusion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StandingConclusion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success"
+        ],
+        "title": "CaseUpdateResponse",
         "type": "object"
       },
       "CeilingBody": {
@@ -4350,6 +4663,17 @@
               }
             ],
             "title": "Lessons Learned"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "recommendations": {
             "anyOf": [
@@ -5414,6 +5738,99 @@
         "title": "IOCMark",
         "type": "object"
       },
+      "InterruptedCase": {
+        "description": "An open case Needs you lists as interrupted by the emergency Stop.",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Investigation Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id"
+        ],
+        "title": "InterruptedCase",
+        "type": "object"
+      },
+      "InterruptedCaseless": {
+        "description": "A run with no case the Stop interrupted. Named, never started again.",
+        "properties": {
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "InterruptedCaseless",
+        "type": "object"
+      },
+      "InterruptedResponse": {
+        "properties": {
+          "caseless": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/InterruptedCaseless"
+            },
+            "title": "Caseless",
+            "type": "array"
+          },
+          "cases": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/InterruptedCase"
+            },
+            "title": "Cases",
+            "type": "array"
+          }
+        },
+        "title": "InterruptedResponse",
+        "type": "object"
+      },
       "MergeRequest": {
         "description": "Merge another case into this one.",
         "properties": {
@@ -5729,7 +6146,8 @@
                 "enum": [
                   "alarm",
                   "not_settled",
-                  "held_dismissal"
+                  "held_dismissal",
+                  "challenge"
                 ],
                 "type": "string"
               },
@@ -5737,7 +6155,7 @@
                 "type": "null"
               }
             ],
-            "description": "Which wait an open_case run ending is: an alarm, a run that did not settle, or a held dismissal. Absent on an ask and on a demo case.",
+            "description": "Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, or an agent's open challenge to a person's conclusion. Absent on an ask, a demo case and a restricted placeholder.",
             "title": "Group"
           },
           "hypotheses": {
@@ -5747,6 +6165,24 @@
             },
             "title": "Hypotheses",
             "type": "array"
+          },
+          "interrupted": {
+            "default": false,
+            "description": "open_case: the emergency Stop interrupted the case's run, and it waits to be started again.",
+            "title": "Interrupted",
+            "type": "boolean"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An interrupted open_case's investigation, which POST /api/orchestrator/investigations/{id}/wake runs again.",
+            "title": "Investigation Id"
           },
           "kind": {
             "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.",
@@ -6259,6 +6695,239 @@
         "title": "RejectRequest",
         "type": "object"
       },
+      "RestartedRun": {
+        "properties": {
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Investigation Id"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "RestartedRun",
+        "type": "object"
+      },
+      "ResumeBody": {
+        "properties": {
+          "case_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Ids"
+          },
+          "restart_interrupted": {
+            "default": false,
+            "title": "Restart Interrupted",
+            "type": "boolean"
+          }
+        },
+        "title": "ResumeBody",
+        "type": "object"
+      },
+      "ResumeResponse": {
+        "properties": {
+          "act_irreversible": {
+            "title": "Act Irreversible",
+            "type": "boolean"
+          },
+          "act_reversible": {
+            "title": "Act Reversible",
+            "type": "boolean"
+          },
+          "auto_model_changes": {
+            "title": "Auto Model Changes",
+            "type": "boolean"
+          },
+          "confidence_blind_spots": {
+            "title": "Confidence Blind Spots",
+            "type": "boolean"
+          },
+          "confidence_detector_score": {
+            "title": "Confidence Detector Score",
+            "type": "boolean"
+          },
+          "confidence_precedent": {
+            "title": "Confidence Precedent",
+            "type": "boolean"
+          },
+          "confidence_proven_detection": {
+            "title": "Confidence Proven Detection",
+            "type": "boolean"
+          },
+          "confidence_rule_guide": {
+            "title": "Confidence Rule Guide",
+            "type": "boolean"
+          },
+          "confidence_run_quality": {
+            "title": "Confidence Run Quality",
+            "type": "boolean"
+          },
+          "confidence_seen_before": {
+            "title": "Confidence Seen Before",
+            "type": "boolean"
+          },
+          "crown_jewels": {
+            "title": "Crown Jewels",
+            "type": "integer"
+          },
+          "environment_locked": {
+            "title": "Environment Locked",
+            "type": "boolean"
+          },
+          "four_eyes": {
+            "title": "Four Eyes",
+            "type": "boolean"
+          },
+          "held": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/HeldAction"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "hold_crown_jewels": {
+            "title": "Hold Crown Jewels",
+            "type": "boolean"
+          },
+          "not_started": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RestartedRun"
+            },
+            "title": "Not Started",
+            "type": "array"
+          },
+          "propose": {
+            "title": "Propose",
+            "type": "boolean"
+          },
+          "read": {
+            "title": "Read",
+            "type": "boolean"
+          },
+          "released_per_hour": {
+            "title": "Released Per Hour",
+            "type": "integer"
+          },
+          "started": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RestartedRun"
+            },
+            "title": "Started",
+            "type": "array"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "boolean"
+          },
+          "stopped_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped At"
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped By"
+          },
+          "stopped_by_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped By Label"
+          },
+          "workflows": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "default": {},
+            "title": "Workflows",
+            "type": "object"
+          },
+          "write": {
+            "title": "Write",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "act_reversible",
+          "act_irreversible",
+          "stopped",
+          "read",
+          "write",
+          "propose",
+          "environment_locked",
+          "four_eyes",
+          "hold_crown_jewels",
+          "crown_jewels",
+          "confidence_precedent",
+          "confidence_blind_spots",
+          "confidence_run_quality",
+          "confidence_proven_detection",
+          "confidence_detector_score",
+          "confidence_seen_before",
+          "confidence_rule_guide",
+          "released_per_hour",
+          "auto_model_changes"
+        ],
+        "title": "ResumeResponse",
+        "type": "object"
+      },
       "RunListItem": {
         "properties": {
           "finished_at": {
@@ -6668,6 +7337,25 @@
           "provenance"
         ],
         "title": "SourceEvidence",
+        "type": "object"
+      },
+      "StandingConclusion": {
+        "description": "A person's conclusion that stands on the case in place of the caller's (#7004).",
+        "properties": {
+          "closed_by": {
+            "title": "Closed By",
+            "type": "string"
+          },
+          "closure_category": {
+            "title": "Closure Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "closure_category",
+          "closed_by"
+        ],
+        "title": "StandingConclusion",
         "type": "object"
       },
       "StartRunRequest": {
@@ -9321,9 +10009,9 @@
         ]
       }
     },
-    "/api/v1/autonomy/resume": {
-      "post": {
-        "operationId": "post_api_v1_autonomy_resume",
+    "/api/v1/autonomy/interrupted": {
+      "get": {
+        "operationId": "get_api_v1_autonomy_interrupted",
         "parameters": [
           {
             "in": "header",
@@ -9347,7 +10035,73 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CeilingResponse"
+                  "$ref": "#/components/schemas/InterruptedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Interrupted",
+        "tags": [
+          "autonomy"
+        ]
+      }
+    },
+    "/api/v1/autonomy/resume": {
+      "post": {
+        "operationId": "post_api_v1_autonomy_resume",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ResumeBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeResponse"
                 }
               }
             },
@@ -10634,7 +11388,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CaseSuccessResponse"
+                  "$ref": "#/components/schemas/CaseUpdateResponse"
                 }
               }
             },
@@ -10644,11 +11398,19 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CaseConflictResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CaseConflictResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CaseClosedResponse"
+                    }
+                  ],
+                  "title": "Response 409 Update Case Api V1 Cases  Case Id  Patch"
                 }
               }
             },
-            "description": "A field in `expected` no longer holds that value."
+            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it."
           },
           "422": {
             "content": {
@@ -10722,11 +11484,19 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CaseConflictResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CaseConflictResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CaseClosedResponse"
+                    }
+                  ],
+                  "title": "Response 409 Close Case Api V1 Cases  Case Id  Close Post"
                 }
               }
             },
-            "description": "A field in `expected` no longer holds that value."
+            "description": "A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it."
           },
           "422": {
             "content": {
@@ -11411,6 +12181,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseClosedResponse"
+                }
+              }
+            },
+            "description": "The case is closed (`CASE_CLOSED`): reopen it to change it."
           },
           "422": {
             "content": {

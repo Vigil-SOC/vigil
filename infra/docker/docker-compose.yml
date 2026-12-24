@@ -76,6 +76,9 @@ x-intent-env: &intent-env
   # it is on. Both must agree. Off by default; true in .env switches it on.
   DAEMON_SUPERVISORY_ENABLED: ${DAEMON_SUPERVISORY_ENABLED:-false}
   DAEMON_SUPERVISORY_INTERVAL: ${DAEMON_SUPERVISORY_INTERVAL:-3600}
+  # PagerDuty paging: soc-daemon pages an untaken attack, the backend pages
+  # proposed containment and says on the case and in Settings whether it is on.
+  DAEMON_PAGERDUTY_ENABLED: ${DAEMON_PAGERDUTY_ENABLED:-false}
   # Skill scanning, and so the hold on unscanned or flagged skills. Every process
   # that builds a prompt (backend, soc-daemon, llm-worker) must agree on whether
   # it is on, or one of them would hand held skills to its runs. All three use
@@ -621,7 +624,6 @@ services:
       DAEMON_DRY_RUN: ${DAEMON_DRY_RUN:-false}
       # Notifications
       DAEMON_SLACK_ENABLED: ${DAEMON_SLACK_ENABLED:-true}
-      DAEMON_PAGERDUTY_ENABLED: ${DAEMON_PAGERDUTY_ENABLED:-false}
       # Scheduler
       DAEMON_THREAT_HUNT_INTERVAL: ${DAEMON_THREAT_HUNT_INTERVAL:-86400}
       # Ages out only the episodic read log; findings/events are kept until deleted

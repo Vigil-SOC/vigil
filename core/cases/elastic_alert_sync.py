@@ -208,8 +208,13 @@ async def _push(svc, case_id, alert_id, status, sent, actor) -> Optional[str]:
 def _note(
     case_id: str, actor: tuple, what: str, reasons: Counter | dict, sent: str = ""
 ) -> None:
-    """An entry on the case: an update that was due and did not happen."""
-    from core.storage.service import append_to_case
+    """An entry on the case: an update that was due and did not happen.
+
+    Vigil's own note, so it lands whoever may read the case, on a closed one
+    (marked After close) and on a stored case while demo mode is on.
+    """
+    from core.auth.permissions import builtin_reader
+    from core.storage.service import OPEN, append_to_case, in_database
 
     principal, text, _ = actor
     entry = {
@@ -226,7 +231,15 @@ def _note(
     logger.warning("case %s: %s %s", case_id, entry["description"], dict(reasons))
     session = get_db_session()
     try:
-        if append_to_case(session, case_id, {"activities": entry}, wait=True):
+        with builtin_reader():
+            noted = append_to_case(
+                in_database(session),
+                case_id,
+                {"activities": entry},
+                wait=True,
+                write=OPEN,
+            )
+        if noted:
             session.commit()
     except Exception:
         session.rollback()

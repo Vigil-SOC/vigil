@@ -10,6 +10,7 @@ import {
 } from '../../data/mappers'
 import { prettyHandle } from '../../data/appData'
 import type { Workflow, AgentTemplate, Skill } from '../../data/appData'
+import { readRefused } from './refused'
 
 export interface AgentGrant {
   id: string
@@ -34,7 +35,8 @@ export function workflowsOffered(
   ]
 }
 
-export type Phase = 'loading' | 'ready' | 'error'
+/** 'refused': the server refused the read for a missing permission; `error` holds the words. */
+export type Phase = 'loading' | 'ready' | 'error' | 'refused'
 
 export function useWorkflows() {
   const [rows, setRows] = useState<Workflow[]>([])
@@ -57,8 +59,9 @@ export function useWorkflows() {
       })
       .catch((e) => {
         if (cancelled) return
-        setError((e as { message?: string })?.message || 'Failed to load workflows')
-        setPhase('error')
+        const refused = readRefused(e, 'workflows')
+        setError(refused ?? ((e as { message?: string })?.message || 'Failed to load workflows'))
+        setPhase(refused ? 'refused' : 'error')
       })
     return () => {
       cancelled = true
@@ -91,8 +94,9 @@ export function useAgents() {
       })
       .catch((e) => {
         if (cancelled) return
-        setError((e as { message?: string })?.message || 'Failed to load agents')
-        setPhase('error')
+        const refused = readRefused(e, 'agents')
+        setError(refused ?? ((e as { message?: string })?.message || 'Failed to load agents'))
+        setPhase(refused ? 'refused' : 'error')
       })
     return () => {
       cancelled = true
@@ -144,8 +148,9 @@ export function useSkills() {
       })
       .catch((e) => {
         if (cancelled) return
-        setError((e as { message?: string })?.message || 'Failed to load skills')
-        setPhase('error')
+        const refused = readRefused(e, 'skills')
+        setError(refused ?? ((e as { message?: string })?.message || 'Failed to load skills'))
+        setPhase(refused ? 'refused' : 'error')
       })
     return () => {
       cancelled = true

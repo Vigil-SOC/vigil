@@ -568,6 +568,17 @@ class WorkflowRunService:
             logger.warning("Could not restate the summary of %s: %s", run_id, e)
             return False
 
+    def mark_ending(self, run_id: str, key: str) -> None:
+        """Add ``key: "true"`` to a finished run's ending, read at its delivery
+        (#7022). Raises when it cannot be written, so the delivery stays pending."""
+        with get_db_manager().session_scope() as session:
+            row = session.get(WorkflowRun, run_id, with_for_update=True)
+            if row is None or row.deleted_at is not None:
+                return
+            ending = dict(row.ending) if isinstance(row.ending, dict) else {}
+            if ending.get(key) != "true":
+                row.ending = {**ending, key: "true"}
+
     def set_delivered(self, run_id: str) -> bool:
         """Mark a run's ending delivered: its report, proposals and handoffs are
         filed. Only a row whose delivery is pending; one before the column stays null.

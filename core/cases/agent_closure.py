@@ -112,6 +112,63 @@ def close_channel() -> str:
     return CHANNEL_AGENT
 
 
+def closer_is_person() -> bool:
+    """A person is behind this close or reopen: the console cookie, or the
+    dev-mode bypass (stored as ``agent``; see ``person_concluded``) (#7004)."""
+    if close_channel() == CHANNEL_COOKIE:
+        return True
+    if _bound_channel.get() is not None or current_caller():
+        return False
+    from core.auth.tool_principal import current_claims
+    from core.config import get_settings
+
+    if current_claims() is not None or not get_settings().dev_mode:
+        return False
+    from core.auth.current_user import dev_principal
+
+    return dev_principal.get() is not None
+
+
+def own_agent(run_id: Optional[str] = None) -> bool:
+    """Vigil's own agent: a run's or console chat's signed claims, or a run's
+    own close after it ended (``run_id``). An /mcp client or API token is not."""
+    from core.auth.tool_principal import current_claims
+
+    return run_id is not None or current_claims() is not None
+
+
+# Who the closed-case seal holds for (#6967, epic D11, D29).
+SEAL_OUTSIDE = "outside"
+SEAL_PERSON = "person"
+SEAL_AGENT = "agent"
+
+
+def seal_caller() -> str:
+    """Who is asking, for the seal on a closed case, from how they signed in.
+
+    ``outside``: an API token, a bearer session or an outside /mcp client, none
+    with tool claims; the seal marks their writes instead, until the next major
+    version. ``person``: the console's cookie, or the dev-mode bypass, which is
+    a person here only (``close_channel`` keeps it an agent). ``agent``: Vigil's
+    own agents and chat, and anything with nobody bound (the daemon, run delivery).
+    """
+    # Lazy: tool_principal reads the JWT secret on import, which an upgrade lacks.
+    from core.auth.current_user import dev_principal
+    from core.auth.tool_principal import current_claims
+    from core.integrations.mcp.surface import surface_user
+
+    if current_claims() is not None:
+        return SEAL_AGENT
+    actor = _http.get()
+    if (actor is not None and actor.via in ("token", "bearer")) or surface_user():
+        return SEAL_OUTSIDE
+    if close_channel() == CHANNEL_COOKIE or (
+        actor is None and dev_principal.get() is not None
+    ):
+        return SEAL_PERSON
+    return SEAL_AGENT
+
+
 def closing_person() -> Optional[str]:
     """The person a close is on behalf of, or None when no person is behind it.
 
@@ -283,6 +340,13 @@ def record_close(
     sampled: bool = False,
     evidence_opened: Optional[bool] = None,
     step_score: Optional[dict] = None,
+    channel: Optional[str] = None,
+    reason: Optional[str] = None,
+    replaces: Optional[dict] = None,
+    stood: Optional[dict] = None,
+    run_id: Optional[str] = None,
+    no_conclusion: bool = False,
+    authority: Optional[dict] = None,
 ) -> None:
     """Append the close to the trail in the caller's transaction.
 
@@ -292,9 +356,24 @@ def record_close(
     ``closed_as`` is ``model`` when the close passed the autonomy check
     (``by_model``), ``person`` for a console or mapped Jira close, else ``api``.
     ``step_score`` is an investigation dismissal's quoted score (#5275).
+    A close also ends the case's alarm for good (#7019).
+
+    #7003: ``channel`` is the stored ``close_channel``. ``reason`` sits beside
+    the hash; the payload says only whether one was given. ``replaces`` is the
+    standing close this one overwrote (category, stored closer id, channel,
+    time), never a name. A model close records its ``authority``: the workflow
+    and its tier or the fleet setting, with the run (``close_authority``).
+    ``run_id`` is a run's own close; otherwise the bound run's.
+    ``no_conclusion`` marks a case created closed. ``stood`` is a person's
+    conclusion that stood over this close's ``category`` (#7004), in the shape
+    of ``replaces``.
     """
+    from core.cases import case_alarm
+
+    case_alarm.on_close(session, case_id, actor_text)
     if not _trail_ready(session):
         return
+    reason = (reason or "").strip() or None
     payload: dict[str, Any] = {
         "action": CLOSE_ACTION,
         "case_id": case_id,
@@ -315,13 +394,25 @@ def record_close(
         payload["credential_id"] = credential_id
     if step_score:
         payload["step_score"] = step_score
-    run_id = run_agent()[1]
+    run_id = run_id or run_agent()[1]
     if run_id:
         payload["run_id"] = run_id
+    if channel:
+        payload["channel"] = channel
+    payload["reason_given"] = reason is not None
+    if replaces:
+        payload["replaces"] = replaces
+    if stood:
+        payload["stood"] = stood
+    if no_conclusion:
+        payload["no_conclusion"] = True
+    if by_model and authority:
+        payload["authority"] = authority
     trail.append(
         session,
         payload,
         actor_text=actor_text or CALLER_UNAUTHENTICATED,
+        **({"operator_text": reason} if reason else {}),
     )
 
 

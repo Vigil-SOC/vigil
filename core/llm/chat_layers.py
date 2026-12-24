@@ -16,6 +16,7 @@ from core.llm.tool_schemas import (
     CALL_INTEGRATION_TOOL,
     FIND_INTEGRATION_TOOLS,
     INTEGRATION_TOOLS,
+    RUN_ONLY_TOOLS,
 )
 from core.response.ceiling import gated_tools
 
@@ -101,7 +102,11 @@ def _declare(
     # ``approve_action`` stays declared and does not approve: it leaves the row
     # and points at Approvals (#2918). ``isolate_host`` in chat would be a
     # detonation nobody queued, which is a different question from this list.
-    static = {t["name"]: t for t in ALL_TOOLS if t.get("name")}
+    static = {
+        t["name"]: t
+        for t in ALL_TOOLS
+        if t.get("name") and t["name"] not in RUN_ONLY_TOOLS
+    }
     names = list(static) if wanted is None else [n for n in wanted if n in static]
     entries = [static[n] for n in names]
     if integration_tools(mcp_tools):

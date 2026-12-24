@@ -72,6 +72,12 @@ def provide_agent_http(request: Request) -> httpx.AsyncClient:
     return request.app.state.agent_http
 
 
+# Starts the emergency Stop's interrupted runs again (#7021): the orchestrator's, set
+# by the API's lifespan. None where no orchestrator is reachable.
+def provide_restarter(request: Request):
+    return getattr(request.app.state, "restart_interrupted", None)
+
+
 # None when the MCP SDK is not installed.
 def provide_mcp_client(request: Request):
     return request.app.state.mcp_client

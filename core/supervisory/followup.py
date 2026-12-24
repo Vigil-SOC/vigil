@@ -629,6 +629,8 @@ def _investigation(
     judged = and_(
         runs.c.rank == 1,
         closure.case_id.isnot(None),
+        # A reopen may keep a person's category (#7004): closed cases only.
+        Case.status == "closed",
         closure.closed_at >= runs.c.finished_at,
         closure.closed_at <= _naive(cutoff),
     )

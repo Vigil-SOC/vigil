@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { refusalOf } from '../../shared/decisionOffer'
 import { attackApi } from '../../services/api'
 import { mapApiFinding, formatFindingScore, type ApiFinding } from '../../data/mappers'
 import type { Finding } from '../../data/data'
@@ -53,6 +54,7 @@ export default function AttackTechniqueFindings({
   const [rows, setRows] = useState<Finding[]>([])
   const [phase, setPhase] = useState<Phase>(coverage ? 'ready' : 'loading')
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
 
   useEffect(() => {
     if (coverage) {
@@ -75,6 +77,7 @@ export default function AttackTechniqueFindings({
       .catch((e) => {
         if (cancelled) return
         setError((e as { message?: string })?.message || 'Failed to load findings')
+        setRefused(refusalOf(e) === 'permission')
         setPhase('error')
       })
     return () => {
@@ -133,6 +136,7 @@ export default function AttackTechniqueFindings({
   }
 
   if (phase === 'loading') return <div className="tech-findings muted">Loading findings…</div>
+  if (phase === 'error' && refused) return <div className="tech-findings muted">Findings not shown: your role can’t read findings.</div>
   if (phase === 'error') return <div className="tech-findings muted">Couldn’t load findings: {error}</div>
   if (rows.length === 0) return <div className="tech-findings muted">No findings for this technique.</div>
 

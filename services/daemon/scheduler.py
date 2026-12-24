@@ -273,7 +273,8 @@ class TaskScheduler:
             )
         )
 
-        # Fixed, no setting (#6750): each tick reads the open cases with a handoff.
+        # Fixed interval (#6750): each tick reads the open cases with a handoff; when
+        # one is due is the unclaimed_alarm_minutes setting (#7018).
         self._tasks.append(
             ScheduledTask(
                 name="handoff_overdue",
@@ -662,12 +663,76 @@ class TaskScheduler:
             logger.info("Read back %d Jira issue(s)", read)
 
     async def _run_handoff_overdue(self):
-        """Tell each hander, once, of a handoff not acknowledged in time (#6750)."""
-        from core.cases.case_handoff import escalate_overdue_handoffs
+        """Tell each hander, once, of a handoff not acknowledged in time (#6750),
+        post each new handoff's one chat message, without the title (#7018), and
+        follow up confirmed attacks nobody took (#7020)."""
+        from core.cases.case_handoff import (
+            claim_handoff_chats,
+            escalate_overdue_handoffs,
+            record_handoff_chat,
+        )
+        from services.daemon.orchestrator import send_chat
 
-        told = await asyncio.to_thread(escalate_overdue_handoffs)
-        if told:
-            logger.info("Recorded %d overdue handoff(s)", told)
+        try:
+            await self._run_alarm_followup()
+        except Exception:  # noqa: BLE001 - the handoffs still run
+            logger.exception("alarm follow-up not run this tick")
+        try:
+            told = await asyncio.to_thread(escalate_overdue_handoffs)
+            if told:
+                logger.info("Recorded %d overdue handoff(s)", told)
+        except Exception:  # noqa: BLE001 - the chat half still runs
+            logger.exception("overdue handoffs not read this tick")
+        for case_id, message in await asyncio.to_thread(claim_handoff_chats):
+            outcome = await send_chat(
+                None, "Case assigned", message, case_id=case_id, with_title=False
+            )
+            try:
+                await asyncio.to_thread(record_handoff_chat, case_id, outcome)
+            except (
+                Exception
+            ):  # noqa: BLE001 - the message went or did not; the tick goes on
+                logger.exception("handoff chat on case %s not recorded", case_id)
+
+    async def _run_alarm_followup(self):
+        """Follow up each confirmed attack nobody took in time, once per timer, then
+        send what the alarms owe: chat posts, pages and resolves (#7020)."""
+        from core.cases import case_alarm
+        from core.integrations.pagerduty.page import (
+            page_unclaimed_attack,
+            resolve_attack_page,
+        )
+        from services.daemon.orchestrator import send_chat
+
+        try:
+            followed = await asyncio.to_thread(
+                case_alarm.tick, HANDOFF_OVERDUE_INTERVAL
+            )
+            if followed:
+                logger.info("Followed up %d unclaimed attack(s)", followed)
+        except Exception:  # noqa: BLE001 - what is owed still goes
+            logger.exception("alarm timers not kept this tick")
+        for job in await asyncio.to_thread(case_alarm.claim_outbox):
+            if job["kind"] == "chat":
+                said = await send_chat(
+                    None,
+                    "Confirmed attack",
+                    job["text"],
+                    case_id=job["case_id"],
+                    with_title=False,
+                )
+            elif job["kind"] == "page":
+                said = await asyncio.to_thread(
+                    page_unclaimed_attack, job["case_id"], job["key"], job["priority"]
+                )
+            else:
+                said = await asyncio.to_thread(resolve_attack_page, job["key"])
+            try:
+                await asyncio.to_thread(case_alarm.record_outbox, job, said)
+            except Exception:  # noqa: BLE001 - it went or did not; the tick goes on
+                logger.exception(
+                    "alarm %s on case %s not recorded", job["kind"], job["case_id"]
+                )
 
     async def _run_fix_confirm(self):
         """Confirm delivered cloud fixes: cleared, reopened or rejected (#6589)."""
