@@ -29,18 +29,21 @@ from core.cases.closure import (
     CHANNEL_JIRA,
     REASON_GIVEN,
     REASON_NONE,
+    ChallengeOpen,
+    ChallengeRefused,
     ClosureCategory,
     ConclusionStands,
     closed_by_person,
     conclusion_author,
     false_positive_cause_value,
+    open_challenge,
     person_concluded,
     trust_word,
 )
 from core.cases.closure_block import append_closure_block
 from core.exceptions import NotFoundError
 from core.storage.models import Case, CaseTask, User
-from core.storage.service import DECISION, EDIT, OPEN, case_for_write
+from core.storage.service import DECISION, EDIT, OPEN, append_to_case, case_for_write
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -330,6 +333,10 @@ class CaseWorkflowService:
         )
         if overridden and own_agent(run_id):
             raise ConclusionStands(closure.closure_category, conclusion_author(closure))
+        # No agent closes while a challenge waits on a person (#7005), whatever it
+        # concludes. A merge's close (off the trail) and outside callers are not refused.
+        if on_trail and own_agent(run_id) and open_challenge(closure):
+            raise ChallengeOpen(closure.closure_category, conclusion_author(closure))
         if closed_by_person(channel):
             from core.response.ceiling import drop_after_commit
 
@@ -547,6 +554,7 @@ class CaseWorkflowService:
         reason: Optional[str] = None,
         *,
         no_longer_holds: bool = False,
+        challenge: bool = False,
     ) -> None:
         """Retract what closing the Case determined, keeping what it wrote.
 
@@ -566,8 +574,9 @@ class CaseWorkflowService:
         **A person's conclusion is kept** (#7004): its category, closer and
         standing reason stay on the open case unless a person reopening says
         it ``no_longer_holds``. Vigil's own agent may not reopen over one
-        (``ConclusionStands``, before anything is written). The entry says
-        whether it was kept.
+        (``ConclusionStands``, before anything is written), except to raise a
+        ``challenge`` (#7005, ``challenge`` below), which keeps it. The entry
+        says whether it was kept.
         """
         from core.storage.models import CaseClosureInfo
 
@@ -575,7 +584,7 @@ class CaseWorkflowService:
         case_for_write(session, case_id, wait=True, write=OPEN)
         closure = session.get(CaseClosureInfo, case_id)
         stands = person_concluded(session, closure)
-        if stands and own_agent():
+        if stands and own_agent() and not challenge:
             raise ConclusionStands(
                 closure.closure_category, conclusion_author(closure), reopen=True
             )
@@ -596,6 +605,113 @@ class CaseWorkflowService:
 
         # What the close settled is asked again (#5107).
         reopen_settled(session, case_id)
+
+    def challenge(
+        self,
+        session: Session,
+        case_id: str,
+        *,
+        conclusion: ClosureCategory,
+        evidence: str,
+        finding_ids: List[str],
+        run_id: str,
+    ) -> Optional[dict]:
+        """An agent's challenge to the person's conclusion on the case (#7005).
+
+        Raised on the closure row, under the case's lock, with its
+        ``case.challenge`` entry in the caller's transaction: if the entry
+        fails, nothing changes. A closed case is reopened first, keeping the
+        conclusion (``reopen_case(challenge=True)``). Where a challenge is
+        already open, this call's evidence joins it instead.
+
+        Returns ``{challenge, raised, reopened, author}``, or None when the case is
+        unknown or the caller may not read it. Raises ``ChallengeRefused`` when
+        no person's conclusion stands, or when it is the one the agent reaches.
+        """
+        from core.storage.models import CaseClosureInfo
+
+        case = case_for_write(session, case_id, write=OPEN)
+        if not isinstance(case, Case):
+            return None
+        closure = session.get(CaseClosureInfo, case_id, populate_existing=True)
+        current = open_challenge(closure)
+        stands = person_concluded(session, closure)
+        if current is None and not stands:
+            raise ChallengeRefused(
+                "No person's conclusion stands on this case, so there is nothing "
+                "to challenge. To reopen it, use update_case with status open and "
+                "a reason. Nothing was changed.",
+                "no_conclusion",
+            )
+        if stands and conclusion.value == closure.closure_category:
+            raise ChallengeRefused(
+                f"A person already concluded {conclusion.value} on this case; a "
+                "challenge names a different conclusion. Nothing was changed.",
+                "same_conclusion",
+            )
+        stood = _stored_close(session, closure)
+        reopened = case.status == "closed" and stands
+        if reopened:
+            category = closure.closure_category.replace("_", " ")
+            append_to_case(session, case_id, {}, write=OPEN, status="open")
+            self.reopen_case(
+                session,
+                case_id,
+                f"To challenge a person's {category}: this run would conclude "
+                f"{conclusion.value.replace('_', ' ')}",
+                challenge=True,
+            )
+        now = utcnow().isoformat() + "Z"
+        piece = {
+            "text": evidence,
+            "finding_ids": finding_ids,
+            "run_id": run_id,
+            "conclusion": conclusion.value,
+            "at": now,
+        }
+        if current is None:
+            raised = {
+                "conclusion": conclusion.value,
+                "run_id": run_id,
+                "raised_at": now,
+                # The person's conclusion as it stood; the closer as a principal
+                # only, so an erasure reaches the name through the closure row.
+                "stood": stood,
+                "reopened": reopened,
+                "evidence": [piece],
+                "finding_ids": finding_ids,
+                "runs": [run_id],
+            }
+        else:
+            raised = {
+                **current,
+                "evidence": [*(current.get("evidence") or []), piece],
+                "finding_ids": list(
+                    dict.fromkeys([*(current.get("finding_ids") or []), *finding_ids])
+                ),
+                "runs": list(dict.fromkeys([*(current.get("runs") or []), run_id])),
+            }
+        closure.challenge = raised
+        # The evidence text beside the hash; the cited ids in it, for the next
+        # challenge to compare against.
+        case_trail.append_case(
+            session,
+            case_trail.CHALLENGE,
+            case_id,
+            operator_text=evidence,
+            event="raised" if current is None else "evidence",
+            conclusion=conclusion.value,
+            finding_ids=finding_ids,
+            run_id=run_id,
+            reopened=reopened,
+            **({"stood": stood} if current is None else {}),
+        )
+        return {
+            "challenge": raised,
+            "raised": current is None,
+            "reopened": reopened,
+            "author": conclusion_author(closure),
+        }
 
     def merge_cases(
         self,

@@ -3257,7 +3257,8 @@
                 "enum": [
                   "alarm",
                   "not_settled",
-                  "held_dismissal"
+                  "held_dismissal",
+                  "challenge"
                 ],
                 "type": "string"
               },
@@ -6145,7 +6146,8 @@
                 "enum": [
                   "alarm",
                   "not_settled",
-                  "held_dismissal"
+                  "held_dismissal",
+                  "challenge"
                 ],
                 "type": "string"
               },
@@ -6153,7 +6155,7 @@
                 "type": "null"
               }
             ],
-            "description": "Which wait an open_case run ending is: an alarm, a run that did not settle, or a held dismissal. Absent on an ask and on a demo case.",
+            "description": "Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, or an agent's open challenge to a person's conclusion. Absent on an ask, a demo case and a restricted placeholder.",
             "title": "Group"
           },
           "hypotheses": {

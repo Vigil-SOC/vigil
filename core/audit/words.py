@@ -327,6 +327,24 @@ def _need(p: Mapping[str, Any]) -> str:
     return "Noted the case needs someone"
 
 
+def _challenge(p: Mapping[str, Any]) -> str:
+    """An agent's challenge to a person's conclusion (#7005); its evidence is beside the hash."""
+    would = _word(str(p.get("conclusion") or "")) or "otherwise"
+    if p.get("event") == "evidence":
+        return f"Added evidence to the challenge: it would conclude {would}" + (
+            ", and reopened the case" if p.get("reopened") else ""
+        )
+    stood = p.get("stood")
+    was = (
+        f" {_word(str(stood.get('category')))}"
+        if isinstance(stood, Mapping) and stood.get("category")
+        else ""
+    )
+    return f"Challenged a person's{was or ' conclusion'}: it would conclude {would}" + (
+        ", and reopened the case" if p.get("reopened") else ""
+    )
+
+
 def _findings(verb: str, key: str) -> Callable[[Mapping[str, Any]], str]:
     def said(p: Mapping[str, Any]) -> str:
         ids = p.get(key)
@@ -824,6 +842,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.alarm": _alarm,
     "case.need": _need,
     "case.reopen": _reopen_team,
+    "case.challenge": _challenge,
     "case.edit": lambda p: "Edited the case" + _fields(p.get("changed")),
     "case.findings.link": _findings("Linked", "linked"),
     "case.findings.unlink": _findings("Unlinked", "unlinked"),
