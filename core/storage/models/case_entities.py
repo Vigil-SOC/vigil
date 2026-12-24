@@ -6,6 +6,7 @@ from typing import List, Optional
 from sqlalchemy import (
     ARRAY,
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -465,6 +466,41 @@ class CaseIOC(Base):
             postgresql_ops={"value": "gin_trgm_ops"},
             postgresql_using="gin",
         ),
+    )
+
+
+class CaseIndicatorConfirmation(Base):
+    """A feed indicator a person or agent confirmed was really seen on this case
+    (#6969). Keyed by the indicator's STIX id, not by value as ``CaseIOC`` is.
+    Withdrawing deletes the row."""
+
+    __tablename__ = "case_indicator_confirmations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    case_id: Mapped[str] = mapped_column(
+        String(50), ForeignKey("cases.case_id", ondelete="CASCADE"), nullable=False
+    )
+    source: Mapped[str] = mapped_column(String(64), nullable=False)
+    stix_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    pattern: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    indicator_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    value: Mapped[str] = mapped_column(String(2048), nullable=False)
+    confirmed_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    # person | agent
+    confirmed_by_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    confirmed_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utcnow, server_default=text("now()")
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "case_id", "stix_id", name="case_indicator_confirmations_case_stix"
+        ),
+        CheckConstraint(
+            "confirmed_by_kind IN ('person', 'agent')",
+            name="case_indicator_confirmations_kind_check",
+        ),
+        Index("idx_case_indicator_confirmations_stix", "stix_id"),
     )
 
 

@@ -96,6 +96,7 @@ from core.storage.schemas.case_api import (
     CaseDetailResponse,
     CaseEvidenceListResponse,
     CaseFieldConflict,
+    CaseIndicatorConfirmationsResponse,
     CaseIOCBulkResponse,
     CaseIOCExportResponse,
     CaseIOCListResponse,
@@ -1432,6 +1433,73 @@ def mark_ioc_false_positive(
         raise HTTPException(status_code=422, detail=str(exc))
     session.flush()
     return {"iocs": CaseIOCSchema.dump_many(rows)}
+
+
+@router.get(
+    "/{case_id}/indicator-confirmations",
+    response_model=CaseIndicatorConfirmationsResponse,
+    openapi_extra=_BETA["openapi_extra"],
+)
+def get_indicator_confirmations(case_id: str, session: UnitOfWorkSession):
+    """The OpenCTI indicators this case's findings matched, each with whether it
+    was confirmed as really seen here and, if so, the figures Vigil holds."""
+    from core.cases import indicator_confirmations
+
+    return indicator_confirmations.listing(session, case_id)
+
+
+def _indicator_write(
+    session: Session, case_id: str, stix_id: str, username: str, seen: bool
+) -> dict:
+    """Confirm or withdraw under the case's row lock, then the list as it stands."""
+    from core.cases import indicator_confirmations as ic
+
+    if case_for_write(session, case_id) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    try:
+        if seen:
+            ic.confirm(session, case_id, stix_id, by=username, kind=ic.PERSON)
+        else:
+            ic.withdraw(session, case_id, stix_id, by=username)
+    except ic.NotOffered as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return ic.listing(session, case_id)
+
+
+@router.put(
+    "/{case_id}/indicator-confirmations/{stix_id}",
+    dependencies=_CASES_WRITE,
+    response_model=CaseIndicatorConfirmationsResponse,
+    openapi_extra=_BETA["openapi_extra"],
+)
+def confirm_indicator(
+    case_id: str,
+    stix_id: str,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
+    """Confirm that a feed indicator this case matched was really seen.
+
+    Only an explicit act confirms: closing the case does not. Confirming twice
+    changes nothing; a STIX id the case did not match is 422.
+    """
+    return _indicator_write(session, case_id, stix_id, current_user.username, True)
+
+
+@router.delete(
+    "/{case_id}/indicator-confirmations/{stix_id}",
+    dependencies=_CASES_WRITE,
+    response_model=CaseIndicatorConfirmationsResponse,
+    openapi_extra=_BETA["openapi_extra"],
+)
+def withdraw_indicator(
+    case_id: str,
+    stix_id: str,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
+    """Withdraw a confirmation; withdrawing one not held changes nothing."""
+    return _indicator_write(session, case_id, stix_id, current_user.username, False)
 
 
 @router.get("/{case_id}/iocs", response_model=CaseIOCListResponse)

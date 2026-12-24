@@ -618,6 +618,7 @@ def lookup_indicators(
     the caller passed it. Expired rows (``valid_until`` in the past) are
     omitted. A NULL expiry is live. Raises when storage is unavailable: a
     lookup that could not run is not an answer that nothing matched (#4612).
+    A value several feeds hold answers with its first row by source, then id.
     """
     if not values:
         return {}
@@ -639,6 +640,7 @@ def lookup_indicators(
             .filter(ThreatIndicator.indicator_type == indicator_type)
             .filter(ThreatIndicator.indicator_value.in_(list(asked)))
             .filter(_unexpired_clause(now))
+            .order_by(ThreatIndicator.source, ThreatIndicator.id)
             .all()
         )
         for row in rows:
@@ -688,24 +690,61 @@ def _stix_details(source: Optional[str], stix: Any) -> Dict[str, Any]:
     return out
 
 
-def match_details(row_ids: List[int]) -> Dict[int, Dict[str, Any]]:
+def _feed_entry(source: str, collection_id: Optional[str], stix: Any) -> Dict[str, Any]:
+    """One feed row holding a matched value: where it came from and its indicator."""
+    entry: Dict[str, Any] = {"source": source, "collection_id": collection_id}
+    if isinstance(stix, dict):
+        for key, field in (("stix_id", "id"), ("pattern", "pattern")):
+            if isinstance(stix.get(field), str) and stix[field].strip():
+                entry[key] = stix[field].strip()
+    return entry
+
+
+def match_details(hits: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
     """The STIX details of matched rows, by row id, for the daemon to save on a
-    finding's match. Kept out of ``lookup_indicators``, whose answer agents get."""
-    ids = sorted({i for i in row_ids if isinstance(i, int)})
+    finding's match, with ``feeds``: one entry per unexpired row holding the
+    hit's type and value, by source then id (#6969). Kept out of
+    ``lookup_indicators``, whose answer agents get."""
+    ids = sorted({h.get("id") for h in hits if isinstance(h.get("id"), int)})
     if not ids:
         return {}
+    from sqlalchemy import tuple_
+
     from core.storage.connection import get_db_manager
-    from core.storage.models import ThreatIndicator
+    from core.storage.models import ThreatIndicator as TI
 
     with get_db_manager().session_scope() as session:
         rows = (
             session.query(
-                ThreatIndicator.id, ThreatIndicator.source, ThreatIndicator.raw_stix
+                TI.id, TI.source, TI.raw_stix, TI.indicator_type, TI.indicator_value
             )
-            .filter(ThreatIndicator.id.in_(ids))
+            .filter(TI.id.in_(ids))
             .all()
         )
-        return {i: _stix_details(src, stix) for i, src, stix in rows}
+        keys = {i: (kind, value) for i, _s, _x, kind, value in rows}
+        feeds: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        for kind, value, src, cid, stix in (
+            session.query(
+                TI.indicator_type,
+                TI.indicator_value,
+                TI.source,
+                TI.collection_id,
+                TI.raw_stix,
+            )
+            .filter(
+                tuple_(TI.indicator_type, TI.indicator_value).in_(
+                    sorted(set(keys.values()))
+                )
+            )
+            .filter(_unexpired_clause(utcnow()))
+            .order_by(TI.source, TI.id)
+            .all()
+        ):
+            feeds.setdefault((kind, value), []).append(_feed_entry(src, cid, stix))
+        return {
+            i: {**_stix_details(src, stix), "feeds": feeds.get(keys[i], [])}
+            for i, src, stix, _k, _v in rows
+        }
 
 
 # ---------------------------------------------------------------------------
