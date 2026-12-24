@@ -132,6 +132,14 @@ def write_reversal_note(
             f"{by} rejected {row.action_type} on {row.target} on "
             f"{_when(utcnow())} ({row.action_id}, {proposed})."
         )
+        from core.response.approval_service import unanswered_start
+
+        if earlier := unanswered_start(row.execution_result):
+            # Rejected before any answer: the tool may hold the act already (#6977).
+            said += (
+                f" An earlier attempt, set going at {earlier.get('started_at')}, has"
+                " no recorded answer and may have reached the tool."
+            )
         said += (
             f" Reason: {reason.strip()}"
             if (reason or "").strip()

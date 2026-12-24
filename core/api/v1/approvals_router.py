@@ -133,6 +133,38 @@ class ApprovalReview(BaseModel):
     )
 
 
+class ApprovalAttempt(BaseModel):
+    """What is known of a containment's attempts, computed at each read."""
+
+    carried_by: Literal["vigil", "run", "nobody"] = Field(
+        description=(
+            "Who sends it: Vigil's backend, the run that asked (a run's checkpoint), "
+            "or nobody (approved with no tool). Only vigil's can be interrupted."
+        )
+    )
+    interrupted: bool = Field(
+        description=(
+            "An approved containment, not held, with no recorded outcome 15 minutes "
+            "after it was set going: its call may never have been sent, or its answer "
+            "never recorded. Its status stays approved."
+        )
+    )
+    started: bool = Field(
+        description=(
+            "An attempt was marked running and no answer was recorded for it, so "
+            "Vigil cannot tell whether it took effect. False: nothing was sent."
+        )
+    )
+    set_going_at: Optional[str] = Field(
+        default=None,
+        description="The latest of its start, its release from a stop and its approval.",
+    )
+    unanswered_at: Optional[str] = Field(
+        default=None, description="When the attempt with no recorded answer started."
+    )
+    unanswered_by: Optional[str] = None
+
+
 class PendingActionResponse(BaseModel):
     """Frozen shape of an approval action.
 
@@ -196,6 +228,13 @@ class PendingActionResponse(BaseModel):
     can_carry_out: Optional[bool] = Field(
         default=None,
         description="Whether Vigil can carry the step out: a carrier is bound for it, or its run or rollout acts on the answer.",
+    )
+    attempt: Optional[ApprovalAttempt] = Field(
+        default=None,
+        description=(
+            "A containment Vigil sends to a tool: whether it is interrupted, and "
+            "whether an attempt has no recorded answer. Null for anything else."
+        ),
     )
     review: Optional[ApprovalReview] = Field(
         default=None,
@@ -618,7 +657,11 @@ async def approve_action(
         raise HTTPException(status_code=403, detail=str(e))
     if updated is None:
         raise HTTPException(status_code=500, detail="Failed to approve action")
-    record_decision(updated, approved_by)
+    record_decision(
+        updated,
+        approved_by,
+        again=action.attempt if (action.attempt or {}).get("interrupted") else None,
+    )
     await rollout_decided(updated, approved_by)
     updated = await fix_decided(updated, approved_by)
     if call is not None:

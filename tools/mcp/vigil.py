@@ -2053,6 +2053,10 @@ def list_approval_actions(
 
     ``status`` is one of pending, approved, rejected, executed, failed, accepted (a
     recorded acceptance: nothing ran), not_taken. Each row's ``disposition`` reads them.
+    ``attempt`` is null unless the row is a containment Vigil sends to a tool: then
+    ``attempt.interrupted`` is true for an approved one with no recorded outcome 15
+    minutes after it was set going (``started`` says whether a call may have reached
+    the tool; its outcome is unknown, not "approved and done").
     ``confidence`` is the step score's value and ``step_score`` the score an
     investigation filed with its containment (band, lowest factor, what would
     raise it, factors); both are null on a row without one. ``review`` is how
@@ -2110,6 +2114,7 @@ def list_approval_actions(
                         "step_score": (a.parameters or {}).get("step_score"),
                         "status": a.status,
                         "created_at": a.created_at,
+                        "attempt": a.attempt,
                         "review": a.review,
                         **({"fix": fix} if (fix := fix_of(a)) else {}),
                     }
