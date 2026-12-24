@@ -3774,20 +3774,6 @@
         "title": "CaseSearchResult",
         "type": "object"
       },
-      "CaseSuccessResponse": {
-        "description": "Mutation that only reports whether it landed.",
-        "properties": {
-          "success": {
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "success"
-        ],
-        "title": "CaseSuccessResponse",
-        "type": "object"
-      },
       "CaseSummaryResponse": {
         "properties": {
           "by_priority": {
@@ -3921,6 +3907,17 @@
             ],
             "title": "Priority"
           },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
           "status": {
             "anyOf": [
               {
@@ -3951,6 +3948,31 @@
           }
         },
         "title": "CaseUpdate",
+        "type": "object"
+      },
+      "CaseUpdateResponse": {
+        "description": "A case edit. ``reason_note`` says a sent reason was not recorded, and why.",
+        "properties": {
+          "reason_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Note"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success"
+        ],
+        "title": "CaseUpdateResponse",
         "type": "object"
       },
       "CeilingBody": {
@@ -4350,6 +4372,17 @@
               }
             ],
             "title": "Lessons Learned"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "recommendations": {
             "anyOf": [
@@ -10634,7 +10667,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CaseSuccessResponse"
+                  "$ref": "#/components/schemas/CaseUpdateResponse"
                 }
               }
             },

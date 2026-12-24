@@ -34,6 +34,12 @@ class CaseSuccessResponse(BaseModel):
     success: bool
 
 
+class CaseUpdateResponse(CaseSuccessResponse):
+    """A case edit. ``reason_note`` says a sent reason was not recorded, and why."""
+
+    reason_note: Optional[str] = None
+
+
 class CaseHeldImportsResponse(BaseModel):
     """Imported rows a Parallel Run's hold kept out of reads made for this case."""
 
