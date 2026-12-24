@@ -1,5 +1,6 @@
 type SourceTelemetryKind = 'netflow' | 'dns' | 'http_session' | 'generic_log'
-type SourceEvidenceStatus = 'available' | 'not_in_artifact' | 'redacted' | 'invalid'
+// hidden: the event is withheld from a hidden-identity person (core/auth/hidden_identities.py)
+type SourceEvidenceStatus = 'available' | 'not_in_artifact' | 'redacted' | 'invalid' | 'hidden'
 type SourceEvidenceProvenance = 'embedded' | 'joined'
 
 export interface SourceEvidence {
@@ -16,7 +17,7 @@ export interface SourceEvidence {
 }
 
 const KINDS = new Set<SourceTelemetryKind>(['netflow', 'dns', 'http_session', 'generic_log'])
-const STATUSES = new Set<SourceEvidenceStatus>(['available', 'not_in_artifact', 'redacted', 'invalid'])
+const STATUSES = new Set<SourceEvidenceStatus>(['available', 'not_in_artifact', 'redacted', 'invalid', 'hidden'])
 const PROVENANCE = new Set<SourceEvidenceProvenance>(['embedded', 'joined'])
 
 function invalidEvidence(value?: Record<string, unknown>): SourceEvidence {

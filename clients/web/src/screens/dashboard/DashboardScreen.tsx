@@ -18,6 +18,8 @@ import AttackTechniqueFindings from './AttackTechniqueFindings'
 import { SEV_COLOR, TL_MONTHS, type TimelineEvent } from './attackData'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { useToast } from '../../shell/toast'
+import { useAuth } from '../../contexts/AuthContext'
+import { ENTITIES_CLEAR } from '../../shell/landing'
 import { csvCell, downloadFindingsCsv, fetchAllFindingsForExport } from './findingsExport'
 import {
   isFindingsSeverityFilter,
@@ -29,11 +31,13 @@ type DashTab = 'findings' | 'attack' | 'timeline'
 
 export default function DashboardScreen({ openChat, goSettings }: ConsoleScreenProps) {
   const [tab, setTab] = useState<DashTab>('findings')
-  const tabs: [DashTab, string][] = [
-    ['findings', 'Findings'],
-    ['attack', 'ATT&CK'],
-    ['timeline', 'Timeline'],
-  ]
+  const { can } = useAuth()
+  // a view whose read the server refuses this person is not offered (#6994)
+  const tabs = ([
+    ['findings', 'Findings', true],
+    ['attack', 'ATT&CK', can('get /api/attack/techniques/rollup')],
+    ['timeline', 'Timeline', can('get /api/timeline/range')],
+  ] as [DashTab, string, boolean][]).filter(([, , ok]) => ok)
   return (
     <>
       <div className="flex items-center gap-3 flex-wrap px-[22px] py-[13px] border-b border-line tabbar">
@@ -92,6 +96,8 @@ function subnetFilter(value: string) {
 
 function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openChat' | 'goSettings'>) {
   const { notify } = useToast()
+  const { can, hasPermission } = useAuth()
+  const clear = hasPermission(ENTITIES_CLEAR)
   // analyst-excluded IPs stay out of the queue unless asked for
   const [exView, setExView] = useState<ExclusionView>('hide')
   const [exclusionsKey, setExclusionsKey] = useState(0)
@@ -295,14 +301,19 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
       </div>
 
       <div className="flex items-center gap-3 flex-wrap px-[22px] py-[13px] border-b border-line">
-        <div className="search" style={{ maxWidth: 300 }}>
-          <span><Icon name="search" /></span>
-          <input aria-label="Search findings" placeholder="Search findings, hosts, techniques…" value={query} onChange={(e) => setQuery(e.target.value)} />
-        </div>
-        <div className="search" style={{ maxWidth: 240 }}>
-          <input type="search" aria-label="Filter findings by subnet" placeholder="Subnet, e.g. 192.0.2.0/24"
-            aria-invalid={inSubnet === null} value={subnet} onChange={(e) => setSubnet(e.target.value)} />
-        </div>
+        {/* A search by a real name or address would confirm it: off when identities are hidden (#6994). */}
+        {clear && (
+          <>
+            <div className="search" style={{ maxWidth: 300 }}>
+              <span><Icon name="search" /></span>
+              <input aria-label="Search findings" placeholder="Search findings, hosts, techniques…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </div>
+            <div className="search" style={{ maxWidth: 240 }}>
+              <input type="search" aria-label="Filter findings by subnet" placeholder="Subnet, e.g. 192.0.2.0/24"
+                aria-invalid={inSubnet === null} value={subnet} onChange={(e) => setSubnet(e.target.value)} />
+            </div>
+          </>
+        )}
         <FilterButton
           activeCount={(sev !== 'any' ? 1 : 0) + (src !== 'any' ? 1 : 0) + (exView !== 'hide' ? 1 : 0) + (inSubnet ? 1 : 0) + (hasDateFilter ? 1 : 0)}
           onClearAll={() => { setSev('any'); setSrc('any'); setSubnet(''); setRange(EMPTY_RANGE); setExView('hide'); setHiddenCols(null) }}
@@ -442,11 +453,13 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
           ><Icon name="chevR" size={14} /></button>
         </span>
       </div>
-      <ExclusionsSection
-        refreshKey={exclusionsKey}
-        onChanged={refresh}
-        onShowExcluded={() => setExView('only')}
-      />
+      {can('get /api/exclusions') && (
+        <ExclusionsSection
+          refreshKey={exclusionsKey}
+          onChanged={refresh}
+          onShowExcluded={() => setExView('only')}
+        />
+      )}
       <FindingPopup
         id={detailId}
         onClose={() => setDetailId(null)}

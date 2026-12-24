@@ -2,7 +2,7 @@
 
 Copy this page, fill in the blanks for your site, and keep the copy where the on-call person can read it without Vigil running. It covers Compose and host installs. On Helm the keys come from the chart's Secret, and a backup exists only when `backups.destination.repo` is set; restoring one there is the Helm restore in [upgrading](upgrading.md#restoring-after-a-failed-upgrade-backups-on).
 
-Vigil keeps one key per purpose in a key ring: `signin`, `run`, `setup`, `mfa`, `pepper`, `webauthn`, `sso` and `identifier`. Password reset links are not signed: each is a database row, revoked from Settings > Users or closed by any change to the account's password, email or status. The ring is stored in the database, wrapped under `JWT_SECRET_KEY`, which stays outside it. All the commands below run on the host (or in a one-shot of the backend image) as `python -m core.auth.key_ring`.
+Vigil keeps one key per purpose in a key ring: `signin`, `run`, `setup`, `mfa`, `pepper`, `webauthn`, `sso`, `identifier` and `pseudonym`. Password reset links are not signed: each is a database row, revoked from Settings > Users or closed by any change to the account's password, email or status. The ring is stored in the database, wrapped under `JWT_SECRET_KEY`, which stays outside it. All the commands below run on the host (or in a one-shot of the backend image) as `python -m core.auth.key_ring`.
 
 | Who | Name | Contact |
 | --- | --- | --- |
@@ -38,6 +38,7 @@ Every emergency rotation also stops every running agent run (reason "emergency k
 | `mfa` | Authenticator secrets move under a new key. This does not help if the database was copied (see 4). |
 | `pepper` | Every earlier pepper key is retired and nothing is re-encrypted, so every stored password and recovery-code hash becomes unreadable. Everyone must reset their password (see 4a). |
 | `identifier` | A new key starts. The old one is kept, because it still matches the hashes of erased people's usernames and emails; those hashes are never recomputed. |
+| `pseudonym` | Every user, host, address and email shown to a hidden-identity role gets a new pseudonym, so "the same user again" no longer links across the change. Nothing is stored under it; the old key is retired at once. A normal `rotate pseudonym` does the same. |
 
 Choose by what leaked:
 
