@@ -440,7 +440,7 @@ function Execution({
       {candidate && own(candidate) && <p className="contain-own">This is your own account.</p>}
       {liftable && (
         <div className="contain-why">
-          <label htmlFor={`undo-why-${id}`}>Why? Optional; the next run reads it. For 7 days only a person may redo this act here.</label>
+          <label htmlFor={`undo-why-${id}`}>Why? Optional; later runs read it once the release is confirmed, where Vigil keeps notes on the target. For 7 days only a person may redo this act here.</label>
           <textarea
             id={`undo-why-${id}`}
             className="feedback-box"

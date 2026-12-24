@@ -1,7 +1,8 @@
 """A person's undo or rejection of a containment (#5273, epic #5231 decisions 12–13).
 
-It is written as an analyst note on the target's entity key, in the decision's
-own transaction, so the next run's recall reads it. It also holds that kind on
+A rejection is written as an analyst note on the target's entity key, in the
+decision's own transaction; an undo's note is written once the tool confirms it
+(#6884). The next run's recall reads it. A reversal also holds that kind on
 that target for runs no person started: for ``HOLD`` after it, the autonomy
 ceiling releases nothing of that kind there unless a person has approved one
 since. Both are read from approval rows; nothing new is stored.
@@ -16,6 +17,9 @@ from typing import Any, Iterable, Mapping, Optional
 from sqlalchemy import or_, select
 
 from core.integrations.bindings import ever_carries, merged, shipped
+from core.auth.principals import SYSTEM_PRINCIPAL_ID
+from core.auth.tool_principal import SYSTEM_UNDO
+from core.memory.recall_contract import EPISODIC_PROSE_CAP, bounded_prose
 from core.response.containment import CEILING_APPROVER
 from core.response.proposal_targets import (
     _UPN,
@@ -109,38 +113,25 @@ def write_reversal_note(
     by: str,
     principal_id: Optional[str],
     reason: Optional[str],
-    undo_verb: Optional[str] = None,
 ) -> None:
-    """The note for a person's rejection of ``row``, or with ``undo_verb``
-    (released, enabled, unblocked) their undo of it. Never raises: a savepoint
+    """The note for a person's rejection of ``row``. Never raises: a savepoint
     keeps a failed insert from failing the decision."""
     from core.memory.notes import write_note
 
     try:
         if row.action_type not in DONE_STATE or not by_person(by, principal_id):
             return
-        if not undo_verb and (row.parameters or {}).get("undoes"):
+        if (row.parameters or {}).get("undoes"):
             return  # rejecting a held undo keeps the act: no reversal of it
         key = note_key(row.action_type, row.target)
         if key is None:
             return
         run = _run_of(row)
         proposed = f"proposed by run {run}" if run else "proposed by no run"
-        if undo_verb:
-            released = (
-                "the autonomy ceiling carried it out"
-                if row.approved_by == CEILING_APPROVER
-                else f"{row.approved_by or 'a person'} approved it"
-            )
-            said = (
-                f"{by} {undo_verb} {row.target} on {_when(utcnow())}, undoing "
-                f"{row.action_type} {row.action_id} ({proposed}; {released})."
-            )
-        else:
-            said = (
-                f"{by} rejected {row.action_type} on {row.target} on "
-                f"{_when(utcnow())} ({row.action_id}, {proposed})."
-            )
+        said = (
+            f"{by} rejected {row.action_type} on {row.target} on "
+            f"{_when(utcnow())} ({row.action_id}, {proposed})."
+        )
         said += (
             f" Reason: {reason.strip()}"
             if (reason or "").strip()
@@ -158,18 +149,76 @@ def write_reversal_note(
         logger.exception("reversal note on %s not written", row.action_id)
 
 
+def write_undo_note(
+    session, original: ApprovalActionRow, undo: ApprovalActionRow, read_at: datetime
+) -> None:
+    """The note for a person's undo the tool has confirmed (#6884), in the
+    transaction that records the confirmation. Vigil is its writer, never the
+    person or whoever's read saw the confirmation. Never raises."""
+    from core.memory.notes import write_note
+
+    try:
+        if original.action_type not in DONE_STATE or not by_person(
+            undo.approved_by, undo.approved_by_principal_id
+        ):
+            return  # Vigil's own undo writes no note
+        key = note_key(original.action_type, original.target)
+        if key is None:
+            return
+        verb = UNDONE_STATE.get(original.action_type, "undid")
+        run = _run_of(original)
+        proposed = f"proposed by run {run}" if run else "proposed by no run"
+        approved = (
+            "the autonomy ceiling carried it out"
+            if original.approved_by == CEILING_APPROVER
+            else f"{original.approved_by or 'a person'} approved it"
+        )
+        vendor = (undo.execution_result or {}).get("vendor")
+        asked, read = _when(undo.approved_at), _when(read_at)
+        head = (
+            f"{undo.approved_by} asked for {original.target} to be {verb} on {asked}; "
+            f"{vendor or 'the security tool'} reported it {verb}"
+            + (f", read by Vigil on {read}" if read != asked else "")
+            + f", undoing {original.action_type} {original.action_id} "
+            f"({proposed}; {approved})."
+        )
+        said = (reason_of(undo) or "").strip()
+        if not said:
+            tail = " No reason was given."
+        else:
+            # The facts above never give way to the reason: it is what is cut.
+            room = EPISODIC_PROSE_CAP - len(head) - len(" Reason: ")
+            said = bounded_prose(said, 10**6).strip()
+            if len(said) > room:
+                said = said[: max(room - len(_CUT), 0)] + _CUT
+            tail = f" Reason: {said}"
+        with session.begin_nested():
+            write_note(
+                session,
+                entity_key=key,
+                statement=head + tail,
+                written_by=SYSTEM_UNDO.username,
+                actor=SYSTEM_PRINCIPAL_ID,
+            )
+    except Exception:  # noqa: BLE001 — the confirmation stands without its note
+        logger.exception("undo note on %s not written", original.action_id)
+
+
+_CUT = " … [reason cut]"
+
+
+def reason_of(undo: ApprovalActionRow) -> Optional[str]:
+    """The person's reason on an undo row, after "<name> undid <id>: "."""
+    said = undo.reason or ""
+    prefix = f"{undo.approved_by} undid {(undo.parameters or {}).get('undoes')}: "
+    return said[len(prefix) :] if said.startswith(prefix) else None
+
+
 # ---- The hold ---------------------------------------------------------------
 
 
 def _kind_of_act(tool: str) -> Optional[str]:
     return ever_carries(tool)
-
-
-def _undo_reason(row: ApprovalActionRow) -> Optional[str]:
-    """The person's reason on an undo row, after "<name> undid <id>: "."""
-    said = row.reason or ""
-    prefix = f"{row.approved_by} undid {(row.parameters or {}).get('undoes')}: "
-    return said[len(prefix) :] if said.startswith(prefix) else None
 
 
 def _held_on(rows: list, kind: str) -> Optional[str]:
@@ -189,14 +238,48 @@ def _held_on(rows: list, kind: str) -> Optional[str]:
             reversal = None  # a person approved it since: the lift
     if reversal is None:
         return None
-    if (reversal.parameters or {}).get("undoes"):
-        verb, why = UNDONE_STATE.get(kind, "undid"), _undo_reason(reversal)
+    until = f"until {_when(reversal.approved_at + HOLD)} only a person may take it there again"
+    if not (reversal.parameters or {}).get("undoes"):
+        why = reversal.rejection_reason
+        return PersonHold(
+            f"{reversal.approved_by} rejected {kind} on {reversal.target} on "
+            f"{_when(reversal.approved_at)} "
+            f"({why.strip() if (why or '').strip() else 'no reason given'}); {until}"
+        )
+    # The person's request, and only what is known of it (#6884): never whether
+    # the host is isolated now, nor that this request freed it.
+    done = UNDONE_STATE.get(kind, "undid")
+    confirmed = (reversal.execution_result or {}).get("state") == done and (
+        reversal.status == "executed"
+    )
+    if confirmed:
+        outcome = "the tool confirmed it"
+    elif reversal.status == "failed":
+        outcome = "it failed"
     else:
-        verb, why = "rejected", reversal.rejection_reason
+        outcome = "it is not confirmed"
+    later = ""
+    if not confirmed:
+        # Vigil's own undo of the same act, once the tool has confirmed it.
+        own = [
+            r
+            for r in rows
+            if (r.parameters or {}).get("undoes")
+            == (reversal.parameters or {}).get("undoes")
+            and not by_person(r.approved_by, r.approved_by_principal_id)
+            and r.status == "executed"
+            and (r.execution_result or {}).get("state") == done
+        ]
+        if own:
+            at = (own[-1].execution_result or {}).get("read_at") or own[-1].executed_at
+            if isinstance(at, str):
+                at = datetime.fromisoformat(at)
+            later = f", and Vigil undid the act later (confirmed {_when(at)})"
+    why = reason_of(reversal)
     return PersonHold(
-        f"{reversal.approved_by} {verb} {kind} on {reversal.target} on "
-        f"{_when(reversal.approved_at)} ({why.strip() if (why or '').strip() else 'no reason given'}); "
-        f"until {_when(reversal.approved_at + HOLD)} only a person may take it there again"
+        f"{reversal.approved_by} asked for {kind} on {reversal.target} to be "
+        f"{done} on {_when(reversal.approved_at)}; {outcome}{later} "
+        f"({why.strip() if (why or '').strip() else 'no reason given'}); {until}"
     )
 
 

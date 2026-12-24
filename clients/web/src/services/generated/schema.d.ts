@@ -978,8 +978,10 @@ export interface paths {
          *     involved. The action returned is that row. The original records ``released``
          *     or ``enabled`` once the vendor reports it. 409 when the original is not
          *     executed and contained or disabled, or a lift of it is still open. An
-         *     optional ``reason`` goes on the row and into an analyst note on the target,
-         *     and the undo holds that act there for runs no person started (#5273).
+         *     optional ``reason`` goes on the row, and into an analyst note on the target
+         *     once the vendor confirms the undo, never before (#6884); a refused, failed,
+         *     held or unconfirmed undo writes none. The undo holds that act there for runs
+         *     no person started, from the decision (#5273).
          */
         post: operations["post_api_approvals_action_id_undo"];
         delete?: never;
@@ -10896,8 +10898,10 @@ export interface paths {
          *     involved. The action returned is that row. The original records ``released``
          *     or ``enabled`` once the vendor reports it. 409 when the original is not
          *     executed and contained or disabled, or a lift of it is still open. An
-         *     optional ``reason`` goes on the row and into an analyst note on the target,
-         *     and the undo holds that act there for runs no person started (#5273).
+         *     optional ``reason`` goes on the row, and into an analyst note on the target
+         *     once the vendor confirms the undo, never before (#6884); a refused, failed,
+         *     held or unconfirmed undo writes none. The undo holds that act there for runs
+         *     no person started, from the decision (#5273).
          */
         post: operations["post_api_v1_approvals_action_id_undo"];
         delete?: never;
@@ -23665,7 +23669,7 @@ export interface components {
         UndoRequest: {
             /**
              * Reason
-             * @description Why the containment is being undone; the next run reads it.
+             * @description Why the containment is being undone. Later runs read it in an analyst note once the tool confirms the undo, on targets Vigil keeps notes on (not a network, or a tool block for every caller).
              */
             reason?: string | null;
         };

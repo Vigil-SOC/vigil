@@ -1218,7 +1218,8 @@ class ApprovalService:
         reason: Optional[str] = None,
     ) -> PendingAction:
         """Insert the row that undoes an executed containment, approved by the
-        caller (#5060), with their ``reason`` on it and in an analyst note (#5273). ``build`` turns the original into the row's title and
+        caller (#5060), with their ``reason`` on it. The note waits for the tool's confirmation
+        (``confirm_undo``, #6884). ``build`` turns the original into the row's title and
         parameters, or says why it can't. No proposal is involved, so four-eyes
         does not apply.
 
@@ -1298,17 +1299,6 @@ class ApprovalService:
                     action_id=undo.action_id,
                     username=approved_by,
                 )
-                from core.response.proposal_targets import UNDONE_STATE
-                from core.response.reversals import write_reversal_note
-
-                write_reversal_note(
-                    session,
-                    row,
-                    by=approved_by,
-                    principal_id=approved_by_principal_id,
-                    reason=reason,
-                    undo_verb=UNDONE_STATE.get(original.action_type, "undid"),
-                )
                 pending = _row_to_pending(undo)
         if refusal is not None or pending is None:
             raise NotUndoable(refusal or f"{action_id} could not be undone")
@@ -1316,6 +1306,53 @@ class ApprovalService:
             "Action %s undoes %s, by %s", pending.action_id, action_id, approved_by
         )
         return pending
+
+    def confirm_undo(
+        self, action_id: str, result: Dict[str, Any], was: str
+    ) -> Optional[PendingAction]:
+        """An undo row the tool has confirmed (#6884): its record (from ``was``,
+        approved or executed), the original's change to its undone state and the
+        person's note, in one transaction, once. None when the row is no longer
+        ``was`` or another reader already confirmed it."""
+        from core.response.proposal_targets import UNDONE_STATE
+        from core.response.reversals import write_undo_note
+
+        db = get_db_manager()
+        with db.session_scope() as session:
+            row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+            if row is None or row.status != was:
+                return None
+            state = UNDONE_STATE.get(row.action_type)
+            if (row.execution_result or {}).get("state") == state:
+                return None
+            now = utcnow()
+            if was == ActionStatus.APPROVED.value:
+                row.status = ActionStatus.EXECUTED.value
+                row.executed_at = now
+                row.execution_result = result
+            else:
+                row.execution_result = {**(row.execution_result or {}), **result}
+            original = session.get(
+                ApprovalActionRow,
+                (row.parameters or {}).get("undoes"),
+                with_for_update=True,
+            )
+            # An original already marked undone has had its note.
+            if (
+                original is not None
+                and original.status == ActionStatus.EXECUTED.value
+                and not (original.execution_result or {}).get("undone_by")
+            ):
+                original.execution_result = {
+                    **(original.execution_result or {}),
+                    "state": state,
+                    "undone_by": action_id,
+                    "undone_at": now.isoformat(),
+                }
+                session.flush()
+                write_undo_note(session, original, row, now)
+            session.flush()
+            return _row_to_pending(row)
 
     def claim_run(self, action_id: str, by: str) -> Optional[PendingAction]:
         """Mark an approved, unheld row running, once. None when it is not one,
