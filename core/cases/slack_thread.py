@@ -15,23 +15,30 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any, NamedTuple, Optional
 from urllib.parse import quote
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from core.auth.permissions import builtin_reader, case_restricted
 from core.config import get_settings, is_integration_enabled
-from core.storage.models import Case, CaseExternalLink
+from core.storage.models import Case, CaseExternalLink, SystemConfig
 from core.storage.unit_of_work import unit_of_work
+from core.time import utcnow
 
 logger = logging.getLogger(__name__)
 
 SYSTEM = "slack"
 SLACK = "slack"
 TEAMS = "microsoft-teams"
+CHATS = {SLACK: "Slack", TEAMS: "Microsoft Teams"}
+INTEGRATIONS_SCREEN = "/settings?section=integrations"
+# A reason never carries a webhook address or a bot token.
+_SECRET = re.compile(r"https?://\S+|xox[a-z]-[\w-]+", re.I)
 # A comment's author is String(100).
 _NAME_MAX = 100
 # Slack errors that wait for the next tick, logged once per process.
@@ -74,9 +81,137 @@ async def _call(server: str, tool: str, args: dict) -> dict:
 
     client = process_mcp_client()
     if client is None:
-        return {"error": "no MCP client in this process"}
+        return {
+            "error": "Vigil has no tool client in this process",
+            "observed": "unavailable",
+        }
     # Short: the scheduler waits for the poll before any other task.
-    return tool_json(await client.call_tool(server, tool, args, timeout=20))
+    result = await client.call_tool(server, tool, args, timeout=20)
+    data = tool_json(result)
+    if (result or {}).get("observed"):
+        data["observed"] = result["observed"]
+    return data
+
+
+# --- Delivery record ---------------------------------------------------------
+# One ``system_config`` row per chat type holds the outcome of its latest case
+# message while that was not a delivery; the console's bell reads it.
+
+
+def _key(chat: str) -> str:
+    return f"chat.delivery.{chat}"
+
+
+def _outcome(server: str, data: dict) -> tuple[str, Optional[str]]:
+    """``(delivered | failed | unknown, reason)`` of a send tool's answer."""
+    if data.get("success") is True:
+        return "delivered", None
+    error = data.get("error")
+    reason = error if isinstance(error, str) and error else None
+    if data.get("observed") == "unavailable":
+        try:
+            from core.integrations.mcp.client import process_mcp_client
+
+            off = not process_mcp_client().mcp_service.is_server_enabled(server)
+        except Exception:  # noqa: BLE001
+            off = False
+        return "failed", (
+            "the tool server is switched off"
+            if off
+            else f"the tool server could not be reached or started ({reason or 'no reason given'})"
+        )
+    if data.get("observed") == "timeout":
+        return "unknown", "no answer came back in time"
+    # A tool that did not say, an unreadable answer or a call cut off midway:
+    # the message may have gone out.
+    delivery = data.get("delivery")
+    if delivery == "failed":
+        return "failed", reason or "no reason given"
+    return "unknown", reason or "no readable answer came back"
+
+
+async def _note(chat: str, data: dict, destination: Optional[str] = None) -> None:
+    """Keep the latest outcome, or end the warning on a delivery. Never raises."""
+    outcome, reason = _outcome(chat, data)
+    try:
+        await asyncio.to_thread(record, chat, outcome, reason, destination)
+    except Exception:  # noqa: BLE001 - the investigation carries on
+        logger.warning("Could not record the %s delivery", chat, exc_info=True)
+
+
+def record(
+    chat: str, outcome: str, reason: Optional[str], destination: Optional[str]
+) -> None:
+    with unit_of_work() as session:
+        if outcome == "delivered":
+            session.execute(delete(SystemConfig).where(SystemConfig.key == _key(chat)))
+            return
+        value = {
+            "outcome": outcome,
+            "reason": _SECRET.sub("[removed]", reason or "")[:200],
+            "at": utcnow().isoformat(),
+            "destination": destination,
+        }
+        session.execute(
+            insert(SystemConfig)
+            .values(
+                key=_key(chat),
+                value=value,
+                description=f"{CHATS[chat]}: latest case message not delivered",
+                config_type="chat",
+            )
+            .on_conflict_do_update(index_elements=["key"], set_={"value": value})
+        )
+
+
+def forget(chat: str, session=None) -> None:
+    """End a chat type's warning: it was switched off or its settings changed."""
+    with unit_of_work(session) as session:
+        session.execute(delete(SystemConfig).where(SystemConfig.key == _key(chat)))
+
+
+def not_delivered(user) -> list[dict[str, str]]:
+    """The bell's warnings, one per chat type whose latest case message was not
+    delivered, for whoever may change integrations."""
+    from core.auth.permissions import missing_permission
+
+    if missing_permission(user.user_id, "integrations.write") is not None:
+        return []
+    out = []
+    with unit_of_work() as session:
+        for chat, name in CHATS.items():
+            row = session.get(SystemConfig, _key(chat))
+            if row is None or not is_integration_enabled(chat):
+                continue
+            v = row.value or {}
+            when = (
+                f"{v['at'][:16].replace('T', ' ')} UTC"
+                if v.get("at")
+                else "an unknown time"
+            )
+            where = f" Destination: {v['destination']}." if v.get("destination") else ""
+            if v.get("outcome") == "failed":
+                what = f"The latest case message to {name} failed at {when}: {v.get('reason')}."
+            else:
+                what = (
+                    f"Delivery of the latest case message to {name} could not be confirmed "
+                    f"at {when}: {v.get('reason')}. It may have arrived."
+                )
+            out.append(
+                {
+                    "message": f"{what}{where} Vigil does not send it again. This warning "
+                    f"ends when the next case message to {name} is delivered, so it can "
+                    "stay for a while after the problem is fixed.",
+                    "link": INTEGRATIONS_SCREEN,
+                }
+            )
+    return out
+
+
+def register() -> None:
+    from core.platform import notices
+
+    notices.CONDITIONS.append(not_delivered)
 
 
 # --- Notices ---------------------------------------------------------------
@@ -201,11 +336,17 @@ async def _send_slack(
         args: dict[str, Any] = {"message": notice.text, "title": title}
         if notice.thread:
             args["channel"], args["thread_ts"] = notice.thread.split(":", 1)
+        destination = (
+            f"a reply in the case thread in channel {args['channel']}"
+            if notice.thread
+            else "the default channel"
+        )
         data = await _call(SLACK, "slack_send_alert", {**args, "severity": "high"})
         who = inv_id or run_id or case_id
         if data.get("error"):
             logger.warning("Slack notice for %s not sent: %s", who, data["error"])
-        elif notice.case_id and not notice.thread and data.get("ts"):
+        await _note(SLACK, data, destination)
+        if notice.case_id and not notice.thread and data.get("ts"):
             ref = f"{data.get('channel')}:{data['ts']}"
             await asyncio.to_thread(_add_thread, notice.case_id, ref)
 
@@ -228,6 +369,7 @@ async def _send_teams(
             inv_id or run_id or case_id,
             data["error"],
         )
+    await _note(TEAMS, data)
 
 
 # --- Read-back -------------------------------------------------------------

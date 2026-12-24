@@ -1464,6 +1464,8 @@ class Orchestrator:
     async def run(self, shutdown_event: asyncio.Event):
         """Main orchestrator entry point, called by SOCDaemon."""
         self._shutdown_event = shutdown_event
+        if get_settings().daemon_slack_enabled is not True:
+            await self._end_slack_warning()
 
         # The loops run whether AutoOps is on or off; only a launch reads the switch.
         loops = {
@@ -4113,6 +4115,13 @@ class Orchestrator:
         except Exception as e:
             logger.error(f"Failed to create notification for {inv_id}: {e}")
 
+    async def _end_slack_warning(self) -> None:
+        """Slack case messages are switched off, so nothing would ever end a warning."""
+        try:
+            await asyncio.to_thread(slack_thread.forget, "slack")
+        except Exception:  # noqa: BLE001
+            logger.warning("Slack delivery warning not ended", exc_info=True)
+
     async def _send_chat_for_notification(
         self,
         inv_id: Optional[str],
@@ -4125,6 +4134,8 @@ class Orchestrator:
         try:
             slack = get_settings().daemon_slack_enabled is True
             teams = is_integration_enabled("microsoft-teams")
+            if not slack:
+                await self._end_slack_warning()  # only the daemon sees this switch
             if not (slack or teams):
                 return
             # No reader check is possible on a channel: a restricted case's

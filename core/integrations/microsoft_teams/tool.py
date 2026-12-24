@@ -11,15 +11,20 @@ if _REPO_ROOT not in sys.path:
 import asyncio
 import json
 import logging
+import re
 
 import httpx
 import mcp.types as types
 
 from core.integrations._base.config import resolve
+from core.integrations._base.delivery import unsent
 from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.microsoft_teams.descriptor import MICROSOFT_TEAMS
 
 logger = logging.getLogger(__name__)
+
+# A 2xx whose body says it failed, as an older connector does.
+_FAILED_BODY = re.compile(r"fail|error|denied|invalid|rejected|exception", re.I)
 
 
 def result(data):
@@ -55,7 +60,7 @@ async def handle_call_tool(name: str, arguments: dict | None):
     config = resolve(MICROSOFT_TEAMS)
     webhook = config.get("webhook_url")
     if not webhook:
-        return result({"error": "Microsoft Teams not configured"})
+        return result({"error": "Microsoft Teams not configured", "delivery": "failed"})
 
     args = arguments or {}
 
@@ -63,7 +68,7 @@ async def handle_call_tool(name: str, arguments: dict | None):
         title = args.get("title")
         msg = args.get("message")
         if not title or not msg:
-            return result({"error": "title and message required"})
+            return result({"error": "title and message required", "delivery": "failed"})
 
         sev = args.get("severity", "medium")
         colors = {
@@ -106,11 +111,25 @@ async def handle_call_tool(name: str, arguments: dict | None):
                 },
                 timeout=30,
             )
-            if resp.status_code == 200:
-                return result({"success": True, "title": title})
-            return result({"error": f"HTTP {resp.status_code}"})
         except Exception as e:
-            return result({"error": str(e)})
+            return result(unsent(e, "Microsoft Teams"))
+        # Any 2xx is accepted (a Workflows webhook answers 202), unless the body
+        # describes a failure. "delivery": failed, it was not sent; unknown, it may have been.
+        if not 200 <= resp.status_code < 300:
+            return result(
+                {
+                    "error": f"Teams refused the message: HTTP {resp.status_code}",
+                    "delivery": "failed",
+                }
+            )
+        if _FAILED_BODY.search(resp.text[:2000]):
+            return result(
+                {
+                    "error": f"Teams answered HTTP {resp.status_code} but said it failed",
+                    "delivery": "failed",
+                }
+            )
+        return result({"success": True, "title": title})
 
     return result({"error": f"Unknown tool: {name}"})
 

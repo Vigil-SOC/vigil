@@ -321,6 +321,30 @@ class ConfigService:
                         type(e).__name__,
                     )
 
+            # A changed value that sending uses ends the chat warning: the old
+            # failure no longer describes the connection. The Teams tenant ID
+            # is not used to send.
+            if integration_id in ("slack", "microsoft-teams") and (
+                credential_changed
+                or (
+                    integration_id == "slack"
+                    and action == "update"
+                    and (old_config or {}).get("default_channel")
+                    != config.get("default_channel")
+                )
+            ):
+                from core.cases import slack_thread
+
+                try:
+                    with session.begin_nested():
+                        slack_thread.forget(integration_id, session)
+                except Exception as e:  # noqa: BLE001 - never fails the save
+                    logger.warning(
+                        "Chat warning for %s not ended: %s",
+                        integration_id,
+                        type(e).__name__,
+                    )
+
             # An RSS feed pointed somewhere else starts with an empty cache. Only
             # RSS writes these rows, so for any other integration this is a no-op.
             if old_config and (old_config or {}).get("url") != config.get("url"):

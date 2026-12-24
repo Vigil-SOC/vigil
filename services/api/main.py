@@ -61,6 +61,7 @@ from core.platform.monitoring import (
     require_metrics_token,
 )
 from core.response.containment import register as register_ceiling_cap
+from core.cases.slack_thread import register as register_chat_delivery
 from core.storage.connection import MissingPostgresPasswordError
 from core.telemetry import configure_logging, init_telemetry
 from core.version import __version__
@@ -274,6 +275,7 @@ register_budget_notice()
 register_medic_notices()
 register_indicator_notices()
 register_ceiling_cap()
+register_chat_delivery()
 
 # The OAuth authorization server at the host root (#4787). Inside CSRF, which
 # exempts its unprefixed /token, /register and /revoke, and outside the app's
