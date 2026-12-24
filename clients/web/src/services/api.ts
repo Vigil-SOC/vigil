@@ -504,6 +504,14 @@ export const casesApi = {
   closeCase: (id: string, data: Omit<Schema<'ClosureInfo'>, 'take_ownership'> & { take_ownership?: boolean }) =>
     api.post<Schema<'CaseCloseResponse'>>(`/cases/${id}/close`, data),
 
+  /** A person's Keep or Change to an agent's challenge (#7006); a 409 carries the answer that stands. */
+  answerChallenge: (id: string, data: Schema<'ChallengeAnswerRequest'>) =>
+    api.post<Schema<'ChallengeAnswerResponse'>>(`/cases/${encodeURIComponent(id)}/challenge/answer`, data),
+
+  /** The runs a close of the case would stop now: the read the close itself makes. */
+  closeStops: (id: string) =>
+    api.get<Schema<'CaseCloseStopsResponse'>>(`/cases/${encodeURIComponent(id)}/close-stops`),
+
   /** The disposition block a close now would append. Read-only; not a reason. */
   closureDispositions: (id: string) =>
     api.get<Schema<'ClosureDispositionsResponse'>>(`/cases/${encodeURIComponent(id)}/closure-dispositions`),

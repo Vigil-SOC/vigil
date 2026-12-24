@@ -3456,12 +3456,27 @@ _CHALLENGE_RANK = 3.5
 CHALLENGE_GROUP = "challenge"
 
 
+def merged_homes() -> Dict[str, str]:
+    """Each merged case's surviving case: its last merge's target, followed on."""
+    merges = _merges()
+    homes: Dict[str, str] = {}
+    for source in merges:
+        current, seen = source, {source}
+        while current in merges and (to := merges[current][-1][1]) not in seen:
+            seen.add(to)
+            current = to
+        homes[source] = current
+    return homes
+
+
 def _challenge_entries(
     wanted: Optional[str],
 ) -> tuple[List[Dict[str, Any]], set[str]]:
-    """One open_case item per case with an open challenge, whatever runs or asks
-    it holds, and the ids of those the caller can't read: each of those gives
-    the placeholder line instead. Nothing ends one yet: answering is #7006's."""
+    """One open_case item per open challenge, whatever runs or asks its case
+    holds, and the ids of those the caller can't read: each of those gives the
+    placeholder line instead. An answer ends one (#7006). A merged case's is
+    listed against the surviving case and names the source (D32, D33); it is
+    answered on the source."""
     from core.cases.closure import conclusion_author, open_challenge
     from core.storage.models import CaseClosureInfo
 
@@ -3470,27 +3485,45 @@ def _challenge_entries(
             Case, Case.case_id == CaseClosureInfo.case_id
         )
         query = query.filter(CaseClosureInfo.challenge.isnot(None))
-        if wanted:
-            query = query.filter(CaseClosureInfo.case_id == wanted)
         found = {
             closure.case_id: (challenge, title, conclusion_author(closure))
             for closure, title in query
             if (challenge := open_challenge(closure)) is not None
         }
-    hidden, _readers = _restricted_cases(set(found))
+    homes = (
+        {source: home for source, home in merged_homes().items() if source in found}
+        if found
+        else {}
+    )
+    if wanted:
+        found = {
+            cid: one for cid, one in found.items() if homes.get(cid, cid) == wanted
+        }
+    titles: Dict[str, str] = {}
+    if homes:
+        with get_db_manager().session_scope() as session:
+            titles = dict(
+                session.query(Case.case_id, Case.title).filter(
+                    Case.case_id.in_(set(homes.values()))
+                )
+            )
+    hidden, _readers = _restricted_cases(set(found) | set(homes.values()))
     items: List[Dict[str, Any]] = []
+    hidden_ids: set[str] = set()
     for case_id, (challenge, title, author) in found.items():
+        home = homes.get(case_id, case_id)
         created = str(challenge.get("raised_at") or "")
         item: Dict[str, Any] = {
             "kind": "open_case",
             "group": CHALLENGE_GROUP,
             "source_id": case_id,
-            "title": title or case_id,
+            "title": (titles.get(home) if home != case_id else title) or home,
             "reason": "",
             "created_at": created,
             "reversibility": REVERSIBLE,
-            "case_id": case_id,
-            "case_ids": [case_id],
+            "case_id": home,
+            # The surviving case only, so it counts once (as #6970's alarms).
+            "case_ids": [home],
             "finding_id": None,
             "run_id": challenge.get("run_id"),
             "checkpoint_id": None,
@@ -3498,8 +3531,9 @@ def _challenge_entries(
             "hypotheses": [],
             "_ord": (_CHALLENGE_RANK, created or "\uffff", case_id),
         }
-        if case_id in hidden:
+        if case_id in hidden or home in hidden:
             # The line a hidden ask gets: no case, run, group or words.
+            hidden_ids.update(c for c in (case_id, home) if c in hidden)
             item.update(
                 group=None,
                 source_id=f"restricted-challenge-{len(items)}",
@@ -3517,9 +3551,47 @@ def _challenge_entries(
         who = author
         would = str(challenge.get("conclusion") or "").replace("_", " ")
         # Short enough for a Home card's two lines; the evidence is on the case.
-        item["reason"] = f"Challenged: {who}'s {was}. An agent would conclude {would}"
+        merged = f" on {case_id}, merged here" if home != case_id else ""
+        item["reason"] = (
+            f"Challenged{merged}: {who}'s {was}. An agent would conclude {would}"
+        )
         items.append(item)
-    return items, set(found) & hidden
+    return items, hidden_ids
+
+
+def carried_challenges(session, case_id: str) -> List[Dict[str, Any]]:
+    """Open challenges on cases merged into ``case_id`` that the caller can
+    read, for its page (#7006). Each is answered on its source."""
+    from core.auth.permissions import may_read_case
+    from core.cases.closure import open_challenge
+    from core.storage.models import CaseClosureInfo
+
+    rows = (
+        session.query(CaseClosureInfo, Case)
+        .join(Case, Case.case_id == CaseClosureInfo.case_id)
+        .filter(CaseClosureInfo.challenge.isnot(None))
+        .filter(CaseClosureInfo.case_id != case_id)
+        .all()
+    )
+    rows = [(c, case) for c, case in rows if open_challenge(c) is not None]
+    if not rows:
+        return []
+    homes = merged_homes()
+    carried = []
+    for closure, source in rows:
+        if homes.get(source.case_id) != case_id or not may_read_case(source):
+            continue
+        challenge = closure.challenge
+        carried.append(
+            {
+                "case_id": source.case_id,
+                "title": source.title or source.case_id,
+                "conclusion": challenge.get("conclusion"),
+                "stood_category": (challenge.get("stood") or {}).get("category"),
+                "raised_at": challenge.get("raised_at"),
+            }
+        )
+    return carried
 
 
 # A Jira issue of an open case resolved, and a close prepared for a person (#6942):

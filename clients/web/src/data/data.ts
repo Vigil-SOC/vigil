@@ -110,6 +110,8 @@ export interface CaseRow {
   handoff?: Schema<'CaseHandoffView'> | null
   /** A confirmed attack's alarm and where it stands; read on the case page only. Null when none. */
   alarm?: Schema<'CaseAlarmView'> | null
+  /** Open challenges on cases merged into this one, each answered there (#7006); case page only. */
+  carriedChallenges?: Schema<'CarriedChallenge'>[]
   /** True when the case is restricted and its owner isn't a reader. */
   ownerCannotRead?: boolean | null
   /** Restricted: only ``readers`` (principal ids) and members of ``readerTeams`` (team ids) open it. */

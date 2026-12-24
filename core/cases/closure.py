@@ -202,8 +202,8 @@ class ChallengeOpen(ConclusionStands):
             author,
             message=f"A challenge to a person's conclusion on this case ({category}, "
             f"by {author}) is open, so no agent may close the case until a person "
-            f"answers it. Add any new evidence with {CHALLENGE_TOOL}. Nothing was "
-            "changed.",
+            "answers it; a person answers it on the case's page in the console. "
+            f"Add any new evidence with {CHALLENGE_TOOL}. Nothing was changed.",
         )
 
 
@@ -213,6 +213,12 @@ class ChallengeRefused(Exception):
     def __init__(self, message: str, code: str):
         super().__init__(message)
         self.message, self.code = message, code
+
+
+# A person's answers to a challenge (#7006).
+ANSWER_KEEP = "keep"
+ANSWER_CHANGE = "change"
+ANSWER_NO_LONGER_HOLDS = "no_longer_holds"
 
 
 def open_challenge(closure) -> Optional[dict]:
@@ -240,6 +246,9 @@ __all__: Sequence[str] = (
     "CHANNEL_AGENT",
     "CHANNEL_COOKIE",
     "CHANNEL_JIRA",
+    "ANSWER_CHANGE",
+    "ANSWER_KEEP",
+    "ANSWER_NO_LONGER_HOLDS",
     "CHALLENGE_TOOL",
     "CLOSURE_OUTCOMES",
     "ChallengeOpen",
