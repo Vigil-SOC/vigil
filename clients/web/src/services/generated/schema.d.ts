@@ -3444,7 +3444,7 @@ export interface paths {
          * Change Case Readers
          * @description Add or remove readers on a restricted case. Beta.
          *
-         *     Removing is open to any principal holding cases.write. Adding needs a person
+         *     Removing is open to any principal holding cases.restrict. Adding needs a person
          *     acting directly (a person must do this). The list may not end empty.
          */
         patch: operations["patch_api_cases_case_id_readers"];
@@ -3542,7 +3542,7 @@ export interface paths {
          * Restrict Case
          * @description Restrict an open case to the named readers. Beta.
          *
-         *     Any principal holding cases.write that can read the case may restrict it.
+         *     Any principal holding cases.restrict that can read the case may restrict it.
          *     The list is taken whole; an empty one is refused. A service account is
          *     named only by itself, when it is the one restricting.
          */
@@ -11923,7 +11923,7 @@ export interface paths {
          * Change Case Readers
          * @description Add or remove readers on a restricted case. Beta.
          *
-         *     Removing is open to any principal holding cases.write. Adding needs a person
+         *     Removing is open to any principal holding cases.restrict. Adding needs a person
          *     acting directly (a person must do this). The list may not end empty.
          */
         patch: operations["patch_api_v1_cases_case_id_readers"];
@@ -11942,7 +11942,7 @@ export interface paths {
          * Restrict Case
          * @description Restrict an open case to the named readers. Beta.
          *
-         *     Any principal holding cases.write that can read the case may restrict it.
+         *     Any principal holding cases.restrict that can read the case may restrict it.
          *     The list is taken whole; an empty one is refused. A service account is
          *     named only by itself, when it is the one restricting.
          */
