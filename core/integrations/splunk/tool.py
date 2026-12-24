@@ -33,10 +33,10 @@ try:
 except ImportError:
     pass
 
-from core.integrations._base.config import missing, resolve
+from core.integrations._base.config import resolve
 from core.integrations._base.failure_kind import typed_error
 from core.integrations._base.stdio import serve_stdio, tool_server
-from core.integrations.splunk.descriptor import SPLUNK, SPLUNK_SELFHOSTED_REQUIRED
+from core.integrations.splunk.descriptor import SPLUNK, splunk_missing
 
 logger = logging.getLogger(__name__)
 
@@ -74,30 +74,19 @@ def result(data):
 # is stored, so an env-only deployment keeps working.
 def get_splunk_service():
     try:
-        from core.integrations.splunk.client import SplunkService
+        from core.integrations.splunk.client import service_from
 
         config = resolve(SPLUNK, INSTANCE)
-        # All three, not just the URL: the REST login posts username and password,
-        # so a URL alone builds a client whose every search fails at auth, which
-        # reads as "search failed" rather than "not configured". The old
-        # ${SPLUNK_*} placeholders held the server dormant until all three were
-        # set; this keeps that line now that Settings can supply them.
-        absent = missing(config, *SPLUNK_SELFHOSTED_REQUIRED)
+        # A way to sign in, not just the URL: a URL alone builds a client whose
+        # every search fails at auth, which reads as "search failed" rather than
+        # "not configured".
+        absent = splunk_missing(config)
         if absent:
             # DEBUG, not INFO: an unconfigured install reaches here on every
             # call. Field names only, never what was found.
             logger.debug("Splunk not configured: missing %s", ", ".join(absent))
             return None
-        # resolve() has already coerced verify_ssl: "false" is False and unset is
-        # True (the descriptor's default).
-        return SplunkService(
-            server_url=config["server_url"],
-            username=config["username"],
-            password=config["password"],
-            verify_ssl=config["verify_ssl"],
-            ca_cert_path=config.get("ca_cert_path"),
-            integration_id=INSTANCE or SPLUNK.id,
-        )
+        return service_from(config, INSTANCE or SPLUNK.id)
     except Exception as exc:  # noqa: BLE001
         # A DB, decrypt or descriptor failure must not read as "not configured":
         # that silence is how #1113 went undiagnosed. The class name only: a
@@ -250,7 +239,7 @@ def _read_indexes(service) -> dict:
             if str(c.get("disabled")).lower() not in ("1", "true"):
                 catalogue[e.get("name")] = c
     except Exception as exc:  # noqa: BLE001
-        if not service.session_key:  # login or transport failed: a search would too
+        if not service.signed_in:  # login or transport failed: a search would too
             raise
         logger.info("Splunk index catalogue unread: %s", exc)
     try:
@@ -432,7 +421,7 @@ def _in_scope(index: str, patterns: list) -> bool:
 
 def _scope_note(splunk) -> str:
     """What an index-less search ran against, for an empty result (#6492)."""
-    defaults = splunk.default_indexes(splunk.username)
+    defaults = splunk.default_indexes(splunk.current_user())
     if _held_indexes is None:
         _telemetry_summary()  # kept once read; a failure is retried at most once a minute
     held = _held_indexes

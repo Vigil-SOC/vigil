@@ -19,10 +19,10 @@ MARKER = "mcp.bundled_defaults_carryover"
 
 
 def _splunk_configured() -> bool:
-    from core.integrations._base.config import missing, resolve
-    from core.integrations.splunk.descriptor import SPLUNK, SPLUNK_SELFHOSTED_REQUIRED
+    from core.integrations._base.config import resolve
+    from core.integrations.splunk.descriptor import SPLUNK, splunk_missing
 
-    return not missing(resolve(SPLUNK), *SPLUNK_SELFHOSTED_REQUIRED)
+    return not splunk_missing(resolve(SPLUNK))
 
 
 def _rules_fetched() -> bool:

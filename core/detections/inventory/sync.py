@@ -1187,8 +1187,8 @@ def _sync_splunk() -> tuple[SourceReport, Optional[Dict[str, Any]]]:
     The config comes back only when the sync succeeded, for Sees.
     """
     from core.config import load_integrations_config
-    from core.integrations._base.config import missing, resolve
-    from core.integrations.splunk.descriptor import SPLUNK, SPLUNK_SELFHOSTED_REQUIRED
+    from core.integrations._base.config import resolve
+    from core.integrations.splunk.descriptor import SPLUNK, splunk_missing
 
     try:
         integrations = load_integrations_config()
@@ -1207,7 +1207,7 @@ def _sync_splunk() -> tuple[SourceReport, Optional[Dict[str, Any]]]:
                 None,
             )
         config = resolve(SPLUNK)
-        absent = missing(config, *SPLUNK_SELFHOSTED_REQUIRED)
+        absent = splunk_missing(config)
         if absent:
             return SourceReport(source=splunk.SOURCE, skipped=f"no {absent[0]}"), None
         report = sync_source(splunk.SOURCE, splunk.read_splunk(config))
