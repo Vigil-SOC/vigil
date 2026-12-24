@@ -1337,18 +1337,16 @@ class ApprovalService:
                 (row.parameters or {}).get("undoes"),
                 with_for_update=True,
             )
-            # An original already marked undone has had its note.
-            if (
-                original is not None
-                and original.status == ActionStatus.EXECUTED.value
-                and not (original.execution_result or {}).get("undone_by")
-            ):
-                original.execution_result = {
-                    **(original.execution_result or {}),
-                    "state": state,
-                    "undone_by": action_id,
-                    "undone_at": now.isoformat(),
-                }
+            if original is not None and original.status == ActionStatus.EXECUTED.value:
+                # One note per confirmed undo row (its own state, locked above);
+                # the original keeps the first undo that marked it.
+                if not (original.execution_result or {}).get("undone_by"):
+                    original.execution_result = {
+                        **(original.execution_result or {}),
+                        "state": state,
+                        "undone_by": action_id,
+                        "undone_at": now.isoformat(),
+                    }
                 session.flush()
                 write_undo_note(session, original, row, now)
             session.flush()
