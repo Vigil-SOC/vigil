@@ -6797,7 +6797,7 @@
                 "type": "null"
               }
             ],
-            "description": "failed_step: whether the caller may Run again or Mark dealt with it (the decide permission, a person). Absent on a closed case's item.",
+            "description": "failed_step or released_outside: whether the caller may Run again, Mark dealt with, Leave it released or Contain it again (the decide permission, a person). Absent on a closed case's item.",
             "title": "Can Decide"
           },
           "can_reject": {
@@ -6869,7 +6869,7 @@
           },
           "closed_case": {
             "default": false,
-            "description": "failed_step: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.",
+            "description": "failed_step or released_outside: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.",
             "title": "Closed Case",
             "type": "boolean"
           },
@@ -6972,7 +6972,7 @@
             "description": "A jira_resolution open_case: each Jira issue of the case, the close its resolutions prepare, and what is unsettled on the case."
           },
           "kind": {
-            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject. failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with).",
+            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject. failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with). released_outside: a confirmed containment the tool shows released that Vigil did not release, or that the tool no longer has by its own ID; its source_id is the act. Answered with Leave it released or Contain it again (POST /approvals/{source_id}/released-outside).",
             "enum": [
               "approval",
               "checkpoint",
@@ -6980,10 +6980,23 @@
               "parked",
               "blocked",
               "open_case",
-              "failed_step"
+              "failed_step",
+              "released_outside"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "proposed_again_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "released_outside: a person's proposal to contain it again that still waits; Contain it again is not offered while it does.",
+            "title": "Proposed Again Id"
           },
           "reason": {
             "title": "Reason",
@@ -7064,7 +7077,9 @@
                   "failed",
                   "owed",
                   "unconfirmed",
-                  "interrupted"
+                  "interrupted",
+                  "released",
+                  "gone"
                 ],
                 "type": "string"
               },
@@ -7072,7 +7087,7 @@
                 "type": "null"
               }
             ],
-            "description": "failed_step: what went wrong: it failed; its release is owed; the tool never confirmed it; or it was set going and never answered.",
+            "description": "failed_step: what went wrong: it failed; its release is owed; the tool never confirmed it; or it was set going and never answered. released_outside: the tool shows it released, or no longer has it by its ID (gone: Vigil can't tell whether it was released).",
             "title": "Step"
           },
           "step_score": {
@@ -7319,6 +7334,93 @@
           "count"
         ],
         "title": "NeedsYouResponse",
+        "type": "object"
+      },
+      "OutsideAnswer": {
+        "properties": {
+          "action_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "contain_again: the proposal it made.",
+            "title": "Action Id"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "left_released",
+              "contain_again"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "by",
+          "at",
+          "why"
+        ],
+        "title": "OutsideAnswer",
+        "type": "object"
+      },
+      "OutsideAnswerRequest": {
+        "properties": {
+          "answer": {
+            "description": "leave_released: the act stays no longer in force and the item ends; a reason is required. contain_again: proposes the act on the same target as a person's own ask, through the same gates as any proposal.",
+            "enum": [
+              "leave_released",
+              "contain_again"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "why": {
+            "default": "",
+            "description": "Kept with who and when. Required for leave_released.",
+            "maxLength": 2000,
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "title": "OutsideAnswerRequest",
+        "type": "object"
+      },
+      "OutsideAnswerResponse": {
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/OutsideAnswer"
+          },
+          "recorded": {
+            "description": "False when another person answered first: answer is theirs, the one that stands.",
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "answer",
+          "recorded"
+        ],
+        "title": "OutsideAnswerResponse",
         "type": "object"
       },
       "PendingActionResponse": {
@@ -10220,6 +10322,80 @@
           }
         },
         "summary": "Reject Action",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
+    "/api/v1/approvals/{action_id}/released-outside": {
+      "post": {
+        "operationId": "post_api_v1_approvals_action_id_released-outside",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "title": "Action Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutsideAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutsideAnswerResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Not a person in the console: an agent or MCP client cannot answer."
+          },
+          "409": {
+            "description": "Not a released-outside item waiting on a person, its case is closed, or a proposal to contain it again already waits."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Answer Released Outside",
         "tags": [
           "approvals"
         ]

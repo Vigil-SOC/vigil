@@ -53,6 +53,11 @@ RESERVED_TYPES = frozenset(
         "lead",
         "run_retried",
         "request_not_run",
+        "containment_released_outside",
+        "containment_gone",
+        "containment_in_force_again",
+        "containment_checks_failing",
+        "containment_checks_working",
     }
 )
 

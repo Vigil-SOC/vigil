@@ -584,6 +584,9 @@ def read(config, args) -> dict:
     if bad:
         return {"error": bad, "state": "failed", "hold": hold}
     entry = holds.get(hold)
+    if entry is None:
+        # Asked by its ID, the policy has no such hold now (#7014).
+        return {"success": True, "state": "gone", "hold": hold, "entry_present": False}
     slow = clause_of(entry) is not None
     expr = expr_of(entry)
     what = entry_of(expr) if expr else {}
