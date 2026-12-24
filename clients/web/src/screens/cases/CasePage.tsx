@@ -104,7 +104,7 @@ import {
   integrationsHref,
 } from './caseFold'
 import './cases.css'
-import { CLOSURE_CATEGORIES, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
+import { CLOSURE_CATEGORIES, closureLabel, storedCategory, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
@@ -533,7 +533,7 @@ function JiraNeed({ jira, onClose, onKeepOpen }: {
           </>
         )}
       </dl>
-      {!prepared.category && prepared.note && <p className="needs-why">{prepared.note}</p>}
+      {!closureCategoryOf(prepared.category) && prepared.note && <p className="needs-why">{prepared.note}</p>}
       {(onClose || onKeepOpen) && (
         <div className="needs-actions">
           {onClose && <button type="button" className="btn primary" disabled={keeping} onClick={() => onClose(prepared)}>Close</button>}
@@ -2167,7 +2167,7 @@ export function CasePage({
       key={closure.challenge.raised_at ?? ''}
       caseId={id}
       challenge={closure.challenge}
-      standing={closure.closure_category}
+      standing={storedCategory(closure)}
       standingBy={closure.closed_by}
       closed={closed}
       canAnswer={canWrite}
@@ -2246,7 +2246,8 @@ export function CasePage({
     setNote('')
     setMoved(null)
     const sent = body ?? {
-      closure_category: closure!.closure_category as ClosureCategory,
+      closure_category: closure!.closure_category as Schema<'ClosureInfo'>['closure_category'],
+      ...(closure!.outcome ? { outcome: closure!.outcome as ClosureCategory } : {}),
       evidence_opened: evidenceOpened,
       expected: seenClose,
     }
@@ -2623,7 +2624,7 @@ export function CasePage({
                           {closure?.person_conclusion && (
                             <label className="case-reopen-holds">
                               <input type="checkbox" checked={noLongerHolds} onChange={(e) => setNoLongerHolds(e.target.checked)} disabled={busy} />
-                              <span>The conclusion no longer holds: clear {CLOSURE_CATEGORIES.find((item) => item.value === closure.closure_category)?.label ?? closure.closure_category}, by {closure.closed_by}. Unticked, it stays on the reopened case.{openChallenge && ' Ticked, this answers the agent’s challenge to it, with your reason.'}</span>
+                              <span>The conclusion no longer holds: clear {closureLabel(storedCategory(closure))}, by {closure.closed_by}. Unticked, it stays on the reopened case.{openChallenge && ' Ticked, this answers the agent’s challenge to it, with your reason.'}</span>
                             </label>
                           )}
                         </ReopenPanel>
@@ -2839,7 +2840,7 @@ export function CasePage({
             evidenceOpened={evidenceOpened}
             expected={c ? { status: c.stored.status } : undefined}
             challenge={openChallenge}
-            standing={closure?.closure_category}
+            standing={storedCategory(closure) || undefined}
             onIndicatorsWritten={onFeedWrite}
             onClose={() => setClosing(false)}
             onClosed={() => { void loadNeeds(); afterClose(); onChanged() }}
@@ -2853,7 +2854,7 @@ export function CasePage({
             onStale={onChanged}
             title="Disagree · close it as"
             challenge={openChallenge}
-            standing={closure?.closure_category}
+            standing={storedCategory(closure) || undefined}
             onIndicatorsWritten={onFeedWrite}
             onClose={() => setDisagreeing(false)}
             onClosed={() => { setAssessed('Disagreed'); afterClose(); onChanged() }}

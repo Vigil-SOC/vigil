@@ -1554,28 +1554,28 @@ def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[s
 
 
 # The verdicts that close a case where the run may act: (category, false-positive
-# cause, step label, what the activity calls the close). A dismissal closes it as a
-# false positive, the alert not the attack it looked like; ``benign`` was real,
-# authorised activity, so ``expected``, while ``false_positive`` names no cause.
-# A blocked attempt was a real attack that failed: resolved, with no cause.
+# cause, step label, what the activity calls the close). Each closes with the
+# outcome it found (#7007): ``benign`` was real, authorised activity, so expected
+# activity; ``false_positive`` is a false alarm, the alert not the attack it
+# looked like; a blocked attempt was a real attack that failed. None names a cause.
 CLOSES: Dict[str, Tuple[ClosureCategory, Optional[FalsePositiveCause], str, str]] = {
     "benign": (
-        ClosureCategory.FALSE_POSITIVE,
-        FalsePositiveCause.EXPECTED,
+        ClosureCategory.EXPECTED_ACTIVITY,
+        None,
         DISMISSAL,
         "Closed as expected activity: the investigation concluded benign",
     ),
     "false_positive": (
-        ClosureCategory.FALSE_POSITIVE,
+        ClosureCategory.FALSE_ALARM,
         None,
         DISMISSAL,
-        "Closed as a false positive: the investigation concluded false_positive",
+        "Closed as a false alarm: the investigation concluded false_positive",
     ),
     "blocked_attempt": (
-        ClosureCategory.RESOLVED,
+        ClosureCategory.ATTACK_BLOCKED,
         None,
         BLOCKED_ATTEMPT,
-        "Closed as resolved: the investigation verified a blocked attempt",
+        "Closed as attack blocked: the investigation verified a blocked attempt",
     ),
 }
 
@@ -1811,7 +1811,7 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     # A blocked attempt says no response remains; work left on the case says
     # otherwise. A precautionary identity response it proposed holds the close
     # until each ask is confirmed done (#6153). The asks themselves stand untouched.
-    if category is ClosureCategory.RESOLVED and not held:
+    if category is ClosureCategory.ATTACK_BLOCKED and not held:
         if update.proposed_actions:
             try:
                 held = _unverifiable(case_id, run_id, update.proposed_actions)
@@ -1893,7 +1893,7 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     except Exception:  # noqa: BLE001 — close_held read it a moment ago
         passed = None
     details: Dict[str, Any] = {}
-    if category is ClosureCategory.RESOLVED and update.proposed_actions:
+    if category is ClosureCategory.ATTACK_BLOCKED and update.proposed_actions:
         details["action_ids"] = _required_actions(_run_activities(case_id, run_id))
         closed_text = RESPONSE_CLOSED if details["action_ids"] else IN_FORCE_CLOSED
     closed_text, notes = _name_resolution(
@@ -1963,7 +1963,7 @@ def _conclusion_held(
     none, or unread: the close checks again under the lock."""
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import standing_conclusion
-    from core.cases.closure import conclusion_author, open_challenge
+    from core.cases.closure import conclusion_author, open_challenge, same_conclusion
     from core.storage.models import CaseClosureInfo
 
     try:
@@ -1979,7 +1979,7 @@ def _conclusion_held(
     except Exception:  # noqa: BLE001
         logger.exception("could not read the conclusion of case %s", case_id)
         return None
-    if stands and stands["closure_category"] != category.value:
+    if stands and not same_conclusion(category.value, stands["closure_category"]):
         return stands
     return None
 
@@ -1993,7 +1993,7 @@ def _left_open_by_conclusion(
 ) -> None:
     from core.cases.closure import CHALLENGE_TOOL
 
-    standing = stands["closure_category"].replace("_", " ")
+    standing = (stands.get("outcome") or stands["closure_category"]).replace("_", " ")
     challenged = bool(stands.pop("challenge", False))
     said = (
         f"a challenge to a person's {standing}, by {stands['closed_by']}, is open "

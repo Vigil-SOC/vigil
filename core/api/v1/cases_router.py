@@ -79,7 +79,14 @@ from core.cases.case_status import (
     record_status_change,
     status_change,
 )
-from core.cases.closure import PERSON_CHANNELS, ClosureCategory, FalsePositiveCause
+from core.cases.closure import (
+    PERSON_CHANNELS,
+    ClosureCategory,
+    FalsePositiveCause,
+    api_closure,
+    requested_category,
+    same_conclusion,
+)
 from core.cases.closure_block import preview_closure_block
 from core.cases.combined_state import queue_item
 from core.cases.linked_entities import finding_entities
@@ -317,6 +324,9 @@ class ClosureInfo(BaseModel):
     """
 
     closure_category: ClosureCategory
+    # The exact one of the six outcomes, stored in place of the old word above,
+    # which it must agree with (#7007). Omitted stores ``closure_category`` as sent.
+    outcome: Optional[ClosureCategory] = None
     root_cause: Optional[str] = None
     lessons_learned: Optional[str] = None
     recommendations: Optional[str] = None
@@ -1618,11 +1628,15 @@ def close_case(
     case = case if isinstance(case, dict) else CaseSchema.dump(case)
     if data.expected and (conflicts := _stale_fields(session, case, data.expected)):
         return _conflict_response(conflicts)
+    try:
+        category = requested_category(data.closure_category, data.outcome)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
     closure = CaseWorkflowService().close_case(
         session,
         case_id,
-        closure_category=data.closure_category,
+        closure_category=category,
         closed_by=current_user.username,
         root_cause=data.root_cause,
         lessons_learned=data.lessons_learned,
@@ -1652,13 +1666,12 @@ def close_case(
     # A person's close sends again even on a closed case, to redo a failed update.
     elastic_alert_sync.queue(session, case_id, current_user.username)
     # A person's conclusion stood over this one's (#7004).
-    stood = data.closure_category not in (
-        ClosureCategory.UNSPECIFIED,
-        closure.closure_category,
+    stood = category is not ClosureCategory.UNSPECIFIED and not same_conclusion(
+        category.value, closure.closure_category
     )
     return {
         "success": True,
-        "closure": CaseClosureInfoSchema.dump(closure),
+        "closure": api_closure(CaseClosureInfoSchema.dump(closure)),
         **(
             {"standing_conclusion": standing_conclusion(session, case_id)}
             if stood
