@@ -41,6 +41,7 @@ from core.cases import (
     case_readers,
     case_records_service,
     elastic_alert_sync,
+    jira_readback,
 )
 from core.cases.agent_closure import title_edited_activity
 from core.cases.assignee import (
@@ -113,6 +114,7 @@ from core.storage.schemas.case_api import (
     CaseIOCBulkResponse,
     CaseIOCExportResponse,
     CaseIOCListResponse,
+    CaseKeepOpenResponse,
     CaseLinkedFinding,
     CaseListResponse,
     CaseMergeResponse,
@@ -744,10 +746,15 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
             session, case_id
         )
         case["carried_challenges"] = carried_challenges(session, case_id)
+    # Past the read check above: a case the caller can't read never gets here.
+    case["jira"] = jira_readback.tickets(session, case_id) if session else []
     if data_service.is_demo_mode():
-        from core.findings.demo_reads import linked_findings, load_demo
+        from core.findings.demo_reads import demo_jira, linked_findings, load_demo
 
-        findings, _cases = load_demo()
+        findings, cases = load_demo()
+        sample = demo_jira(cases)
+        if sample and sample[0] == case_id:
+            case["jira"] = sample[1]["issues"]
         case["linked_findings"] = linked_findings(case.get("finding_ids"), findings)
     else:
         case["linked_findings"] = _linked_findings(session, case.get("finding_ids"))
@@ -1730,6 +1737,32 @@ def close_stops(case_id: str, session: UnitOfWorkSession):
     return {
         "runs": [{"run_id": run_id, "label": label} for run_id, label in runs.items()]
     }
+
+
+@router.post(
+    "/{case_id}/jira/keep-open",
+    dependencies=_CASES_WRITE,
+    response_model=CaseKeepOpenResponse,
+)
+def keep_jira_open(
+    case_id: str,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
+    """Keep the case open against Jira's resolution (#6942).
+
+    Clears the case's Jira item in Needs you until Jira has a new resolution, and
+    stores who and when. Refused with 409 when no issue is resolved.
+    """
+    # The read check, as a close takes it; a closed case is sealed (409).
+    if case_for_write(session, case_id, write=EDIT) is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    kept = jira_readback.keep_open(session, case_id, current_user.username)
+    if not kept:
+        raise HTTPException(
+            status_code=409, detail="No Jira issue on this case is resolved"
+        )
+    return {"success": True, "issue_keys": kept}
 
 
 @router.post(

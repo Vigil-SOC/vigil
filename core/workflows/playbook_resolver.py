@@ -107,6 +107,8 @@ INVESTIGATE_CAPABILITIES = (
     "indicator_lookup",
     # Vigil's own case write, held to the run's own case (#6686).
     "add_case_ioc",
+    # The Jira resolution on the run's own case, a source only while it stands (#6944).
+    "ticket_resolution",
     # A challenge to a person's conclusion on any case it reads (#7005). Bound by
     # id, so the plugin's needs leave it out (pluginGrants).
     "challenge_conclusion",
@@ -203,6 +205,8 @@ CAPABILITY_BOUNDS: Dict[str, Dict[str, int]] = {
     # parallel), then the command runs to the sidecar's own 30s limit. One
     # answer, so the row cap is only the bounds model's shape.
     "shell": {"timeout_ms": 120_000, "max_rows": 1},
+    # A read of the link cursors in our own Postgres, no Jira call.
+    "ticket_resolution": {"timeout_ms": 15_000, "max_rows": 20},
     # One row of our own Postgres. Its size is the record behind the alert, which
     # result_cap bounds, so the row cap is only the shape the bounds model asks for.
     "get_finding": {"timeout_ms": 15_000, "max_rows": 1},

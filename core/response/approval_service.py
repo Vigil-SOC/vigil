@@ -3067,7 +3067,10 @@ def _alarm_reason(record: Dict[str, Any]) -> str:
 
 
 def _group_entries(
-    outstanding: set[str], wanted: Optional[str], blocked: Iterable[str] = ()
+    outstanding: set[str],
+    wanted: Optional[str],
+    blocked: Iterable[str] = (),
+    every: Optional[List["_GroupedRun"]] = None,
 ) -> tuple[List[Dict[str, Any]], set[str]]:
     """One open_case item per open case, the most urgent run since it moved on.
 
@@ -3083,7 +3086,7 @@ def _group_entries(
     alarms = _alarms(wanted)
     # Runs a stored alarm rests on make no derived entry of their own (#7019).
     resting = {one for record in alarms.values() for one in record["alarm"]["runs"]}
-    every = _case_runs(wanted)
+    every = _case_runs(wanted) if every is None else every
     runs = [
         run for run in every if run.run_id not in blocked and run.run_id not in resting
     ]
@@ -3421,6 +3424,242 @@ def carried_challenges(session, case_id: str) -> List[Dict[str, Any]]:
     return carried
 
 
+# A Jira issue of an open case resolved, and a close prepared for a person (#6942):
+# after a challenge, ahead of the asks.
+_JIRA_RANK = 3.6
+JIRA_GROUP = "jira_resolution"
+
+
+def _containment_in_force(case_ids: set[str]) -> Dict[str, List[str]]:
+    """Carried-out containment not undone since, by the open case it names."""
+    from core.response.proposal_targets import undone
+
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+            .where(ApprovalActionRow.action_type.in_(CONTAINMENT_TYPES))
+            .order_by(ApprovalActionRow.created_at.asc())
+        ).scalars()
+        held = [
+            _row_to_pending(row)
+            for row in rows
+            if not (row.parameters or {}).get("undoes")
+            and (row.execution_result or {}).get("state")
+            == DONE_STATE.get(row.action_type)
+            and not undone(row.action_type, row.execution_result)
+        ]
+        lookups = _case_lookups(held, session)[:3] if held else ()
+        found: Dict[str, List[str]] = {}
+        for action in held:
+            for case_id in _case_ids_for_action(action, *lookups):
+                if case_id in case_ids:
+                    found.setdefault(case_id, []).append(action.title)
+    return found
+
+
+def _vigil_reopens(case_ids: set[str]) -> Dict[str, List[datetime]]:
+    """When each case was reopened, from the audit trail's ``case.reopen`` entries."""
+    stmt = text(
+        "SELECT payload->>'case_id', occurred_at FROM public.audit_trail"
+        " WHERE payload->>'action' = :reopen AND payload->>'case_id' IN :ids"
+    ).bindparams(bindparam("ids", expanding=True))
+    found: Dict[str, List[datetime]] = {}
+    if not case_ids:
+        return found
+    with get_db_manager().session_scope() as session:
+        for case_id, at in session.execute(
+            stmt, {"reopen": case_trail.REOPEN, "ids": sorted(case_ids)}
+        ):
+            if (when := _naive(at)) is not None:
+                found.setdefault(case_id, []).append(when)
+    return found
+
+
+def _prepared_close(links: List[tuple], mapping: Dict[str, str]) -> Dict[str, Any]:
+    """The close Jira's resolutions prepare: filled in only when every issue is
+    resolved and mapped and they agree; else empty, with the reason in ``note``."""
+    categories: Dict[str, str] = {}
+    for key, cursor in links:
+        resolution = cursor.get("resolution")
+        if not resolution:
+            return _unprepared(f"{key} is not resolved")
+        category = mapping.get(str(resolution).casefold())
+        if category is None:
+            return _unprepared(f"{key}'s resolution {resolution} is not mapped")
+        categories[key] = category
+    if len(set(categories.values())) > 1:
+        said = ", ".join(f"{k} as {c}" for k, c in categories.items())
+        return _unprepared(f"The issues' resolutions disagree: {said}")
+    said = "; ".join(
+        f"{k} as {c.get('resolution')} by {c.get('resolver') or 'unknown'}"
+        for k, c in links
+    )
+    return {
+        "category": next(iter(categories.values())),
+        "reason": f"Resolved in Jira: {said}.",
+        "note": None,
+    }
+
+
+def _unprepared(note: str) -> Dict[str, Any]:
+    return {"category": None, "reason": None, "note": note}
+
+
+def _jira_entries(
+    wanted: Optional[str],
+    outstanding: set[str],
+    every: List["_GroupedRun"],
+    blocked: Iterable[str],
+) -> tuple[List[Dict[str, Any]], set[str]]:
+    """One open_case item per open case with a Jira issue still resolved, and the
+    ids of those the caller can't read: each of those gives the placeholder line.
+
+    A run live on the case hides it, unless the run is blocked on a person. Where
+    agents may not close the case it shows at once; where they may, only while no
+    look is recorded for the resolution (``cursor["look"]``, written elsewhere).
+    A resolution a person kept open, or reopened the case after, adds nothing.
+    """
+    from core.cases import jira_readback
+    from core.cases.case_records_service import alerts_since_last_run
+    from core.integrations._base.config import resolve
+    from core.integrations.jira import resolution_map
+    from core.integrations.jira.descriptor import JIRA
+    from core.response.ceiling import close_held, finding_keys
+    from core.storage.models import CaseExternalLink
+    from core.workflows.run_bridge_router import _outstanding_response
+
+    with get_db_manager().session_scope() as session:
+        query = (
+            session.query(
+                CaseExternalLink.case_id,
+                CaseExternalLink.external_ref,
+                CaseExternalLink.cursor,
+                Case.title,
+                Case.priority,
+            )
+            .join(Case, Case.case_id == CaseExternalLink.case_id)
+            .filter(
+                CaseExternalLink.system == jira_readback.SYSTEM, Case.status != CLOSED
+            )
+            .order_by(CaseExternalLink.link_id)
+        )
+        if wanted:
+            query = query.filter(CaseExternalLink.case_id == wanted)
+        by_case: Dict[str, Dict[str, Any]] = {}
+        for case_id, key, raw, title, priority in query:
+            one = by_case.setdefault(
+                case_id, {"title": title, "priority": priority, "links": []}
+            )
+            one["links"].append((key, jira_readback.cursor_of(raw)))
+    by_case = {
+        c: one
+        for c, one in by_case.items()
+        if any(cursor.get("resolution") for _k, cursor in one["links"])
+    }
+    if not by_case:
+        return [], set()
+    blocked = set(blocked)
+    live = {
+        run.case_id
+        for run in every
+        if run.status in LIVE_RUN_STATUSES
+        and not run.origin
+        and run.run_id not in blocked
+    }
+    by_case = {c: one for c, one in by_case.items() if c not in live}
+    hidden, _readers = _restricted_cases(set(by_case))
+    mapping = resolution_map.parse(resolve(JIRA).get(resolution_map.FIELD))
+    reopens = _vigil_reopens(set(by_case) - hidden)
+    held_in_force = _containment_in_force(set(by_case) - hidden)
+    items: List[Dict[str, Any]] = []
+    unreadable: set[str] = set()
+    for case_id, one in by_case.items():
+        links = one["links"]
+        standing = []
+        for key, cursor in links:
+            if not cursor.get("resolution"):
+                continue
+            at = jira_readback.when(cursor.get("resolved_at"))
+            # A person's reopen after the resolution answers it as Keep open does.
+            if cursor.get("kept_open") or (
+                at is not None and any(r > at for r in reopens.get(case_id, ()))
+            ):
+                continue
+            standing.append((key, cursor))
+        if not standing:
+            continue
+        # Agents may close: it waits for a look no one has recorded yet. Before the
+        # read check, so a case with nothing waiting adds no placeholder either.
+        if not close_held(
+            None,
+            lambda: finding_keys(case_id=case_id),
+            priority=one["priority"],
+        ) and all(
+            c.get("look")
+            and c["look"].get("history_id") == c.get("resolution_history_id")
+            for _k, c in standing
+        ):
+            continue
+        if case_id in hidden:
+            unreadable.add(case_id)
+            continue
+        with get_db_manager().session_scope() as session:
+            unread = alerts_since_last_run(session, case_id)
+        going = sum(
+            1
+            for r in every
+            if r.case_id == case_id and r.status in LIVE_RUN_STATUSES and not r.origin
+        )
+        unsettled = [f"{going} run{'' if going == 1 else 's'} still going"] * bool(
+            going
+        )
+        if case_id in outstanding and (said := _outstanding_response(case_id)):
+            unsettled.append(said[0].upper() + said[1:])
+        unsettled += [
+            f"Containment in force: {t}" for t in held_in_force.get(case_id, [])
+        ]
+        if unread:
+            unsettled.append(
+                f"{unread} alert{'' if unread == 1 else 's'} since the last run"
+            )
+        ticks = [jira_readback.when(c.get("resolved_at")) for _k, c in standing]
+        started = max((t for t in ticks if t), default=None)
+        created = _iso_utc(started) if started else ""
+        key, cursor = standing[0]
+        reason = (
+            f"Jira {key} resolved as {cursor['resolution']} by "
+            f"{cursor.get('resolver') or 'unknown'}"
+            if len(standing) == 1
+            else f"Jira resolved {len(standing)} issues of this case"
+        )
+        items.append(
+            {
+                "kind": "open_case",
+                "group": JIRA_GROUP,
+                "source_id": case_id,
+                "title": one["title"] or case_id,
+                "reason": reason,
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": case_id,
+                "case_ids": [case_id],
+                "finding_id": None,
+                "run_id": None,
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "jira": {
+                    "issues": [jira_readback.ticket_view(k, c) for k, c in links],
+                    "prepared": _prepared_close(links, mapping),
+                    "unsettled": unsettled,
+                },
+                "_ord": (_JIRA_RANK, created or "\uffff", case_id),
+            }
+        )
+    return items, unreadable
+
+
 def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:
     """Pending asks, and every pending or approved row, from one read.
 
@@ -3574,8 +3813,13 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         rank = parked.pop("_rank", _ASK_RANK)
         parked["_ord"] = (rank, started or "\uffff", parked["source_id"])
         items.append(parked)
-    entries, hidden_entries = _group_entries(outstanding, wanted, blocked)
+    every = _case_runs(wanted)
+    entries, hidden_entries = _group_entries(outstanding, wanted, blocked, every)
     items.extend(entries)
+    # A resolved Jira issue on an open case, a close prepared for a person (#6942).
+    resolved, hidden_jira = _jira_entries(wanted, outstanding, every, blocked)
+    items.extend(resolved)
+    hidden_entries |= hidden_jira
     # Open challenges, even while a run works the case (#7005).
     challenged, hidden_challenges = _challenge_entries(wanted)
     hidden_entries |= hidden_challenges
