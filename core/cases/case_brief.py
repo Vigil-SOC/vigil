@@ -334,6 +334,38 @@ async def case_values(case_id: str, run_content: bool = True) -> List[Any]:
     return values
 
 
+def linked_values(case_ids: List[str]) -> List[Any]:
+    """The entity context of each alert linked to ``case_ids`` or to a case related
+    to one (merged into it, linked to it): a hidden reader's known values for a case
+    reply whose prose (a comment, a task, a title, a related case's title) names
+    them with no entity field beside it (#6997). The raw event is left out."""
+    from sqlalchemy import or_, select, union
+
+    from core.storage.models import CaseRelationship, Finding, case_findings
+
+    if not case_ids:
+        return []
+    ids = list(case_ids)
+    rel = CaseRelationship
+    related = union(
+        select(rel.related_case_id).where(rel.case_id.in_(ids)),
+        select(rel.case_id).where(rel.related_case_id.in_(ids)),
+    ).subquery()
+    with unit_of_work() as session:
+        rows = session.scalars(
+            select(Finding.entity_context.op("-")("source_evidence"))
+            .join(case_findings, case_findings.c.finding_id == Finding.finding_id)
+            .where(
+                or_(
+                    case_findings.c.case_id.in_(ids),
+                    case_findings.c.case_id.in_(select(related.c[0])),
+                )
+            )
+            .distinct()
+        ).all()
+    return [row for row in rows if row]
+
+
 # What a reader without the run-content reads is told in place of the runs.
 RUNS_WITHHELD = "Runs: not included; their records need findings.read and cases.read."
 

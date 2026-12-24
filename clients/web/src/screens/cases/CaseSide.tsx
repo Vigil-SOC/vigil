@@ -75,6 +75,8 @@ function Details({ linked, openedFrom, latest, workflowNames, sla, closed, fold,
 function OpenedFrom({ id, finding }: { id: string; finding?: CaseLinkedFinding }) {
   const [viewing, setViewing] = useState(false)
   const title = finding?.title || finding?.description || id
+  // A reader who may not open the finding (no findings.read) reads its id only.
+  if (!useAuth().can('get /api/findings/{finding_id}')) return <span className="mono" title={title}>{id}</span>
   return (
     <>
       <button type="button" className="side-more side-opened" title={title} onClick={() => setViewing(true)}>{id}</button>
@@ -93,8 +95,17 @@ const ENTITY_TAIL = 6
  * cut in the middle (#2459), by CSS, so the whole value stays in the DOM: selecting and copying it
  * copies all of it.
  */
+// A pseudonym the server wrote for a role that hides identities: `HOST-LGGCQUFJ (laptop computer)`.
+const PSEUDONYM = /\b(?:USER|HOST|IP|EMAIL)-[A-Z2-7]{8}\b/
+
 function Entity({ entity }: { entity: string }) {
   const value = entityShown(entity)
+  // A cut keeps a name's tail, which tells hosts apart; a pseudonym's tail is its attribute, so it wraps whole.
+  if (PSEUDONYM.test(value)) return <span className="side-ent wrap" title={entity}>{value}</span>
+  return <CutEntity entity={entity} value={value} />
+}
+
+function CutEntity({ entity, value }: { entity: string; value: string }) {
   const ref = useRef<HTMLSpanElement>(null)
   const [long, setLong] = useState(value.length > ENTITY_LONG)
   useLayoutEffect(() => {
@@ -332,8 +343,10 @@ function viaMeta(meta: string, row: RecallProvenance): string {
 }
 
 function Known({ fold, hasRun, keys, onWritten }: { fold: RunFold | null; hasRun: boolean; keys: string[]; onWritten?: () => void }) {
-  const canWrite = useAuth().hasPermission('findings.write')
-  const standing = useStandingNotes(keys)
+  const { hasPermission, can } = useAuth()
+  const canWrite = hasPermission('findings.write')
+  // Not read when refused (a role that hides identities, #6997): the block says nothing is known.
+  const standing = useStandingNotes(can('get /api/memory/notes') ? keys : [])
   const [mine, setMine] = useState<Set<string>>(() => new Set())
   const [writing, setWriting] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)

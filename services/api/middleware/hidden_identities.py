@@ -4,26 +4,35 @@ The hidden-identity gate marks a request whose reply is to be hidden: a route
 covered with ``hides=True``, a caller without ``entities.clear``. Here the
 finished body of such a reply is held, rewritten once by
 ``core.auth.hidden_identities.hide`` and sent, with any extra known values the
-handler put under ``KNOWN_SCOPE_KEY`` (a chat history's run, #6999). It fails closed: a body that is
+handler put under ``KNOWN_SCOPE_KEY`` (a chat history's run, #6999) and, on a
+``/{case_id}`` route, the case's linked alerts (#6997). It fails closed: a body that is
 not JSON, or any error while hiding, is answered 500 "hidden: couldn't be
 checked" and the original body is never sent.
 """
 
 import json
 import logging
+from typing import Optional
 
 from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from core.auth.hidden_identities import UNCHECKED, hide
 from core.auth.permissions import HIDE_SCOPE_KEY, KNOWN_SCOPE_KEY
+from core.cases.case_brief import linked_values
 
 logger = logging.getLogger(__name__)
 
 
-def _hidden_body(body: bytes, content_type: str, known: list) -> bytes:
+def _hidden_body(
+    body: bytes, content_type: str, known: list, case_id: Optional[str]
+) -> bytes:
     if "json" not in content_type:
         raise ValueError(f"not JSON: {content_type or 'no content type'}")
+    # A case route's prose names its alerts' values with no field beside them:
+    # those alerts' entity fields are known values too (#6997).
+    if case_id:
+        known = [*known, *linked_values([case_id])]
     return json.dumps(hide(json.loads(body), known), separators=(",", ":")).encode()
 
 
@@ -73,6 +82,12 @@ class HiddenIdentitiesMiddleware:
                     content_type,
                     # The handler's extra known values, if it set any (#6999).
                     scope.get(KNOWN_SCOPE_KEY) or [],
+                    # Only a reply the handler answered: an error names no case.
+                    (
+                        (scope.get("path_params") or {}).get("case_id")
+                        if status < 300
+                        else None
+                    ),
                 )
             except Exception as exc:  # noqa: BLE001 - fail closed, whatever it was
                 logger.error("hidden identities: reply refused: %s", type(exc).__name__)
