@@ -28,6 +28,7 @@ import { canApprove, chosenCandidate, containmentOf, undoable, type Containment 
 import { CaseRecommendations } from './CaseContainments'
 import { isCaseAskItem } from './caseAsks'
 import { FailedStepControls } from '../../shared/FailedStepControls'
+import { ReleasedOutsideControls } from '../../shared/ReleasedOutsideControls'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
 import { reviewWords } from '../../shared/review'
 import { rejectWords } from '../../shared/disposition'
@@ -361,10 +362,14 @@ function CaseNeeds({
   if (items.length === 0) return null
   // An open case is why the case waits. It is not a proposal, so it is not in the action rows.
   const openCases = items.filter((it) => it.kind === 'open_case')
-  const steps = items.filter((it) => it.kind === 'failed_step')
+  const steps = items.filter((it) => it.kind === 'failed_step' || it.kind === 'released_outside')
   // A containment due for review is answered beside its step, not here.
   const decisions = items.filter(
-    (it) => it.kind !== 'open_case' && it.kind !== 'failed_step' && it.kind !== 'containment_review',
+    (it) =>
+      it.kind !== 'open_case' &&
+      it.kind !== 'failed_step' &&
+      it.kind !== 'released_outside' &&
+      it.kind !== 'containment_review',
   )
   if (openCases.length === 0 && decisions.length === 0 && steps.length === 0) return null
   // Checkpoints, parked hunts and blocked runs keep the full card. With none, the first of the rest does; the others collapse.
@@ -608,16 +613,17 @@ function OpenCaseNeed({ item, action, onJiraClose, onKeepOpen }: {
 /** A step that failed, is owed, or was never confirmed: what happened, then Run again and Mark dealt with. */
 function FailedStepNeed({ item, onChanged }: { item: NeedsYouItem; onChanged: () => void }) {
   const waited = waiting(item.created_at)
+  const outside = item.kind === 'released_outside'
   return (
     <article>
       <span className="needs-head">
         <span className="needs-dot" aria-hidden="true" />
-        Failed step{waited && ` · waiting ${waited}`}
+        {outside ? 'Released outside Vigil' : 'Failed step'}{waited && ` · waiting ${waited}`}
       </span>
       <h3>{visibleText(item.title)}</h3>
       {item.reason && <p className="needs-why">{item.reason}</p>}
       <div className="needs-actions">
-        <FailedStepControls item={item} variant="case" onChanged={onChanged} />
+        {outside ? <ReleasedOutsideControls item={item} variant="case" onChanged={onChanged} /> : <FailedStepControls item={item} variant="case" onChanged={onChanged} />}
       </div>
     </article>
   )

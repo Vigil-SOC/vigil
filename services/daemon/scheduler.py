@@ -30,6 +30,8 @@ JIRA_READBACK_INTERVAL = 120
 FIX_CONFIRM_INTERVAL = 3600
 # An act with an end time is undone within this long of it (#6359).
 END_ACTS_INTERVAL = 60
+# A confirmed containment is read back from its tool about once an hour (#7014).
+CHECK_CONTAINMENTS_INTERVAL = 3600
 SLACK_READBACK_INTERVAL = 120
 # A handoff's hander is told within a minute of its acknowledgment falling due (#6750).
 HANDOFF_OVERDUE_INTERVAL = 60
@@ -176,6 +178,15 @@ class TaskScheduler:
                 name="end_acts",
                 func=self._run_end_acts,
                 interval=END_ACTS_INTERVAL,
+            )
+        )
+
+        # Each confirmed containment read back from its tool, about hourly (#7014).
+        self._tasks.append(
+            ScheduledTask(
+                name="check_containments",
+                func=self._run_check_containments,
+                interval=CHECK_CONTAINMENTS_INTERVAL,
             )
         )
 
@@ -596,6 +607,14 @@ class TaskScheduler:
         ended = await end_due()
         if ended:
             logger.info("Ended %d acts at their end time or case close", ended)
+
+    async def _run_check_containments(self):
+        """Read each confirmed containment back from its tool (#7014)."""
+        from core.response.containment import check_confirmed
+
+        read = await check_confirmed()
+        if read:
+            logger.info("Checked %d confirmed containments with their tools", read)
 
     async def _run_supervisory_check(self):
         """The supervisory model's check: hold and release, then run each check."""
