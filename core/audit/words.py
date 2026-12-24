@@ -327,6 +327,22 @@ def _need(p: Mapping[str, Any]) -> str:
     return "Noted the case needs someone"
 
 
+_HELD_BY = {
+    "run": "other runs",
+    "step": "open steps",
+    "alerts": "unread alerts",
+    "keep_open": "a person's Keep open",
+    "unchecked": "what couldn't be checked",
+}
+
+
+def _close_held(p: Mapping[str, Any]) -> str:
+    """An agent's close held as waiting (#7149); what held it is beside the hash."""
+    held = [_HELD_BY.get(k, _word(str(k))) for k in p.get("held_by") or []]
+    said = ", ".join(held[:-1]) + f" and {held[-1]}" if len(held) > 1 else "".join(held)
+    return "Waiting to close" + (f": held by {said}" if said else "")
+
+
 def _challenge(p: Mapping[str, Any]) -> str:
     """An agent's challenge to a person's conclusion (#7005); its evidence is beside the hash."""
     would = _word(str(p.get("conclusion") or "")) or "otherwise"
@@ -860,6 +876,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.need": _need,
     "case.reopen": _reopen_team,
     "case.challenge": _challenge,
+    "case.close.held": _close_held,
     "case.edit": lambda p: "Edited the case" + _fields(p.get("changed")),
     "case.findings.link": _findings("Linked", "linked"),
     "case.findings.unlink": _findings("Unlinked", "unlinked"),

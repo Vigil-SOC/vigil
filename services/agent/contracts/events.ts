@@ -205,6 +205,9 @@ export interface TerminalPayload {
   summary?: string;
   handoffs?: TerminalHandoff[];
   proposed_actions?: ProposedAction[];
+  // Pending steps agents proposed that this run's close drops, each with why (#7149).
+  // Only a completed run whose plugin names a dropped_field sets it.
+  dropped_suggestions?: DroppedSuggestion[];
   // How sure the run said it was of its verdict. Only a completed run whose plugin
   // names a confidence_field sets it.
   confidence?: Confidence;
@@ -263,6 +266,13 @@ export interface TerminalHandoff {
 export interface ProposedAction {
   action_type: string;
   target: string;
+  reason: string;
+}
+
+// A pending step an agent proposed that the run's close drops; it becomes Not taken
+// with this reason. A person's step, or containment for a confirmed attack, never does.
+export interface DroppedSuggestion {
+  action_id: string;
   reason: string;
 }
 

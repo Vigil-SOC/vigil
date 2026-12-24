@@ -846,6 +846,21 @@ DEEPTEMPO_FINDING_TOOLS = [
                         "Only with a status change."
                     ),
                 },
+                "dropped_suggestions": {
+                    "type": "array",
+                    "description": (
+                        "With a close: pending steps agents proposed that your "
+                        "close drops, each with why. They become Not taken."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "action_id": {"type": "string"},
+                            "reason": {"type": "string"},
+                        },
+                        "required": ["action_id", "reason"],
+                    },
+                },
             },
             "required": ["case_id"],
         },

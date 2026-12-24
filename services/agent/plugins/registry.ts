@@ -193,8 +193,9 @@ function conclusionOf(value: unknown, where: string): ConclusionSpec {
   const disposition_field = raw["disposition_field"] === undefined ? undefined : text_(raw, "disposition_field", `${where}: conclusion`);
   const title_field = raw["title_field"] === undefined ? undefined : text_(raw, "title_field", `${where}: conclusion`);
   const proposals_field = raw["proposals_field"] === undefined ? undefined : text_(raw, "proposals_field", `${where}: conclusion`);
+  const dropped_field = raw["dropped_field"] === undefined ? undefined : text_(raw, "dropped_field", `${where}: conclusion`);
   // A field the schema never asks for is one the run can never fill.
-  for (const field of [summary_field, citations_field, open_questions_field, guide_field, confidence_field, disposition_field, title_field, proposals_field]) {
+  for (const field of [summary_field, citations_field, open_questions_field, guide_field, confidence_field, disposition_field, title_field, proposals_field, dropped_field]) {
     if (field !== undefined && !(field in properties)) throw new SpecError(`${where}: conclusion names ${field}, which the schema does not declare`);
   }
   if (confidence_field !== undefined) {
@@ -220,6 +221,7 @@ function conclusionOf(value: unknown, where: string): ConclusionSpec {
     ...(disposition_field === undefined ? {} : { disposition_field }),
     ...(title_field === undefined ? {} : { title_field }),
     ...(proposals_field === undefined ? {} : { proposals_field }),
+    ...(dropped_field === undefined ? {} : { dropped_field }),
   };
 }
 

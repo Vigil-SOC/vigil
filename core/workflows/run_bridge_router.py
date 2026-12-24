@@ -112,6 +112,9 @@ class TerminalUpdate(BaseModel):
     # Loose on purpose: each item is checked on its own, so one malformed proposal
     # is dropped rather than refusing the terminal that carries the rest.
     proposed_actions: List[Any] = Field(default_factory=list)
+    # Pending steps agents proposed that this run's close drops, each
+    # ``{action_id, reason}`` (#7149). Loose like the proposals.
+    dropped_suggestions: List[Any] = Field(default_factory=list)
     # The run's verdict as its guard left it. A free string: only the words in
     # CLOSES act, and anything else leaves the case as it is.
     disposition: Optional[str] = None
@@ -624,6 +627,9 @@ def _deliver(
                 run_id,
                 lambda alarm: cleared_by(origin, run_id, alarm),
             )
+        # Any run finishing may settle a waiting close on its case (#7149), its own
+        # included: a failed or stopped one too, which is one less live run.
+        settle_case(origin)
         # Closed after the read above: the one note a late run leaves, as if late.
         if sealed:
             step("after_close", _note_after_close, origin, run_id, update)
@@ -1580,37 +1586,17 @@ CLOSES: Dict[str, Tuple[ClosureCategory, Optional[FalsePositiveCause], str, str]
 }
 
 
-def _outstanding_response(case_id: str) -> Optional[str]:
-    """Why response work is left on the case: a pending ask or an approved action
-    not yet carried out, the run's own just-filed proposals included. Read only."""
-    from core.cases.agent_closure import service_session
-    from core.response.approval_service import (
-        ActionStatus,
-        _row_to_pending,
-        on_case,
-    )
-    from core.storage.models import ApprovalAction
+def _category(disposition: Optional[str]) -> ClosureCategory:
+    """The outcome a run's close records; none stated is unspecified."""
+    return CLOSES[disposition][0] if disposition else ClosureCategory.UNSPECIFIED
 
-    with service_session() as session:
-        rows = session.query(ApprovalAction).filter(
-            ApprovalAction.status.in_(
-                (ActionStatus.PENDING.value, ActionStatus.APPROVED.value)
-            )
-        )
-        actions = on_case([_row_to_pending(row) for row in rows], case_id)
-    if not actions:
-        return None
-    pending = sum(a.status == ActionStatus.PENDING.value for a in actions)
-    approved = len(actions) - pending
-    said = [
-        f"{n} {noun}{'' if n == 1 else 's'}{tail}"
-        for n, noun, tail in (
-            (pending, "pending ask", ""),
-            (approved, "approved action", " not yet carried out"),
-        )
-        if n
-    ]
-    return f"response work remains on the case: {' and '.join(said)}"
+
+def _concluded(disposition: Optional[str]) -> str:
+    return (
+        f"the investigation concluded {disposition}"
+        if disposition
+        else "an agent closed the case with no conclusion"
+    )
 
 
 def _closed(case_id: str, run_id: Optional[str] = None) -> bool:
@@ -1714,15 +1700,12 @@ def _already_closed(case_id: str) -> bool:
 
 
 def _moved_on(case_id: str, run_id: str) -> bool:
-    """True when the case is no longer where the run left it: a newer run completed
-    on it, or a person closed it and reopened it since this run began. False when
-    unreadable: the close path reads the case itself."""
+    """True when a person closed the case and reopened it since this run began.
+    False when unreadable: the close path reads the case itself."""
     from core.cases.agent_closure import service_session
     from core.storage.models import CaseClosureInfo, WorkflowRun
 
     try:
-        if _newer_run(case_id, run_id):
-            return True
         with service_session() as session:
             started = (
                 session.query(WorkflowRun.started_at)
@@ -1755,6 +1738,7 @@ def _case_priority(case_id: str) -> Optional[str]:
 
 
 def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
+    from core.cases.close_check import unsettled
     from core.response.ceiling import (
         BarHeld,
         CapHeld,
@@ -1776,13 +1760,26 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     # with nothing said about leaving it open.
     if _already_closed(case_id):
         return
-    # Decided once per run: a retried delivery finds the close, or the hold that
-    # left it open, already on the case. And a case that moved on since is a
-    # person's or a newer run's now, whoever delivers this run's ending.
+    # Decided once per run: a retried delivery finds the close, the hold that
+    # left it open or the waiting close already on the case. The run's own
+    # update_case close may have stored one already: it stands, not overwritten.
+    # And a case a person closed and reopened since is theirs now.
     if any(
-        a.get("activity_type") in ("agent_run_closed", "agent_run_left_open")
+        a.get("activity_type")
+        in ("agent_run_closed", "agent_run_left_open", WAITING_ACTIVITY)
         for a in _run_activities(case_id, run_id)
     ) or _moved_on(case_id, run_id):
+        return
+    # A waiting close stored without its activity (a write that failed): finished.
+    if (hold := _hold_of(run_id)) is not None:
+        score = hold["score"]
+        hold_close(
+            case_id,
+            run_id,
+            hold["disposition"],
+            score.get("unsettled") or [],
+            reason=score.get("close_reason"),
+        )
         return
     # A person set the status since the run began: read here so the score is
     # not stored as a close; _close_by_run checks again under the lock.
@@ -1793,6 +1790,10 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     # left to read a refusal, so the case stays open and says why.
     if stands := _conclusion_held(case_id, category):
         _left_open_by_conclusion(case_id, run_id, disposition, stands, None)
+        return
+    # Another run's waiting close stands: this run's ending agrees with it or drops
+    # it (settle_case, after this), and the case closes on that stored conclusion.
+    if any(other != run_id for _c, other in _waiting_runs(case_id)):
         return
     # A run served the case's Jira resolution closes only while it still stands (#6944).
     held: Any = None
@@ -1807,27 +1808,6 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     # Scored whatever the tier (#5275); the workflow's bar reads it last (#5276).
     step_score = safe_score(step, case_id, update.standing())
     quoted = quote(step_score)
-    awaiting = False
-    # A blocked attempt says no response remains; work left on the case says
-    # otherwise. A precautionary identity response it proposed holds the close
-    # until each ask is confirmed done (#6153). The asks themselves stand untouched.
-    if category is ClosureCategory.ATTACK_BLOCKED and not held:
-        if update.proposed_actions:
-            try:
-                held = _unverifiable(case_id, run_id, update.proposed_actions)
-                if not held:
-                    held = _response_held(case_id, run_id)
-                    # Only this hold is looked at again when a receipt lands.
-                    awaiting = bool(held)
-            except Exception:  # noqa: BLE001 — unread, the claim is unchecked
-                logger.exception("could not read the response work on case %s", case_id)
-                held = "the response work on the case could not be read"
-        else:
-            try:
-                held = _outstanding_response(case_id)
-            except Exception:  # noqa: BLE001 — unread, the claim is unchecked
-                logger.exception("could not read the response work on case %s", case_id)
-                held = "the response work on the case could not be read"
     # Closing is a reversible act; under Assist a person decides.
     held = held or close_held(
         run_id,
@@ -1856,15 +1836,7 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
         )
         record_hold(held, step, case_id, run_id)
     elif held:
-        _store_step_score(
-            run_id,
-            step_score,
-            {
-                "check": "held",
-                "reason": held,
-                **({"step": step, "awaiting": AWAITING} if awaiting else {}),
-            },
-        )
+        _store_step_score(run_id, step_score, {"check": "held", "reason": held})
     if held:
         _add_activity(
             case_id,
@@ -1879,13 +1851,19 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
                 "step_score": quoted,
             },
         )
-        # A receipt that landed before the held score was stored found nothing
-        # to close: looked at once more now that it is.
-        if awaiting:
-            try:
-                _settle_held(case_id, run_id)
-            except Exception:  # noqa: BLE001 — the next receipt looks again
-                logger.exception("could not settle case %s after %s", case_id, run_id)
+        return
+    # The suggestions it drops become Not taken first, so they hold nothing (#7149).
+    not_dropped = _drop_named(case_id, run_id, update.dropped_suggestions)
+    # Work still open on the case: the close waits for it, and settles by itself.
+    if items := unsettled(case_id, closing_run=run_id, agent=True):
+        hold_close(
+            case_id,
+            run_id,
+            disposition,
+            items,
+            step_score=step_score,
+            not_dropped=not_dropped,
+        )
         return
     # The bar the close passed, if any, beside the score on the run row.
     try:
@@ -1903,7 +1881,7 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
         # Before the close: once closed, a redo returns at _already_closed and a
         # score that failed after it would never be retried. Stored once, so a redo is safe.
         _store_step_score(run_id, step_score, {"check": "closed", "bar": passed})
-        if _close_by_run(
+        _close_by_run(
             case_id,
             run_id,
             disposition,
@@ -1911,9 +1889,7 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
             quoted,
             closed_text,
             details,
-        ):
-            # A re-sent terminal finds the first one's held score: moved, not kept.
-            WorkflowRunService().close_held_score(run_id, passed)
+        )
     except Exception:
         logger.exception(
             "could not close case %s on the disposition of %s", case_id, run_id
@@ -1956,11 +1932,12 @@ def _status_held(case_id: str, run_id: str) -> Optional[Dict[str, Any]]:
 
 
 def _conclusion_held(
-    case_id: str, category: ClosureCategory
+    case_id: str, category: Optional[ClosureCategory]
 ) -> Optional[Dict[str, Any]]:
     """A person's conclusion standing on the case that this close's differs
     from, or any while a challenge is open (``challenge``, #7005); None when
-    none, or unread: the close checks again under the lock."""
+    none, or unread: the close checks again under the lock. A close with no
+    conclusion (``category`` None) differs from none."""
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import standing_conclusion
     from core.cases.closure import conclusion_author, open_challenge, same_conclusion
@@ -1979,7 +1956,11 @@ def _conclusion_held(
     except Exception:  # noqa: BLE001
         logger.exception("could not read the conclusion of case %s", case_id)
         return None
-    if stands and not same_conclusion(category.value, stands["closure_category"]):
+    if (
+        stands
+        and category is not None
+        and not same_conclusion(category.value, stands["closure_category"])
+    ):
         return stands
     return None
 
@@ -2005,12 +1986,11 @@ def _left_open_by_conclusion(
     _add_activity(
         case_id,
         "agent_run_left_open",
-        f"Left open for a person: the investigation concluded {disposition}, "
-        f"and {said}",
+        f"Left open for a person: {_concluded(disposition)}, and {said}",
         {
             "run_id": run_id,
             "disposition": disposition,
-            "closure_category": CLOSES[disposition][0].value,
+            "closure_category": _category(disposition).value,
             "reason": (
                 "a challenge is open" if challenged else "a person's conclusion stands"
             ),
@@ -2030,13 +2010,13 @@ def _left_open_by_person(
     _add_activity(
         case_id,
         "agent_run_left_open",
-        f"Left open for a person: the investigation concluded {disposition}, "
+        f"Left open for a person: {_concluded(disposition)}, "
         f"and {said['set_by']} set the status to {said['current']} at "
         f"{said['set_at']}, after this run began",
         {
             "run_id": run_id,
             "disposition": disposition,
-            "closure_category": CLOSES[disposition][0].value,
+            "closure_category": _category(disposition).value,
             "reason": "a person set the status after this run began",
             "step_score": quoted,
         },
@@ -2049,11 +2029,12 @@ def _left_open_by_person(
 def _close_by_run(
     case_id: str,
     run_id: str,
-    disposition: str,
+    disposition: Optional[str],
     notes: Optional[str],
     quoted: Optional[Dict[str, Any]],
     closed_text: str,
     details: Dict[str, Any],
+    reason: Optional[str] = None,
 ) -> bool:
     from core.cases import person_edits
     from core.cases.agent_closure import service_session
@@ -2062,7 +2043,10 @@ def _close_by_run(
     from core.storage.models import Case
     from core.storage.service import OPEN, case_for_write
 
-    category, cause, _, _ = CLOSES[disposition]
+    # No disposition: update_case's close, which states no conclusion (#7149).
+    category, cause = (
+        CLOSES[disposition][:2] if disposition else (_category(None), None)
+    )
     stood: Optional[Dict[str, Any]] = None
     with service_session() as session:
         # A closed case is left as it stands, below: not refused, not retried.
@@ -2084,6 +2068,7 @@ def _close_by_run(
                     by_model=True,
                     run_id=run_id,
                     step_score=quoted,
+                    reason=reason,
                     **({"false_positive_cause": cause.value} if cause else {}),
                 )
             except ConclusionStands as exc:
@@ -2117,13 +2102,15 @@ def _close_by_run(
     return True
 
 
-# ---- A held blocked attempt, closed once its response is confirmed (#6153) ----
+# ---- The waiting close (#7149) ----
 
-# The precautionary response a blocked attempt may propose and still close: what
-# the vendor confirms done is all that remains of it.
-IDENTITY_RESPONSE = ("revoke_session", "disable_user")
-# Marks a held score whose hold is the response work, so a receipt looks again.
+# Marks a held score that is a waiting close: looked at again until it closes or drops.
+WAITING_CLOSE = "close"
+# #6153's held blocked attempt, stored before the upgrade: a waiting close as it is.
 AWAITING = "response"
+WAITING_ACTIVITY = "agent_run_waiting_to_close"
+DROPPED_ACTIVITY = "agent_run_close_dropped"
+HELD_AUDIT = "case.close.held"
 RESPONSE_CLOSED = (
     "Closed as resolved: the investigation verified a blocked attempt, and its "
     "precautionary response was carried out"
@@ -2164,187 +2151,361 @@ def _required_actions(activities: List[Dict[str, Any]]) -> List[str]:
     return list(dict.fromkeys(ids))
 
 
-def _unverifiable(case_id: str, run_id: str, proposals: List[Any]) -> Optional[str]:
-    """Why the run's proposals can never let it close on a receipt: one that is
-    not an identity response, or one refused or not filed. None when each is
-    filed, joined, matched or already in force."""
-    from core.response.approval_service import ApprovalService
-
-    if any(
-        not isinstance(raw, dict) or raw.get("action_type") not in IDENTITY_RESPONSE
-        for raw in proposals
-    ):
-        return "the run proposed a response beyond revoking sessions or disabling an account"
-    activities = _run_activities(case_id, run_id)
-    service = ApprovalService()
-    accounted = set()
-    for action_id in _required_actions(activities):
-        row = service.get_action(action_id)
-        if row is not None:
-            accounted.add((row.action_type, str(row.target).lower()))
-    for a in activities:
-        details = a.get("details") or {}
-        if a.get("activity_type") == "action_already_requested" and details.get(
-            "target"
-        ):
-            accounted.add((details.get("action_type"), str(details["target"]).lower()))
-    for raw in proposals:
-        proposal = _proposal(raw)
-        if (
-            isinstance(proposal, tuple)
+def _waiting(score: Any) -> bool:
+    return (
+        isinstance(score, dict)
+        and score.get("check") == "held"
+        and (
+            score.get("awaiting") == WAITING_CLOSE
             or (
-                proposal["action_type"],
-                str(proposal["target"]).lower(),
+                score.get("awaiting") == AWAITING
+                and score.get("step") == BLOCKED_ATTEMPT
             )
-            not in accounted
-        ):
-            return "a response the run proposed was not filed"
-    return None
-
-
-def _newer_run(case_id: str, run_id: str) -> bool:
-    """True when a run on the case started after this one has completed."""
-    from core.cases.agent_closure import service_session
-    from core.storage.models import WorkflowRun
-
-    with service_session() as session:
-        started = (
-            session.query(WorkflowRun.started_at)
-            .filter(WorkflowRun.run_id == run_id)
-            .scalar()
         )
-        if started is None:
-            return True
-        return (
-            session.query(WorkflowRun.run_id)
-            .filter(
-                WorkflowRun.trigger_context["case_id"].astext == case_id,
-                WorkflowRun.deleted_at.is_(None),
-                WorkflowRun.status == "completed",
-                WorkflowRun.run_id != run_id,
-                WorkflowRun.started_at > started,
-            )
-            .first()
-            is not None
-        )
+    )
 
 
-def _response_held(case_id: str, run_id: str) -> Optional[str]:
-    """Why the run's precautionary response still holds the close, or None when
-    every ask it stands on is confirmed done and nothing else is left. Raises
-    when unread."""
-    from core.response.approval_service import ApprovalService
-    from core.response.proposal_targets import DONE_STATE, undone
-
-    if _newer_run(case_id, run_id):
-        return "a newer investigation has completed on the case"
-    service = ApprovalService()
-    for action_id in _required_actions(_run_activities(case_id, run_id)):
-        row = service.get_action(action_id)
-        result = (row.execution_result if row else None) or {}
-        if not (
-            row is not None
-            and row.action_type in IDENTITY_RESPONSE
-            and row.status == "executed"
-            and result.get("state") == DONE_STATE[row.action_type]
-            and not undone(row.action_type, result)
-        ):
-            return (
-                _outstanding_response(case_id)
-                or "waiting on response work: an ask the run made is not confirmed done"
-            )
-    return _outstanding_response(case_id)
-
-
-def _held_score(run_id: str) -> Optional[Tuple[Dict[str, Any], Optional[str]]]:
-    """The run's stored score and summary when its blocked attempt is held on
-    its response, else None."""
+def _hold_of(run_id: str) -> Optional[Dict[str, Any]]:
+    """The run's waiting close: its score, summary, conclusion (None: none stated)
+    and when it was made. None when the run holds no waiting close."""
     from core.cases.agent_closure import service_session
     from core.storage.models import WorkflowRun
 
     with service_session() as session:
         row = (
-            session.query(WorkflowRun.step_score, WorkflowRun.result_summary)
+            session.query(
+                WorkflowRun.step_score,
+                WorkflowRun.result_summary,
+                WorkflowRun.finished_at,
+            )
             .filter(WorkflowRun.run_id == run_id)
             .first()
         )
-    score = row[0] if row else None
-    if not (
-        isinstance(score, dict)
-        and score.get("step") == BLOCKED_ATTEMPT
-        and score.get("check") == "held"
-        and score.get("awaiting") == AWAITING
-    ):
+    if row is None or not _waiting(row[0]):
         return None
-    return score, row[1]
+    score = row[0]
+    legacy = score.get("awaiting") == AWAITING
+    held_at = _parse_finished_at(score.get("held_at")) or row[2]
+    return {
+        "score": score,
+        "summary": row[1],
+        "disposition": "blocked_attempt" if legacy else score.get("disposition"),
+        "held_at": held_at,
+    }
 
 
-def _settle_held(case_id: str, run_id: str) -> bool:
-    """Close the case if the run's held blocked attempt now may: its response
-    confirmed done and the ceiling still allowing it. True when it closed."""
+def _drop_named(case_id: str, run_id: str, named: List[Any]) -> List[Dict[str, str]]:
+    """Mark Not taken the agents' suggestions the run drops; the refusals."""
+    from core.response.approval_service import drop_suggestions
+
+    if not named:
+        return []
+    dropped, refused = drop_suggestions(
+        case_id, named, run_id, proposer_principal_id(run_id)
+    )
+    if dropped:
+        logger.info("run %s dropped %s on case %s", run_id, dropped, case_id)
+    return refused
+
+
+def hold_close(
+    case_id: str,
+    run_id: str,
+    disposition: Optional[str],
+    items: List[Dict[str, Any]],
+    *,
+    step_score: Optional[Dict[str, Any]] = None,
+    reason: Optional[str] = None,
+    not_dropped: Optional[List[Dict[str, str]]] = None,
+) -> bool:
+    """Store an agent's close as waiting on ``items`` (#7149), on the closing run's
+    step score, with one "Waiting to close" activity and one ``case.close.held``
+    audit entry, and queue the review of its unread alerts. Once per run: False
+    when the run's score already says something else (a close it dropped)."""
+    from core.cases import case_trail
+    from core.cases.agent_closure import service_session
+    from core.cases.close_check import said
+
+    what = said(items)
+    WorkflowRunService().set_step_score(
+        run_id,
+        {
+            **(step_score or {"value": None, "unscored": True}),
+            "check": "held",
+            "awaiting": WAITING_CLOSE,
+            "reason": what,
+            "disposition": disposition,
+            "close_reason": reason,
+            "held_at": _iso_utc(utcnow()),
+            "review_queued": False,
+            "unsettled": items,
+        },
+    )
+    hold = _hold_of(run_id)
+    if hold is None:
+        return False
+    if not any(
+        a.get("activity_type") == WAITING_ACTIVITY
+        for a in _run_activities(case_id, run_id)
+    ):
+        details: Dict[str, Any] = {
+            "run_id": run_id,
+            "disposition": disposition,
+            "closure_category": _category(disposition).value,
+            "unsettled": items,
+        }
+        if not_dropped:
+            details["not_dropped"] = not_dropped
+        with service_session() as session:
+            _add_activity(
+                case_id,
+                WAITING_ACTIVITY,
+                f"Waiting to close: {_concluded(disposition)}. It closes by itself "
+                f"once nothing is left. Waiting for: {what}",
+                details,
+                session=session,
+            )
+            # What held it, for the counts on the Cases screen; the text beside the hash.
+            case_trail.append_case(
+                session,
+                HELD_AUDIT,
+                case_id,
+                operator_text=what,
+                run_id=run_id,
+                held_by=sorted({i["kind"] for i in items}),
+            )
+    _queue_review(case_id, run_id, hold["score"], items)
+    return True
+
+
+def _queue_review(
+    case_id: str, run_id: str, score: Dict[str, Any], items: List[Dict[str, Any]]
+) -> None:
+    """The unread alerts to the existing review, once per waiting close."""
+    from core.cases.agent_closure import service_session
+    from core.cases.close_check import unread
+    from core.storage.intake_queue import intake_severity_band, queue_case_review
+    from core.storage.models import Case
+
+    ids = unread(items)
+    if not ids or score.get("review_queued"):
+        return
+    with service_session() as session:
+        priority = session.query(Case.priority).filter(Case.case_id == case_id).scalar()
+        queue_case_review(
+            session, case_id, ids, intake_severity_band(None, priority=priority)
+        )
+    WorkflowRunService().update_held_score(run_id, {"review_queued": True})
+    logger.info("case %s: review queued for %d unread alerts", case_id, len(ids))
+
+
+def _dropped_by(case_id: str, run_id: str, hold: Dict[str, Any]) -> Optional[str]:
+    """Why the waiting close no longer stands, or None while it does."""
+    from core.cases.agent_closure import service_session
+    from core.cases.close_check import kept_open_at
+    from core.cases.closure import same_conclusion
+    from core.storage.models import WorkflowRun
+
+    disposition, held_at = hold["disposition"], hold["held_at"]
+    if _moved_on(case_id, run_id):
+        return "the case was closed and reopened since the run began"
+    kept = kept_open_at(case_id)
+    if kept is not None and held_at is not None:
+        kept = (
+            kept.astimezone(timezone.utc).replace(tzinfo=None) if kept.tzinfo else kept
+        )
+        if kept > held_at:
+            return "a person chose Keep open"
+    if said := _status_held(case_id, run_id):
+        return f"{said['set_by']} set the status to {said['current']}"
+    if stands := _conclusion_held(
+        case_id, _category(disposition) if disposition else None
+    ):
+        return (
+            "a challenge to a person's conclusion is open"
+            if stands.get("challenge")
+            else f"a person's conclusion stands, by {stands['closed_by']}"
+        )
+    if held_at is None:
+        return None
+    # A run that finished after it and did not reach the same conclusion, whichever
+    # started first. A failed or stopped run leaves it standing.
+    with service_session() as session:
+        later = session.query(WorkflowRun.run_id, WorkflowRun.ending).filter(
+            WorkflowRun.trigger_context["case_id"].astext == case_id,
+            WorkflowRun.deleted_at.is_(None),
+            WorkflowRun.status == "completed",
+            WorkflowRun.run_id != run_id,
+            WorkflowRun.finished_at > held_at,
+        )
+        later = list(later)
+    for other, ending in later:
+        said_ = ((ending or {}).get("disposition") or "").strip().lower()
+        if said_ not in CLOSES:
+            return f"run {other} finished after it and concluded {said_ or 'nothing'}"
+        # A close with no conclusion counts as not an attack (#7144, decision 31).
+        if disposition and not same_conclusion(
+            CLOSES[said_][0].value, CLOSES[disposition][0].value
+        ):
+            return f"run {other} finished after it and concluded {said_}"
+    return None
+
+
+def _end_hold(
+    case_id: str, run_id: str, disposition: Optional[str], why: str, check: str
+) -> None:
+    """The waiting close ends without closing: the case says why, once."""
+    if not WorkflowRunService().update_held_score(
+        run_id, {"check": check, "awaiting": None, "reason": why}
+    ):
+        return
+    _add_activity(
+        case_id,
+        DROPPED_ACTIVITY,
+        f"No longer waiting to close: {_concluded(disposition)}, and {why}. "
+        "The case stays open for a person",
+        {"run_id": run_id, "disposition": disposition, "reason": why},
+    )
+
+
+def settle_waiting(case_id: str, run_id: str) -> bool:
+    """Look again at the run's waiting close: drop it, or close the case through
+    ``_close_by_run`` once nothing is left and every check an agent's close gets
+    passes again. True when it closed. Raises when unread."""
+    from core.cases.close_check import unsettled
     from core.response.ceiling import (
+        BarHeld,
+        CapHeld,
         close_held,
         finding_keys,
         read_ceiling,
+        record_hold,
         workflow_bar,
         workflow_of,
     )
     from core.response.step_confidence import quote
 
-    held = _held_score(run_id)
-    if held is None or _already_closed(case_id):
+    hold = _hold_of(run_id)
+    if hold is None or _already_closed(case_id):
         return False
-    score, summary = held
-    if _response_held(case_id, run_id):
+    score, disposition = hold["score"], hold["disposition"]
+    if why := _dropped_by(case_id, run_id, hold):
+        _end_hold(case_id, run_id, disposition, why, "dropped")
+        return False
+    items = unsettled(case_id, closing_run=run_id, agent=True)
+    _queue_review(case_id, run_id, score, items)
+    if items:
         return False
     # A Jira resolution the run read must still stand now, as at the run's own close.
     try:
-        jira_held, cited = ticket_resolution.recheck(case_id, run_id)
-    except Exception:  # noqa: BLE001 — unread, left for a person
+        held, cited = ticket_resolution.recheck(case_id, run_id)
+    except Exception:  # noqa: BLE001 — unread: still waiting, looked at again
         logger.exception("could not read the Jira resolution of case %s", case_id)
         return False
-    if jira_held:
-        logger.info("run %s: case %s left open, %s", run_id, case_id, jira_held)
-        return False
-    if close_held(
+    held = held or close_held(
         run_id,
         lambda: finding_keys(case_id=case_id),
         score.get("value"),
         priority=lambda: _case_priority(case_id),
-    ):
+    )
+    if held:
+        if isinstance(held, (CapHeld, BarHeld)):
+            record_hold(held, score.get("step") or "close", case_id, run_id)
+        _end_hold(case_id, run_id, disposition, str(held), "held")
         return False
     try:
         passed = workflow_bar(read_ceiling(), workflow_of(run_id))
     except Exception:  # noqa: BLE001 — close_held read it a moment ago
         passed = None
-    details = {"action_ids": _required_actions(_run_activities(case_id, run_id))}
-    closed_text, notes = _name_resolution(cited, RESPONSE_CLOSED, summary, details)
+    details: Dict[str, Any] = {"waited_for": score.get("unsettled") or []}
+    if disposition is None:
+        closed_text = (
+            "Closed with no conclusion: an agent closed the case, and it closed "
+            "once nothing was left open"
+        )
+    else:
+        closed_text = CLOSES[disposition][3]
+        if disposition == "blocked_attempt":
+            details["action_ids"] = _required_actions(_run_activities(case_id, run_id))
+            if details["action_ids"]:
+                closed_text = RESPONSE_CLOSED
+    closed_text, notes = _name_resolution(cited, closed_text, hold["summary"], details)
     closed = _close_by_run(
-        case_id, run_id, "blocked_attempt", notes, quote(score), closed_text, details
+        case_id,
+        run_id,
+        disposition,
+        notes,
+        quote(score),
+        closed_text,
+        details,
+        reason=score.get("close_reason"),
     )
     if closed:
         WorkflowRunService().close_held_score(run_id, passed)
     return closed
 
 
+def _waiting_runs(case_id: Optional[str] = None) -> List[Tuple[str, str]]:
+    """``(case_id, run_id)`` of each waiting close on an open case."""
+    from core.cases.agent_closure import service_session
+    from core.storage.models import Case, WorkflowRun
+
+    case_key = WorkflowRun.trigger_context["case_id"].astext
+    with service_session() as session:
+        query = (
+            session.query(case_key, WorkflowRun.run_id, WorkflowRun.step_score)
+            .join(Case, Case.case_id == case_key)
+            .filter(
+                Case.status != "closed",
+                WorkflowRun.deleted_at.is_(None),
+                WorkflowRun.step_score["check"].astext == "held",
+            )
+            .order_by(WorkflowRun.finished_at)
+        )
+        if case_id:
+            query = query.filter(case_key == case_id)
+        return [(c, r) for c, r, score in query if _waiting(score)]
+
+
+def settle_case(case_id: str) -> None:
+    """Each waiting close on the case, looked at again. Never raises: the
+    daemon's tick looks again."""
+    try:
+        waiting = _waiting_runs(case_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("could not read the waiting closes of case %s", case_id)
+        return
+    for _case, run_id in waiting:
+        try:
+            if settle_waiting(case_id, run_id):
+                logger.info(
+                    "case %s closed on the waiting close of %s", case_id, run_id
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception("could not settle case %s for %s", case_id, run_id)
+
+
+def settle_waiting_closes() -> int:
+    """The daemon's tick: every waiting close looked at again. How many closed."""
+    from core.auth.permissions import builtin_reader
+
+    closed = 0
+    with builtin_reader():
+        for case_id, run_id in _waiting_runs():
+            try:
+                closed += settle_waiting(case_id, run_id)
+            except Exception:  # noqa: BLE001 - the next tick looks again
+                logger.exception("could not settle case %s for %s", case_id, run_id)
+    return closed
+
+
 def settle_on_receipt(action: Any) -> None:
-    """A containment confirmed done: each case it is on whose held blocked
-    attempt stood on it is looked at again. Raises; the caller swallows."""
+    """A step confirmed done: each case it is on looks at its waiting closes again.
+    Raises; the caller swallows."""
     from core.response.approval_service import case_ids_for
 
-    if action.action_type not in IDENTITY_RESPONSE:
-        return
     for case_id in dict.fromkeys(case_ids_for(action) + _noting_cases(action)):
-        runs = {
-            (a.get("details") or {}).get("run_id")
-            for a in _case_activities(case_id)
-            if action.action_id in _required_actions([a])
-        }
-        for run_id in filter(None, runs):
-            if _settle_held(case_id, run_id):
-                logger.info(
-                    "case %s closed on the receipt of %s", case_id, action.action_id
-                )
+        settle_case(case_id)
 
 
 def _noting_cases(action: Any) -> List[str]:
