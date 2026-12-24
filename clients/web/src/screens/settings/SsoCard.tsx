@@ -8,11 +8,12 @@ import api, {
   type SsoSettingsBody,
 } from '../../services/api'
 import { stepUpDetailOf } from '../../services/stepUp'
-import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { utcDay } from '../../shared/utc'
 import { Icon } from '../../shared/icons'
 import { ConfirmDialog, Field, PasswordInput, Select, SettingsCard, TextInput, Toggle } from '../../shared/ui'
 import DirectoryMapping from './DirectoryMapping'
+import { SYNC_NEEDS, readFailText, useFailText } from './refusals'
 import type { Role } from './useSettings'
 import { DIRECTORY_PUSHES_ID, type SectionProps } from './types'
 
@@ -57,15 +58,19 @@ export default function SsoCard({ notify }: SectionProps) {
   const [saved, setSaved] = useState<SsoSettings | null>(null)
   const [form, setForm] = useState<Form | null>(null)
   const [roles, setRoles] = useState<Role[]>([])
-  const [failed, setFailed] = useState<string | null>(null)
+  const [failed, setFailed] = useState<{ text: string; refused: boolean } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [replacing, setReplacing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
-  const { hasPermission } = useAuth()
-  const canSync =
-    hasPermission('roles.manage') && hasPermission('users.write') && hasPermission('teams.manage')
+  const { can, refreshUser } = useAuth()
+  const failText = useFailText()
+  const canSync = can('post /api/auth/sso/sync')
+  const canReadRoles = can('get /api/users/roles/list')
   const [sync, setSync] = useState<DirectorySync | null>(null)
+  // a refused or failed read of the sync status or the role names, said as such, never as empty
+  const [syncFailed, setSyncFailed] = useState<string | null>(null)
+  const [rolesFailed, setRolesFailed] = useState<string | null>(null)
   const [claim, setClaim] = useState('sub')
   const [confirmOn, setConfirmOn] = useState(false)
   const [syncBusy, setSyncBusy] = useState(false)
@@ -77,29 +82,56 @@ export default function SsoCard({ notify }: SectionProps) {
       .then((res) => {
         setSync(res.data)
         setClaim(res.data.directory_id_claim || 'sub')
+        setSyncFailed(null)
       })
-      .catch(() => setSync(null))
+      .catch((e) => {
+        setSync(null)
+        setSyncFailed(
+          readFailText(e, 'Directory sync status isn’t shown: your role can’t read it.', 'Directory sync status did not load.'),
+        )
+      })
   }, [])
 
   const load = useCallback(() => {
     setFailed(null)
     ssoApi.get()
       .then((res) => { setSaved(res.data); setForm(toForm(res.data)); setReplacing(false); setProblem(null) })
-      .catch((e) => setFailed(errorText(e, 'Could not load the single sign-on settings.')))
+      .catch((e) => {
+        const refused = refusalOf(e) === 'permission'
+        // shown only to a role that may read it: a refusal means the role changed
+        if (refused) void refreshUser()
+        setFailed({
+          text: readFailText(e, 'Single sign-on settings aren’t shown: your role can’t read them.', 'Could not load the single sign-on settings.'),
+          refused,
+        })
+      })
     loadSync()
-    // Every role, custom ones too; without users.read the selects show only the ids saved.
-    api.get('/users/roles/list').then((res) => setRoles(res.data?.roles ?? [])).catch(() => setRoles([]))
-  }, [loadSync])
+  }, [loadSync, refreshUser])
   useEffect(load, [load])
+  // Every role, custom ones too; without it the selects show only the ids saved, and say why.
+  // Apart from the settings read, so a role change mid-edit keeps what was typed.
+  useEffect(() => {
+    if (!canReadRoles) return setRoles([])
+    api
+      .get('/users/roles/list')
+      .then((res) => {
+        setRoles(res.data?.roles ?? [])
+        setRolesFailed(null)
+      })
+      .catch((e) => {
+        setRoles([])
+        setRolesFailed(readFailText(e, ROLES_UNREAD, 'Role names did not load, so roles show by their ids.'))
+      })
+  }, [canReadRoles])
 
   if (failed) {
     return (
       <SettingsCard wide title="Single sign-on">
         <div className="settings-banner err" role="alert">
           <Icon name="alert" size={14} />
-          <span>{failed}</span>
+          <span>{failed.text}</span>
           <span className="grow" />
-          <button className="btn ghost" onClick={load}>Retry</button>
+          {!failed.refused && <button className="btn ghost" onClick={load}>Retry</button>}
         </div>
       </SettingsCard>
     )
@@ -181,7 +213,7 @@ export default function SsoCard({ notify }: SectionProps) {
         setSaved(r.data.current)
         setProblem('These settings changed after you opened them, so nothing was saved. Your edits are kept; save again to replace them.')
       } else if (!stepUpDetailOf(e)) {
-        setProblem(errorText(e, 'The single sign-on settings were not saved.'))
+        setProblem(failText(e, 'The single sign-on settings were not saved.'))
       }
     } finally {
       setBusy(false)
@@ -206,7 +238,7 @@ export default function SsoCard({ notify }: SectionProps) {
       setConfirmOn(false)
       notify('ok', res.data.sync_enabled ? 'Directory sync is on.' : 'Directory sync saved.')
     } catch (e) {
-      if (!stepUpDetailOf(e)) setProblem(errorText(e, 'Directory sync was not changed.'))
+      if (!stepUpDetailOf(e)) setProblem(failText(e, 'Directory sync was not changed.'))
     } finally {
       setSyncBusy(false)
     }
@@ -348,6 +380,7 @@ export default function SsoCard({ notify }: SectionProps) {
                   : 'Checked top to bottom at each sign-in. The first match wins.'}
               </p>
             </div>
+            {(rolesFailed || !canReadRoles) && <p className="text-xs text-tx-3">{rolesFailed ?? ROLES_UNREAD}</p>}
             {syncOn ? (
               <DirectoryMapping
                 canSync={canSync}
@@ -494,14 +527,18 @@ export default function SsoCard({ notify }: SectionProps) {
           label="Directory id claim"
           hint="The sign-in value the provider also sends as externalId. Microsoft Entra's sign-in subject is per application, so that install sets this to oid and sends the same value as externalId."
         >
-          <TextInput
-            className="mono"
-            value={claim}
-            disabled={syncBusy}
-            spellCheck={false}
-            aria-label="Directory id claim"
-            onChange={(e) => setClaim(e.target.value)}
-          />
+          {canSync ? (
+            <TextInput
+              className="mono"
+              value={claim}
+              disabled={syncBusy}
+              spellCheck={false}
+              aria-label="Directory id claim"
+              onChange={(e) => setClaim(e.target.value)}
+            />
+          ) : (
+            <span className="font-mono text-sm break-all">{sync?.directory_id_claim || claim}</span>
+          )}
         </Field>
         {!syncOn && sync?.first_reminder_at && (
           <p className="text-xs text-tx-3">
@@ -536,7 +573,7 @@ export default function SsoCard({ notify }: SectionProps) {
               <dd>
                 {!sync.pending_links ? (
                   'None'
-                ) : hasPermission('users.write') ? (
+                ) : can('get /api/users/sync/pending') && can('post /api/users/sync/pending/{pending_id}/link') ? (
                   // the list is further down this screen, on Team & access
                   <a
                     className="underline"
@@ -610,44 +647,43 @@ export default function SsoCard({ notify }: SectionProps) {
           leavers by hand. Turn sync off on the host with{' '}
           <code>python -m core.auth.directory_sync_off</code>.
         </p>
-        <span className="sso-line">
-          {!syncOn ? (
-            <button
-              type="button"
-              className="btn primary"
-              disabled={syncBusy || !canSync || !saved.enabled}
-              title={
-                !saved.enabled
-                  ? 'Turn single sign-on on first'
-                  : !canSync
-                    ? 'Needs roles.manage, users.write and teams.manage'
-                    : undefined
-              }
-              onClick={() => setConfirmOn(true)}
-            >
-              Turn on directory sync
-            </button>
-          ) : (
-            <>
+        {syncFailed && (
+          <div className="settings-banner err" role="alert">
+            <Icon name="alert" size={14} />
+            <span>{syncFailed}</span>
+          </div>
+        )}
+        {!canSync ? (
+          <p className="text-xs text-tx-3">{SYNC_NEEDS}</p>
+        ) : (
+          <span className="sso-line">
+            {!syncOn ? (
               <button
                 type="button"
-                className="btn"
-                disabled={syncBusy || !canSync || claim.trim() === (sync?.directory_id_claim ?? '')}
-                onClick={() => void pushSync(false)}
+                className="btn primary"
+                disabled={syncBusy || !saved.enabled}
+                title={!saved.enabled ? 'Turn single sign-on on first' : undefined}
+                onClick={() => setConfirmOn(true)}
               >
-                Save claim
+                Turn on directory sync
               </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={syncBusy || !canSync}
-                onClick={() => void pushSync(true)}
-              >
-                Mint a new token
-              </button>
-            </>
-          )}
-        </span>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={syncBusy || claim.trim() === (sync?.directory_id_claim ?? '')}
+                  onClick={() => void pushSync(false)}
+                >
+                  Save claim
+                </button>
+                <button type="button" className="btn" disabled={syncBusy} onClick={() => void pushSync(true)}>
+                  Mint a new token
+                </button>
+              </>
+            )}
+          </span>
+        )}
 
         <div className="sso-foot">
           <span className="text-xs text-tx-3">
@@ -695,5 +731,7 @@ export default function SsoCard({ notify }: SectionProps) {
     </SettingsCard>
   )
 }
+
+const ROLES_UNREAD = 'Role names aren’t shown: your role can’t read the role list, so roles show by their ids.'
 
 const pushes = (n: number) => `${n} push${n === 1 ? ' waits' : 'es wait'} for a link`

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import api, {
   aiConfigApi,
   analyticsApi,
@@ -444,10 +446,12 @@ export interface UsersQuery {
   status: AccountFilter
   skip: number
   limit: number
+  /** false: the role can't read them, so nothing is asked and they read as refused */
+  enabled?: boolean
 }
 
 /** The accounts matching ``query``, one page, searched and filtered by the server. */
-export function useUsers({ search, status, skip, limit }: UsersQuery) {
+export function useUsers({ search, status, skip, limit, enabled = true }: UsersQuery) {
   const [users, setUsers] = useState<User[]>([])
   const [total, setTotal] = useState(0)
   // restricted cases with no active reader, install-wide: a count only
@@ -458,10 +462,14 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
   const [rolesMeta, setRolesMeta] = useState<RolesMeta>(EMPTY_ROLES_META)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  // a refused read: said as refused, never as an empty list (#7041)
+  const [refused, setRefused] = useState(false)
+  const { refreshUser } = useAuth()
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     // a new page or search keeps the table on screen while it loads
     setPhase((p) => (p === 'ready' ? p : 'loading'))
@@ -487,17 +495,22 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
           new_permissions_unheld: d.new_permissions_unheld ?? [],
           nobody_can_manage_roles: !!d.nobody_can_manage_roles,
         })
+        setRefused(false)
         setPhase('ready')
       })
       .catch((e) => {
         if (cancelled) return
+        if (refusalOf(e) === 'permission') {
+          setRefused(true)
+          void refreshUser()
+        }
         setError(e?.response?.data?.detail || e?.message || 'Failed to load users')
         setPhase('error')
       })
     return () => {
       cancelled = true
     }
-  }, [reloadKey, search, status, skip, limit])
+  }, [reloadKey, search, status, skip, limit, refreshUser, enabled])
 
   const updateUser = useCallback(
     (userId: string, patch: Partial<UserPayload>) => api.put(`/users/${userId}`, patch).then(() => reload()),
@@ -526,6 +539,8 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
     rolesMeta,
     phase,
     error,
+    // a role given read access again is asked afresh: the effect re-runs as enabled turns true
+    refused: !enabled || (refused && phase === 'error'),
     reload,
     updateUser,
     createRole,

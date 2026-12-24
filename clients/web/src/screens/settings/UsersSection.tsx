@@ -15,6 +15,7 @@ import { ENTITIES_CLEAR } from '../../shell/landing'
 import { HIDDEN_IDENTITY_ROUTES, ROUTE_PERMISSIONS } from '../../services/generated/permissions.generated'
 import { directoryPushesApi, signInsApi } from '../../services/api'
 import { stepUpDetailOf } from '../../services/stepUp'
+import { AUDIT_TO_MACHINE, ROLES_LEFT_OUT, useFailText } from './refusals'
 import AccountActDialog, { type AccountAct } from './AccountActDialog'
 import RowMenu, { type RowItem } from './RowMenu'
 import DirectoryPushesCard from './DirectoryPushesCard'
@@ -91,44 +92,25 @@ function mfaMarks(u: User) {
   ))
 }
 
-function errText(e: unknown, fallback: string): string {
-  const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-  if (typeof detail === 'string') return detail
-  if (Array.isArray(detail)) {
-    return detail
-      .map((d) => (d as { msg?: string })?.msg || JSON.stringify(d))
-      .join(', ')
-  }
-  if (detail && typeof detail === 'object') {
-    return (detail as { msg?: string }).msg || JSON.stringify(detail)
-  }
-  return (e as { message?: string })?.message || fallback
-}
-
 export default function UsersSection({ notify }: SectionProps) {
-  const { hasPermission } = useAuth()
+  const { can } = useAuth()
   // bumped by an account act in either place, so the table and the Service accounts card never disagree
   const [stamp, setStamp] = useState(0)
   const changed = () => setStamp((n) => n + 1)
   return (
     <>
-      {hasPermission('roles.manage') && <SsoCard notify={notify} />}
+      {can('get /api/auth/sso/settings') && <SsoCard notify={notify} />}
       <PeopleAndRoles notify={notify} stamp={stamp} onChanged={changed} />
-      {hasPermission('users.read') && (
-        <ServiceAccountsCard
-          notify={notify}
-          canWrite={hasPermission('users.write')}
-          canDelete={hasPermission('users.delete')}
-          stamp={stamp}
-          onChanged={changed}
-        />
+      {can('get /api/users/') && can('get /api/users/roles/list') && (
+        <ServiceAccountsCard notify={notify} stamp={stamp} onChanged={changed} />
       )}
     </>
   )
 }
 
 function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: number; onChanged: () => void }) {
-  const { user: me, hasPermission, logout } = useAuth()
+  const { user: me, hasPermission, can, logout } = useAuth()
+  const failText = useFailText()
   const navigate = useNavigate()
   const [search, setSearch] = useState('')
   const [typed, setTyped] = useState('')
@@ -151,12 +133,20 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
     rolesMeta,
     phase,
     error,
+    refused,
     reload,
     updateUser,
     createRole,
     updateRole,
     deleteRole,
-  } = useUsers({ search, status: statusFilter, skip: page * PAGE, limit: PAGE })
+  } = useUsers({
+    search,
+    status: statusFilter,
+    skip: page * PAGE,
+    limit: PAGE,
+    // not asked at all when the role can't read them
+    enabled: can('get /api/users/') && can('get /api/users/roles/list'),
+  })
   // the first stamp is the initial load, which useUsers already makes
   const firstStamp = useRef(stamp)
   useEffect(() => {
@@ -187,13 +177,24 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
   const [resetOf, setResetOf] = useState<User | null>(null)
   const [accountAct, setAccountAct] = useState<{ user: User; act: AccountAct } | null>(null)
 
-  const canWrite = hasPermission('users.write')
-  const canDelete = hasPermission('users.delete')
+  // each row action is offered only when its own route is allowed
+  const may = {
+    edit: can('put /api/users/{user_id}'),
+    signIns: can('get /api/users/{user_id}/sign-ins'),
+    methods: can('get /api/users/{user_id}/mfa-methods'),
+    unlock: can('post /api/users/{user_id}/unlock'),
+    reset: can('post /api/users/{user_id}/reset-link'),
+    deactivate: can('post /api/users/{user_id}/deactivate'),
+    reactivate: can('post /api/users/{user_id}/reactivate'),
+    restore: can('post /api/users/{user_id}/restore'),
+    remove: can('delete /api/users/{user_id}'),
+    removeUnused: can('post /api/users/{user_id}/remove-unused'),
+  }
 
-  if (!hasPermission('users.read')) {
+  if (refused) {
     return (
       <div className="settings-banner err">
-        <Icon name="alert" size={14} /> You don’t have permission to view user management.
+        <Icon name="alert" size={14} /> Accounts and roles aren’t shown: your role can’t read them.
       </div>
     )
   }
@@ -233,6 +234,15 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
     const r = roles.find((x) => x.role_id === roleId)
     return !r || granted(r.permissions).every((k) => !known.has(k) || hasPermission(k))
   }
+  // only roles the caller may give (the account's own stays listed); the server checks the same rules:
+  // the caller covers it, and a service account gains audit.read only from a holder of audit.forward
+  const machine = !!editing && editing.principal_kind !== 'person'
+  const before = roles.find((r) => r.role_id === editing?.role_id)?.permissions ?? {}
+  const auditBlocked = (id: string) =>
+    machine && !before['audit.read'] && !!roles.find((r) => r.role_id === id)?.permissions['audit.read'] && !hasPermission('audit.forward')
+  const givable = roleOptions.filter((o) => o.value === editing?.role_id || (covers(o.value) && !auditBlocked(o.value)))
+  const leftOut = roleOptions.some((o) => o.value !== editing?.role_id && !covers(o.value))
+  const auditLeftOut = roleOptions.some((o) => o.value !== editing?.role_id && covers(o.value) && auditBlocked(o.value))
 
   const handleSignOutEveryone = async () => {
     setSigningOut(true)
@@ -247,7 +257,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
         notify('ok', `Signed out ${data.ended} sign-in${data.ended === 1 ? '' : 's'}.`)
       }
     } catch (e) {
-      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to sign everyone out'))
+      if (!stepUpDetailOf(e)) notify('err', failText(e, 'Failed to sign everyone out'))
     } finally {
       setSigningOut(false)
     }
@@ -265,7 +275,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
       setUnlockCompromise(false)
       onChanged()
     } catch (e) {
-      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to unlock'))
+      if (!stepUpDetailOf(e)) notify('err', failText(e, 'Failed to unlock'))
     } finally {
       setUnlocking(false)
     }
@@ -308,7 +318,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
       notify('ok', `Updated ${form.username || editing.username}.`)
       setDialogOpen(false)
     } catch (e) {
-      if (!stepUpDetailOf(e)) setDialogError(errText(e, 'Failed to save user'))
+      if (!stepUpDetailOf(e)) setDialogError(failText(e, 'Failed to save user'))
     } finally {
       setSaving(false)
     }
@@ -323,7 +333,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
       setRemoveOf(null)
       onChanged()
     } catch (e) {
-      if (!stepUpDetailOf(e)) notify('err', errText(e, 'Failed to remove'))
+      if (!stepUpDetailOf(e)) notify('err', failText(e, 'Failed to remove'))
     } finally {
       setDeleting(false)
     }
@@ -467,31 +477,33 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
                   <td className="col-act" style={{ textAlign: 'right' }}>
                     {(() => {
                       // Edit stays on the row; the rest share one ⋯ menu so the table fits its card
-                      const other = canWrite && covers(u.role_id) && u.user_id !== me?.user_id
+                      // the server refuses every act on an account whose role grants what the caller lacks
+                      const ok = covers(u.role_id)
+                      const other = ok && u.user_id !== me?.user_id
                       const items: RowItem[] = []
-                      if (other && live(u)) {
-                        items.push({ label: 'Sign-ins', icon: 'clock', onSelect: () => setSignInsOf(u) })
+                      if (other && live(u) && may.signIns) items.push({ label: 'Sign-ins', icon: 'clock', onSelect: () => setSignInsOf(u) })
+                      if (other && live(u) && may.methods) {
                         items.push({ label: 'Sign-in methods', icon: 'shield', onSelect: () => setMethodsOf(u) })
                       }
-                      if (other && u.status === 'locked') items.push({ label: 'Unlock', icon: 'lock', onSelect: () => setUnlockOf(u) })
-                      if (other && u.status === 'active' && u.principal_kind !== 'service_account') {
+                      if (other && may.unlock && u.status === 'locked') items.push({ label: 'Unlock', icon: 'lock', onSelect: () => setUnlockOf(u) })
+                      if (other && may.reset && u.status === 'active' && u.principal_kind !== 'service_account') {
                         items.push({ label: 'Reset password', icon: 'key', onSelect: () => setResetOf(u) })
                       }
-                      if (other && live(u)) items.push({ label: 'Deactivate', icon: 'pause', onSelect: () => setAccountAct({ user: u, act: 'deactivate' }) })
-                      if (canWrite && u.status === 'deactivated' && covers(u.role_id)) {
+                      if (other && may.deactivate && live(u)) items.push({ label: 'Deactivate', icon: 'pause', onSelect: () => setAccountAct({ user: u, act: 'deactivate' }) })
+                      if (ok && may.reactivate && u.status === 'deactivated') {
                         items.push({ label: 'Reactivate', icon: 'play', onSelect: () => setAccountAct({ user: u, act: 'reactivate' }) })
                       }
-                      if (canDelete && u.status === 'deleted' && covers(u.role_id)) {
+                      if (ok && may.restore && u.status === 'deleted') {
                         items.push({ label: 'Restore', icon: 'refresh', onSelect: () => setAccountAct({ user: u, act: 'restore' }) })
                       }
-                      if (canDelete && (live(u) || u.status === 'deactivated')) items.push({ label: 'Delete', icon: 'trash', onSelect: () => setAccountAct({ user: u, act: 'delete' }) })
+                      if (other && may.remove && (live(u) || u.status === 'deactivated')) items.push({ label: 'Delete', icon: 'trash', onSelect: () => setAccountAct({ user: u, act: 'delete' }) })
                       // a pushed account nobody used: its names go back to the provider
-                      if (canDelete && u.unused_sync && covers(u.role_id) && (live(u) || u.status === 'deactivated')) {
+                      if (ok && may.removeUnused && u.unused_sync && (live(u) || u.status === 'deactivated')) {
                         items.push({ label: 'Remove unused account', icon: 'close', onSelect: () => setRemoveOf(u) })
                       }
                       return (
                         <div className="inline-flex gap-1.5">
-                          {canWrite && (live(u) || u.status === 'deactivated') && (
+                          {ok && may.edit && (live(u) || u.status === 'deactivated') && (
                             <button className="btn ghost icon" title="Edit" aria-label={`Edit ${u.username}`} onClick={() => openEdit(u)}>
                               <Icon name="edit" size={15} />
                             </button>
@@ -560,12 +572,14 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
                   ? 'Managed by Medic. Its gateway account stays Viewer.'
                   : editing?.no_effect.length
                     ? `${editing.no_effect.join(', ')}: stored on the role, no effect for a service account.`
-                    : undefined
+                    : leftOut || auditLeftOut
+                      ? [leftOut && ROLES_LEFT_OUT, auditLeftOut && AUDIT_TO_MACHINE].filter(Boolean).join(' ')
+                      : undefined
               }
             >
               <Select
                 value={form.role_id}
-                options={roleOptions}
+                options={givable}
                 disabled={editingMedic}
                 placeholder={roles.length ? 'Select a role…' : 'Loading roles…'}
                 onSelect={(v) => setForm({ ...form, role_id: v })}
@@ -690,15 +704,18 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
         />
       </SettingsCard>
 
-      {canWrite && <DirectoryPushesCard notify={notify} onChanged={reload} />}
+      {can('get /api/users/sync/pending') && can('post /api/users/sync/pending/{pending_id}/link') && (
+        <DirectoryPushesCard notify={notify} onChanged={reload} />
+      )}
 
-      <TeamsCard notify={notify} />
+      {can('get /api/users/teams') && <TeamsCard notify={notify} />}
 
-      {canWrite && (
+      {can('get /api/users/invites') && (
         <InvitesCard
           notify={notify}
           // only roles the caller may hand out; the server checks the same rule
           roleOptions={roleOptions.filter((o) => covers(o.value))}
+          rolesLeftOut={roleOptions.some((o) => !covers(o.value))}
           roleName={roleName}
           defaultRoleId={defaultRoleId}
         />
@@ -707,7 +724,7 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
       <RolesCard
         roles={roles}
         meta={rolesMeta}
-        canManage={hasPermission('roles.manage')}
+        covers={covers}
         notify={notify}
         createRole={createRole}
         updateRole={updateRole}
@@ -790,7 +807,7 @@ const EMPTY_ROLE: RolePayload = { name: '', description: '', permissions: {} }
 function RolesCard({
   roles,
   meta,
-  canManage,
+  covers,
   notify,
   createRole,
   updateRole,
@@ -798,7 +815,7 @@ function RolesCard({
 }: {
   roles: Role[]
   meta: RolesMeta
-  canManage: boolean
+  covers: (roleId: string) => boolean
   notify: SectionProps['notify']
   createRole: (p: RolePayload) => Promise<unknown>
   updateRole: (id: string, p: RolePayload) => Promise<unknown>
@@ -811,7 +828,13 @@ function RolesCard({
   const [saving, setSaving] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState<Role | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const { hasPermission } = useAuth()
+  const { hasPermission, can } = useAuth()
+  const failText = useFailText()
+  // Copy opens the create form. A custom role is changed only by someone holding all it grants.
+  const canManage = can('post /api/users/roles')
+  const custom = (r: Role) => r.kind !== 'builtin' && !r.reserved && covers(r.role_id)
+  const canEdit = (r: Role) => custom(r) && can('put /api/users/roles/{role_id}')
+  const canDrop = (r: Role) => custom(r) && !r.holders && can('delete /api/users/roles/{role_id}')
   // a role from scratch starts able to see real values, when its creator can
   const blankRole = (): RolePayload => ({
     ...EMPTY_ROLE,
@@ -844,9 +867,7 @@ function RolesCard({
     )
   const openRole = (r: Role) =>
     open(
-      canManage && r.kind !== 'builtin' && !r.reserved
-        ? { mode: 'edit', role: r }
-        : { mode: 'view', role: r },
+      canEdit(r) ? { mode: 'edit', role: r } : { mode: 'view', role: r },
       { name: r.name, description: r.description, permissions: { ...r.permissions } },
     )
 
@@ -882,7 +903,7 @@ function RolesCard({
       }
       setDialog(null)
     } catch (e) {
-      if (!stepUpDetailOf(e)) setDialogError(errText(e, 'Failed to save role'))
+      if (!stepUpDetailOf(e)) setDialogError(failText(e, 'Failed to save role'))
     } finally {
       setSaving(false)
     }
@@ -897,7 +918,7 @@ function RolesCard({
       setConfirmDelete(null)
     } catch (e) {
       if (stepUpDetailOf(e)) return
-      notify('err', errText(e, 'Failed to delete role'))
+      notify('err', failText(e, 'Failed to delete role'))
       setConfirmDelete(null)
     } finally {
       setDeleting(false)
@@ -921,6 +942,7 @@ function RolesCard({
         )
       }
     >
+      {!canManage && <p className="text-xs text-tx-3 mb-3">Creating or changing roles needs access to manage roles.</p>}
       {meta.nobody_can_manage_roles && (
         <div className="settings-banner err mb-3">
           <Icon name="alert" size={14} /> Nobody on this install can manage roles. On the host, run{' '}
@@ -977,25 +999,16 @@ function RolesCard({
                 <td className="muted font-mono">{r.holders}</td>
                 <td className="col-act" style={{ textAlign: 'right' }}>
                   <div className="inline-flex gap-1.5">
-                    <button
-                      className="btn ghost icon"
-                      title={canManage && r.kind !== 'builtin' && !r.reserved ? 'Edit' : 'View'}
-                      onClick={() => openRole(r)}
-                    >
-                      <Icon name={canManage && r.kind !== 'builtin' && !r.reserved ? 'edit' : 'eye'} size={15} />
+                    <button className="btn ghost icon" title={canEdit(r) ? 'Edit' : 'View'} onClick={() => openRole(r)}>
+                      <Icon name={canEdit(r) ? 'edit' : 'eye'} size={15} />
                     </button>
                     {canManage && (
                       <button className="btn ghost icon" title="Copy" onClick={() => openCopy(r)}>
                         <Icon name="copy" size={15} />
                       </button>
                     )}
-                    {canManage && r.kind !== 'builtin' && !r.reserved && (
-                      <button
-                        className="btn ghost icon"
-                        title={r.holders ? `${r.holders} account(s) hold this role` : 'Delete'}
-                        disabled={r.holders > 0}
-                        onClick={() => setConfirmDelete(r)}
-                      >
+                    {canDrop(r) && (
+                      <button className="btn ghost icon" title="Delete" onClick={() => setConfirmDelete(r)}>
                         <Icon name="trash" size={15} />
                       </button>
                     )}
