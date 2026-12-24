@@ -4263,3 +4263,41 @@ def reparent_for_merge(
                     said=said,
                 )
     return len(moved)
+
+
+def reparent_timed_for_merge(session, source_case_id: str, target_case_id: str) -> int:
+    """Move the carried-out acts with an end time that name the merged-away case,
+    however they are tied to it (cases, run or investigation), onto the case that
+    survives: a merge says the incident goes on, so closing the source must not
+    end them. Whether they then end is the close rule's: once every case they
+    name is closed. In the caller's transaction; returns how many moved."""
+    candidates = [
+        _row_to_pending(row)
+        for row in session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+            .where(ApprovalActionRow.parameters["until"].astext.isnot(None))
+            .where(ApprovalActionRow.parameters["ended"].astext.is_(None))
+        ).scalars()
+    ]
+    lookups = _case_lookups(candidates, session)[:3]
+    named = [
+        a.action_id
+        for a in candidates
+        if source_case_id in _case_ids_for_action(a, *lookups)
+    ]
+    by_id = {a.action_id: a for a in candidates}
+    moved = 0
+    for row in _locked(session, named):
+        if row.status != ActionStatus.EXECUTED.value:
+            continue
+        cases = _case_ids_for_action(by_id[row.action_id], *lookups)
+        cases = [target_case_id if one == source_case_id else one for one in cases]
+        new = dict(row.parameters or {})
+        new.pop("case_id", None)
+        # Written out, so it wins over the run or investigation link.
+        new["case_ids"] = list(dict.fromkeys(cases))
+        row.parameters = new
+        moved += 1
+    session.flush()
+    return moved

@@ -849,10 +849,16 @@ class CaseWorkflowService:
             # analyst's `false_positive` -- and being the category that writes
             # no Verdict, it would withdraw the one already written. A merge
             # relates two records; it does not overturn what one of them found.
-            from core.response.approval_service import reparent_for_merge
+            from core.response.approval_service import (
+                _end_for_close,
+                reparent_for_merge,
+                reparent_timed_for_merge,
+            )
 
             # The source's asks follow its evidence rather than settle (#5107).
             reparent_for_merge(session, source_case_id, target_case_id, merged_by)
+            # Its timed acts follow too, so the source's close below leaves them.
+            reparent_timed_for_merge(session, source_case_id, target_case_id)
             standing = session.get(CaseClosureInfo, source_case_id)
             stated = (standing.closure_category or "").strip() if standing else ""
             determined = stated not in ("", ClosureCategory.UNSPECIFIED.value)
@@ -885,6 +891,9 @@ class CaseWorkflowService:
             # they would otherwise never appear in any closure notes (#6483). After
             # the source's close, so the block reads the acts that close ended.
             if target.status == "closed":
+                # The timed acts moved there end by the close rule, as the
+                # source's close no longer finds them.
+                _end_for_close(session, target_case_id)
                 append_closure_block(session, target_case_id, settling=False)
 
             # Both Cases changed what they hold, whether or not the close ran.
