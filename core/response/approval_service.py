@@ -131,9 +131,7 @@ def _carried(old: Any, new: Dict[str, Any], action_type: str) -> Dict[str, Any]:
     the earlier unanswered start it carried kept until a later attempt is confirmed
     done: ``requested`` does not clear it. Merged, never replaced (#6977)."""
     earlier = (old if isinstance(old, dict) else {}).get("unanswered")
-    if not isinstance(earlier, dict) or new.get("state") == DONE_STATE.get(
-        action_type
-    ):
+    if not isinstance(earlier, dict) or new.get("state") == DONE_STATE.get(action_type):
         return new
     return {**new, "unanswered": earlier}
 
@@ -1273,7 +1271,9 @@ class ApprovalService:
             if row.status != ActionStatus.APPROVED.value or not row.held:
                 not_held = True
             else:
-                _unhold(session, row, released_by, _release_actor(principal_id, released_by))
+                _unhold(
+                    session, row, released_by, _release_actor(principal_id, released_by)
+                )
                 pending = _row_to_pending(row)
         if not_held:
             raise NotHeld(action_id)
