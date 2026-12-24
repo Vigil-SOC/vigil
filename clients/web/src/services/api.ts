@@ -319,6 +319,8 @@ export interface CaseRecordRow {
   text: string
   /** The run a run row is from; absent on audit and activity rows. */
   run_id?: string | null
+  /** Added to a closed case: when the close it followed was made. */
+  after_close?: string | null
 }
 
 export interface CaseRecordResponse {

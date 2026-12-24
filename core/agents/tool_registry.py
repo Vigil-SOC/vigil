@@ -111,8 +111,8 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "create_case": "cases.write",
     "add_finding_to_case": "cases.write",
     "update_case": "cases.write",
-    "restrict_case": "cases.write",
-    "change_case_readers": "cases.write",
+    "restrict_case": "cases.restrict",
+    "change_case_readers": "cases.restrict",
     "add_resolution_step": "cases.write",
     "list_completed_hunts": "automation.read",
     "replay_hunt": "automation.read",
@@ -133,6 +133,10 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     READ_SKILL_TOOL: "automation.read",
     FIND_INTEGRATION_TOOLS: "integrations.read",
 }
+
+
+# Permissions that write to a case: a run may name only its own case (#6686).
+CASE_WRITES = frozenset({"cases.write", "cases.restrict"})
 
 
 # Linking a finding to a case puts its summary on the case page, so it takes
@@ -892,6 +896,8 @@ def create_case(
         return refusal
     if finding_ids and (refusal := permission_refusal(LINK_FINDINGS)):
         return refusal
+    if status == CLOSED and (refusal := permission_refusal("cases.close")):
+        return refusal
     _check_status(status)
     # Under a cap the case opens at no lower than its findings, and unrated stays
     # unrated, so a later close is judged on what the run could not pick (#5793).
@@ -987,6 +993,9 @@ def update_case(
     if not case:
         raise case_gone(case_id)
     change = status_change(case.get("status"), status)
+    # A close needs cases.close; a reopen stays on cases.write (#6996).
+    if change is StatusChange.CLOSE and (refusal := permission_refusal("cases.close")):
+        return refusal
     # Before anything is written, so a held close leaves the case as it was.
     if change is StatusChange.CLOSE and (
         refusal := held_close(
@@ -1135,7 +1144,7 @@ def update_case(
 
 
 # Restricting a case and removing readers (#4358). Both narrow, so any caller
-# holding cases.write may; widening (adding a reader, lifting) is a person's own
+# holding cases.restrict may; widening (adding a reader, lifting) is a person's own
 # act in the console and is refused here by case_readers itself. A case the
 # caller can't read is not found.
 PERSON_IN_CONSOLE = "A person must do this in the console"
@@ -1180,16 +1189,16 @@ def _named(session: Any, names: Optional[list]) -> Optional[list]:
 
 
 def _change_readers(case_id: str, change: Callable[[Any, Any, Any], Any]) -> Args:
-    from core.auth.permissions import may_read_case
     from core.cases.case_readers import ReadersRefused
     from core.storage.models import Case
+    from core.storage.service import case_for_write
 
     if not _data().is_using_database():
         return {"error": "Demo cases can't be restricted"}
     try:
         with service_session() as session:
-            case = session.get(Case, case_id, with_for_update=True)
-            if case is None or not may_read_case(case):
+            case = case_for_write(session, case_id)
+            if not isinstance(case, Case):
                 raise no_such_case(case_id)
             readers = change(session, case, _restricter(session))
             teams = list(case.reader_team_ids or [])
@@ -1210,8 +1219,9 @@ def _change_readers(case_id: str, change: Callable[[Any, Any, Any], Any]) -> Arg
 def restrict_case(
     *, case_id: str, readers: Optional[list] = None, reader_teams: Optional[list] = None
 ) -> Args:
-    if refusal := permission_refusal("cases.write"):
-        return refusal
+    for permission in ("cases.write", "cases.restrict"):
+        if refusal := permission_refusal(permission):
+            return refusal
     from core.cases import case_readers
 
     def change(session: Any, case: Any, actor: Any) -> Any:
@@ -1236,8 +1246,9 @@ def change_case_readers(
     remove_teams: Optional[list] = None,
     add_teams: Optional[list] = None,
 ) -> Args:
-    if refusal := permission_refusal("cases.write"):
-        return refusal
+    for permission in ("cases.write", "cases.restrict"):
+        if refusal := permission_refusal(permission):
+            return refusal
     from core.cases import case_readers
 
     return _change_readers(
@@ -1922,7 +1933,7 @@ async def _execute_backend_tool(
     permission = TOOL_PERMISSIONS.get(tool_name)
     if permission and (refusal := permission_refusal(permission)):
         return refusal, True
-    if permission == "cases.write" and "case_id" in args:
+    if permission in CASE_WRITES and "case_id" in args:
         failure = await asyncio.to_thread(not_own_case, args["case_id"])
         if failure is not None:
             raise failure

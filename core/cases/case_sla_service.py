@@ -16,10 +16,11 @@ from sqlalchemy.orm import Session
 
 from core.auth.permissions import may_read_case
 from core.cases import case_trail
-from core.cases.case_records_service import readable_case
+from core.cases.case_records_service import case_to_read, case_to_write
 from core.storage.connection import get_db_manager
 from core.storage.database_data_service import DatabaseDataService
 from core.storage.models import Case, CaseSLA, SLAPolicy, case_findings
+from core.storage.service import case_for_write
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 
@@ -168,6 +169,7 @@ class CaseSLAService:
         *,
         record: bool = False,
         signed_in: Optional[str] = None,
+        wait: bool = False,
     ) -> SlaAssignment:
         """
         Assign an SLA policy to a case.
@@ -179,6 +181,8 @@ class CaseSLAService:
             record: append ``case.sla.assign`` as ``signed_in``. Only a direct
                 assignment does; one made while opening a case belongs to
                 that action.
+            wait: the gate's, for the assignment made while opening a case,
+                which nothing retries.
 
         Returns:
             An ``SlaAssignment`` saying what happened, carrying the row when
@@ -190,10 +194,10 @@ class CaseSLAService:
         is a defect and reaches the error handler as one.
         """
         with unit_of_work(session) as session:
-            # Get case
-            case = session.query(Case).filter(Case.case_id == case_id).first()
-            # A restricted case the caller may not read is not there.
-            if not case or not may_read_case(case):
+            # Through the gate; a restricted case the caller may not read is
+            # not there.
+            case = case_for_write(session, case_id, wait=wait)
+            if not isinstance(case, Case):
                 logger.info(f"Case {case_id} not found")
                 return SlaAssignment(SlaOutcome.NO_SUCH_CASE)
 
@@ -363,7 +367,7 @@ class CaseSLAService:
         Raises ``NotFoundError`` for a case the caller may not read.
         """
         with unit_of_work(session) as session:
-            readable_case(session, case_id)
+            case_to_read(session, case_id)
             case_sla = session.query(CaseSLA).filter(CaseSLA.case_id == case_id).first()
 
             if not case_sla:
@@ -461,7 +465,7 @@ class CaseSLAService:
             True if successful
         """
         with unit_of_work(session) as session:
-            readable_case(session, case_id)
+            case_to_write(session, case_id)
             case_sla = session.query(CaseSLA).filter(CaseSLA.case_id == case_id).first()
 
             if not case_sla:
@@ -505,7 +509,7 @@ class CaseSLAService:
             True if successful
         """
         with unit_of_work(session) as session:
-            readable_case(session, case_id)
+            case_to_write(session, case_id)
             case_sla = session.query(CaseSLA).filter(CaseSLA.case_id == case_id).first()
 
             if not case_sla:
@@ -556,6 +560,8 @@ class CaseSLAService:
             True if successful
         """
         with unit_of_work(session) as session:
+            # The close calling this holds the case already.
+            case_to_write(session, case_id, wait=True)
             case_sla = session.query(CaseSLA).filter(CaseSLA.case_id == case_id).first()
 
             if not case_sla:
@@ -656,7 +662,7 @@ def open_case(
     if not case:
         return None
     try:
-        assignment = CaseSLAService().assign_sla_to_case(case["case_id"])
+        assignment = CaseSLAService().assign_sla_to_case(case["case_id"], wait=True)
     except Exception:
         logger.exception("Could not assign an SLA to case %s", case["case_id"])
         return case

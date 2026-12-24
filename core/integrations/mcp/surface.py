@@ -270,3 +270,26 @@ def acting_as(principal: str) -> Iterator[None]:
 def current_caller() -> Optional[str]:
     """The authenticated principal for this call, or None if there is none."""
     return _caller.get()
+
+
+# The person a /mcp request authenticated as, bound only by McpSurfaceGate (#7000).
+# Unlike _caller, /internal/tools/invoke never binds it: an agent working for a
+# hidden-identity person reads real values, a plugin call by that person does not.
+_surface_user: ContextVar[Optional[str]] = ContextVar(
+    "vigil_mcp_surface_user", default=None
+)
+
+
+@contextmanager
+def on_surface(user_id: str) -> Iterator[None]:
+    """Mark the enclosed call as arriving through /mcp from ``user_id``."""
+    token = _surface_user.set(user_id)
+    try:
+        yield
+    finally:
+        _surface_user.reset(token)
+
+
+def surface_user() -> Optional[str]:
+    """The user_id of the /mcp caller, or None off the surface."""
+    return _surface_user.get()

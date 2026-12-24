@@ -1255,7 +1255,7 @@ function AgentsTable({ fold, row, phase }: { fold: RunFold | null; row: RunMeta 
 }
 
 /** ⋯ menu in the head row. Same pattern as the console's More menu: closes on outside click and Escape. */
-function CaseMenu({ onEdit, onMerge, onDelete }: { onEdit: () => void; onMerge: () => void; onDelete?: () => void }) {
+function CaseMenu({ onEdit, onMerge, onDelete }: { onEdit: () => void; onMerge?: () => void; onDelete?: () => void }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -1302,7 +1302,7 @@ function CaseMenu({ onEdit, onMerge, onDelete }: { onEdit: () => void; onMerge: 
       {open && (
         <div className="vg-more-menu dh-menu" role="menu" aria-label="Case actions">
           <button type="button" role="menuitem" onClick={pick(onEdit)}><Icon name="edit" size={14} /> Edit</button>
-          <button type="button" role="menuitem" onClick={pick(onMerge)}><Icon name="link" size={14} /> Merge</button>
+          {onMerge && <button type="button" role="menuitem" onClick={pick(onMerge)}><Icon name="link" size={14} /> Merge</button>}
           {onDelete && (
             <button type="button" role="menuitem" className="danger" onClick={pick(onDelete)}>
               <Icon name="trash" size={14} /> Delete case
@@ -1341,6 +1341,7 @@ export function CasePage({
   onDelete,
   canDelete,
   canWrite,
+  canClose,
   onChanged,
   onRefresh,
   onClaim,
@@ -1379,11 +1380,14 @@ export function CasePage({
   /** Full page: back to the side panel; shows the Collapse icon. */
   onCollapse?: () => void
   onEdit: () => void
-  onMerge: () => void
+  /** Set only with cases.close: a merge closes the source case. */
+  onMerge?: () => void
   onDelete: () => void
   canDelete: boolean
-  /** cases.write: the close route and the status PATCH Reopen uses both need it. */
+  /** cases.write: edits, and the status PATCH Reopen uses. */
   canWrite: boolean
+  /** cases.close: the close route behind Close case. */
+  canClose: boolean
   onChanged: () => void
   /** Re-read the case in place, without blanking it. Used while the run is live. */
   onRefresh?: () => void
@@ -1391,7 +1395,7 @@ export function CasePage({
   onClaim?: () => void
   /** Open the move dialog. A closed case does not. */
   onMove?: () => void
-  /** Open the restrict dialog: restrict, change readers or lift. */
+  /** Open the restrict dialog: restrict, change readers or lift. Set only with cases.restrict. */
   onRestrict?: () => void
 }) {
   const landingTab: Tab = TABS.find((name) => name === openTab) ?? 'Summary'
@@ -1564,7 +1568,8 @@ export function CasePage({
   // `new` case must not use that fallback while the detail read is in flight.
   const closed = combinedState === 'closed' || (phase === 'ready' && !combinedState && c?.status === 'closed')
   const workflowAgreement = latest ? agreement.find((row) => row.workflow_id === latest.workflow_id) : undefined
-  const reviewable = canWrite && closure?.closed_by_kind === 'agent' && !assessed
+  // Agree and Disagree re-close through the close route: cases.close.
+  const reviewable = canClose && closure?.closed_by_kind === 'agent' && !assessed
   const pill = combinedState || (phase === 'loading' ? '…' : c?.status || '—')
 
   // Every run on the case, the primary first, then the rest newest first. Each is read by its own
@@ -1756,6 +1761,8 @@ export function CasePage({
 
   const tabCounts = runs.length > 1 ? caseCounts(fold, runs.map((one) => one.fold), rows.length) : counts(fold, rows.length)
   const shown = chip === 'all' ? rows : rows.filter((row) => recordChip(row.kind, row.source) === chip)
+  // Record entries added to the case while it stood closed; a reopen keeps them.
+  const lateCount = rows.filter((row) => row.after_close).length
   const chipCounts = useMemo(() => {
     const counts: Record<RecordChip, number> = { agent: 0, human: 0, memory: 0, system: 0 }
     for (const row of rows) counts[recordChip(row.kind, row.source)] += 1
@@ -2187,10 +2194,10 @@ export function CasePage({
                 {onMove && !closed && (member || hasPermission('cases.move')) && (
                   <button type="button" className="btn" onClick={onMove} disabled={busy}>Move</button>
                 )}
-                {onRestrict && canWrite && (
+                {onRestrict && (
                   <button type="button" className="btn" onClick={onRestrict} disabled={busy}>{c.restricted ? 'Readers' : 'Restrict'}</button>
                 )}
-                {canWrite && !closed && <button type="button" className="btn primary" onClick={() => setClosing(true)}>Close case</button>}
+                {canClose && !closed && <button type="button" className="btn primary" onClick={() => setClosing(true)}>Close case</button>}
               </div>
             </div>
             {handoff && (
@@ -2281,6 +2288,11 @@ export function CasePage({
                   </span>
                   <p className="case-closed-verdict">{closure?.verdict || 'No reason given'}</p>
                   {closure?.verdict && reasonSource(closure) && <span className="case-closed-line">{reasonSource(closure)}</span>}
+                  {lateCount > 0 && (
+                    <button type="button" className="case-closed-late" onClick={() => chooseTab('Record')}>
+                      {lateCount} {lateCount === 1 ? 'entry' : 'entries'} added after close
+                    </button>
+                  )}
                   {closedScore && <DismissalScore score={closedScore} />}
                   {verdict && closureFlag(closure, verdict.word) && <VerdictBlock verdict={verdict} card={false} />}
                   <ClosedRows fold={fold} phase={foldPhase} shown={[report, closure?.verdict ?? '']} />
@@ -2481,6 +2493,7 @@ export function CasePage({
                         <UtcTime className="rec-time" at={row.at} />
                         <span className={`rec-type ${type}`}>{type[0].toUpperCase() + type.slice(1)}</span>
                         <span className="rec-text" title={row.text}>
+                          {row.after_close && <span className="after-close">After close</span>}
                           {runLabel && <span className="rec-run">{runLabel}</span>}
                           {row.text || row.kind}
                           {row.chained && <span className="rec-chained">chained</span>}

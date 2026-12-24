@@ -3,7 +3,8 @@
 The hidden-identity gate marks a request whose reply is to be hidden: a route
 covered with ``hides=True``, a caller without ``entities.clear``. Here the
 finished body of such a reply is held, rewritten once by
-``core.auth.hidden_identities.hide`` and sent. It fails closed: a body that is
+``core.auth.hidden_identities.hide`` and sent, with any extra known values the
+handler put under ``KNOWN_SCOPE_KEY`` (a chat history's run, #6999). It fails closed: a body that is
 not JSON, or any error while hiding, is answered 500 "hidden: couldn't be
 checked" and the original body is never sent.
 """
@@ -15,15 +16,15 @@ from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from core.auth.hidden_identities import UNCHECKED, hide
-from core.auth.permissions import HIDE_SCOPE_KEY
+from core.auth.permissions import HIDE_SCOPE_KEY, KNOWN_SCOPE_KEY
 
 logger = logging.getLogger(__name__)
 
 
-def _hidden_body(body: bytes, content_type: str) -> bytes:
+def _hidden_body(body: bytes, content_type: str, known: list) -> bytes:
     if "json" not in content_type:
         raise ValueError(f"not JSON: {content_type or 'no content type'}")
-    return json.dumps(hide(json.loads(body)), separators=(",", ":")).encode()
+    return json.dumps(hide(json.loads(body), known), separators=(",", ":")).encode()
 
 
 class HiddenIdentitiesMiddleware:
@@ -67,7 +68,11 @@ class HiddenIdentitiesMiddleware:
             status = start.get("status", 200)
             try:
                 body = await run_in_threadpool(
-                    _hidden_body, b"".join(chunks), content_type
+                    _hidden_body,
+                    b"".join(chunks),
+                    content_type,
+                    # The handler's extra known values, if it set any (#6999).
+                    scope.get(KNOWN_SCOPE_KEY) or [],
                 )
             except Exception as exc:  # noqa: BLE001 - fail closed, whatever it was
                 logger.error("hidden identities: reply refused: %s", type(exc).__name__)

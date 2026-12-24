@@ -1,11 +1,13 @@
-"""A one-row view the agent reads the personal-data masking setting through (#7002).
+"""Grant cases.close and cases.restrict to every role holding cases.write (#6996).
+
+Both were part of cases.write until now, so after this no one's access changes.
 
 Chains after ``0198_ioc_mark_maker``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0199_agent_personal_data_setting"
+revision = "0199_cases_close_restrict"
 down_revision = "0198_ioc_mark_maker"
 
 

@@ -991,6 +991,12 @@ secrets:
   awsAccessKeyId: ""
   awsSecretAccessKey: ""
   githubToken: ""
+  # GitHub App instead of a token (docs/github-app.md): set githubAuthMode to
+  # "app" with the App ID, installation ID and the private key's PEM.
+  githubAuthMode: ""
+  githubAppId: ""
+  githubAppInstallationId: ""
+  githubAppPrivateKey: ""
 
   # Email.
   smtpPassword: ""
