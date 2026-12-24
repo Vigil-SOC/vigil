@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
-import { refusalOf } from '../../shared/decisionOffer'
 import api, {
   aiConfigApi,
   analyticsApi,
