@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from core.storage.models import Principal, User
@@ -70,3 +71,26 @@ def mark_deleted(session: Session, principal_id: str) -> None:
     principal = session.get(Principal, principal_id)
     if principal is not None and principal.deleted_at is None:
         principal.deleted_at = utcnow()
+
+
+def holders(session: Session, permission: str, *, active_only: bool = True) -> set[str]:
+    """Principal ids of people whose role holds ``permission``.
+
+    A service account can hold the role but never exercises it, so it is never
+    one. ``active_only`` leaves out disabled accounts. Callers check that the
+    ``users`` table exists.
+    """
+    rows = session.execute(
+        text(f"""
+            SELECT u.principal_id
+            FROM public.users u
+            JOIN public.principals p ON p.principal_id = u.principal_id
+            JOIN public.roles r ON r.role_id = u.role_id
+            WHERE p.deleted_at IS NULL
+              AND p.kind = :person
+              {"AND u.is_active" if active_only else ""}
+              AND (r.permissions -> :permission) = 'true'::jsonb
+            """),
+        {"person": PERSON, "permission": permission},
+    ).scalars()
+    return set(rows)
