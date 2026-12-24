@@ -2731,6 +2731,7 @@ async def _sandboxed(
         )
         events = [(d, e) for d in docs if (e := wazuh_sandbox.event(d))]
         outputs = await box.replay([e for _, e in events])
+        version = await box.api_version()
         # Copies loaded together take each other's hits (Wazuh ends an event on
         # one rule): an event another copy ended is replayed for each copy alone.
         contested = wazuh_sandbox.won_by_another(outputs, [c.key for c in live])
@@ -2750,7 +2751,11 @@ async def _sandboxed(
                 for n, output in zip(contested[c.key], again):
                     mine[n] = output
             tallies[c.key] = wazuh_sandbox.count(
-                [d for d, _ in events], mine, {c.key: windows[c.rule_id][0]}, total
+                [d for d, _ in events],
+                mine,
+                {c.key: windows[c.rule_id][0]},
+                total,
+                version,
             )
         live = [c for c in live if c.key in tallies]
         # The shadow count is the estimate across the window, not the sample's.
