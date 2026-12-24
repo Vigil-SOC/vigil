@@ -355,7 +355,9 @@ class Sandbox(WazuhService):
     _next = 0.0  # monotonic time the next call may go
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        kwargs.setdefault("timeout", 120.0)  # GET /rules: ~1 s on 4.14.x, more on a big one
+        kwargs.setdefault(
+            "timeout", 120.0
+        )  # GET /rules: ~1 s on 4.14.x, more on a big one
         super().__init__(*args, **kwargs)
         self.copy_files: Dict[str, str] = {}  # copy key -> its file, as loaded
 
