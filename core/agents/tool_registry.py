@@ -32,6 +32,7 @@ from core.cases.case_handoff import (
     OwnerOffTeam,
     assignee_needs_assign,
     newly_set_owner,
+    note_owner,
     require_case_owner_on_team,
     require_owner_can_write,
     require_owner_on_team,
@@ -988,6 +989,15 @@ def create_case(
             data.delete_case(case["case_id"])
             return {"error": "Failed to create case"}
         case = data.get_case(case["case_id"]) or case
+    # The new owner is told, whoever created it (#7018). The case is committed.
+    if assignee and data.is_using_database():
+        try:
+            with service_session() as session:
+                note_owner(
+                    session, case_id=case["case_id"], previous=None, new=assignee
+                )
+        except Exception:  # noqa: BLE001 — the case stands without the notice
+            logger.exception("owner of new case %s not told", case["case_id"])
     # Tags are an edit after the case exists. The owner is on the creation entry.
     edits: Args = {}
     if tags:
@@ -1143,6 +1153,10 @@ def update_case(
     from core.exceptions import CaseClosed
     from core.storage.service import EDIT, OPEN
 
+    # A new owner is told in the write's transaction (#7018).
+    handing = data.is_using_database() and bool(
+        newly_set_owner(case.get("assignee"), updates.get("assignee"))
+    )
     # What lets this model close, read before the write takes the case's lock.
     # Read for any close asked: the locked row below may turn it into one.
     authority = None
@@ -1169,7 +1183,9 @@ def update_case(
             run_title=run_title,
             assignee=assignee,
             write=write,
-            own_session=bool(change or guarded or sealed),
+            own_session=bool(change or guarded or sealed or handing),
+            previous_owner=case.get("assignee") if handing else None,
+            handing=handing,
             reason=reason,
             authority=authority,
         )
@@ -1249,6 +1265,8 @@ def _write_case_update(
     own_session: bool,
     reason: Optional[str],
     authority: Optional[dict],
+    previous_owner: Optional[str] = None,
+    handing: bool = False,
 ) -> Args:
     """``update_case``'s write: ``{"change": ...}``, with ``after_close`` when
     it landed on a closed case, or an ``error``; ``held`` receives the fields a
@@ -1282,6 +1300,13 @@ def _write_case_update(
             case_id, entries, session=session, write=write, **updates
         ):
             return {"error": "Failed to update case"}
+        if handing and "assignee" in updates:  # a person's later edit may hold it
+            note_owner(
+                session,
+                case_id=case_id,
+                previous=previous_owner,
+                new=updates["assignee"],
+            )
         if change:
             record_status_change(
                 session,

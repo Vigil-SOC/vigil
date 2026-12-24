@@ -6,6 +6,7 @@ import { Empty, Failure } from '../shared/x1'
 import CoverageByLayer from './CoverageByLayer'
 import { CoverageLoading } from './DetectionsLoading'
 import Emulate from './Emulate'
+import { refusalOf } from '../../shared/decisionOffer'
 
 // The heat map is Alex Margaris's from the 1.x line (ProgramTab's HeatMap), here
 // with main's meaning of proven (an active SIEM copy passes Runs and Sees) and a
@@ -82,6 +83,8 @@ const stateName = (state: CoverageState, lens: Lens) =>
   state === 'no_rule' && lens !== 'all' ? `No active rule in ${siemLabel(lens)}` : STATES[state]
 const siemLabel = (siem: CoverageSiemName) => SIEMS.find((s) => s.id === siem)?.label ?? siem
 
+const REFUSED = 'Your role can’t read detection rules.'
+
 export default function CoverageMap({ goSettings }: { goSettings: (section: 'data') => void }) {
   const [coverage, setCoverage] = useState<DetectionCoverage | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -97,10 +100,11 @@ export default function CoverageMap({ goSettings }: { goSettings: (section: 'dat
     setError(null)
     detectionRulesApi.coverage()
       .then((res) => setCoverage(res.data))
-      .catch(() => setError('The coverage map did not load.'))
+      .catch((e) => setError(refusalOf(e) === 'permission' ? REFUSED : 'The coverage map did not load.'))
   }
   useEffect(load, [])
 
+  if (error === REFUSED) return <Empty title="The coverage map is not shown">{REFUSED}</Empty>
   if (error) {
     return (
       <Failure>

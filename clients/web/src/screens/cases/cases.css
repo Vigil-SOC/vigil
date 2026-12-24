@@ -2252,6 +2252,11 @@
 .case-edit-conflicts p { margin: 0; }
 .case-edit-conflict { display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
 .case-edit-conflict > p { max-height: 120px; overflow-y: auto; }
+/* A change the closed case refused (#6968): who closed it, then "Reopen and save" with the reason. */
+.case-closed-refusal .case-closed-line { font-size: inherit; color: var(--tx0); font-weight: 600; }
+.case-closed-refusal .case-reopen-why { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.case-closed-refusal .case-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: 0; }
+.case-page .case-refused-strip { flex-shrink: 0; padding: 8px 24px 0; }
 
 /* reflow tier (.main under 700px): the head's search takes its own line; on the case page the
    side panel drops under the tab and the two scroll as one. The list and a case are already

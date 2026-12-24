@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type Rea
 import { useSearchParams } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { utcDayClock } from '../../shared/utc'
 import {
   detectionRulesApi, type Engagement, type EngagementCheck, type EngagementCrownJewel, type EngagementDraft,
@@ -33,8 +34,19 @@ const draftOf = (f: Form): EngagementDraft => ({
 })
 const formOf = (e: Engagement): Form => ({ name: e.name, start: toInput(e.start), end: toInput(e.end), scope: e.scope.join('\n'), hosts: '', attacker: e.attacker.join('\n') })
 
+const REFUSED_READ = 'your role can’t read detection rules.'
+const REFUSED = `Engagements are not shown: ${REFUSED_READ}`
+
 export default function Engagements() {
-  const canWrite = useAuth().hasPermission('detections.write')
+  const { can } = useAuth()
+  // Recording checks the draft and then saves it: both routes must be allowed.
+  const check = can('post /api/detection-rules/engagements/check')
+  const mayRecord = check && can('post /api/detection-rules/engagements')
+  const may = {
+    change: check && can('patch /api/detection-rules/engagements/{engagement_id}'),
+    end: can('post /api/detection-rules/engagements/{engagement_id}/end'),
+    steps: can('post /api/detection-rules/engagements/{engagement_id}/steps'),
+  }
   const [params, setParams] = useSearchParams()
   const picked = params.get('engagement')
   const pick = (id: string | null) => setParams((now) => {
@@ -54,17 +66,18 @@ export default function Engagements() {
   useEffect(() => {
     detectionRulesApi.engagements()
       .then((res) => { setList(res.data.engagements); setError(null) })
-      .catch((e) => setError(errorText(e, 'The engagements did not load.')))
+      .catch((e) => setError(refusalOf(e) === 'permission' ? REFUSED : errorText(e, 'The engagements did not load.')))
   }, [tick])
 
   return (
     <div className="de-lay de-eng" data-testid="engagements">
       <div className="de-lay-scope">
         <span className="de-note">An engagement records an attack Vigil did not start: its window, scope and attacker, then the attacker’s own steps, scored against what each layer raised. It authorizes nothing.</span>
-        {canWrite && !editing && <button type="button" className="btn primary" onClick={() => { setSaved(null); setEditing('new') }}>Record an engagement</button>}
+        {mayRecord && !editing && <button type="button" className="btn primary" onClick={() => { setSaved(null); setEditing('new') }}>Record an engagement</button>}
       </div>
       {saved && <p className="de-lay-msg" role="status">{saved}</p>}
-      {canWrite && editing && (
+      {/* an open form stays when a refusal takes the control away, so what was typed is kept */}
+      {editing && (
         <EngagementForm
           key={editing === 'new' ? 'new' : `change-${editing.engagement_id}`}
           current={editing === 'new' ? null : editing}
@@ -77,12 +90,13 @@ export default function Engagements() {
           }}
         />
       )}
-      {error && <p className="de-lay-err" role="alert">{error} <button type="button" className="x1-link" onClick={reload}>Retry</button></p>}
+      {error === REFUSED ? <p className="de-note" role="status">{REFUSED}</p>
+        : error && <p className="de-lay-err" role="alert">{error} <button type="button" className="x1-link" onClick={reload}>Retry</button></p>}
       {list && list.length === 0 && <p className="de-note">No engagement recorded yet.</p>}
       {list && list.length > 0 && <EngagementList list={list} picked={picked} onPick={pick} />}
       {picked && (
         <EngagementView
-          key={picked} id={picked} tick={tick} others={(list ?? []).filter((e) => e.engagement_id !== picked)} canWrite={canWrite}
+          key={picked} id={picked} tick={tick} others={(list ?? []).filter((e) => e.engagement_id !== picked)} may={may}
           onChange={(e) => { setSaved(null); setEditing(e) }} onChanged={reload}
         />
       )}
@@ -128,16 +142,28 @@ function EngagementForm({ current, onCancel, onSaved }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const asked = useRef(0)
+  const { refreshUser } = useAuth()
+  const [refused, setRefused] = useState(false)
+  // A missing permission re-reads who the person is, and the form keeps what was typed.
+  const failed = (x: unknown, fallback: string) => {
+    if (refusalOf(x) !== 'permission') return errorText(x, fallback)
+    if (!refused) void refreshUser()
+    setRefused(true)
+    return current ? 'Your role can no longer change engagements.' : 'Your role can no longer record engagements.'
+  }
 
   // The server reads the draft as recording would, a moment after the last keystroke; only the newest answer counts.
   useEffect(() => {
     const n = ++asked.current
+    if (refused) return // refused once: no more checks until the form is opened again
     const t = setTimeout(() => {
       detectionRulesApi.checkEngagement(draftOf(form))
         .then((res) => { if (n === asked.current) { setCheck(res.data); setCheckError(null) } })
-        .catch((e) => { if (n === asked.current) { setCheck(null); setCheckError(errorText(e, 'The draft could not be checked.')) } })
+        .catch((e) => { if (n === asked.current) { setCheck(null); setCheckError(failed(e, 'The draft could not be checked.')) } })
     }, 350)
     return () => clearTimeout(t)
+    // failed only re-reads the person and sets local state
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form])
 
   const set = (k: keyof Form, f: Field) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -173,7 +199,7 @@ function EngagementForm({ current, onCancel, onSaved }: {
         onSaved(r.engagement, r.crown_jewels, 'Recorded')
       }
     } catch (x) {
-      setError(errorText(x, 'It was not saved.'))
+      setError(failed(x, 'It was not saved.'))
     } finally {
       setBusy(false)
     }
@@ -219,7 +245,7 @@ function EngagementForm({ current, onCancel, onSaved }: {
       )}
       {error && <span className="de-x-err" role="alert">{error}</span>}
       <div className="de-eng-actions">
-        <button type="submit" className="btn primary" disabled={busy || !check}>{busy ? 'Saving…' : current ? 'Save' : 'Record'}</button>
+        <button type="submit" className="btn primary" disabled={busy || !check || refused}>{busy ? 'Saving…' : current ? 'Save' : 'Record'}</button>
         <button type="button" className="btn ghost" onClick={onCancel}>Cancel</button>
       </div>
     </form>
@@ -227,9 +253,10 @@ function EngagementForm({ current, onCancel, onSaved }: {
 }
 
 /** One engagement: its record, the write actions, the import, and the result. */
-function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
-  id: string; tick: number; others: Engagement[]; canWrite: boolean; onChange: (e: Engagement) => void; onChanged: () => void
+function EngagementView({ id, tick, others, may, onChange, onChanged }: {
+  id: string; tick: number; others: Engagement[]; may: { change: boolean; end: boolean; steps: boolean }; onChange: (e: Engagement) => void; onChanged: () => void
 }) {
+  const { refreshUser } = useAuth()
   const [data, setData] = useState<EngagementResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -246,7 +273,7 @@ function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
     setBusy(true)
     detectionRulesApi.engagement(id, { offset, limit: PAGE, ...(verdict ? { verdict } : {}), ...(compareTo ? { compare_to: compareTo } : {}) })
       .then((res) => { if (live) { setData(res.data); setError(null) } })
-      .catch((e) => { if (live) setError(errorText(e, 'Its result did not load.')) })
+      .catch((e) => { if (live) setError(refusalOf(e) === 'permission' ? `Its result is not shown: ${REFUSED_READ}` : errorText(e, 'Its result did not load.')) })
       .finally(() => { if (live) setBusy(false) })
     return () => { live = false }
   }, [id, offset, verdict, compareTo, tick])
@@ -261,7 +288,12 @@ function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
     setEnding(true)
     setEndError(null)
     detectionRulesApi.endEngagement(e.engagement_id).then(onChanged)
-      .catch((x) => setEndError(errorText(x, 'It was not ended.'))).finally(() => setEnding(false))
+      .catch((x) => {
+        if (refusalOf(x) !== 'permission') return setEndError(errorText(x, 'It was not ended.'))
+        void refreshUser()
+        setEndError('Your role can no longer end engagements.')
+      })
+      .finally(() => setEnding(false))
   }
   const paths = data.paths.filter((p) => p.steps.length)
   return (
@@ -269,10 +301,10 @@ function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
       <div className="de-cov-detail">
         <div className="de-cov-detail-head">
           <b>{e.name} · {open ? 'Open' : `Ended ${when(e.ended_at)} by ${e.ended_by ?? 'someone'}`}</b>
-          {canWrite && (
+          {(may.change || (open && may.end)) && (
             <span className="de-eng-actions">
-              <button type="button" className="btn ghost" onClick={() => onChange(e)}>Change</button>
-              {open && <button type="button" className="btn ghost" disabled={ending} onClick={end}>{ending ? 'Ending…' : 'End now'}</button>}
+              {may.change && <button type="button" className="btn ghost" onClick={() => onChange(e)}>Change</button>}
+              {open && may.end && <button type="button" className="btn ghost" disabled={ending} onClick={end}>{ending ? 'Ending…' : 'End now'}</button>}
             </span>
           )}
         </div>
@@ -281,7 +313,7 @@ function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
         <span>Attacker: {e.attacker.length ? <span className="x1-mono">{e.attacker.join(', ')}</span> : <span className="x1-muted">none declared</span>}</span>
         <span className="x1-muted">Recorded by {e.recorded_by} · {when(e.created_at)}</span>
         {endError && <span className="de-x-err" role="alert">{endError}</span>}
-        {canWrite && <StepImport id={e.engagement_id} onImported={onChanged} />}
+        <StepImport allowed={may.steps} id={e.engagement_id} onImported={onChanged} />
       </div>
       {error && <p className="de-lay-err" role="alert">{error}</p>}
 
@@ -324,7 +356,8 @@ function EngagementView({ id, tick, others, canWrite, onChange, onChanged }: {
 }
 
 /** Read the file here, then post it in parts at or under the server's limit, summing what each answer counts. */
-function StepImport({ id, onImported }: { id: string; onImported: () => void }) {
+function StepImport({ allowed, id, onImported }: { allowed: boolean; id: string; onImported: () => void }) {
+  const { refreshUser } = useAuth()
   const [state, setState] = useState<{ progress?: string; totals?: EngagementImport; posts?: number; error?: string } | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const read = async (file: File) => {
@@ -349,7 +382,9 @@ function StepImport({ id, onImported }: { id: string; onImported: () => void }) 
         totals.refusals.push(...r.refusals.map((f) => ({ ...f, index: f.index + i * MAX_STEPS_PER_POST })))
         totals.steps_stored = r.steps_stored
       } catch (x) {
-        setState({ totals, posts: i, error: `Part ${i + 1} of ${parts} was refused: ${errorText(x, 'the post failed.')}` })
+        const denied = refusalOf(x) === 'permission'
+        if (denied) void refreshUser()
+        setState({ totals, posts: i, error: `Part ${i + 1} of ${parts} was refused: ${denied ? 'your role can no longer import engagement steps.' : errorText(x, 'the post failed.')}` })
         if (i) onImported()
         return
       }
@@ -358,6 +393,8 @@ function StepImport({ id, onImported }: { id: string; onImported: () => void }) 
     onImported()
   }
   const t = state?.totals
+  // Hidden unless the import route is allowed; a refusal's line stays once said.
+  if (!allowed && !state?.error) return null
   return (
     <div className="de-eng-import">
       <span className="de-eng-actions">
