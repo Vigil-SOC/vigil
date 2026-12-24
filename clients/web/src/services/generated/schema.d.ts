@@ -24850,6 +24850,8 @@ export interface components {
             full_name?: string | null;
             /** Role Id */
             role_id?: string | null;
+            /** Slack User Id */
+            slack_user_id?: string | null;
         };
         /** UseCaseChange */
         UseCaseChange: {

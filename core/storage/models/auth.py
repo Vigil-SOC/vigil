@@ -308,6 +308,10 @@ class User(Base):
 
     # Profile
     full_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    # Slack member ID an admin binds to this account (#7102); one account per ID.
+    slack_user_id: Mapped[Optional[str]] = mapped_column(
+        Text, unique=True, nullable=True
+    )
 
     # Role and permissions
     role_id: Mapped[str] = mapped_column(

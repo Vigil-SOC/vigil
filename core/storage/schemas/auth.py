@@ -12,6 +12,7 @@ class UserSchema(ORMSchema):
     username: Optional[str] = None
     email: Optional[str] = None
     full_name: Optional[str] = None
+    slack_user_id: Optional[str] = None
     role_id: Optional[str] = None
     is_active: Optional[bool] = None
     is_verified: Optional[bool] = None
