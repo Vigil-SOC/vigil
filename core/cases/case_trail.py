@@ -21,8 +21,8 @@ from core.cases.agent_closure import (
     principal_for_username,
     run_agent,
 )
-from core.exceptions import CaseBusy, NotFoundError
-from core.storage import case_trail_hook
+from core.exceptions import CaseBusy, CaseClosed, NotFoundError
+from core.storage import case_seal_hook, case_trail_hook
 from core.storage.case_trail_hook import TrailWriteError  # noqa: F401 - its home
 
 COMMENT = "case.comment"
@@ -103,7 +103,7 @@ def propagates(exc: Exception, joined: bool) -> bool:
     failed append; an owned session has rolled back and returns its old falsy
     answer, which a route turns into a 500.
     """
-    return isinstance(exc, (trail.Paused, CaseBusy)) or (
+    return isinstance(exc, (trail.Paused, CaseBusy, CaseClosed)) or (
         joined and isinstance(exc, TrailWriteError)
     )
 
@@ -113,7 +113,7 @@ def on_error(default: Any):
 
     A ``TrailWriteError`` answers 500 with nothing committed, and
     ``trail.Paused`` a 503 with Retry-After, ``NotFoundError`` (a case the
-    caller may not read) a 404, and ``CaseBusy`` a 423; anything else is
+    caller may not read) a 404, ``CaseBusy`` a 423, ``CaseClosed`` a 409; anything else is
     ``default``.
     """
 
@@ -122,7 +122,7 @@ def on_error(default: Any):
         def wrapper(*args, **kwargs):
             try:
                 return fn(*args, **kwargs)
-            except (TrailWriteError, trail.Paused, NotFoundError, CaseBusy):
+            except (TrailWriteError, trail.Paused, NotFoundError, CaseBusy, CaseClosed):
                 raise
             except Exception:
                 logging.getLogger(fn.__module__).exception("%s failed", fn.__qualname__)
@@ -163,12 +163,18 @@ def _actor(session, signed_in: Optional[str]) -> tuple:
 
 def _after_close(session, action: str, case_id: Optional[str]) -> Optional[str]:
     """The mark for a record added to a closed case, read from the case its
-    writer took through the gate (in the session already, so no query)."""
-    if action not in ADDED or not case_id:
+    writer took through the gate (in the session already, so no query); or
+    for any write an outside caller made to one."""
+    if not case_id:
         return None
     from core.storage.models import Case
-    from core.storage.service import after_close_mark, closed_since
+    from core.storage.service import after_close_mark, closed_since, landed_after_close
 
+    # An outside caller's write the seal let through: any entry, an edit too (#6967).
+    if landed := landed_after_close(session, case_id):
+        return landed
+    if action not in ADDED:
+        return None
     return after_close_mark(closed_since(session, session.get(Case, case_id)))
 
 
@@ -400,4 +406,20 @@ def append_approval(
 
 
 # The case row's writes (core/storage/service.py) append through this module.
+def seal_caller() -> str:
+    """Who is asking, for the seal on a closed case (#6967)."""
+    from core.cases.agent_closure import seal_caller as caller
+
+    return caller()
+
+
+def standing_close(session, case_id: str) -> dict[str, Any]:
+    """The close that stands on ``case_id``, as the closure banner names it."""
+    from core.cases.case_state import closure_view
+    from core.storage.models import CaseClosureInfo
+
+    return closure_view(session.get(CaseClosureInfo, case_id)) or {}
+
+
 case_trail_hook.install(sys.modules[__name__])
+case_seal_hook.install(sys.modules[__name__])

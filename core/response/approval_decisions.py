@@ -28,6 +28,7 @@ def record_decision(
     through = f" through {via}" if via else ""
     ended = ", not carried out by Vigil" if accepted else ""
     try:
+        from core.storage.service import OPEN
         from core.workflows.run_bridge_router import _add_activity
 
         case_ids = case_ids_for(action)
@@ -48,6 +49,7 @@ def record_decision(
                     **({"via": via} if via else {}),
                     **({"reason": reason} if rejected and reason else {}),
                 },
+                write=OPEN,  # an action's own result or decision: lands marked (#6967)
             )
         except Exception:  # noqa: BLE001
             logger.exception(
@@ -68,6 +70,7 @@ def record_execution(action: PendingAction, by: Optional[str]) -> None:
     if state == "failed" and result.get("error"):
         summary += f": {str(result['error'])[:300]}"
     try:
+        from core.storage.service import OPEN
         from core.workflows.run_bridge_router import _add_activity
 
         case_ids = case_ids_for(action)
@@ -88,6 +91,7 @@ def record_execution(action: PendingAction, by: Optional[str]) -> None:
                     "state": state,
                     **({"run_by": by} if by else {}),
                 },
+                write=OPEN,  # an action's own result or decision: lands marked (#6967)
             )
         except Exception:  # noqa: BLE001
             logger.exception(

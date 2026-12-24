@@ -263,6 +263,14 @@ class NeedsYouItem(BaseModel):
         description="The run's own checkpoint this item answers, so a page reading the run can tell it was answered.",
     )
     checkpoint_class: Optional[str] = None
+    interrupted: bool = Field(
+        default=False,
+        description="open_case: the emergency Stop interrupted the case's run, and it waits to be started again.",
+    )
+    investigation_id: Optional[str] = Field(
+        default=None,
+        description="An interrupted open_case's investigation, which POST /api/orchestrator/investigations/{id}/wake runs again.",
+    )
     hypotheses: List[NeedsYouHypothesis] = Field(
         default_factory=list,
         description="A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.",

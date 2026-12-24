@@ -23,6 +23,7 @@ from core.cases import case_alarm
 from core.cases.agent_closure import TITLE_EDITED, activity_actor
 from core.cases.closure import ClosureCategory, FalsePositiveCause
 from core.deps import provide_approvals, provide_mcp_registry, provide_workflow_runs
+from core.exceptions import CaseClosed
 from core.integrations.mcp.registry import MCPRegistry
 from core.integrations.pagerduty.page import page_proposed_containment
 from core.response.approval_service import (
@@ -48,6 +49,7 @@ from core.workflows.handoff_cases import (
     handoff_keys,
     resolve_cases,
 )
+from core.workflows.run_cancel import EMERGENCY_STOP_MARK, emergency_stopper
 from core.workflows.run_status import LIVE_RUN_STATUSES, STOPPED_RUN_STATUSES
 from core.workflows.workflow_run_service import WorkflowRunService
 
@@ -431,6 +433,23 @@ def deliver_terminal(
         return True
 
 
+# The terminal's ending, marked when the emergency Stop ended the run (#7021): read from
+# the abort on its record, for the worker's terminal and a forced one alike.
+def _ending(run_id: str, update: TerminalUpdate) -> Optional[Dict[str, str]]:
+    ending = update.ending() or {}
+    if update.outcome == "completed":
+        return ending or None
+    try:
+        who = emergency_stopper(run_id, update.reason, ending.get("stopped_by"))
+    except Exception:  # noqa: BLE001 - the ending lands unmarked rather than not at all
+        logger.exception("could not read how run %s was stopped", run_id)
+        who = None
+    if who:
+        ending = {**ending, "stopped_by": ending.get("stopped_by") or who[:200]}
+        ending[EMERGENCY_STOP_MARK] = "true"
+    return ending or None
+
+
 def _deliver(
     run_id: str,
     update: TerminalUpdate,
@@ -464,7 +483,7 @@ def _deliver(
         outcome=update.outcome,
         reason=update.reason or None,
         stop_cause=update.stop_cause,
-        ending=update.ending(),
+        ending=_ending(run_id, update),
         finished_at=_parse_finished_at(update.finished_at),
         facts=update.facts(),
     )
@@ -486,10 +505,16 @@ def _deliver(
 
     failed: List[str] = []
 
+    sealed: List[str] = []
+
     def step(name: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
         # One step failing leaves the delivery pending and does not stop the rest.
         try:
             return fn(*args, **kwargs)
+        except CaseClosed:
+            # The case closed under the delivery (#6967): final, never retried.
+            logger.info("run %s: step %s refused, the case is closed", run_id, name)
+            sealed.append(name)
         except Exception:  # noqa: BLE001
             logger.exception("run %s: delivery step %s failed", run_id, name)
             failed.append(name)
@@ -585,6 +610,9 @@ def _deliver(
                 run_id,
                 lambda alarm: cleared_by(origin, run_id, alarm),
             )
+        # Closed after the read above: the one note a late run leaves, as if late.
+        if sealed:
+            step("after_close", _note_after_close, origin, run_id, update)
 
     # A threat hunt that proved a compromise tees up the backward root-cause run.
     # Computed once: an RCA's own handoff
@@ -811,8 +839,10 @@ def _add_activity(
     details: Dict[str, Any],
     once: bool = False,
     session: Any = None,
+    write: Optional[str] = None,
 ) -> None:
     from core.storage.database_data_service import DatabaseDataService
+    from core.storage.service import EDIT
 
     entry = {
         "timestamp": utcnow().isoformat() + "Z",
@@ -822,8 +852,13 @@ def _add_activity(
         **activity_actor(),
     }
     # Added under the case's lock, so an entry written meanwhile stays.
+    # ``write``: what the seal on a closed case makes of it (#6967), an edit unless said.
     written = DatabaseDataService().append_to_case(
-        case_id, {"activities": entry}, once=once, session=session
+        case_id,
+        {"activities": entry},
+        once=once,
+        session=session,
+        write=write or EDIT,
     )
     if written is None:
         logger.warning("case %s is gone; %s not recorded on it", case_id, activity_type)
@@ -1323,7 +1358,7 @@ def _names_something(title: str) -> bool:
 def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[str]:
     from core.cases.agent_closure import service_session
     from core.storage.models import Case
-    from core.storage.service import append_to_case, case_for_write, in_database
+    from core.storage.service import OPEN, append_to_case, case_for_write, in_database
 
     new = " ".join((title or "").split())[:TITLE_MAX]
     if not new:
@@ -1333,7 +1368,8 @@ def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[s
         # edit made meanwhile is waited for and then seen, never overwritten.
         # A run's own write, so waited for without a limit; Postgres in demo mode too.
         with service_session() as session:
-            case = case_for_write(in_database(session), case_id, wait=True)
+            # Not sealed: a closed case keeps its title by the rule below.
+            case = case_for_write(in_database(session), case_id, wait=True, write=OPEN)
             if not isinstance(case, Case):
                 return "the case is gone"
             if str(case.status or "").lower() == "closed":
@@ -1377,7 +1413,12 @@ def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[s
                 **activity_actor(session=session),
             }
             append_to_case(
-                session, case_id, {"activities": entry}, wait=True, **changes
+                session,
+                case_id,
+                {"activities": entry},
+                wait=True,
+                write=OPEN,
+                **changes,
             )
             return refusal
     except Exception:
@@ -1483,6 +1524,8 @@ def _stopped_by(run_id: str, update: TerminalUpdate) -> Optional[str]:
 # What a run that delivers to a closed case leaves: one activity, once, and
 # nothing else on the case. Its report, proposals and cited alerts stay with the run.
 def _note_after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None:
+    from core.storage.service import OPEN
+
     stopped_by = _stopped_by(run_id, update) if update.outcome != "completed" else None
     link = f"/workflows?run={run_id}"
     lines = [
@@ -1524,6 +1567,7 @@ def _note_after_close(case_id: str, run_id: str, update: TerminalUpdate) -> None
             "run_link": link,
         },
         once=True,
+        write=OPEN,  # Vigil's note about ending the work: never sealed (#6967)
     )
 
 
@@ -1791,11 +1835,12 @@ def _close_by_run(
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import CaseWorkflowService
     from core.storage.models import Case
-    from core.storage.service import case_for_write
+    from core.storage.service import OPEN, case_for_write
 
     category, cause, _, _ = CLOSES[disposition]
     with service_session() as session:
-        case = case_for_write(session, case_id)
+        # A closed case is left as it stands, below: not refused, not retried.
+        case = case_for_write(session, case_id, write=OPEN)
         # Checked again on the session that closes: it may have closed since.
         if not isinstance(case, Case) or case.status == "closed":
             return False

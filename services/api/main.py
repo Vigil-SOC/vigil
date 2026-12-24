@@ -551,6 +551,10 @@ def _build_services(app: FastAPI):
     )
     app.state.workflow_ai = WorkflowAIGenerator(workflows=app.state.workflows)
     app.state.agent_ai = AgentAIGenerator(mcp_registry=app.state.mcp_registry)
+    # Resume's "start the interrupted runs again" (#7021) goes through the orchestrator.
+    from services.api.routers.orchestrator import restart_interrupted
+
+    app.state.restart_interrupted = restart_interrupted
 
 
 def _announce_mcp_surface() -> None:

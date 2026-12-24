@@ -562,6 +562,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ai/personal-data-masking": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Personal Data Masking */
+        get: operations["get_api_ai_personal-data-masking"];
+        /**
+         * Set Personal Data Masking
+         * @description Install-wide: payment cards, IBANs and US SSNs out of model input (#7002).
+         */
+        put: operations["put_api_ai_personal-data-masking"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ai/route-profiles": {
         parameters: {
             query?: never;
@@ -2179,6 +2200,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autonomy/interrupted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Interrupted
+         * @description What resume's "start the interrupted runs again" covers: the open cases
+         *     Needs you lists from the emergency Stop, and its interrupted runs with no case,
+         *     which are named and not started again.
+         */
+        get: operations["get_api_autonomy_interrupted"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autonomy/model-change": {
         parameters: {
             query?: never;
@@ -2215,7 +2258,11 @@ export interface paths {
          * Post Resume
          * @description Restore the act flags minus anything lowered during the stop.
          *
-         *     Executes nothing.
+         *     Executes nothing. With ``restart_interrupted``, after the resume, each open
+         *     case's run the emergency Stop interrupted starts again as whoever started it,
+         *     whether or not automatic investigation is on; it stays as it is. A closed or
+         *     parked case, or one held back by capacity or the hourly budget, is answered
+         *     in ``not_started`` with why.
          */
         post: operations["post_api_autonomy_resume"];
         delete?: never;
@@ -11130,6 +11177,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/autonomy/interrupted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Interrupted
+         * @description What resume's "start the interrupted runs again" covers: the open cases
+         *     Needs you lists from the emergency Stop, and its interrupted runs with no case,
+         *     which are named and not started again.
+         */
+        get: operations["get_api_v1_autonomy_interrupted"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/autonomy/resume": {
         parameters: {
             query?: never;
@@ -11143,7 +11212,11 @@ export interface paths {
          * Post Resume
          * @description Restore the act flags minus anything lowered during the stop.
          *
-         *     Executes nothing.
+         *     Executes nothing. With ``restart_interrupted``, after the resume, each open
+         *     case's run the emergency Stop interrupted starts again as whoever started it,
+         *     whether or not automatic investigation is on; it stays as it is. A closed or
+         *     parked case, or one held back by capacity or the hourly budget, is answered
+         *     in ``not_started`` with why.
          */
         post: operations["post_api_v1_autonomy_resume"];
         delete?: never;
@@ -13969,6 +14042,35 @@ export interface components {
             success: boolean;
         };
         /**
+         * CaseClosedResponse
+         * @description A write refused because the case is closed (#6967). Nothing was written,
+         *     and nothing retries it: reopening the case is the way to change it.
+         */
+        CaseClosedResponse: {
+            /** Case Id */
+            case_id: string;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Closed By */
+            closed_by?: string | null;
+            /** Closed By Kind */
+            closed_by_kind?: string | null;
+            /**
+             * Code
+             * @constant
+             */
+            code: "CASE_CLOSED";
+            /** Detail */
+            detail: string;
+            /**
+             * Reopen
+             * @default true
+             */
+            reopen: boolean;
+            /** Trace Id */
+            trace_id?: string | null;
+        };
+        /**
          * CaseClosureInfoSchema
          * @description CaseClosureInfo.
          */
@@ -15253,6 +15355,8 @@ export interface components {
          * @description Mutation that only reports whether it landed.
          */
         CaseSuccessResponse: {
+            /** After Close */
+            after_close?: string | null;
             /** Success */
             success: boolean;
         };
@@ -15399,6 +15503,8 @@ export interface components {
          * @description A case edit. ``reason_note`` says a sent reason was not recorded, and why.
          */
         CaseUpdateResponse: {
+            /** After Close */
+            after_close?: string | null;
             /** Reason Note */
             reason_note?: string | null;
             /** Success */
@@ -18204,6 +18310,51 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /**
+         * InterruptedCase
+         * @description An open case Needs you lists as interrupted by the emergency Stop.
+         */
+        InterruptedCase: {
+            /** Case Id */
+            case_id: string;
+            /** Investigation Id */
+            investigation_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        };
+        /**
+         * InterruptedCaseless
+         * @description A run with no case the Stop interrupted. Named, never started again.
+         */
+        InterruptedCaseless: {
+            /** Finished At */
+            finished_at?: string | null;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Run Id */
+            run_id: string;
+        };
+        /** InterruptedResponse */
+        InterruptedResponse: {
+            /**
+             * Caseless
+             * @default []
+             */
+            caseless: components["schemas"]["InterruptedCaseless"][];
+            /**
+             * Cases
+             * @default []
+             */
+            cases: components["schemas"]["InterruptedCase"][];
+        };
         /** InvestigationCreateRequest */
         InvestigationCreateRequest: {
             /** Case Id */
@@ -19615,6 +19766,17 @@ export interface components {
              */
             hypotheses?: components["schemas"]["NeedsYouHypothesis"][];
             /**
+             * Interrupted
+             * @description open_case: the emergency Stop interrupted the case's run, and it waits to be started again.
+             * @default false
+             */
+            interrupted: boolean;
+            /**
+             * Investigation Id
+             * @description An interrupted open_case's investigation, which POST /api/orchestrator/investigations/{id}/wake runs again.
+             */
+            investigation_id?: string | null;
+            /**
              * Kind
              * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
              * @enum {string}
@@ -20201,6 +20363,11 @@ export interface components {
             is_default: boolean;
             /** Name */
             name: string;
+        };
+        /** PersonalDataMasking */
+        PersonalDataMasking: {
+            /** Enabled */
+            enabled: boolean;
         };
         /** PhaseUpdate */
         PhaseUpdate: {
@@ -21084,6 +21251,23 @@ export interface components {
             /** Playbook */
             playbook: string;
         };
+        /** RestartedRun */
+        RestartedRun: {
+            /** Case Id */
+            case_id?: string | null;
+            /** Investigation Id */
+            investigation_id?: string | null;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        };
         /** ResultPair */
         ResultPair: {
             /** A */
@@ -21103,6 +21287,87 @@ export interface components {
              */
             differing: components["schemas"]["ComparedCase"][];
             total: components["schemas"]["SharedPart"];
+        };
+        /** ResumeBody */
+        ResumeBody: {
+            /** Case Ids */
+            case_ids?: string[] | null;
+            /**
+             * Restart Interrupted
+             * @default false
+             */
+            restart_interrupted: boolean;
+        };
+        /** ResumeResponse */
+        ResumeResponse: {
+            /** Act Irreversible */
+            act_irreversible: boolean;
+            /** Act Reversible */
+            act_reversible: boolean;
+            /** Auto Model Changes */
+            auto_model_changes: boolean;
+            /** Confidence Blind Spots */
+            confidence_blind_spots: boolean;
+            /** Confidence Detector Score */
+            confidence_detector_score: boolean;
+            /** Confidence Precedent */
+            confidence_precedent: boolean;
+            /** Confidence Proven Detection */
+            confidence_proven_detection: boolean;
+            /** Confidence Rule Guide */
+            confidence_rule_guide: boolean;
+            /** Confidence Run Quality */
+            confidence_run_quality: boolean;
+            /** Confidence Seen Before */
+            confidence_seen_before: boolean;
+            /** Crown Jewels */
+            crown_jewels: number;
+            /** Environment Locked */
+            environment_locked: boolean;
+            /** Four Eyes */
+            four_eyes: boolean;
+            /**
+             * Held
+             * @default []
+             */
+            held: components["schemas"]["HeldAction"][];
+            /** Hold Crown Jewels */
+            hold_crown_jewels: boolean;
+            /**
+             * Not Started
+             * @default []
+             */
+            not_started: components["schemas"]["RestartedRun"][];
+            /** Propose */
+            propose: boolean;
+            /** Read */
+            read: boolean;
+            /** Released Per Hour */
+            released_per_hour: number;
+            /**
+             * Started
+             * @default []
+             */
+            started: components["schemas"]["RestartedRun"][];
+            /** Stopped */
+            stopped: boolean;
+            /** Stopped At */
+            stopped_at?: string | null;
+            /** Stopped By */
+            stopped_by?: string | null;
+            /** Stopped By Label */
+            stopped_by_label?: string | null;
+            /**
+             * Workflows
+             * @default {}
+             */
+            workflows: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Write */
+            write: boolean;
         };
         /**
          * RolloutLimitsBody
@@ -25682,6 +25947,72 @@ export interface operations {
             };
         };
     };
+    "get_api_ai_personal-data-masking": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalDataMasking"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_ai_personal-data-masking": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PersonalDataMasking"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalDataMasking"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "get_api_ai_route-profiles": {
         parameters: {
             query?: {
@@ -28422,6 +28753,37 @@ export interface operations {
             };
         };
     };
+    get_api_autonomy_interrupted: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InterruptedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "get_api_autonomy_model-change": {
         parameters: {
             query: {
@@ -28466,7 +28828,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResumeBody"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -28474,7 +28840,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CeilingResponse"];
+                    "application/json": components["schemas"]["ResumeResponse"];
                 };
             };
             /** @description Validation Error */
@@ -29469,13 +29835,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseUpdateResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -29546,6 +29912,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSchema"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -29655,13 +30030,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseCloseResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -29767,6 +30142,15 @@ export interface operations {
                     "application/json": components["schemas"]["CaseCommentSchema"];
                 };
             };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -29805,6 +30189,15 @@ export interface operations {
                     "application/json": components["schemas"]["CaseSuccessResponse"];
                 };
             };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -29837,6 +30230,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSuccessResponse"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -30013,6 +30415,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSuccessResponse"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -30472,6 +30883,15 @@ export interface operations {
                     "application/json": components["schemas"]["CaseMergeResponse"];
                 };
             };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -30649,6 +31069,15 @@ export interface operations {
                     "application/json": components["schemas"]["CaseRelationshipSchema"];
                 };
             };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -30684,6 +31113,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseSchema"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -30995,6 +31433,15 @@ export interface operations {
                     "application/json": components["schemas"]["CaseTaskSchema"];
                 };
             };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -31031,6 +31478,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseTaskSchema"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44628,7 +45084,7 @@ export interface operations {
             };
         };
     };
-    post_api_v1_autonomy_resume: {
+    get_api_v1_autonomy_interrupted: {
         parameters: {
             query?: never;
             header?: {
@@ -44645,7 +45101,42 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CeilingResponse"];
+                    "application/json": components["schemas"]["InterruptedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_v1_autonomy_resume: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResumeBody"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResumeResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45206,13 +45697,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseUpdateResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45318,13 +45809,13 @@ export interface operations {
                     "application/json": components["schemas"]["CaseCloseResponse"];
                 };
             };
-            /** @description A field in `expected` no longer holds that value. */
+            /** @description A field in `expected` no longer holds that value, or the case is closed (`CASE_CLOSED`): reopen it to change it. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CaseConflictResponse"];
+                    "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45817,6 +46308,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseMergeResponse"];
+                };
+            };
+            /** @description The case is closed (`CASE_CLOSED`): reopen it to change it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseClosedResponse"];
                 };
             };
             /** @description Validation Error */

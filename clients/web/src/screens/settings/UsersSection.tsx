@@ -12,6 +12,7 @@ import {
 } from '../../shared/ui'
 import { useAuth } from '../../contexts/AuthContext'
 import { ENTITIES_CLEAR } from '../../shell/landing'
+import { HIDDEN_IDENTITY_ROUTES, ROUTE_PERMISSIONS } from '../../services/generated/permissions.generated'
 import { directoryPushesApi, signInsApi } from '../../services/api'
 import { stepUpDetailOf } from '../../services/stepUp'
 import AccountActDialog, { type AccountAct } from './AccountActDialog'
@@ -36,6 +37,18 @@ import {
   type UserPayload,
 } from './useSettings'
 import type { SectionProps } from './types'
+
+/** The held permissions that still open a route a hidden-identity role is refused:
+ *  routes the role meets every gate of, not covered yet. Read from the generated table. */
+function stillRefused(perms: Record<string, boolean>): string[] {
+  const held = (p: string) => perms[p] === true
+  const out = new Set<string>()
+  for (const [route, gates] of Object.entries(ROUTE_PERMISSIONS)) {
+    if (HIDDEN_IDENTITY_ROUTES.has(route) || !gates.every((gate) => gate.some(held))) continue
+    gates.forEach((gate) => gate.filter(held).forEach((p) => out.add(p)))
+  }
+  return [...out].sort()
+}
 
 const EMPTY_FORM: UserPayload = {
   username: '',
@@ -1089,7 +1102,18 @@ function RolesCard({
           {!form.permissions[ENTITIES_CLEAR] && (
             <div className="text-xs text-tx-3">
               Without <span className="font-mono">{ENTITIES_CLEAR}</span> this role hides identities: its holders don’t see real
-              users, hosts or addresses. Until each screen hides them, most screens refuse it; its holders keep their own account.
+              users, hosts or addresses. Until each screen hides them, most screens refuse it; its holders keep their own account.{' '}
+              {(() => {
+                const reaching = stillRefused(form.permissions)
+                return reaching.length > 0 ? (
+                  <>
+                    Of its permissions, these still reach routes that don’t hide them yet:{' '}
+                    <span className="font-mono">{reaching.join(', ')}</span>.
+                  </>
+                ) : (
+                  'Every route its permissions reach hides them.'
+                )
+              })()}
             </div>
           )}
           {viewing && viewing.unrecognised.length > 0 && (

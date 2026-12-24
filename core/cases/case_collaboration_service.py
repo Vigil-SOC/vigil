@@ -8,7 +8,7 @@ import logging
 from typing import Dict, List, Optional
 from urllib.parse import quote
 
-from sqlalchemy import and_
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from core.auth.permissions import CaseReader, may_read_case
@@ -22,7 +22,7 @@ from core.cases.case_records_service import case_to_read, case_to_write
 from core.exceptions import NotFoundError, SOCError
 from core.platform.notices import notify, send_notices
 from core.storage.models import Case, CaseAuditLog, CaseComment, CaseWatcher
-from core.storage.service import case_held, closed_since
+from core.storage.service import COMMENT, EDIT, OPEN, case_held, closed_since
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
@@ -140,6 +140,7 @@ class CaseCollaborationService:
         session: Optional[Session] = None,
         notice_ids: Optional[List[int]] = None,
         source: Optional[str] = None,
+        write: str = COMMENT,
     ) -> Optional[CaseComment]:
         """
         Add a comment to a case.
@@ -155,6 +156,10 @@ class CaseCollaborationService:
             source: Where a comment not written in Vigil came from (``jira``).
                 Its author is that system's name for the person, so the trail
                 names it ``<source>:<author>`` and never resolves it to an account.
+            write: ``COMMENT``, a person's or an agent's, which the seal on a
+                closed case lets a person add and refuses to an agent (#6967);
+                ``OPEN`` for a readback (Jira, Slack), never refused. Either
+                lands marked After close.
 
         Returns:
             Created CaseComment or None
@@ -168,7 +173,7 @@ class CaseCollaborationService:
         joined = session is not None
         try:
             with unit_of_work(session) as session:
-                case = case_to_write(session, case_id)
+                case = case_to_write(session, case_id, write=write)
                 mentions = extract_mentions(content)
 
                 comment = CaseComment(
@@ -364,8 +369,17 @@ class CaseCollaborationService:
     def _comment_on_case(
         self, session: Session, case_id: str, comment_id: int
     ) -> Optional[CaseComment]:
-        """The comment, read under its case's lock for an edit or delete."""
-        case_to_write(session, case_id)
+        """The comment, read under its case's lock for an edit or delete.
+
+        One there at the close is sealed with the case; one added after it
+        follows today's rules (#6967). Its mark never changes, so it is read
+        before the lock."""
+        after_close = session.scalar(
+            select(CaseComment.after_close).where(
+                CaseComment.comment_id == comment_id, CaseComment.case_id == case_id
+            )
+        )
+        case_to_write(session, case_id, write=COMMENT if after_close else EDIT)
         return (
             session.query(CaseComment)
             .filter(
@@ -428,7 +442,7 @@ class CaseCollaborationService:
         joined = session is not None
         try:
             with unit_of_work(session) as session:
-                case = case_to_write(session, case_id)
+                case = case_to_write(session, case_id, write=OPEN)
                 # Someone who may not read the case can't watch it.
                 principal = _principal_of(session, user_id)
                 if not may_read_case(case, CaseReader(principal)):
@@ -495,7 +509,7 @@ class CaseCollaborationService:
         joined = session is not None
         try:
             with unit_of_work(session) as session:
-                case_to_write(session, case_id)
+                case_to_write(session, case_id, write=OPEN)
                 watcher = (
                     session.query(CaseWatcher)
                     .filter(

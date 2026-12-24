@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from core.audit import trail
-from core.exceptions import CaseBusy
+from core.exceptions import CaseBusy, CaseClosed
 
 
 class TrailWriteError(Exception):
@@ -19,7 +19,7 @@ class TrailWriteError(Exception):
 
 
 # What a case write raises to its caller instead of answering False or None.
-RAISED = (TrailWriteError, trail.Paused, CaseBusy)
+RAISED = (TrailWriteError, trail.Paused, CaseBusy, CaseClosed)
 
 _writer: Any = None
 

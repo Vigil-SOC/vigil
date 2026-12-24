@@ -32,6 +32,33 @@ class CaseSuccessResponse(BaseModel):
     """Mutation that only reports whether it landed."""
 
     success: bool
+    # Set when an API token's write landed on a closed case (#6967): the time
+    # of the close it followed, as its After-close mark.
+    after_close: Optional[str] = None
+
+
+class CaseClosedResponse(BaseModel):
+    """A write refused because the case is closed (#6967). Nothing was written,
+    and nothing retries it: reopening the case is the way to change it."""
+
+    detail: str
+    code: Literal["CASE_CLOSED"]
+    case_id: str
+    closed_by: Optional[str] = None
+    # person, agent, jira, ... as the closure banner names it.
+    closed_by_kind: Optional[str] = None
+    closed_at: Optional[str] = None
+    reopen: bool = True
+    trace_id: Optional[str] = None
+
+
+# A route's 409 when the seal refuses its write (#6967).
+CLOSED_RESPONSE: dict = {
+    409: {
+        "model": CaseClosedResponse,
+        "description": "The case is closed (`CASE_CLOSED`): reopen it to change it.",
+    }
+}
 
 
 class CaseUpdateResponse(CaseSuccessResponse):

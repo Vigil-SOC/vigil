@@ -12,13 +12,18 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Request,
     UploadFile,
 )
 from pydantic import BaseModel, Field, field_validator
 
 from core.agents.projections import read_events
+from core.auth.hidden_identities import call_results
 from core.auth.permissions import (
+    HIDE_SCOPE_KEY,
+    KNOWN_SCOPE_KEY,
     RUN_CONTENT_READ,
+    covered,
     missing_permission,
     permission_gate,
 )
@@ -39,7 +44,7 @@ from core.cases.case_record import merge_record, unread_row
 from core.cases.case_sla_service import CaseSLAService, SlaOutcome
 from core.cases.case_state import case_run_refs, primary_choice, run_ids
 from core.documents.extract import ACCEPTED_TYPES, DocumentRefused, spool_upload
-from core.exceptions import CaseBusy, NotFoundError
+from core.exceptions import CaseBusy, CaseClosed, NotFoundError
 from core.memory import parallel_hold
 from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
 from core.storage.database_data_service import DatabaseDataService
@@ -56,6 +61,7 @@ from core.storage.schemas import (
     CaseWatcherSchema,
 )
 from core.storage.schemas.case_api import (
+    CLOSED_RESPONSE,
     CaseCommentsResponse,
     CaseEscalationsResponse,
     CaseHeldImportsResponse,
@@ -74,6 +80,9 @@ router = APIRouter()
 router.dependencies.append(permission_gate("cases.read"))
 
 _CASES_WRITE = [permission_gate("cases.write")]
+# Routes a hidden-identity reader reaches are @covered(hides=True), writes too:
+# the reply edge hides what they return (#6997). Deletes and the escalate stub
+# stay uncovered.
 
 ROUTER_META = RouterMeta(
     prefix="/api/cases",
@@ -134,8 +143,12 @@ async def clear_all_cases(
 
 
 @router.post(
-    "/{case_id}/activities", dependencies=_CASES_WRITE, response_model=CaseSchema
+    "/{case_id}/activities",
+    dependencies=_CASES_WRITE,
+    response_model=CaseSchema,
+    responses=CLOSED_RESPONSE,
 )
+@covered(hides=True)
 def add_case_activity(case_id: str, activity: ActivityAdd):
     """
     Add an activity/action to a case.
@@ -172,8 +185,12 @@ def add_case_activity(case_id: str, activity: ActivityAdd):
 
 
 @router.post(
-    "/{case_id}/resolution-steps", dependencies=_CASES_WRITE, response_model=CaseSchema
+    "/{case_id}/resolution-steps",
+    dependencies=_CASES_WRITE,
+    response_model=CaseSchema,
+    responses=CLOSED_RESPONSE,
 )
+@covered(hides=True)
 def add_resolution_step(case_id: str, step: ResolutionStepAdd):
     """
     Add a resolution step to a case.
@@ -268,6 +285,7 @@ _SLA_REFUSALS = {
 
 
 @router.post("/{case_id}/sla", dependencies=_CASES_WRITE, response_model=CaseSLASchema)
+@covered(hides=True)
 def assign_sla(
     case_id: str,
     data: SLAAssign,
@@ -293,6 +311,7 @@ def assign_sla(
 
 
 @router.get("/{case_id}/sla", response_model=Optional[CaseSLAStatusSchema])
+@covered(hides=True)
 async def get_case_sla(case_id: str):
     """Get SLA status for case, or null when the case has no SLA."""
     sla_service = CaseSLAService()
@@ -304,6 +323,7 @@ async def get_case_sla(case_id: str):
     dependencies=_CASES_WRITE,
     response_model=CaseSuccessResponse,
 )
+@covered(hides=True)
 def pause_sla(case_id: str, current_user: User = Depends(get_current_user)):
     """Pause SLA timer. Who paused it is the signed-in user."""
     sla_service = CaseSLAService()
@@ -318,6 +338,7 @@ def pause_sla(case_id: str, current_user: User = Depends(get_current_user)):
     dependencies=_CASES_WRITE,
     response_model=CaseSuccessResponse,
 )
+@covered(hides=True)
 def resume_sla(case_id: str, current_user: User = Depends(get_current_user)):
     """Resume SLA timer. Who resumed it is the signed-in user."""
     sla_service = CaseSLAService()
@@ -340,6 +361,7 @@ class CommentAdd(BaseModel):
 
 
 @router.get("/{case_id}/comments", response_model=CaseCommentsResponse)
+@covered(hides=True)
 async def get_comments(case_id: str):
     """Get all comments for case."""
     collab_service = CaseCollaborationService()
@@ -355,8 +377,12 @@ async def get_comments(case_id: str):
 
 
 @router.post(
-    "/{case_id}/comments", dependencies=_CASES_WRITE, response_model=CaseCommentSchema
+    "/{case_id}/comments",
+    dependencies=_CASES_WRITE,
+    response_model=CaseCommentSchema,
+    responses=CLOSED_RESPONSE,
 )
+@covered(hides=True)
 def add_comment(
     case_id: str,
     data: CommentAdd,
@@ -383,7 +409,9 @@ class CommentUpdate(BaseModel):
     "/{case_id}/comments/{comment_id}",
     dependencies=_CASES_WRITE,
     response_model=CaseSuccessResponse,
+    responses=CLOSED_RESPONSE,
 )
+@covered(hides=True)
 def update_comment(
     case_id: str,
     comment_id: int,
@@ -404,7 +432,9 @@ def update_comment(
     "/{case_id}/comments/{comment_id}",
     dependencies=_CASES_WRITE,
     response_model=CaseSuccessResponse,
+    responses=CLOSED_RESPONSE,
 )
+@covered(hides=True)
 def delete_comment(
     case_id: str,
     comment_id: int,
@@ -446,6 +476,7 @@ class WatcherAdd(BaseModel):
 @router.post(
     "/{case_id}/watchers", dependencies=_CASES_WRITE, response_model=CaseWatcherSchema
 )
+@covered(hides=True)
 def add_watcher(
     case_id: str,
     data: WatcherAdd,
@@ -471,6 +502,7 @@ def add_watcher(
     dependencies=_CASES_WRITE,
     response_model=CaseSuccessResponse,
 )
+@covered(hides=True)
 def remove_watcher(
     case_id: str,
     user_id: str,
@@ -489,6 +521,7 @@ def remove_watcher(
 
 
 @router.get("/{case_id}/watchers", response_model=CaseWatchersResponse)
+@covered(hides=True)
 async def get_watchers(case_id: str):
     """Get all watchers for case."""
     collab_service = CaseCollaborationService()
@@ -514,7 +547,9 @@ class ChainOfCustodyAdd(BaseModel):
     "/{case_id}/evidence/{evidence_id}/chain-of-custody",
     dependencies=_CASES_WRITE,
     response_model=CaseSuccessResponse,
+    responses=CLOSED_RESPONSE,
 )
+@covered(hides=True)
 def add_custody_entry(
     case_id: str,
     evidence_id: int,
@@ -547,8 +582,12 @@ class TaskAdd(BaseModel):
 
 
 @router.post(
-    "/{case_id}/tasks", dependencies=_CASES_WRITE, response_model=CaseTaskSchema
+    "/{case_id}/tasks",
+    dependencies=_CASES_WRITE,
+    response_model=CaseTaskSchema,
+    responses=CLOSED_RESPONSE,
 )
+@covered(hides=True)
 def add_task(
     case_id: str,
     data: TaskAdd,
@@ -572,6 +611,7 @@ def add_task(
 
 
 @router.get("/{case_id}/tasks", response_model=CaseTasksResponse)
+@covered(hides=True)
 def get_tasks(case_id: str, session: OptionalUnitOfWorkSession):
     """Get all tasks for case, each with its owner's state."""
     tasks = CaseTaskSchema.dump_many(case_records_service.list_tasks(case_id))
@@ -595,7 +635,9 @@ class TaskUpdate(BaseModel):
     "/{case_id}/tasks/{task_id}",
     dependencies=_CASES_WRITE,
     response_model=CaseTaskSchema,
+    responses=CLOSED_RESPONSE,
 )
+@covered(hides=True)
 def update_task(
     case_id: str,
     task_id: int,
@@ -637,7 +679,9 @@ class RelationshipAdd(BaseModel):
     "/{case_id}/relationships",
     dependencies=_CASES_WRITE,
     response_model=CaseRelationshipSchema,
+    responses=CLOSED_RESPONSE,
 )
+@covered(hides=True)
 def add_relationship(
     case_id: str,
     data: RelationshipAdd,
@@ -658,6 +702,7 @@ def add_relationship(
 
 
 @router.get("/{case_id}/relationships", response_model=CaseRelationshipsResponse)
+@covered(hides=True)
 async def get_relationships(case_id: str, session: UnitOfWorkSession):
     """Get related cases."""
 
@@ -688,6 +733,7 @@ async def escalate_case(case_id: str):
 
 
 @router.get("/{case_id}/escalations", response_model=CaseEscalationsResponse)
+@covered(hides=True)
 async def get_escalations(case_id: str, session: UnitOfWorkSession):
     """Get escalation history."""
 
@@ -695,7 +741,9 @@ async def get_escalations(case_id: str, session: UnitOfWorkSession):
     return {"escalations": CaseEscalationSchema.dump_many(escalations)}
 
 
+# A count only: no identity values.
 @router.get("/{case_id}/held-imports", response_model=CaseHeldImportsResponse)
+@covered
 async def get_held_imports(case_id: str):
     """How many imported rows a Parallel Run's hold kept out of this case's reads.
 
@@ -724,9 +772,11 @@ async def _run_events(ref: dict) -> tuple[Optional[list], str]:
 
 
 @router.get("/{case_id}/record", response_model=CaseRecordResponse)
+@covered(hides=True)
 async def get_case_record(
     case_id: str,
     session: OptionalUnitOfWorkSession,
+    request: Request,
     current_user: User = Depends(get_current_user),
 ):
     """The case record: every run's ledger, trail entries, audit rows and activities.
@@ -782,6 +832,11 @@ async def get_case_record(
         else:
             runs.append((ref["run_id"], events))
 
+    # A ledger's tool results name what its prose does: a hidden reader's known values.
+    if request.scope.get(HIDE_SCOPE_KEY):
+        request.scope[KNOWN_SCOPE_KEY] = [
+            c for _, events in runs for c in call_results(events)
+        ]
     audits = case_records_service.list_case_audit(session, case_id)
     entries = case_records_service.list_case_trail(session, case_id)
     return {
@@ -804,6 +859,7 @@ async def get_case_record(
     dependencies=_CASES_WRITE,
     response_model=CaseEvidenceSchema,
 )
+@covered(hides=True)
 async def attach_case_document(
     case_id: str,
     session: UnitOfWorkSession,
@@ -841,7 +897,7 @@ async def attach_case_document(
             pages=pages,
             collected_by=current_user.username or current_user.user_id,
         )
-    except (CaseBusy, NotFoundError):
+    except (CaseBusy, CaseClosed, NotFoundError):
         raise
     except Exception as exc:  # noqa: BLE001 -- the reason is in the log
         logger.error("could not attach a document to %s: %s", case_id, exc)

@@ -9,6 +9,7 @@ import { LedgerRepository } from "./ledger/repository.js";
 import { verifyLedger, type VerifyResult } from "./ledger/verify.js";
 import { poolConfig } from "./core/db.js";
 import { setStepDownStore } from "./core/wire.js";
+import { setMaskingStore } from "./core/security.js";
 import { errorFields, logger } from "./core/log.js";
 import { failed, initTracing, shutdownTracing, traced } from "./core/tracing.js";
 import type { ToolPrincipal } from "./contracts/tool.js";
@@ -701,6 +702,7 @@ if (process.argv[1] !== undefined && import.meta.url.endsWith(process.argv[1].sp
   const pool = new pg.Pool(poolConfig());
   // Chat surfaces learn a route's refused shapes into the table the workers share.
   setStepDownStore(pool, `${hostname()}:${process.pid}`);
+  setMaskingStore(pool);
   // Cached: unauthenticated probes would otherwise take a connection each out of
   // the pool this process serves chat from.
   const serving = chatServer(new LedgerRepository(pool), cachedReady(serveReady(pool)), harnessFor, (runId) =>

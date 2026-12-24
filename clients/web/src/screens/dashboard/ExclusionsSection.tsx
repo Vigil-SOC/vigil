@@ -6,6 +6,8 @@ import { apiError, useExclusions } from './useExclusions'
 import { Icon } from '../../shared/icons'
 import { looksLikeIp } from '../../data/findingIps'
 import { useToast } from '../../shell/toast'
+import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 
 const ORIGIN_LABEL: Record<IpExclusion['origin'], string> = {
   ad_hoc: 'Added here',
@@ -37,6 +39,15 @@ export default function ExclusionsSection({
   onShowExcluded: () => void
 }) {
   const { notify } = useToast()
+  const { can, refreshUser } = useAuth()
+  const mayAdd = can('post /api/exclusions')
+  const mayRemove = can('post /api/exclusions/{exclusion_id}/remove')
+  // A refusal re-reads permissions so the control goes; the typed address and reason stay.
+  const failText = (err: unknown, refused: string, fallback: string) => {
+    if (refusalOf(err) !== 'permission') return apiError(err, fallback)
+    void refreshUser()
+    return refused
+  }
   const [params] = useSearchParams()
   const exclude = params.get('exclude') ?? ''
   const reportId = params.get('report') ?? ''
@@ -45,7 +56,7 @@ export default function ExclusionsSection({
     ? `Day 1 Report ${reportId}${runId ? `, run ${runId}` : ''}`
     : ''
   const [open, setOpen] = useState(exclude.length > 0)
-  const { rows, hiddenTotal: hidden, phase, error, reload, history, setHistory } = useExclusions(refreshKey)
+  const { rows, hiddenTotal: hidden, phase, error, refused, reload, history, setHistory } = useExclusions(refreshKey)
   const [ip, setIp] = useState(exclude)
   const [reason, setReason] = useState(presetReason)
   useEffect(() => {
@@ -75,7 +86,7 @@ export default function ExclusionsSection({
         reload()
         onChanged()
       })
-      .catch((err) => setFormError(apiError(err, 'Could not add the exclusion')))
+      .catch((err) => setFormError(failText(err, 'Your role can no longer add exclusions.', 'Could not add the exclusion')))
       .finally(() => setBusy(null))
   }
 
@@ -89,7 +100,7 @@ export default function ExclusionsSection({
         reload()
         onChanged()
       })
-      .catch((err) => notify('err', apiError(err, 'Could not remove the exclusion')))
+      .catch((err) => notify('err', failText(err, 'Your role can no longer remove exclusions.', 'Could not remove the exclusion')))
       .finally(() => setBusy(null))
   }
 
@@ -119,6 +130,7 @@ export default function ExclusionsSection({
             exclusion brings them back as they were.
           </p>
 
+          {mayAdd && (<>
           <form className="exclusions-form" onSubmit={add}>
             <input
               className="field-input mono"
@@ -141,6 +153,7 @@ export default function ExclusionsSection({
             </button>
           </form>
           {ip.length > 0 && !ipOk && <div className="field-hint err">Enter one IPv4 or IPv6 address, not a range.</div>}
+          </>)}
           {formError && <div className="field-hint err" role="alert">{formError}</div>}
 
           <div className="exclusions-bar">
@@ -156,14 +169,15 @@ export default function ExclusionsSection({
             )}
           </div>
 
-          {phase === 'error' && (
+          {phase === 'error' && refused && <div className="muted">Exclusions not shown: your role can’t read them.</div>}
+          {phase === 'error' && !refused && (
             <div className="muted">
               Couldn’t load exclusions: {error}{' '}
               <button className="btn ghost" onClick={reload}>Retry</button>
             </div>
           )}
           {phase === 'ready' && rows.length === 0 && (
-            <div className="muted exclusions-empty">No IPs are excluded. Add one above, or from a finding’s IP addresses.</div>
+            <div className="muted exclusions-empty">No IPs are excluded.{mayAdd ? ' Add one above, or from a finding’s IP addresses.' : ''}</div>
           )}
           {rows.length > 0 && (
             <div className="table-wrap">
@@ -175,7 +189,7 @@ export default function ExclusionsSection({
                     <th>Hidden</th>
                     <th>Excluded by</th>
                     <th>Origin</th>
-                    <th aria-label="Actions" />
+                    {mayRemove && <th aria-label="Actions" />}
                   </tr>
                 </thead>
                 <tbody>
@@ -200,7 +214,7 @@ export default function ExclusionsSection({
                         {ORIGIN_LABEL[r.origin] ?? r.origin}
                         {r.origin_ref && <div className="mono muted">{r.origin_ref}</div>}
                       </td>
-                      <td className="exclusions-actions">
+                      {mayRemove && <td className="exclusions-actions">
                         {r.active ? (
                           <button
                             className="btn ghost"
@@ -213,7 +227,7 @@ export default function ExclusionsSection({
                         ) : (
                           <span className="muted">removed</span>
                         )}
-                      </td>
+                      </td>}
                     </tr>
                   ))}
                 </tbody>
