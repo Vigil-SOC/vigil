@@ -587,10 +587,6 @@ class CaseWorkflowService:
 
             # The source's asks follow its evidence rather than settle (#5107).
             reparent_for_merge(session, source_case_id, target_case_id, merged_by)
-            # Moved asks no longer name the source. On an already-closed target
-            # they would otherwise never appear in any closure notes (#6483).
-            if target.status == "closed":
-                append_closure_block(session, target_case_id, settling=False)
             standing = session.get(CaseClosureInfo, source_case_id)
             stated = (standing.closure_category or "").strip() if standing else ""
             if stated not in ("", ClosureCategory.UNSPECIFIED.value):
@@ -610,6 +606,12 @@ class CaseWorkflowService:
                     closure_notes=f"Merged into {target_case_id}",
                     on_trail=False,
                 )
+
+            # Moved asks no longer name the source. On an already-closed target
+            # they would otherwise never appear in any closure notes (#6483). After
+            # the source's close, so the block reads the acts that close ended.
+            if target.status == "closed":
+                append_closure_block(session, target_case_id, settling=False)
 
             # Both Cases changed what they hold, whether or not the close ran.
             reconcile_case_safely(session, source_case_id)

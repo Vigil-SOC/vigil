@@ -3195,10 +3195,9 @@ def _locked(session, action_ids: Iterable[str]) -> List[ApprovalActionRow]:
 CASE_CLOSED = "case closed"
 
 
-def _end_for_close(session, case_id: str) -> int:
-    """Mark ended each carried-out act with an end time naming ``case_id`` whose
-    every named case is now closed: the daemon's ``containment.end_due`` undoes
-    it, as an undo is async and needs the tools. In the caller's transaction."""
+def ended_by_close(session, case_id: str) -> List[str]:
+    """Ids of the carried-out acts with an end time naming ``case_id`` that closing
+    it ends: not yet marked ended, every named case closed once ``case_id`` is."""
     candidates = [
         _row_to_pending(row)
         for row in session.execute(
@@ -3209,7 +3208,7 @@ def _end_for_close(session, case_id: str) -> int:
         ).scalars()
     ]
     if not candidates:
-        return 0
+        return []
     lookups = _case_lookups(candidates, session)[:3]
     named = {
         a.action_id: cases
@@ -3221,18 +3220,29 @@ def _end_for_close(session, case_id: str) -> int:
             Case.case_id.in_({one for cases in named.values() for one in cases})
         )
     )
+    return [
+        action_id
+        for action_id, cases in named.items()
+        if all(one == case_id or statuses.get(one) == CLOSED for one in cases)
+    ]
+
+
+def _end_for_close(session, case_id: str) -> int:
+    """Mark ended each carried-out act with an end time naming ``case_id`` whose
+    every named case is now closed: the daemon's ``containment.end_due`` undoes
+    it, as an undo is async and needs the tools. In the caller's transaction."""
+    named = ended_by_close(session, case_id)
     ended = 0
     for row in _locked(session, named):
         if row.status != ActionStatus.EXECUTED.value:
             continue
-        if all(statuses.get(one) == CLOSED for one in named[row.action_id]):
-            # A new dict: an in-place change to a JSON column is not flushed.
-            row.parameters = {
-                **(row.parameters or {}),
-                "ended": CASE_CLOSED,
-                "ended_at": utcnow().isoformat(),
-            }
-            ended += 1
+        # A new dict: an in-place change to a JSON column is not flushed.
+        row.parameters = {
+            **(row.parameters or {}),
+            "ended": CASE_CLOSED,
+            "ended_at": utcnow().isoformat(),
+        }
+        ended += 1
     session.flush()
     if ended:
         logger.info("Closing %s ended %d acts with an end time", case_id, ended)
