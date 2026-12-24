@@ -75,6 +75,10 @@ CATALOG = {
         "integrations.read": _SIGNED_IN_READ,
         "integrations.install": _split_from("integrations.write"),
         "cases.assign": _split_from("cases.write"),
+        # Closing (and merging, which closes the source) and changing who may
+        # read a case reach further than editing it (#6996).
+        "cases.close": _split_from("cases.write"),
+        "cases.restrict": _split_from("cases.write"),
         # Sends a whole case outside Vigil in one signed file. Apart from
         # cases.read so not every reader of a case can carry all of it out.
         "cases.export": _NEW_CAPABILITY,
@@ -108,10 +112,12 @@ CATALOG = {
             "automation.read": True,
             "automation.write": True,
             "cases.assign": True,
+            "cases.close": True,
             "cases.delete": True,
             "cases.export": True,
             "cases.move": True,
             "cases.read": True,
+            "cases.restrict": True,
             "cases.write": True,
             "detections.read": True,
             "detections.write": True,
@@ -142,8 +148,10 @@ CATALOG = {
             "ai_decisions.read": True,
             "automation.read": True,
             "cases.assign": True,
+            "cases.close": True,
             "cases.delete": False,
             "cases.read": True,
+            "cases.restrict": True,
             "cases.write": True,
             "detections.read": True,
             ENTITIES_CLEAR: True,
@@ -166,10 +174,12 @@ CATALOG = {
             "automation.read": True,
             "automation.write": True,
             "cases.assign": True,
+            "cases.close": True,
             "cases.delete": True,
             "cases.export": True,
             "cases.move": True,
             "cases.read": True,
+            "cases.restrict": True,
             "cases.write": True,
             "detections.read": True,
             "detections.write": True,
@@ -196,9 +206,11 @@ CATALOG = {
             "ai_decisions.read": True,
             "automation.read": True,
             "cases.assign": True,
+            "cases.close": True,
             "cases.delete": False,
             "cases.move": True,
             "cases.read": True,
+            "cases.restrict": True,
             "cases.write": True,
             "detections.read": True,
             ENTITIES_CLEAR: True,
@@ -508,10 +520,34 @@ HIDDEN_ROUTE = (
 )
 
 
-def covered(endpoint: Callable) -> Callable:
-    """Mark a route a hidden-identity caller may reach. Put it under the route decorator."""
-    endpoint.hidden_identity_covered = True  # type: ignore[attr-defined]
-    return endpoint
+# Free-text search confirms a guessed real value by what it finds: a hidden
+# caller sending it to a route that hides identities is refused (#6994).
+SEARCH_HIDDEN = (
+    "Search is off for hidden-identity roles: a search by a real name or "
+    "address would confirm it. Filter by severity, source or state instead"
+)
+# Set on the request scope when this reply is to be hidden; read by the reply
+# edge (services/api/middleware/hidden_identities.py). A handler may read it
+# only to put the reply's extra known values (hide(known=)) under KNOWN_SCOPE_KEY.
+HIDE_SCOPE_KEY = "vigil.hide_identities"
+KNOWN_SCOPE_KEY = "vigil.hide_known"
+
+
+def covered(endpoint: Optional[Callable] = None, *, hides: bool = False) -> Callable:
+    """Mark a route a hidden-identity caller may reach. Put it under the route decorator.
+
+    ``@covered`` is for a route holding no identity values (a person's own
+    account, counts). ``@covered(hides=True)`` is for one that does: its reply
+    to a hidden caller is rewritten by ``core.auth.hidden_identities``.
+    """
+
+    def mark(fn: Callable) -> Callable:
+        fn.hidden_identity_covered = True  # type: ignore[attr-defined]
+        if hides:
+            fn.hides_identities = True  # type: ignore[attr-defined]
+        return fn
+
+    return mark(endpoint) if endpoint is not None else mark
 
 
 def hidden_identity_gate(user_dependency: Callable) -> Callable[..., None]:
@@ -521,13 +557,23 @@ def hidden_identity_gate(user_dependency: Callable) -> Callable[..., None]:
     the caller once. The caller is whoever the credential names: a session, an
     API token, a service account. Run tokens never reach a gated router
     (``/internal/*``), so an agent working for a hidden person is never refused.
+    On a route that hides identities, a hidden caller's reply is marked to be
+    hidden and their ``search`` is refused.
     """
 
     def _gate(request: Request, user: User = Depends(user_dependency)) -> None:
-        if getattr(request.scope.get("endpoint"), "hidden_identity_covered", False):
+        endpoint = request.scope.get("endpoint")
+        if getattr(endpoint, "hidden_identity_covered", False) and not getattr(
+            endpoint, "hides_identities", False
+        ):
             return
-        if missing_permission(user.user_id, ENTITIES_CLEAR) is not None:
+        if missing_permission(user.user_id, ENTITIES_CLEAR) is None:
+            return
+        if not getattr(endpoint, "hides_identities", False):
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=HIDDEN_ROUTE)
+        if (request.query_params.get("search") or "").strip():
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail=SEARCH_HIDDEN)
+        request.scope[HIDE_SCOPE_KEY] = True
 
     # Read by the generated route table: a route behind this gate and not
     # covered is closed to a hidden-identity caller.

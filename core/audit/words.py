@@ -74,6 +74,7 @@ _KEY_PURPOSES = {
     "webauthn": "security-key-challenge",
     "sso": "single sign-on state",
     "identifier": "erased-identifier hash",
+    "pseudonym": "pseudonym",
 }
 
 

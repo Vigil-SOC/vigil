@@ -27,7 +27,12 @@ from sqlalchemy.orm import Session
 
 from core.audit import outside, trail
 from core.auth.current_user import get_current_user
-from core.auth.permissions import deny_unless, may_read_case, permission_gate
+from core.auth.permissions import (
+    covered,
+    deny_unless,
+    may_read_case,
+    permission_gate,
+)
 from core.cases import (
     case_journal_service,
     case_readers,
@@ -64,6 +69,7 @@ from core.cases.case_state import closure_view, detail_fields, run_ids
 from core.cases.case_status import (
     CLOSED,
     CaseStatus,
+    StatusChange,
     record_created_closed,
     record_status_change,
     status_change,
@@ -122,6 +128,9 @@ router = APIRouter()
 router.dependencies.append(permission_gate("cases.read"))
 
 _CASES_WRITE = [permission_gate("cases.write")]
+# Closing and changing readers are split from cases.write (#6996).
+_CASES_CLOSE = [*_CASES_WRITE, permission_gate("cases.close")]
+_CASES_RESTRICT = [*_CASES_WRITE, permission_gate("cases.restrict")]
 # Versioned, not frozen: the contract snapshot skips x-vigil-beta.
 _BETA = {"openapi_extra": {"x-vigil-beta": True}}
 
@@ -858,6 +867,8 @@ def create_case(
     # Linking a finding puts its summary on the case page: it takes findings.read too.
     if case_data.finding_ids:
         deny_unless(current_user.user_id, "findings.read")
+    if case_data.status == CLOSED:
+        deny_unless(current_user.user_id, "cases.close")
     readers = reader_teams = None
     # ``restricted`` decides when sent; a reader or team list alone also restricts.
     restricted = case_data.restricted
@@ -916,7 +927,7 @@ def _readers_response(session: Session, case: Case) -> dict:
 
 @router.post(
     "/{case_id}/restrict",
-    dependencies=_CASES_WRITE,
+    dependencies=_CASES_RESTRICT,
     response_model=CaseSchema,
     openapi_extra=_BETA["openapi_extra"],
 )
@@ -928,7 +939,7 @@ def restrict_case(
 ):
     """Restrict an open case to the named readers. Beta.
 
-    Any principal holding cases.write that can read the case may restrict it.
+    Any principal holding cases.restrict that can read the case may restrict it.
     The list is taken whole; an empty one is refused. A service account is
     named only by itself, when it is the one restricting.
     """
@@ -947,7 +958,7 @@ def restrict_case(
 
 @router.patch(
     "/{case_id}/readers",
-    dependencies=_CASES_WRITE,
+    dependencies=_CASES_RESTRICT,
     response_model=CaseSchema,
     openapi_extra=_BETA["openapi_extra"],
 )
@@ -959,7 +970,7 @@ def change_case_readers(
 ):
     """Add or remove readers on a restricted case. Beta.
 
-    Removing is open to any principal holding cases.write. Adding needs a person
+    Removing is open to any principal holding cases.restrict. Adding needs a person
     acting directly (a person must do this). The list may not end empty.
     """
     _refuse_demo_restrict()
@@ -979,7 +990,7 @@ def change_case_readers(
 
 @router.delete(
     "/{case_id}/restrict",
-    dependencies=_CASES_WRITE,
+    dependencies=_CASES_RESTRICT,
     response_model=CaseSchema,
     openapi_extra=_BETA["openapi_extra"],
 )
@@ -1153,6 +1164,9 @@ def update_case(
     )
 
     change = status_change(case.get("status"), case_data.status)
+    # A close needs cases.close; a reopen or any other edit stays on cases.write.
+    if change is StatusChange.CLOSE:
+        deny_unless(current_user.user_id, "cases.close", session)
     # Read before the write: a hand back while a handoff waits tells its hander.
     handed_back = (
         handoff_handed_back(
@@ -1337,7 +1351,9 @@ def remove_finding_from_case(case_id: str, finding_id: str):
     return data_service.get_case(case_id)
 
 
+# Counts by status and priority: no identity values (#6994).
 @router.get("/stats/summary", response_model=CaseSummaryResponse)
+@covered
 def get_cases_summary():
     """
     Get summary statistics for cases.
@@ -1463,7 +1479,9 @@ def mark_ioc_false_positive(
 
     While marked, no alert joins the case or links to it on that value. It
     covers the value under any spelling, and a value a linked alert names gets
-    a recorded, marked row.
+    a recorded, marked row. Unless the case is closed as a false positive, its
+    Verdict in memory won't list a marked value, and hunts count it as already
+    checked for a time. Clearing may list it again.
     """
     try:
         rows, _ = CaseIOCService().set_false_positive(
@@ -1621,7 +1639,7 @@ def closure_dispositions(
 
 @router.post(
     "/{case_id}/close",
-    dependencies=_CASES_WRITE,
+    dependencies=_CASES_CLOSE,
     response_model=CaseCloseResponse,
     responses=_STALE_RESPONSE,
 )
@@ -1687,7 +1705,7 @@ def close_case(
 
 
 @router.post(
-    "/{case_id}/merge", dependencies=_CASES_WRITE, response_model=CaseMergeResponse
+    "/{case_id}/merge", dependencies=_CASES_CLOSE, response_model=CaseMergeResponse
 )
 def merge_cases(
     case_id: str,

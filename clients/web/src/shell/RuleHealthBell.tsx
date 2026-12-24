@@ -45,10 +45,11 @@ export default function RuleHealthBell({ go }: { go: (screen: string, options?: 
   const [busy, setBusy] = useState(false)
   // Rule health narrowed to the source and field items the person's teams own.
   const [mine, setMine] = useState(false)
-  const { hasPermission } = useAuth()
+  const { hasPermission, can } = useAuth()
   const canWrite = hasPermission('detections.write')
   // Rule health is for those who may read detections; notices and conditions are for everyone.
-  const canHealth = hasPermission('detections.read')
+  // can(), not the permission alone: a role without entities.clear is refused rule health (#6999).
+  const canHealth = can('get /api/detection-rules/health-inbox')
   // A Vigil rule's Revert to shadow, asked in place: the entry asking why, and the ones reverted from here.
   const [asking, setAsking] = useState<number | null>(null)
   // Source and field items showing their rules, by key.

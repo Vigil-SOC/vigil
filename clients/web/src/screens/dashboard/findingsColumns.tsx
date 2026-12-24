@@ -63,12 +63,13 @@ export function baseFindingColumns(
     },
     {
       key: 'host', label: 'Host',
-      render: (f) => <span className="mono">{f.host}</span>,
+      // wraps, then clamps: a pseudonym with its attribute (#6994) is longer than a name
+      render: (f) => <span className="mono cell-clamp whitespace-normal break-words max-w-[240px]">{f.host}</span>,
       searchVal: (f) => f.host,
     },
     {
       key: 'user', label: 'User',
-      render: (f) => <span className="mono muted">{f.user}</span>,
+      render: (f) => <span className="mono muted cell-clamp whitespace-normal break-words max-w-[240px]">{f.user}</span>,
       searchVal: (f) => f.user,
     },
     {

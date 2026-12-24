@@ -1374,6 +1374,21 @@
   "nullable": true,
   "type": "timestamp without time zone"
  },
+ "column case_iocs.marked_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column case_iocs.marked_by": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(100)"
+ },
+ "column case_iocs.marked_channel": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(16)"
+ },
  "column case_iocs.reputation_score": {
   "default": null,
   "nullable": true,
@@ -1892,6 +1907,11 @@
  "column cases.indicators_synced_at": {
   "default": "now()",
   "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column cases.ioc_marks_at": {
+  "default": null,
+  "nullable": true,
   "type": "timestamp without time zone"
  },
  "column cases.mitre_techniques": {
@@ -2975,6 +2995,11 @@
   "default": null,
   "nullable": false,
   "type": "text"
+ },
+ "column episodic_distil_markers.ioc_marks_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
  },
  "column episodic_distil_markers.origin_run_id": {
   "default": null,

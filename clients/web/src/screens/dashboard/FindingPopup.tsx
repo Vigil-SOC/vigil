@@ -8,6 +8,7 @@ import { exclusionsApi, findingsApi } from '../../services/api'
 import { findingIps } from '../../data/findingIps'
 import { ipRoleLabels } from '../../data/ipRoles'
 import { useToast } from '../../shell/toast'
+import { useAuth } from '../../contexts/AuthContext'
 import { mapApiFinding, formatFindingScore, rankTechniques, type ApiFinding } from '../../data/mappers'
 import { techniqueName } from '../../data/mitre'
 import { CauseSelect } from '../../shared/falsePositiveCause'
@@ -78,6 +79,11 @@ export default function FindingPopup({
 
   // excluding an address from here, while looking at the finding that names it
   const { notify } = useToast()
+  // each action is offered only when the server would take it (a hidden-identity role reads, #6994)
+  const { can } = useAuth()
+  const canDismiss = can('post /api/findings/{finding_id}/noise') && can('delete /api/findings/{finding_id}/noise')
+  const canExclude = can('post /api/exclusions')
+  const canTriage = can('post /api/findings/{finding_id}/intake')
   const [excludeIp, setExcludeIp] = useState<string | null>(null)
   const [excludeReason, setExcludeReason] = useState('')
   const [excluding, setExcluding] = useState(false)
@@ -231,10 +237,12 @@ export default function FindingPopup({
               ) : (
                 <span>{stateWord(raw.terminal_state, raw.case_id, raw.case_restricted)}</span>
               )}
-              {!dismissed && <CauseSelect value={cause} onSelect={setCause} />}
-              <button type="button" className="btn ghost" onClick={toggleDismiss} disabled={acting}>
-                {dismissed ? 'Undo' : 'Dismiss'}
-              </button>
+              {canDismiss && !dismissed && <CauseSelect value={cause} onSelect={setCause} />}
+              {canDismiss && (
+                <button type="button" className="btn ghost" onClick={toggleDismiss} disabled={acting}>
+                  {dismissed ? 'Undo' : 'Dismiss'}
+                </button>
+              )}
             </span>
           </div>
           {dismissError && <div className="field-hint err" role="alert" style={{ marginTop: 6 }}>{dismissError}</div>}
@@ -293,7 +301,7 @@ export default function FindingPopup({
                       {excluded ? (
                         <span className="tag excluded-tag" title="Findings naming this address are hidden from the queue">excluded</span>
                       ) : (
-                        excludeIp !== ip && (
+                        canExclude && excludeIp !== ip && (
                           <button
                             className="btn ghost fp-ip-exclude"
                             onClick={() => { setExcludeIp(ip); setExcludeReason(''); setExcludeError(null) }}
@@ -330,10 +338,12 @@ export default function FindingPopup({
                 })}
               </ul>
               {excludeError && <div className="field-hint err" role="alert">{excludeError}</div>}
-              <p className="fp-ip-note muted">
-                Excluding hides this address’s findings from every analyst’s queue. Vigil keeps ingesting and storing them,
-                and removing the exclusion (Findings → Excluded IPs) brings them back unchanged.
-              </p>
+              {canExclude && (
+                <p className="fp-ip-note muted">
+                  Excluding hides this address’s findings from every analyst’s queue. Vigil keeps ingesting and storing them,
+                  and removing the exclusion (Findings → Excluded IPs) brings them back unchanged.
+                </p>
+              )}
             </div>
           )}
 
@@ -346,9 +356,11 @@ export default function FindingPopup({
           )}
 
           {/* actions */}
-          <div className="fp-actions">
-            <button className="btn ghost" onClick={sendToTriage} disabled={triaging}>Send to triage</button>
-          </div>
+          {canTriage && (
+            <div className="fp-actions">
+              <button className="btn ghost" onClick={sendToTriage} disabled={triaging}>Send to triage</button>
+            </div>
+          )}
           {triageNote && <div className="field-hint" style={{ marginTop: 10 }}>{triageNote}</div>}
           {triageError && <div className="field-hint err" role="alert" style={{ marginTop: 10 }}>{triageError}</div>}
         </>

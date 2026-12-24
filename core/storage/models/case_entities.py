@@ -440,6 +440,12 @@ class CaseIOC(Base):
     is_false_positive: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False
     )
+    # Who made the mark, how they signed in (a close's ``close_channel`` rule),
+    # and when. Null while unmarked. A mark made before these were recorded has
+    # no channel, which reads as ``agent`` trust.
+    marked_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    marked_channel: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    marked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(

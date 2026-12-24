@@ -978,8 +978,10 @@ export interface paths {
          *     involved. The action returned is that row. The original records ``released``
          *     or ``enabled`` once the vendor reports it. 409 when the original is not
          *     executed and contained or disabled, or a lift of it is still open. An
-         *     optional ``reason`` goes on the row and into an analyst note on the target,
-         *     and the undo holds that act there for runs no person started (#5273).
+         *     optional ``reason`` goes on the row, and into an analyst note on the target
+         *     once the vendor confirms the undo, never before (#6884); a refused, failed,
+         *     held or unconfirmed undo writes none. The undo holds that act there for runs
+         *     no person started, from the decision (#5273).
          */
         post: operations["post_api_approvals_action_id_undo"];
         delete?: never;
@@ -3366,7 +3368,9 @@ export interface paths {
          *
          *     While marked, no alert joins the case or links to it on that value. It
          *     covers the value under any spelling, and a value a linked alert names gets
-         *     a recorded, marked row.
+         *     a recorded, marked row. Unless the case is closed as a false positive, its
+         *     Verdict in memory won't list a marked value, and hunts count it as already
+         *     checked for a time. Clearing may list it again.
          */
         put: operations["put_api_cases_case_id_iocs_false-positive"];
         post?: never;
@@ -3440,7 +3444,7 @@ export interface paths {
          * Change Case Readers
          * @description Add or remove readers on a restricted case. Beta.
          *
-         *     Removing is open to any principal holding cases.write. Adding needs a person
+         *     Removing is open to any principal holding cases.restrict. Adding needs a person
          *     acting directly (a person must do this). The list may not end empty.
          */
         patch: operations["patch_api_cases_case_id_readers"];
@@ -3538,7 +3542,7 @@ export interface paths {
          * Restrict Case
          * @description Restrict an open case to the named readers. Beta.
          *
-         *     Any principal holding cases.write that can read the case may restrict it.
+         *     Any principal holding cases.restrict that can read the case may restrict it.
          *     The list is taken whole; an empty one is refused. A service account is
          *     named only by itself, when it is the one restricting.
          */
@@ -10944,8 +10948,10 @@ export interface paths {
          *     involved. The action returned is that row. The original records ``released``
          *     or ``enabled`` once the vendor reports it. 409 when the original is not
          *     executed and contained or disabled, or a lift of it is still open. An
-         *     optional ``reason`` goes on the row and into an analyst note on the target,
-         *     and the undo holds that act there for runs no person started (#5273).
+         *     optional ``reason`` goes on the row, and into an analyst note on the target
+         *     once the vendor confirms the undo, never before (#6884); a refused, failed,
+         *     held or unconfirmed undo writes none. The undo holds that act there for runs
+         *     no person started, from the decision (#5273).
          */
         post: operations["post_api_v1_approvals_action_id_undo"];
         delete?: never;
@@ -11841,7 +11847,9 @@ export interface paths {
          *
          *     While marked, no alert joins the case or links to it on that value. It
          *     covers the value under any spelling, and a value a linked alert names gets
-         *     a recorded, marked row.
+         *     a recorded, marked row. Unless the case is closed as a false positive, its
+         *     Verdict in memory won't list a marked value, and hunts count it as already
+         *     checked for a time. Clearing may list it again.
          */
         put: operations["put_api_v1_cases_case_id_iocs_false-positive"];
         post?: never;
@@ -11915,7 +11923,7 @@ export interface paths {
          * Change Case Readers
          * @description Add or remove readers on a restricted case. Beta.
          *
-         *     Removing is open to any principal holding cases.write. Adding needs a person
+         *     Removing is open to any principal holding cases.restrict. Adding needs a person
          *     acting directly (a person must do this). The list may not end empty.
          */
         patch: operations["patch_api_v1_cases_case_id_readers"];
@@ -11934,7 +11942,7 @@ export interface paths {
          * Restrict Case
          * @description Restrict an open case to the named readers. Beta.
          *
-         *     Any principal holding cases.write that can read the case may restrict it.
+         *     Any principal holding cases.restrict that can read the case may restrict it.
          *     The list is taken whole; an empty one is refused. A service account is
          *     named only by itself, when it is the one restricting.
          */
@@ -23820,7 +23828,7 @@ export interface components {
         UndoRequest: {
             /**
              * Reason
-             * @description Why the containment is being undone; the next run reads it.
+             * @description Why the containment is being undone. Later runs read it in an analyst note once the tool confirms the undo, on targets Vigil keeps notes on (not a network, or a tool block for every caller).
              */
             reason?: string | null;
         };
@@ -26141,9 +26149,10 @@ export interface operations {
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;
-                /** @description Only actions on this case, among the newest ``limit``. Requested containments are read from the vendor again first. */
+                /** @description Only actions on this case that the caller may see, newest first, however old; ``limit`` counts only those. Its pending containments are resolved and its requested ones read again first, for a bounded wait: a slow vendor's answer is recorded for a later read. */
                 case_id?: string | null;
-                limit?: number;
+                /** @description At most this many, newest first. Default 100, or with ``case_id`` all of the case's. */
+                limit?: number | null;
             };
             header?: {
                 authorization?: string | null;
@@ -44016,9 +44025,10 @@ export interface operations {
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;
-                /** @description Only actions on this case, among the newest ``limit``. Requested containments are read from the vendor again first. */
+                /** @description Only actions on this case that the caller may see, newest first, however old; ``limit`` counts only those. Its pending containments are resolved and its requested ones read again first, for a bounded wait: a slow vendor's answer is recorded for a later read. */
                 case_id?: string | null;
-                limit?: number;
+                /** @description At most this many, newest first. Default 100, or with ``case_id`` all of the case's. */
+                limit?: number | null;
             };
             header?: {
                 authorization?: string | null;

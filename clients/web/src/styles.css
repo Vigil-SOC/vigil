@@ -6713,6 +6713,14 @@
       min-width: 0;
    }
 
+   /* a long name or a pseudonym with its attribute (#6994) wraps inside its chip */
+   .fp-chips .chip,
+   .fp-ip .chip {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      max-width: 100%;
+   }
+
    /* Finding popup: one row per address, each excludable in place */
    .fp-ips {
       list-style: none;
