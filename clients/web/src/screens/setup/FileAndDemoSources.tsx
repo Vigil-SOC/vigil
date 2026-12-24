@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { extractApiError } from '../../shared/formKit'
+import { refusalOf } from '../../shared/decisionOffer'
+import { useAuth } from '../../contexts/AuthContext'
 import { SettingsCard } from '../../shared/ui'
 import { ACCEPTED_UPLOAD_TYPES } from '../settings/DataIngestion'
 import { useIngestionJob } from '../settings/useSettings'
@@ -10,6 +12,7 @@ import { DEMO_ENV_NOTICE, turnOnDemoMode } from './demoMode'
 /** "Upload a file": a picker, and a row for the job this session started. */
 export function UploadSource() {
   const { job, upload } = useIngestionJob()
+  const { refreshUser } = useAuth()
   const input = useRef<HTMLInputElement>(null)
   // the hook attaches to the latest existing job on mount; only a job started here gets a row
   const [started, setStarted] = useState(false)
@@ -24,7 +27,10 @@ export function UploadSource() {
       await upload(file)
       setStarted(true)
     } catch (e) {
-      setFailure(extractApiError(e, 'Upload failed'))
+      if (refusalOf(e) === 'permission') {
+        void refreshUser()
+        setFailure('Your role can no longer import findings.')
+      } else setFailure(extractApiError(e, 'Upload failed'))
     } finally {
       setUploading(null)
     }
@@ -81,14 +87,17 @@ export function UploadSource() {
 
 /** "Try demo data": turns demo mode on without leaving the wizard. */
 export function DemoSource() {
-  const [phase, setPhase] = useState<'idle' | 'busy' | 'on' | 'environment' | 'failed'>('idle')
+  const [phase, setPhase] = useState<'idle' | 'busy' | 'on' | 'environment' | 'failed' | 'refused'>('idle')
+  const { refreshUser } = useAuth()
 
   const turnOn = async () => {
     setPhase('busy')
     try {
       setPhase(await turnOnDemoMode())
-    } catch {
-      setPhase('failed')
+    } catch (e) {
+      const refused = refusalOf(e) === 'permission'
+      if (refused) void refreshUser()
+      setPhase(refused ? 'refused' : 'failed')
     }
   }
 
@@ -99,7 +108,9 @@ export function DemoSource() {
         ? [{ id: 'demo', label: 'Demo data', phase: 'needs', detail: DEMO_ENV_NOTICE }]
         : phase === 'failed'
           ? [{ id: 'demo', label: 'Demo data', phase: 'needs', detail: 'Demo data could not be turned on' }]
-          : []
+          : phase === 'refused'
+            ? [{ id: 'demo', label: 'Demo data', phase: 'needs', detail: 'Your role can no longer turn demo data on' }]
+            : []
 
   return (
     <SettingsCard title="Try demo data" desc="The fastest way to see how Vigil works.">

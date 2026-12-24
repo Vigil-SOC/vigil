@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import { consoleApi, integrationHealthApi, mcpApi, storageApi } from '../../services/api'
 import { readProviderStatus } from '../../routing/useSetupStatus'
 import { healthPhrase } from '../settings/integrationHealth'
@@ -36,6 +38,9 @@ interface Reads {
 type Read = (reads: Reads) => Promise<Result>
 
 const COULD_NOT_READ: Result = { phase: 'needs', detail: 'Could not read' }
+const READY: Result = { phase: 'passed', detail: 'Ready' }
+// a refused read is neither a failure nor a pass
+const REFUSED: Result = { phase: 'waiting', detail: 'Not shown: your role can’t read this' }
 const readHealth: Read = async ({ health }) => {
   const { status } = await health()
   if (status !== 'healthy') return { phase: 'needs', detail: `Status is ${status ?? 'unknown'}` }
@@ -184,6 +189,9 @@ const INITIAL: SystemCheck[] = CHECKS.map(({ id, label }) => ({
 
 /** One run of the system checks, owned by the wizard so the rail and step 1 read the same result */
 export function useSystemChecks() {
+  // the gateway's reads check platform.write inside the route (bifrost_config.py, _require_settings_admin);
+  // without it every read refuses, which must not read as an outage
+  const gateway = useAuth().hasPermission('platform.write')
   const [checks, setChecks] = useState<SystemCheck[]>(INITIAL)
   const [finished, setFinished] = useState(false)
   const [nonce, setNonce] = useState(0)
@@ -217,7 +225,12 @@ export function useSystemChecks() {
       for (const { id, read } of CHECKS) {
         if (!live) return
         patch(id, { phase: 'checking', detail: '' })
-        const result = await read({ storage, health, processes }).catch(() => COULD_NOT_READ)
+        const result =
+          id === 'provider' && !gateway
+            ? await readProviderStatus().then((s) => (s === 'ready' ? READY : REFUSED), () => REFUSED)
+            : await read({ storage, health, processes }).catch((e) =>
+                refusalOf(e) === 'permission' ? REFUSED : COULD_NOT_READ,
+              )
         if (!live) return
         patch(id, result)
       }
@@ -226,7 +239,7 @@ export function useSystemChecks() {
     return () => {
       live = false
     }
-  }, [nonce])
+  }, [nonce, gateway])
 
 
   // Alert collection stays Waiting until a source exists, so wait for the run, not for every row

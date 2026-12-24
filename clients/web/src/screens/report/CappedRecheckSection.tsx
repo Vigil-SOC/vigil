@@ -3,6 +3,7 @@ import { cappedRecheckApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { useAuth } from '../../contexts/AuthContext'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { spanText } from '../../shared/duration'
 import { pct } from './format'
 
@@ -202,8 +203,8 @@ function BatchBlock({ title, batch, note }: { title: string; batch: Batch; note?
 
 /** The capped re-check: a live projection, then the figures frozen on this report. */
 export function CappedRecheckSection({ report }: { report: Report }) {
-  const { hasPermission } = useAuth()
-  const canStart = hasPermission('platform.write')
+  const { can, refreshUser } = useAuth()
+  const canStart = can('post /api/day1-report/capped-recheck')
   const hidden = new Set(report.withheld ?? [])
   const modules = report.modules ?? []
   const section = report.history_capped_recheck
@@ -225,7 +226,11 @@ export function CappedRecheckSection({ report }: { report: Report }) {
           setProjection(null)
           return
         }
-        setLiveError(errorText(error, 'The live batch could not be read.'))
+        setLiveError(
+          refusalOf(error) === 'permission'
+            ? 'The live batch is not shown: your role can’t read it.'
+            : errorText(error, 'The live batch could not be read.'),
+        )
       },
     )
     return () => {
@@ -249,7 +254,11 @@ export function CappedRecheckSection({ report }: { report: Report }) {
       const { data } = await cappedRecheckApi.start()
       setProjection(data)
     } catch (error) {
-      setRefusal(errorText(error, 'The capped re-check did not start.'))
+      if (refusalOf(error) === 'permission') {
+        // re-read who this is, so Start goes
+        void refreshUser()
+        setRefusal('Your role can no longer start a capped re-check.')
+      } else setRefusal(errorText(error, 'The capped re-check did not start.'))
     } finally {
       setStarting(false)
     }

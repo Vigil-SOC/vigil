@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
+import type { SetupOffers } from './setupOffers'
 import { autonomyApi, configApi, workflowApi, type Ceiling } from '../../services/api'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
@@ -26,9 +28,16 @@ interface WorkflowRow {
   runs: string[] | null
 }
 
-type Phase = 'loading' | 'ready' | 'error'
+type Phase = 'loading' | 'ready' | 'error' | 'refused'
 
-export default function WorkflowsStep() {
+export default function WorkflowsStep({ offers }: { offers: SetupOffers }) {
+  const { refreshUser } = useAuth()
+  // a missing permission re-reads who this is, so the control goes; anything else keeps its words
+  const failText = (err: unknown, refused: string, fallback: string) => {
+    if (refusalOf(err) !== 'permission') return errorText(err, fallback)
+    void refreshUser()
+    return refused
+  }
   const [rows, setRows] = useState<WorkflowRow[]>([])
   const [phase, setPhase] = useState<Phase>('loading')
   const [investigates, setInvestigates] = useState<boolean | null>(null)
@@ -69,16 +78,21 @@ export default function WorkflowsStep() {
         )
         setPhase('ready')
       })
-      .catch(() => {
-        if (live) setPhase('error')
+      .catch((e) => {
+        if (live) setPhase(refusalOf(e) === 'permission' ? 'refused' : 'error')
       })
     configApi
       .getOrchestrator()
       .then(({ data }) => {
         if (live) setInvestigates(Boolean((data as Partial<OrchestratorConfig>)?.enabled))
       })
-      .catch(() => {
-        if (live) setAutoError('Could not read the automatic investigation setting.')
+      .catch((e) => {
+        if (live)
+          setAutoError(
+            refusalOf(e) === 'permission'
+              ? 'Not shown: your role can’t read the automatic investigation setting.'
+              : 'Could not read the automatic investigation setting.',
+          )
       })
     return () => {
       live = false
@@ -104,7 +118,7 @@ export default function WorkflowsStep() {
       await workflowApi.setEnabled(id, enabled)
     } catch (err) {
       patchRow(id, !enabled)
-      setRowErrors((prev) => ({ ...prev, [id]: errorText(err, 'Could not save this workflow.') }))
+      setRowErrors((prev) => ({ ...prev, [id]: failText(err, 'Your role can no longer switch workflows.', 'Could not save this workflow.') }))
     } finally {
       setSavingId(id, false)
     }
@@ -121,7 +135,7 @@ export default function WorkflowsStep() {
       await configApi.setOrchestrator({ ...ORCHESTRATOR_DEFAULTS, ...current, enabled })
     } catch (err) {
       setInvestigates(!enabled)
-      setAutoError(errorText(err, 'Could not save the automatic investigation setting.'))
+      setAutoError(failText(err, 'Your role can no longer change automatic investigation.', 'Could not save the automatic investigation setting.'))
     } finally {
       setSavingId('', false)
     }
@@ -130,12 +144,16 @@ export default function WorkflowsStep() {
   if (phase === 'loading') {
     return <p className="text-tx-3 text-sm">Loading workflows…</p>
   }
-  if (phase === 'error') {
+  if (phase === 'error' || phase === 'refused') {
     // the Assist/Act choice reads its own API, so it stands when workflows fail
     return (
       <div>
-        <p className="text-sm text-high">Could not read workflows.</p>
-        <AutonomyChoice />
+        {phase === 'refused' ? (
+          <p className="text-sm text-tx-2">Workflows not shown: your role can’t read them.</p>
+        ) : (
+          <p className="text-sm text-high">Could not read workflows.</p>
+        )}
+        <AutonomyChoice offers={offers} />
       </div>
     )
   }
@@ -148,14 +166,17 @@ export default function WorkflowsStep() {
           <span className="toggle-row-hint">Off, workflows start only when someone asks.</span>
           {autoError && <span className="text-xs text-high">{autoError}</span>}
         </div>
-        {investigates !== null && (
-          <Toggle
-            label="Investigate new alerts automatically"
-            checked={investigates}
-            disabled={saving.has('')}
-            onChange={toggleInvestigate}
-          />
-        )}
+        {investigates !== null &&
+          (offers.orchestrator ? (
+            <Toggle
+              label="Investigate new alerts automatically"
+              checked={investigates}
+              disabled={saving.has('')}
+              onChange={toggleInvestigate}
+            />
+          ) : (
+            <span className="shrink-0 text-xs font-medium text-tx-2">{investigates ? 'On' : 'Off'}</span>
+          ))}
       </div>
       {rows.length === 0 && <p className="text-tx-3 text-sm pt-2">No workflows yet.</p>}
       {rows.map((workflow) => (
@@ -174,13 +195,15 @@ export default function WorkflowsStep() {
               <span className="text-xs text-high">{rowErrors[workflow.id]}</span>
             )}
           </div>
-          {workflow.canDisable ? (
+          {workflow.canDisable && offers.workflows ? (
             <Toggle
               label={workflow.name}
               checked={workflow.enabled}
               disabled={saving.has(workflow.id)}
               onChange={(on) => toggleWorkflow(workflow.id, on)}
             />
+          ) : workflow.canDisable ? (
+            <span className="shrink-0 text-xs font-medium text-tx-2">{workflow.enabled ? 'On' : 'Off'}</span>
           ) : (
             <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-tx-2">
               <Icon name="lock" size={12} />
@@ -192,16 +215,25 @@ export default function WorkflowsStep() {
           )}
         </div>
       ))}
-      <AutonomyChoice />
+      {(!offers.workflows || (investigates !== null && !offers.orchestrator)) && (
+        <p className="text-xs text-tx-3 pt-2">
+          {!offers.workflows && !offers.orchestrator
+            ? 'Switching these needs access to change workflows and AI autonomy.'
+            : !offers.workflows
+              ? 'Switching workflows needs access to change workflows.'
+              : 'Switching automatic investigation needs access to change AI autonomy.'}
+        </p>
+      )}
+      <AutonomyChoice offers={offers} />
     </div>
   )
 }
 
 /** Assist or Act: whether Vigil may make reversible changes without asking. */
-function AutonomyChoice() {
-  const { hasPermission } = useAuth()
-  // raising to Act needs ai_autonomy.write; without it the choice is shown read-only
-  const canWrite = hasPermission('ai_autonomy.write')
+function AutonomyChoice({ offers }: { offers: SetupOffers }) {
+  const { refreshUser } = useAuth()
+  // Assist lowers (ai_autonomy.stop), Act raises (ai_autonomy.write): each card is offered on its own
+  const { lower, raise } = offers
   // Assist is both act flags off; Act is either on. Act writes only act_reversible; act_irreversible is Settings' call
   const [ceiling, setCeiling] = useState<Ceiling | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
@@ -217,8 +249,8 @@ function AutonomyChoice() {
         setCeiling(data)
         setPhase('ready')
       })
-      .catch(() => {
-        if (live) setPhase('error')
+      .catch((e) => {
+        if (live) setPhase(refusalOf(e) === 'permission' ? 'refused' : 'error')
       })
     return () => {
       live = false
@@ -232,7 +264,10 @@ function AutonomyChoice() {
       setCeiling(data)
       notifyAutonomyChanged()
     } catch (err) {
-      setError(errorText(err, 'Could not save the response mode.'))
+      if (refusalOf(err) === 'permission') {
+        void refreshUser()
+        setError('Your role can no longer change the response mode.')
+      } else setError(errorText(err, 'Could not save the response mode.'))
     }
   }
 
@@ -257,6 +292,7 @@ function AutonomyChoice() {
       <h4 className="text-xs font-semibold text-tx-2">What Vigil may do without asking</h4>
       {phase === 'loading' && <p className="text-tx-3 text-sm">Loading the response mode…</p>}
       {phase === 'error' && <p className="text-sm text-high">Could not read the response mode.</p>}
+      {phase === 'refused' && <p className="text-sm text-tx-2">The response mode is not shown: your role can’t read it.</p>}
       {phase === 'ready' && (
         <>
           {locked && (
@@ -265,30 +301,42 @@ function AutonomyChoice() {
               <span>The environment wins. Act cannot be saved.</span>
             </div>
           )}
-          {!canWrite && (
-            <div className="settings-banner info">
-              <Icon name="lock" size={14} />
-              <span>Your role cannot change this. It shows the current choice.</span>
-            </div>
+          {!(lower && raise) && (
+            <p className="text-sm text-tx-2">
+              Now {actOn ? 'Act: may make changes that can be undone, then tells you.' : 'Assist: asks before anything that changes a system.'}
+            </p>
           )}
           {error && <p className="text-sm text-high">{error}</p>}
-          <div className="su-choices two">
-            <ChoiceCard
-              title="Assist"
-              body="Uses read-only tools on its own. Asks before anything that changes a system."
-              selected={!actOn}
-              disabled={!canWrite}
-              onSelect={selectAssist}
-            />
-            <ChoiceCard
-              title="Act"
-              badge={<span className="su-chip ac">Recommended</span>}
-              body="May make changes that can be undone, then tells you."
-              selected={actOn}
-              disabled={!canWrite}
-              onSelect={selectAct}
-            />
-          </div>
+          {(lower || raise) && (
+            <div className="su-choices two">
+              {lower && (
+                <ChoiceCard
+                  title="Assist"
+                  body="Uses read-only tools on its own. Asks before anything that changes a system."
+                  selected={!actOn}
+                  onSelect={selectAssist}
+                />
+              )}
+              {raise && (
+                <ChoiceCard
+                  title="Act"
+                  badge={<span className="su-chip ac">Recommended</span>}
+                  body="May make changes that can be undone, then tells you."
+                  selected={actOn}
+                  onSelect={selectAct}
+                />
+              )}
+            </div>
+          )}
+          {!(lower && raise) && (
+            <p className="text-xs text-tx-3">
+              {lower
+                ? 'Switching to Act needs access to raise AI autonomy.'
+                : raise
+                  ? 'Switching to Assist needs access to lower AI autonomy.'
+                  : 'Changing this needs access to change AI autonomy.'}
+            </p>
+          )}
           <p className="text-xs text-tx-3">
             {irreversibleOn
               ? 'Actions that cannot be undone also run on their own, as set in '
