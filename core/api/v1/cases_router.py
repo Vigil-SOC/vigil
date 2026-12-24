@@ -92,6 +92,7 @@ from core.memory.entity_keys import finding_entity_keys
 from core.reporting.recheck_review import case_recheck
 from core.response.approval_service import carried_challenges, needs_you
 from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
+from core.site import SiteUnreadable
 from core.storage.case_repository import PAGE_LIMIT, CaseRepository, first_finding_id
 from core.storage.database_data_service import DatabaseDataService
 from core.storage.models import Case, CaseClosureInfo, Finding, User, case_findings
@@ -1554,15 +1555,20 @@ def export_iocs(case_id: str, format: str = "json"):
     """Export IOCs (json, csv, or stix)."""
     ioc_service = CaseIOCService()
 
-    if format == "csv":
-        content = ioc_service.export_iocs_csv(case_id)
-        return {"format": "csv", "content": content}
-    elif format == "stix":
-        content, skipped = ioc_service.export_iocs_stix(case_id)
-        return {"format": "stix", "content": content, "skipped": skipped}
-    else:
-        content = ioc_service.export_iocs_json(case_id)
-        return {"format": "json", "content": content}
+    try:
+        if format == "stix":
+            content, left = ioc_service.export_iocs_stix(case_id)
+            return {"format": "stix", "content": content, **left}
+        if format == "csv":
+            content, withheld = ioc_service.export_iocs_csv(case_id)
+        else:
+            format, (content, withheld) = "json", ioc_service.export_iocs_json(case_id)
+    except SiteUnreadable:
+        # The do-not-share list could not be read: export nothing rather than all.
+        raise HTTPException(
+            status_code=503, detail="The declared site could not be read; try again"
+        )
+    return {"format": format, "content": content, "withheld": withheld}
 
 
 @router.get(
