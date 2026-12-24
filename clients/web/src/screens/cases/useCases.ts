@@ -314,6 +314,7 @@ type CaseDetailBody = Parameters<typeof mapApiCase>[0] & {
   opened_from?: unknown
   recheck?: unknown
   reviewers_differ?: unknown
+  jira?: unknown
 }
 
 export function useCaseDetail(id: string | null) {
@@ -326,6 +327,7 @@ export function useCaseDetail(id: string | null) {
   const [openedFrom, setOpenedFrom] = useState<string | null>(null)
   const [recheck, setRecheck] = useState<RecheckMark | null>(null)
   const [reviewersDiffer, setReviewersDiffer] = useState(false)
+  const [jira, setJira] = useState<Schema<'CaseJiraTicket'>[]>([])
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
@@ -342,6 +344,7 @@ export function useCaseDetail(id: string | null) {
     setOpenedFrom(typeof data.opened_from === 'string' && data.opened_from ? data.opened_from : null)
     setRecheck(asRecheck(data.recheck))
     setReviewersDiffer(data.reviewers_differ === true)
+    setJira(Array.isArray(data.jira) ? (data.jira as Schema<'CaseJiraTicket'>[]) : [])
     setCreated(utcDayClock(data.created_at) ?? '—')
   }, [])
 
@@ -359,6 +362,7 @@ export function useCaseDetail(id: string | null) {
     setOpenedFrom(null)
     setRecheck(null)
     setReviewersDiffer(false)
+    setJira([])
     casesApi
       .getById(id, controller.signal)
       .then((res) => {
@@ -396,6 +400,6 @@ export function useCaseDetail(id: string | null) {
 
   return {
     row, created, combinedState, investigations, closure, linkedFindings, openedFrom,
-    recheck, reviewersDiffer, phase, error, reload, refresh,
+    recheck, reviewersDiffer, jira, phase, error, reload, refresh,
   }
 }

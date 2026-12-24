@@ -30,6 +30,7 @@ import { isCaseAskItem } from './caseAsks'
 import { FailedStepControls } from '../../shared/FailedStepControls'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
 import { reviewWords } from '../../shared/review'
+import { rejectWords } from '../../shared/disposition'
 import { RunModal, type RunSeed } from '../workflows/WorkflowsScreen'
 import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
@@ -334,6 +335,8 @@ function CaseNeeds({
   onTab,
   onChanged,
   alarmAction,
+  onJiraClose,
+  onKeepOpen,
 }: {
   items: NeedsYouItem[]
   /** A failed step was run again or dealt with: read the case's items again. */
@@ -342,6 +345,9 @@ function CaseNeeds({
   error: string | null
   /** Claim or Acknowledge, on a confirmed attack's entry: beside any approval that waits. */
   alarmAction?: ReactNode
+  /** Close (prepared from Jira's resolution) and Keep open, on a Jira entry. */
+  onJiraClose: (prepared: Schema<'NeedsYouJiraClose'>) => void
+  onKeepOpen: () => Promise<void>
   /** The run's explanations, to say which one an approval tests against when the queue does not. */
   board: HypothesisRow[]
   onApprove: (item: NeedsYouItem, candidate?: string) => void
@@ -363,7 +369,7 @@ function CaseNeeds({
   const visible = showAll ? rows : rows.slice(0, ROWS_SHOWN)
   const openFirst = items[0]?.kind === 'open_case'
   const openBlock = openCases.map((item) => (
-    <OpenCaseNeed key={item.source_id} item={item} action={item.group === 'alarm' ? alarmAction : undefined} />
+    <OpenCaseNeed key={item.source_id} item={item} action={item.group === 'alarm' ? alarmAction : undefined} onJiraClose={onJiraClose} onKeepOpen={onKeepOpen} />
   ))
   const decisionBlock = lead.map((item) => (
     <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
@@ -447,7 +453,7 @@ function RejectForm({ item, busy, onReject }: NeedProps) {
         onReject(item, text)
       }}
     >
-      <label htmlFor={`reject-${item.source_id}`}>Why? The reason goes back to the agents.</label>
+      <label htmlFor={`reject-${item.source_id}`}>{rejectWords(item.kind === 'checkpoint' || item.checkpoint_id?.trim() ? 'checkpoint' : item.containment ? 'containment' : 'other')}</label>
       <textarea
         id={`reject-${item.source_id}`}
         className="feedback-box"
@@ -467,8 +473,84 @@ function RejectForm({ item, busy, onReject }: NeedProps) {
   )
 }
 
+/** The case page's ticket line: key, status, last read, and the resolution once read. */
+function jiraTicketLine(t: Schema<'CaseJiraTicket'>): string {
+  const set = utcWhen(t.resolved_at)
+  return [
+    `Jira ${t.key}`,
+    t.status,
+    t.resolution && `${t.resolution}${t.resolver ? ` by ${t.resolver}` : ''}${set ? `, ${set} UTC` : ''}`,
+    t.unreadable_since ? `unreadable since ${utcWhen(t.unreadable_since)} UTC` : t.last_read && `read ${utcWhen(t.last_read)} UTC`,
+  ].filter(Boolean).join(' · ')
+}
+
+/** The prepared category when it is one the close form offers; anything else leaves the person to pick. */
+const closureCategoryOf = (value?: string | null): ClosureCategory | null =>
+  CLOSURE_CATEGORIES.find((c) => c.value === value)?.value ?? null
+
+/** One Jira issue as the entry lists it: what Jira says, who set it and when. */
+function jiraIssueSaid(issue: Schema<'NeedsYouJiraIssue'>): string {
+  const set = utcWhen(issue.resolved_at)
+  return [
+    issue.status,
+    issue.resolution ? `${issue.resolution}${issue.resolver ? ` by ${issue.resolver}` : ''}` : 'not resolved',
+    set && `${set} UTC`,
+    issue.unreadable_since && `unreadable since ${utcWhen(issue.unreadable_since)} UTC`,
+  ].filter(Boolean).join(' · ')
+}
+
+/** A resolved Jira issue of the case: what each says, what a close would leave, and Close (prepared) or Keep open. */
+function JiraNeed({ jira, onClose, onKeepOpen }: {
+  jira: Schema<'NeedsYouJira'>
+  onClose?: (prepared: Schema<'NeedsYouJiraClose'>) => void
+  onKeepOpen?: () => Promise<void>
+}) {
+  const [keeping, setKeeping] = useState(false)
+  const unsettled = jira.unsettled ?? []
+  const { prepared } = jira
+  const keep = async () => {
+    setKeeping(true)
+    await onKeepOpen?.()
+    setKeeping(false)
+  }
+  return (
+    <>
+      <dl className="needs-facts">
+        {jira.issues.map((issue) => (
+          <Fragment key={issue.key}>
+            <dt className="mono">{issue.key}</dt>
+            <dd>{jiraIssueSaid(issue)}</dd>
+          </Fragment>
+        ))}
+        {unsettled.length > 0 && (
+          <>
+            <dt>A close leaves</dt>
+            <dd>
+              <ul className="needs-list">
+                {unsettled.map((line) => <li key={line}>{line}</li>)}
+              </ul>
+            </dd>
+          </>
+        )}
+      </dl>
+      {!prepared.category && prepared.note && <p className="needs-why">{prepared.note}</p>}
+      {(onClose || onKeepOpen) && (
+        <div className="needs-actions">
+          {onClose && <button type="button" className="btn primary" disabled={keeping} onClick={() => onClose(prepared)}>Close</button>}
+          {onKeepOpen && <button type="button" className="btn neutral" disabled={keeping} onClick={() => void keep()}>Keep open</button>}
+        </div>
+      )}
+    </>
+  )
+}
+
 /** Why this case waits. Nothing to approve: opening it is the answer. A demo case has no group. */
-function OpenCaseNeed({ item, action }: { item: NeedsYouItem; action?: ReactNode }) {
+function OpenCaseNeed({ item, action, onJiraClose, onKeepOpen }: {
+  item: NeedsYouItem
+  action?: ReactNode
+  onJiraClose?: (prepared: Schema<'NeedsYouJiraClose'>) => void
+  onKeepOpen?: () => Promise<void>
+}) {
   const { can } = useAuth()
   const [again, setAgain] = useState<{ busy: boolean; said: string }>({ busy: false, said: '' })
   const group = isNeedsYouGroup(item.group) ? item.group : null
@@ -499,6 +581,13 @@ function OpenCaseNeed({ item, action }: { item: NeedsYouItem; action?: ReactNode
         )}
       </span>
       {reason && <p className="needs-why">{reason}</p>}
+      {item.jira && (
+        <JiraNeed
+          jira={item.jira}
+          onClose={can('post /api/v1/cases/{case_id}/close') ? onJiraClose : undefined}
+          onKeepOpen={can('post /api/v1/cases/{case_id}/jira/keep-open') ? onKeepOpen : undefined}
+        />
+      )}
       {(action || canAgain) && (
         <div className="needs-actions">
           {action}
@@ -1385,6 +1474,7 @@ export function CasePage({
   openedFrom = null,
   recheck = null,
   reviewersDiffer = false,
+  jira = [],
   phase,
   error,
   pageKey,
@@ -1424,6 +1514,8 @@ export function CasePage({
   recheck?: { source: string; closed_at: string; run_id: string } | null
   /** A later review disagreed. Names nobody. */
   reviewersDiffer?: boolean
+  /** The case's Jira issues, as last read. */
+  jira?: Schema<'CaseJiraTicket'>[]
   phase: Phase
   error: string | null
   /** Route key stored as page_context. Cases passes `cases`; the drawer passes SocConsole's current. */
@@ -1497,6 +1589,8 @@ export function CasePage({
   const recStatusTicket = useRef(0)
   const [busy, setBusy] = useState(false)
   const [closing, setClosing] = useState(false)
+  // The close a Jira entry prepared: the dialog opens with it; the header's Close case opens empty.
+  const [prepared, setPrepared] = useState<Schema<'NeedsYouJiraClose'> | null>(null)
   // Bumped when the close dialog's feed indicator boxes write, so the side card reads again.
   const [feedWrites, setFeedWrites] = useState(0)
   const onFeedWrite = useCallback(() => setFeedWrites((n) => n + 1), [])
@@ -2037,6 +2131,17 @@ export function CasePage({
     ) : undefined
   ) : undefined
 
+  // Keep open: the entry clears once the server has it; the case and Needs you are read again.
+  const keepOpen = async () => {
+    try {
+      await casesApi.keepJiraOpen(id)
+      await loadNeeds()
+      onChanged()
+    } catch (e) {
+      notify('err', errorDetail(e, 'Couldn’t keep the case open'))
+    }
+  }
+
   const handBack = async () => {
     if (!storedOwner || busy) return
     setBusy(true)
@@ -2292,6 +2397,8 @@ export function CasePage({
       onTab={chooseTab}
       onChanged={() => void loadNeeds()}
       alarmAction={alarmAction}
+      onJiraClose={(prepared) => { setPrepared(prepared); setClosing(true) }}
+      onKeepOpen={keepOpen}
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
@@ -2351,7 +2458,7 @@ export function CasePage({
                 {onRestrict && (
                   <button type="button" className="btn" onClick={onRestrict} disabled={busy}>{c.restricted ? 'Readers' : 'Restrict'}</button>
                 )}
-                {canClose && !closed && <button type="button" className="btn primary" onClick={() => setClosing(true)}>Close case</button>}
+                {canClose && !closed && <button type="button" className="btn primary" onClick={() => { setPrepared(null); setClosing(true) }}>Close case</button>}
               </div>
             </div>
             {handoff && (
@@ -2425,6 +2532,7 @@ export function CasePage({
                 </span>
               )}
               <span>Opened {created}</span>
+              {jira.map((ticket) => <span key={ticket.key} className="case-ticket">{jiraTicketLine(ticket)}</span>)}
               <span>
                 <Icon name="clock" size={13} /> Resolve by {sla ? when(sla.due) : '—'}
                 {left && (
@@ -2731,6 +2839,8 @@ export function CasePage({
           <CloseCaseDialog
             open={closing}
             id={id}
+            initialCategory={closureCategoryOf(prepared?.category)}
+            initialReason={prepared?.reason}
             evidenceOpened={evidenceOpened}
             expected={c ? { status: c.stored.status } : undefined}
             challenge={openChallenge}

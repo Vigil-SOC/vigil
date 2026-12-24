@@ -546,6 +546,7 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
   const editingRef = useRef<string | null>(null)
   editingRef.current = editing
   const [pending, setPending] = useState<{ component: string; next: RowState } | null>(null)
+  const [applyToAll, setApplyToAll] = useState(false)
   // Each model's evidence for investigation and triage; read again after a save.
   const [record, setRecord] = useState<ModelRecord | null | 'error'>(null)
   useEffect(() => {
@@ -631,7 +632,13 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
 
   // A change that moves the investigation model asks the server's judgement first; one that drops
   // no Act workflow (or can't be previewed) saves as before, with no extra step.
-  const [drops, setDrops] = useState<{ component: string; next: RowState; preview: ModelChangePreview } | null>(null)
+  const [drops, setDrops] = useState<{
+    component: string
+    next: RowState
+    preview: ModelChangePreview
+    clearOverrides?: string[]
+    resetOnly?: boolean
+  } | null>(null)
   // A candidate replayed first, unsaved: the comparison panel lists its result; null when none.
   const [replayFor, setReplayFor] = useState<{ providerId: string; modelId: string; effort: Effort } | null>(null)
   const [replayKey, setReplayKey] = useState(0)
@@ -640,7 +647,36 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
     if (drops) dropsRef.current?.scrollIntoView?.({ block: 'nearest' })
   }, [drops])
 
-  const save = async (component: string, next: RowState) => {
+  const clearOverrides = async (targets: string[]): Promise<boolean> => {
+    if (targets.length === 0) return true
+    try {
+      await Promise.all(targets.map((c) => clearAssign(c)))
+      setRows((prev) => ({
+        ...prev,
+        ...Object.fromEntries(targets.map((c) => [c, rowFor(c, undefined)])),
+      }))
+      return true
+    } catch (e) {
+      notify('err', (e as { message?: string })?.message || 'Failed to clear agent overrides.')
+      return false
+    }
+  }
+
+  const persistWithOverrides = async (
+    component: string,
+    next: RowState,
+    overrides: string[] = [],
+  ): Promise<boolean> => {
+    const ok = await persist(component, next)
+    if (!ok || overrides.length === 0) return ok
+    const cleared = await clearOverrides(overrides)
+    if (cleared) {
+      notify('ok', `Cleared ${overrides.length} agent ${overrides.length === 1 ? 'override' : 'overrides'} to use the default model.`)
+    }
+    return cleared
+  }
+
+  const save = async (component: string, next: RowState, overrides: string[] = []) => {
     // a newer pick on the same row replaces the list it had open
     if (drops?.component === component) setDrops(null)
     const a = assignments[component]
@@ -650,34 +686,59 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
       component === 'investigation' && next.inherit
         ? a && chat && { providerId: chat.provider_id, modelId: chat.model_id }
         : !next.inherit && next.providerId && next.modelId && { providerId: next.providerId, modelId: next.modelId }
+    const clearsInvestigation = component === CHAT_DEFAULT_KEY && overrides.includes('investigation')
+    const currentInv = assignments.investigation ?? chat
+    const previewComponent = clearsInvestigation ? 'investigation' : component
     const moves =
       (component === 'investigation' || component === CHAT_DEFAULT_KEY) &&
       !!to &&
-      (!a || a.provider_id !== to.providerId || a.model_id !== to.modelId)
-    if (!moves || !to) return void (await persist(component, next))
+      (clearsInvestigation
+        ? !currentInv || currentInv.provider_id !== to.providerId || currentInv.model_id !== to.modelId
+        : !a || a.provider_id !== to.providerId || a.model_id !== to.modelId)
+    if (!moves || !to) return void (await persistWithOverrides(component, next, overrides))
     let preview: ModelChangePreview
     lock(component, true)
     try {
-      preview = (await autonomyApi.previewModelChange(component, to.providerId, to.modelId)).data
+      preview = (await autonomyApi.previewModelChange(previewComponent, to.providerId, to.modelId)).data
     } catch (e) {
       // 403 without ai_autonomy.read, 503 when it can't be judged: the save goes ahead, said plainly
       lock(component, false)
-      if (await persist(component, next)) {
+      if (await persistWithOverrides(component, next, overrides)) {
         notify('info', `The preview of which Act workflows this drops was unavailable (${errorDetail(e)}). The server still judged the change after saving.`)
       }
       return
     }
     lock(component, false)
-    if (preview.moves && preview.workflows.some((w) => w.outcome === 'drop')) setDrops({ component, next, preview })
-    else await persist(component, next)
+    if (preview.moves && preview.workflows.some((w) => w.outcome === 'drop')) {
+      setDrops({ component, next, preview, clearOverrides: overrides })
+    } else {
+      await persistWithOverrides(component, next, overrides)
+    }
+  }
+
+  const commitResetAll = (targets: string[]) => {
+    // an open editor on a row about to be cleared would save into the reset
+    if (editing && editing !== CHAT_DEFAULT_KEY) stopEditing(editing)
+    notifyUndoable({
+      key: RESET_KEY,
+      text: `${targets.length} ${targets.length === 1 ? 'agent' : 'agents'} back on the default model.`,
+      commit: () => Promise.all(targets.map((c) => clearAssign(c))),
+      doneText: 'Agents reset to the default model.',
+      failText: (e) => (e as { message?: string })?.message || 'Failed to reset the agents to the default model.',
+    })
   }
 
   const dropAnyway = () => {
-    if (drops) persist(drops.component, drops.next)
+    if (drops) {
+      if (drops.resetOnly) commitResetAll(drops.clearOverrides || [])
+      else void persistWithOverrides(drops.component, drops.next, drops.clearOverrides || [])
+    }
     setDrops(null)
   }
   const dropCancel = () => {
-    if (drops) setRows((prev) => ({ ...prev, [drops.component]: rowFor(drops.component, assignments[drops.component]) }))
+    if (drops && !drops.resetOnly) {
+      setRows((prev) => ({ ...prev, [drops.component]: rowFor(drops.component, assignments[drops.component]) }))
+    }
     setDrops(null)
   }
   // Starts a replay of the candidate and leaves the assignment as it is.
@@ -735,8 +796,12 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
     const next = { ...(rows[component] ?? rowFor(component, undefined)), ...patch }
     setRows((prev) => ({ ...prev, [component]: next }))
     // chat_default is every unset component's fallback, so it asks first
-    if (component === CHAT_DEFAULT_KEY && changes(component, next)) setPending({ component, next })
-    else save(component, next)
+    if (component === CHAT_DEFAULT_KEY && changes(component, next)) {
+      setApplyToAll(false)
+      setPending({ component, next })
+    } else {
+      save(component, next)
+    }
   }
 
   const resetting = fusing.includes(RESET_KEY)
@@ -746,16 +811,42 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
   const ownOf = (c: string) => (resetting && c !== CHAT_DEFAULT_KEY ? undefined : assignments[c])
   const inheritsOf = (c: string) => c !== CHAT_DEFAULT_KEY && !ownOf(c)
 
-  const resetAll = () => {
-    // an open editor on a row about to be cleared would save into the reset
-    if (editing && editing !== CHAT_DEFAULT_KEY) stopEditing(editing)
-    notifyUndoable({
-      key: RESET_KEY,
-      text: `${resettable.length} ${resettable.length === 1 ? 'agent' : 'agents'} back on the default model.`,
-      commit: () => Promise.all(resettable.map((c) => clearAssign(c))),
-      doneText: 'Agents reset to the default model.',
-      failText: (e) => (e as { message?: string })?.message || 'Failed to reset the agents to the default model.',
-    })
+  const resetAll = async () => {
+    const targets = [...resettable]
+    if (targets.length === 0) return
+    const inv = assignments.investigation
+    const chat = assignments[CHAT_DEFAULT_KEY]
+    const movesInv =
+      targets.includes('investigation') &&
+      !!inv &&
+      !!chat &&
+      (inv.provider_id !== chat.provider_id || inv.model_id !== chat.model_id)
+    if (!movesInv || !chat) {
+      commitResetAll(targets)
+      return
+    }
+    let preview: ModelChangePreview
+    lock('investigation', true)
+    try {
+      preview = (await autonomyApi.previewModelChange('investigation', chat.provider_id, chat.model_id)).data
+    } catch (e) {
+      lock('investigation', false)
+      notify('info', `The preview of which Act workflows this drops was unavailable (${errorDetail(e)}). The server still judged the change after saving.`)
+      commitResetAll(targets)
+      return
+    }
+    lock('investigation', false)
+    if (preview.moves && preview.workflows.some((w) => w.outcome === 'drop')) {
+      setDrops({
+        component: 'investigation',
+        next: { inherit: true, providerId: chat.provider_id, modelId: chat.model_id, effort: savedEffort(chat) },
+        preview,
+        clearOverrides: targets,
+        resetOnly: true,
+      })
+    } else {
+      commitResetAll(targets)
+    }
   }
 
   const stopEditing = (c: string) => {
@@ -802,12 +893,22 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
   const cancel = () => {
     if (pending) setRows((prev) => ({ ...prev, [pending.component]: rowFor(pending.component, assignments[pending.component]) }))
     setPending(null)
+    setApplyToAll(false)
   }
 
   const confirm = () => {
-    if (pending) save(pending.component, pending.next)
+    if (pending) {
+      const overrides = applyToAll ? [...resettable] : []
+      void save(pending.component, pending.next, overrides)
+    }
     setPending(null)
+    setApplyToAll(false)
   }
+
+  const pendingModelLabel =
+    pending &&
+    (models.find((m) => m.provider_id === pending.next.providerId && m.model_id === pending.next.modelId)?.display_name ||
+      pending.next.modelId)
 
   // The model this row is showing: its own, or Chat's while it inherits (including a pending reset).
   const replayOf = ownOf('investigation') ?? assignments[CHAT_DEFAULT_KEY]
@@ -1026,9 +1127,50 @@ function AgentModelTable({ ma, notify, classOf }: { ma: ReturnType<typeof useMod
       <ConfirmDialog
         open={!!pending}
         danger={false}
+        width={resettable.length > 0 ? 500 : 440}
         title="Change the default model?"
-        body="Chat (Ask Vigil) is the model every agent without its own assignment falls back to. The change is logged with your name."
-        confirmLabel="Change default"
+        body={
+          <div className="aim-confirm-body">
+            <p>
+              Chat (Ask Vigil) is the model every agent without its own assignment falls back to. The change is logged
+              with your name.
+            </p>
+            {resettable.length > 0 && (
+              <>
+                <p>
+                  {resettable.length === 1
+                    ? 'This agent has its own model and will stay on it unless cleared:'
+                    : 'These agents have their own models and will stay on them unless cleared:'}
+                </p>
+                <ul className="aim-confirm-overrides">
+                  {resettable.map((c) => {
+                    const a = assignments[c]
+                    const m = a && models.find((x) => x.provider_id === a.provider_id && x.model_id === a.model_id)
+                    return (
+                      <li key={c}>
+                        <span className="aim-who">{COMPONENT_LABELS[c]?.label ?? c}</span>
+                        {' — '}
+                        <span className="aim-replay-id">{m?.display_name || a?.model_id}</span>
+                      </li>
+                    )
+                  })}
+                </ul>
+                <label className="aim-confirm-check">
+                  <input
+                    type="checkbox"
+                    checked={applyToAll}
+                    onChange={(e) => setApplyToAll(e.target.checked)}
+                  />
+                  <span>
+                    Also clear {resettable.length === 1 ? 'this override' : 'these overrides'} so every agent uses{' '}
+                    {pendingModelLabel}
+                  </span>
+                </label>
+              </>
+            )}
+          </div>
+        }
+        confirmLabel={applyToAll && resettable.length > 0 ? 'Apply to all agents' : 'Change default'}
         onConfirm={confirm}
         onClose={cancel}
       />

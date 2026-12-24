@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { COMPONENT_LABELS } from '../../config/aiComponents'
+import { CHAT_DEFAULT_KEY, COMPONENT_LABELS } from '../../config/aiComponents'
 import { aiConfigApi, type AIConfigResponse } from '../../services/api'
 import { Icon } from '../../shared/icons'
 import { Banner, extractApiError } from '../../shared/formKit'
@@ -39,10 +39,14 @@ export default function ModelPlan() {
         <div className="su-plan" role="list">
           {components.map((id) => {
             const info = COMPONENT_LABELS[id]
+            const own = assignments[id]?.model_id
+            const inherited = !own && id !== CHAT_DEFAULT_KEY ? assignments[CHAT_DEFAULT_KEY]?.model_id : undefined
             return (
               <div key={id} role="listitem" className="su-plan-row">
                 <span className="su-plan-who">{info?.label ?? id}</span>
-                <span className="su-plan-model">{assignments[id]?.model_id || 'Provider default'}</span>
+                <span className="su-plan-model">
+                  {own || (inherited ? `${inherited} (default)` : 'Provider default')}
+                </span>
                 <span className="su-plan-why" title={info?.description}>
                   {info?.description}
                 </span>

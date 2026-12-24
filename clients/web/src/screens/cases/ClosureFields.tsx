@@ -149,11 +149,11 @@ export function ClosureFields({ category, reason, cause, onCategory, onReason, o
   )
 }
 
-/** Close a Case from its page, or re-close one the agent closed. The category starts empty every time.
+/** Close a Case from its page, or re-close one the agent closed. The category starts empty unless a prepared close is passed.
  *  Calls only the close endpoint, which sets the status itself.
  *  `evidenceOpened` is sent only when the caller passes it. The list's close goes through `closurePayload` and leaves the field off.
  *  `expected` is what the person was looking at; if it moved, the close is refused and "Go ahead anyway" sends it without. */
-export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, expected, challenge, standing, onClose, onClosed, onStale, onIndicatorsWritten }: {
+export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened, expected, challenge, standing, initialCategory, initialReason, onClose, onClosed, onStale, onIndicatorsWritten }: {
   open: boolean
   id: string
   title?: string
@@ -166,6 +166,9 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
   /** This session opened the Evidence section before the close. Omitted, the body does not carry the flag. */
   evidenceOpened?: boolean
   expected?: Schema<'CaseExpected'>
+  /** A close prepared for the person (Jira's resolution): they still confirm it. Omitted, the form starts empty. */
+  initialCategory?: ClosureCategory | null
+  initialReason?: string | null
   onClose: () => void
   onClosed: () => void
   /** The case moved under this close: re-read it behind the dialog. */
@@ -180,12 +183,14 @@ export function CloseCaseDialog({ open, id, title = 'Close case', evidenceOpened
 
   useEffect(() => {
     if (open) {
-      setCategory('')
-      setReason('')
+      setCategory(initialCategory ?? '')
+      setReason(initialReason ?? '')
       setCause('')
       setErr('')
       setConflicts([])
     }
+    // Read when the dialog opens, not when the prepared close changes under it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   const submit = async (compare: boolean) => {

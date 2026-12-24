@@ -170,6 +170,9 @@ def write_assignment(
         row.model_id = payload.model_id
         row.settings = settings
         row.updated_by = actor
+    # Keep the provider mirror's fallback floor aligned with the operator's default.
+    if component == "chat_default" and provider.default_model != payload.model_id:
+        provider.default_model = payload.model_id
     after = audited(row)
     if before != after:
         audit(db, component, "update" if before else "create", before, after, actor)
