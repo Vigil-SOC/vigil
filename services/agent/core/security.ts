@@ -129,9 +129,8 @@ function maskIban(text: string): string | null {
   return mod97(text.slice(0, cut).replace(/ /g, "")) ? PERSONAL.iban.marker + text.slice(cut) : null;
 }
 
-// The setting, read from system_config at most every few seconds once a pool is set, so
-// a change in the console reaches the next turn without a restart. No pool is off; a failed
-// read keeps the last value read.
+// The setting, re-read from system_config every few seconds so a change needs no restart.
+// No pool is off; a failed read keeps the last value read.
 const SETTING_TTL_MS = 10_000;
 let settingStore: Pool | undefined;
 let setting = { on: false, at: -Infinity };
@@ -159,9 +158,8 @@ export async function personalDataMasking(): Promise<boolean> {
   return setting.on;
 }
 
-// Credentials out, and with personal on, payment cards, IBANs and dashed US SSNs too, each as
-// its typed marker; nothing else: an analyst still needs the addresses, accounts, hosts,
-// hashes, ARNs and event text, so this masks a value in place and is no anonymiser.
+// Credentials out, and with personal on, cards, IBANs and US SSNs as typed markers; nothing else:
+// addresses, accounts, hosts, hashes, ARNs and event text stay, so this is no anonymiser.
 export function redactCredentials<T>(value: T, personal = false): { value: T; redacted: number } {
   let redacted = 0;
   const masked = (head = "", tail = ""): string => {
