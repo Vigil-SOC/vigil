@@ -231,6 +231,14 @@ if _cors_origins_raw:
 else:
     _cors_origins = _DEFAULT_CORS_ORIGINS
 
+# A hidden-identity person's reply, hidden at the edge (#6994). Added first, so
+# it is the innermost: every other middleware sees the hidden body.
+from services.api.middleware.hidden_identities import (  # noqa: E402
+    HiddenIdentitiesMiddleware,
+)
+
+app.add_middleware(HiddenIdentitiesMiddleware)
+
 # Caps every request body before the app reads it. Added before CORS so CORS
 # and the security headers wrap its 413; nothing outside it reads a body.
 from services.api.middleware.body_limit import BodyLimitMiddleware  # noqa: E402
