@@ -1497,6 +1497,9 @@ export function CasePage({
   const alarmOpenedAt = parseUtc(alarm?.opened_at)
   const alarmAgo = alarmOpenedAt ? spanText(Math.round((Date.now() - alarmOpenedAt.getTime()) / 1000)) : ''
   const alarmWaits = alarm?.state === 'owed' || alarm?.state === 'unclaimed'
+  // The follow-up (#7020): when it falls due, when it went, and the PagerDuty page it opened.
+  const followedAt = parseUtc(alarm?.followed_up_at)
+  const followedAgo = followedAt ? spanText(Math.round((Date.now() - followedAt.getTime()) / 1000)) : ''
   const alarmOwesMe = alarmWaits && !!me && storedOwner === me && c?.ownerState === 'current' && c?.ownerOnTeam !== false
   const [reopenOwner, setReopenOwner] = useState<string | null>(null)
   const [reopenStale, setReopenStale] = useState('') // the owner a Reopen was refused over
@@ -2319,16 +2322,30 @@ export function CasePage({
               </p>
             )}
             {!handoff && ackError && <p className="case-handoff"><span className="err">{ackError}</span></p>}
-            {alarm && alarm.state !== 'ended' && (
+            {alarm && (alarm.state !== 'ended' || alarm.resolve_error) && (
               <p className="case-handoff case-alarm" role="status">
-                <strong className={alarm.state === 'held' ? undefined : 'overdue'}>Confirmed attack</strong>
+                <strong className={alarm.state === 'held' || alarm.state === 'ended' ? undefined : 'overdue'}>Confirmed attack</strong>
                 {' · '}
-                {alarm.state === 'held'
-                  ? `${alarm.holder} has it`
-                  : alarm.state === 'owed'
-                    ? `waiting for ${alarm.owes} to acknowledge it`
-                    : 'nobody has claimed it'}
-                {alarmAgo && ` · opened ${alarmAgo} ago`}
+                {alarm.state === 'ended'
+                  ? 'ended'
+                  : alarm.state === 'held'
+                    ? `${alarm.holder} has it`
+                    : alarm.state === 'owed'
+                      ? `waiting for ${alarm.owes} to acknowledge it`
+                      : 'nobody has claimed it'}
+                {alarmAgo && alarm.state !== 'ended' && ` · opened ${alarmAgo} ago`}
+                {alarm.due_at && ` · follow-up due ${utcWhen(alarm.due_at) ?? alarm.due_at} UTC`}
+                {followedAgo && ` · followed up ${followedAgo} ago`}
+                {followedAgo && alarm.followed_up_late && ' (late: Vigil was not running when it fell due)'}
+                {alarm.page === 'sent' && ' · PagerDuty paged'}
+                {alarm.page === 'owed' && ' · paging PagerDuty'}
+                {alarm.page === 'failed' && <span className="err"> · PagerDuty page failed ({alarm.page_error}); retrying</span>}
+                {alarm.resolve_error && <span className="err"> · an earlier PagerDuty page could not be resolved ({alarm.resolve_error}); retrying</span>}
+              </p>
+            )}
+            {alarm && alarmWaits && !alarm.paging_on && (
+              <p className="case-handoff case-alarm-paging">
+                PagerDuty paging is off, so a follow-up pages nobody. To turn it on, connect PagerDuty in Integrations and set DAEMON_PAGERDUTY_ENABLED, which also turns on containment pages.
               </p>
             )}
             <RecordOutageBanner />

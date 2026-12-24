@@ -233,6 +233,17 @@ _ALARM_TOLD = {
     "team": "its team",
     "leads": "the people who manage teams",
 }
+_ALARM_CHAT = {
+    "open": "the alarm's opening",
+    "followup": "the follow-up",
+    "end": "the alarm's ending",
+}
+_ALARM_CHAT_OUTCOME = {
+    "delivered": "Posted to chat",
+    "not_delivered": "Could not post to chat",
+    "off": "Posted nothing, as chat is off",
+    "restricted": "Posted nothing to chat, as the case is restricted",
+}
 _ALARM_ENDED = {
     "claimed": "the case was claimed",
     "acknowledged": "its owner acknowledged it",
@@ -266,6 +277,37 @@ def _alarm(p: Mapping[str, Any]) -> str:
         return "Reopened the alarm: whoever had the attack no longer does"
     if event == "reassigned":
         return "Gave the alarm to the case's new owner, or its team"
+    # The follow-up (#7020).
+    if event == "followed_up":
+        late = (
+            " late, as Vigil was not running when it fell due" if p.get("late") else ""
+        )
+        return (
+            f"Followed up{late}: nobody took the attack within "
+            f"{p.get('minutes')} minutes, so its owner, team and SOC lead were told"
+        )
+    if event == "no_lead":
+        return "Found no SOC lead to tell: nobody who manages teams reads the case"
+    if event == "timer_started":
+        return "Started the alarm's timer again: nobody current has the attack"
+    if event == "timer_cancelled":
+        return "Cancelled the alarm's timer: the timer was set to 0"
+    if event == "not_paged":
+        return "Paged nobody: PagerDuty paging is off"
+    if event == "paged":
+        again = f" after {p.get('tries')} tries" if p.get("tries") else ""
+        return f"Paged PagerDuty about the attack{again}"
+    if event == "page_failed":
+        return "Could not page PagerDuty; Vigil keeps trying"
+    if event == "resolved":
+        again = f" after {p.get('tries')} tries" if p.get("tries") else ""
+        return f"Resolved the earlier PagerDuty page{again}"
+    if event == "resolve_failed":
+        return "Could not resolve a PagerDuty page; Vigil keeps trying"
+    if event == "chat":
+        what = _ALARM_CHAT.get(str(p.get("slot")), "a message")
+        said = _ALARM_CHAT_OUTCOME.get(str(p.get("outcome")), "Could not post to chat")
+        return f"{said}: {what}"
     return "Updated the alarm"
 
 
