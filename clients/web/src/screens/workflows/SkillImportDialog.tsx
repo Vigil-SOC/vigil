@@ -8,6 +8,8 @@ import {
   type ApiSkillRepoScanned,
   type ApiSkillUpload,
 } from '../../services/skillsApi'
+import { refusalOf } from '../../shared/decisionOffer'
+import { useFailText } from './refused'
 
 const errText = (e: unknown, fallback: string) => {
   const err = e as { response?: { data?: { detail?: unknown } }; message?: string }
@@ -77,6 +79,14 @@ export function SkillImportDialog({
   const [busy, setBusy] = useState<'read' | 'install' | 'scan' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [scan, setScan] = useState<ApiSkillRepoScan | null>(null)
+  // refused for a missing permission (the role changed while it was open): the repo typed stays, nothing is offered again
+  const [refused, setRefused] = useState(false)
+  const failText = useFailText()
+  const fail = (e: unknown, fallback: string) => {
+    if (refusalOf(e) !== 'permission') return errText(e, fallback)
+    setRefused(true)
+    return failText(e, 'import skills')
+  }
 
   const readRepo = () => {
     const text = source.trim()
@@ -91,7 +101,7 @@ export function SkillImportDialog({
         setRead({ source: text, preview })
         setPicked(new Set(preview.skills.filter((s) => !s.problem).map((s) => s.name)))
       })
-      .catch((e) => setError(errText(e, 'Could not read the repo')))
+      .catch((e) => setError(fail(e, 'Could not read the repo')))
       .finally(() => setBusy(null))
   }
 
@@ -107,7 +117,7 @@ export function SkillImportDialog({
       .installRepo(read.source, read.preview.commit, toInstall)
       .then((result) => onInstalled(result, read.preview.label))
       .catch((e) => {
-        setError(errText(e, 'Could not install the skills'))
+        setError(fail(e, 'Could not install the skills'))
         setBusy(null)
       })
   }
@@ -124,7 +134,7 @@ export function SkillImportDialog({
         setError(
           gaveUp
             ? 'The scan is taking longer than the console waits. It keeps running: each skill it holds still lands as a Finding (source skill-scan) on the Findings screen.'
-            : errText(e, 'Could not scan the skills'),
+            : fail(e, 'Could not scan the skills'),
         )
       })
       .finally(() => setBusy(null))
@@ -170,7 +180,7 @@ export function SkillImportDialog({
               autoComplete="off"
               spellCheck={false}
             />
-            <button type="submit" className="btn ghost shrink-0" disabled={busy !== null || !source.trim()}>
+            <button type="submit" className="btn ghost shrink-0" disabled={busy !== null || refused || !source.trim()}>
               {busy === 'read' ? 'Reading…' : 'Read repo'}
             </button>
           </div>
@@ -217,10 +227,10 @@ export function SkillImportDialog({
           )}
           {read && !scan && (
             <>
-              <button type="button" className="btn ghost" disabled={busy !== null || toScan.length === 0} onClick={scanPicked}>
+              <button type="button" className="btn ghost" disabled={busy !== null || refused || toScan.length === 0} onClick={scanPicked}>
                 {busy === 'scan' ? 'Scanning…' : 'Scan without installing'}
               </button>
-              <button type="button" className="btn primary" disabled={busy !== null || toInstall.length === 0} onClick={install}>
+              <button type="button" className="btn primary" disabled={busy !== null || refused || toInstall.length === 0} onClick={install}>
                 {busy === 'install' ? 'Installing…' : `Install ${toInstall.length} ${toInstall.length === 1 ? 'skill' : 'skills'}`}
               </button>
             </>

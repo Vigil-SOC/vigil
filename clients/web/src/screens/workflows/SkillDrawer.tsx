@@ -6,17 +6,18 @@ import { Popup } from '../../shared/ui'
 import { skillsApi, skillsManagedText, type ApiSkillDetail, type ApiSkillScanDetail, type ApiSkillTest } from '../../services/skillsApi'
 import { skillUsageText, type Skill } from '../../data/appData'
 import { SkillLibraryDialog } from './SkillLibraryDialog'
+import { readRefused, useFailText } from './refused'
 
 const PATH_OFF = 'Skills are off (VIGIL_SKILLS_PATH is empty). Unset it, or set it to a directory, to save skills.'
-// The API answers 403 without it: a skill's description reaches every agent's prompt.
-const READ_ONLY = 'Your role can read skills but not save them. Saving needs the automation.write permission.'
+// A skill's description reaches every agent's prompt, so saving one is an edit to the agents.
+const READ_ONLY = 'Your role can read skills but not save them. Saving one needs a role that can edit workflows and agents.'
 
 /** What the scan section says; null when the skill is not held and was not approved. */
 function scanText(scan: ApiSkillScanDetail, canApprove: boolean): string | null {
   const verdict = [scan.recommendation, scan.score != null ? `score ${scan.score}` : null].filter(Boolean).join(', ')
   const release = canApprove
     ? ' Approve anyway releases this version to agents; editing it starts a new scan.'
-    : ' Someone with the skills.approve permission can release it anyway.'
+    : ' Someone who can approve skills can release it anyway.'
   switch (scan.state) {
     case 'pending':
       return 'Held from agents until its scan finishes. Agents can use it once the scan clears it.'
@@ -53,9 +54,14 @@ export function SkillDrawer({
   onSaved: () => void
 }) {
   const creating = name === null
-  const { hasPermission } = useAuth()
-  const canWrite = hasPermission('automation.write')
-  const canApprove = hasPermission('skills.approve')
+  const { can } = useAuth()
+  const failText = useFailText()
+  // the routes each control calls; without saving, the skill shows as plain text
+  const canWrite = can('post /api/skills')
+  const canGenerate = can('post /api/skills/generate')
+  const canTest = can('post /api/skills/{name}/test')
+  const canApprove = can('post /api/skills/{name}/approve')
+  const canUpdateLibrary = can('get /api/skills/{name}/library/latest') && can('post /api/skills/{name}/library/preview') && can('post /api/skills/{name}/library/update')
   const [approving, setApproving] = useState(false)
   const [detail, setDetail] = useState<ApiSkillDetail | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -103,7 +109,7 @@ export function SkillDrawer({
         setBody(loaded.body)
       })
       .catch((e) => {
-        if (!cancelled) setLoadError(errMsg(e))
+        if (!cancelled) setLoadError(readRefused(e, 'skills') ?? errMsg(e))
       })
     return () => {
       cancelled = true
@@ -112,14 +118,14 @@ export function SkillDrawer({
 
   const source = detail?.source ?? null
   useEffect(() => {
-    if (name === null || !source || !canWrite) return
+    if (name === null || !source || !canUpdateLibrary) return
     let cancelled = false
     skillsApi
       .latest(name)
       .then((commit) => { if (!cancelled) setLatest(commit) })
       .catch(() => undefined) // the button still works; it just cannot say "new version"
     return () => { cancelled = true }
-  }, [name, source, canWrite])
+  }, [name, source, canUpdateLibrary])
 
   useEffect(() => {
     if (name === null || openFile === null) return
@@ -128,7 +134,7 @@ export function SkillDrawer({
     skillsApi
       .file(name, openFile)
       .then((r) => { if (!cancelled) setFile({ content: r.content }) })
-      .catch((e) => { if (!cancelled) setFile({ error: errMsg(e) }) })
+      .catch((e) => { if (!cancelled) setFile({ error: readRefused(e, 'skill files') ?? errMsg(e) }) })
     return () => { cancelled = true }
   }, [name, openFile])
 
@@ -150,7 +156,7 @@ export function SkillDrawer({
 
   const managedText = detail?.managed ? skillsManagedText(detail.managed) : rootManaged
   const pathUnset = rootUnset || (detail !== null && !detail.operator_root_set) || managedText !== null
-  const canDescribe = creating && canWrite && !pathUnset
+  const canDescribe = creating && canWrite && canGenerate && !pathUnset
   const nameLocked = detail !== null && !detail.bundled
   const needsNewName = detail?.bundled === true && skillName.trim() === detail.name
   // POST /api/skills overwrites an operator skill of the same name, so a taken name is refused here.
@@ -173,7 +179,8 @@ export function SkillDrawer({
       })
       .then(onSaved)
       .catch((e) => {
-        setError(errMsg(e))
+        // a refusal re-reads the person: the fields turn to plain text and keep what was typed
+        setError(failText(e, 'save skills'))
         setBusy(false)
       })
   }
@@ -188,7 +195,7 @@ export function SkillDrawer({
         setDescription(d.description)
         setBody(d.body)
       })
-      .catch((e) => setAiErr(errMsg(e)))
+      .catch((e) => setAiErr(failText(e, 'draft skills')))
       .finally(() => setAiBusy(false))
   }
 
@@ -205,7 +212,7 @@ export function SkillDrawer({
     skillsApi
       .test(name)
       .then(setTest)
-      .catch((e) => setTestError(errMsg(e)))
+      .catch((e) => setTestError(failText(e, 'test skills')))
       .finally(() => setTesting(false))
   }
 
@@ -222,7 +229,7 @@ export function SkillDrawer({
       .approve(detail.name, scan.digest)
       .then(onSaved)
       .catch((e) => {
-        setError(errMsg(e))
+        setError(failText(e, 'approve skills'))
         setApproving(false)
       })
   }
@@ -287,6 +294,18 @@ export function SkillDrawer({
                   </div>
                 </div>
               )}
+              {!canWrite ? (
+                <>
+                  <div className="vg-side-field">
+                    <span className="vg-side-label">Name</span>
+                    <span className="mono text-[13px] text-tx break-all">{skillName || '—'}</span>
+                  </div>
+                  <div className="vg-side-field">
+                    <span className="vg-side-label">When to use it</span>
+                    <span className="text-[13px] text-tx-2 leading-[1.5] break-words whitespace-pre-wrap">{description || '—'}</span>
+                  </div>
+                </>
+              ) : (<>
               <div className="vg-side-field">
                 <label htmlFor="vg-s-name" className="vg-side-label">Name</label>
                 <input
@@ -318,7 +337,13 @@ export function SkillDrawer({
                 <span className="vg-side-hint">Agents read this to decide whether the skill applies (1,024 characters at most)</span>
                 {!description.trim() && err('Describe when an agent should use this skill.')}
               </div>
-              {openFile === null ? (
+              </>)}
+              {openFile === null && !canWrite ? (
+                <div className="vg-side-field">
+                  <span className="vg-side-label">Steps (SKILL.md)</span>
+                  <pre className="vg-side-pre">{body}</pre>
+                </div>
+              ) : openFile === null ? (
                 <div className="vg-side-field">
                   <label htmlFor="vg-s-body" className="vg-side-label">Steps (SKILL.md)</label>
                   <textarea
@@ -395,7 +420,7 @@ export function SkillDrawer({
               )}
               {error && <div className="text-[12.5px]" style={{ color: 'var(--crit)' }}>{error}</div>}
               <div className="vg-side-foot">
-                {!creating && (
+                {!creating && canTest && (
                   <button type="button" className="vg-side-btn" disabled={testing} onClick={runTest}>
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M9.5 3.5h5M10.5 3.5v6L5.4 18.2a1.6 1.6 0 0 0 1.4 2.3h10.4a1.6 1.6 0 0 0 1.4-2.3l-5.1-8.7v-6" />
@@ -403,7 +428,7 @@ export function SkillDrawer({
                     {testing ? 'Testing…' : 'Test with a sample'}
                   </button>
                 )}
-                {source && canWrite && (
+                {source && canUpdateLibrary && (
                   <button type="button" className="vg-side-btn" disabled={managedText !== null} title={managedText ?? undefined} onClick={() => setUpdating(true)}>
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M20 11a8 8 0 1 0-2.3 5.7M20 4.5V11h-6.5" />
@@ -412,7 +437,7 @@ export function SkillDrawer({
                   </button>
                 )}
                 <span className="vg-skill-foot-end">
-                  <button type="button" className="vg-side-btn" onClick={onClose}>Cancel</button>
+                  <button type="button" className="vg-side-btn" onClick={onClose}>{canWrite ? 'Cancel' : 'Close'}</button>
                   {approvable && (
                     <HoldButton label={approving ? 'Approving…' : 'Approve anyway'} name={`Approve ${detail?.name}`} disabled={approving} onConfirm={approveSkill} />
                   )}

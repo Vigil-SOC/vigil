@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Popup } from '../../shared/ui'
 import { skillsApi, type ApiSkillLibraryChange, type ApiSkillLibraryPreview } from '../../services/skillsApi'
+import { refusalOf } from '../../shared/decisionOffer'
+import { useFailText } from './refused'
 
 const errText = (e: unknown, fallback: string) => {
   const err = e as { response?: { data?: { detail?: unknown } }; message?: string }
@@ -28,6 +30,14 @@ export function SkillLibraryDialog({
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState<'read' | 'update' | null>('read')
   const [error, setError] = useState<string | null>(null)
+  // refused for a missing permission: the ticks stay, and Update is not offered again
+  const [refused, setRefused] = useState(false)
+  const failText = useFailText()
+  const fail = (e: unknown, fallback: string) => {
+    if (refusalOf(e) !== 'permission') return errText(e, fallback)
+    setRefused(true)
+    return failText(e, 'update skill libraries')
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -39,7 +49,7 @@ export function SkillLibraryDialog({
         const ticked = [...got.changed, ...got.gone].filter((c) => !c.edited && !c.problem)
         setPicked(new Set(ticked.map((c) => c.name)))
       })
-      .catch((e) => { if (!cancelled) setError(errText(e, 'Could not read the repo')) })
+      .catch((e) => { if (!cancelled) setError(refusalOf(e) === 'permission' ? 'Your role can’t update skill libraries.' : errText(e, 'Could not read the repo')) })
       .finally(() => { if (!cancelled) setBusy(null) })
     return () => { cancelled = true }
   }, [name])
@@ -54,7 +64,7 @@ export function SkillLibraryDialog({
       .libraryUpdate(name, preview.latest, [...picked], edited)
       .then(onUpdated)
       .catch((e) => {
-        setError(errText(e, 'Could not update the skills'))
+        setError(fail(e, 'Could not update the skills'))
         setBusy(null)
       })
   }
@@ -116,7 +126,7 @@ export function SkillLibraryDialog({
         <div className="flex justify-end gap-2.5 pt-1">
           <button type="button" className="btn ghost" onClick={onClose}>{empty ? 'Close' : 'Cancel'}</button>
           {preview && !empty && (
-            <button type="button" className="btn primary" disabled={busy !== null || picked.size === 0} onClick={update}>
+            <button type="button" className="btn primary" disabled={busy !== null || refused || picked.size === 0} onClick={update}>
               {busy === 'update' ? 'Updating…' : `Update ${picked.size} ${picked.size === 1 ? 'skill' : 'skills'}`}
             </button>
           )}

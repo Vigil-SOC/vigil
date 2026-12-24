@@ -4,6 +4,7 @@ import { Icon } from '../../shared/icons'
 import { agentsApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { errMsg } from './runRead'
+import { readRefused } from './refused'
 import { GUARD_LABELS, VIA_LABEL, asList, asMap, asText, brief, labelOf, linesGone, paragraphMarks, readText, same, shown, when, type Doc } from './agentText'
 
 type Version = Schema<'AgentVersionResponse'>
@@ -50,7 +51,9 @@ export function AgentVersions({ agentId, current, dirty, onRollBack }: {
   dirty: boolean
   onRollBack: (n: number, manifest: string) => void
 }) {
-  const canWrite = useAuth().hasPermission('automation.write')
+  const { can } = useAuth()
+  // a roll back is checked and saved as a new version
+  const canWrite = can('put /api/v1/agents/{agent_id}') && can('post /api/agents/custom/check')
   const [list, setList] = useState<Version[] | null>(null)
   const [listErr, setListErr] = useState<string | null>(null)
   // the picked version and the one it is compared with; unset, the one before the current and the current
@@ -67,7 +70,7 @@ export function AgentVersions({ agentId, current, dirty, onRollBack }: {
     let cancelled = false
     agentsApi.listVersions(agentId)
       .then((r) => { if (!cancelled) { setList(r.data.versions ?? []); setListErr(null) } })
-      .catch((e) => { if (!cancelled) setListErr(errMsg(e)) })
+      .catch((e) => { if (!cancelled) setListErr(readRefused(e, 'agent versions') ?? `Couldn’t list its versions: ${errMsg(e)}`) })
     return () => { cancelled = true }
   }, [agentId, current])
 
@@ -81,12 +84,12 @@ export function AgentVersions({ agentId, current, dirty, onRollBack }: {
       asked.current.add(n)
       agentsApi.getVersion(agentId, n).then(
         (r) => live.current && setFiles((f) => ({ ...f, [n]: { text: r.data.manifest } })),
-        (e) => live.current && setFiles((f) => ({ ...f, [n]: { error: errMsg(e) } })),
+        (e) => live.current && setFiles((f) => ({ ...f, [n]: { error: readRefused(e, 'agent versions') ?? errMsg(e) } })),
       )
     }
   }, [agentId, left, right])
 
-  if (listErr) return <div className="vg-side-err">Couldn’t list its versions: {listErr}</div>
+  if (listErr) return <div className={listErr.startsWith('Couldn’t') ? 'vg-side-err' : 'vg-side-hint'}>{listErr.startsWith('Couldn’t') ? listErr : `Its versions are not shown. ${listErr}`}</div>
   if (!list) return <span className="vg-side-hint">Loading its versions…</span>
   if (!list.length) return <span className="vg-side-hint">No versions are recorded for this agent.</span>
 
@@ -174,6 +177,7 @@ export function AgentVersions({ agentId, current, dirty, onRollBack }: {
           {compare()}
         </>
       )}
+      {!canWrite && list.length > 1 && <span className="vg-side-hint">Rolling back to an earlier version needs a role that can edit workflows and agents.</span>}
       {canWrite && left != null && left !== now && (
         <div className="flex flex-col gap-1.5">
           <button

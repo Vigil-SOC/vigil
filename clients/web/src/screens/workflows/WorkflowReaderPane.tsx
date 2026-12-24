@@ -6,6 +6,8 @@ import { Markdown } from '../../shared/Markdown'
 import { Toggle } from '../../shared/ui'
 import type { Workflow } from '../../data/appData'
 import { workflowApi } from '../../services/api'
+import { useAuth } from '../../contexts/AuthContext'
+import { readRefused, useFailText } from './refused'
 import { modelSource, useAgentMeta, type AgentGrant } from './useWorkflowsData'
 import { CHECKPOINT_CLASSES, HANDOFF_ROW, LOOP_CAPTION, composeStrip, stripFor, type RoleRef, type StageDef, type Strip } from './readerStages'
 
@@ -95,6 +97,8 @@ interface Source {
   pre: Partial<Preflight>
   /** what a missing section says about itself */
   missing: string
+  /** the definition read was refused for a missing permission, in words */
+  refused?: string | null
 }
 
 const NO_DEFINITION: Definition = {}
@@ -125,7 +129,7 @@ function useSource(id: string | null, draft: DraftDefinition | null, grants: Age
     setState({ phase: 'loading', definition: NO_DEFINITION, pre: {}, missing: NOT_LOADED })
     Promise.allSettled([workflowApi.get(id), workflowApi.preflight(id)]).then(([def, pre]) => {
       if (cancelled) return
-      if (def.status === 'rejected') return setState((s) => ({ ...s, phase: 'error' }))
+      if (def.status === 'rejected') return setState((s) => ({ ...s, phase: 'error', refused: readRefused(def.reason, 'workflows') }))
       setState({
         phase: 'ready',
         definition: def.value.data as Definition,
@@ -489,7 +493,7 @@ function WatchButton({ wf }: { wf: Workflow }) {
         setState('idle')
         navigate({ search: `?run=${encodeURIComponent(latest)}` })
       })
-      .catch((e) => { setFailed(errMsg(e)); setState('idle') })
+      .catch((e) => { setFailed(readRefused(e, 'this workflow’s runs') ?? errMsg(e)); setState('idle') })
   }
   return (
     <button
@@ -506,6 +510,13 @@ function Header({ name, wf, actions, definition, onSave, onChangeDescription }: 
   const [now, setNow] = useState<boolean | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const failText = useFailText()
+  const { can } = useAuth()
+  const mayToggle = can('put /api/workflows/{workflow_id}/enabled')
+  const mayEdit = can('put /api/workflows/custom/{workflow_id}')
+  const mayDelete = can('delete /api/workflows/custom/{workflow_id}')
+  const mayRun = can('post /api/workflows/{workflow_id}/execute')
+  const mayRuns = can('get /api/workflows/{workflow_id}/runs')
   const rowEnabled = wf?.enabled
   const seenEnabled = useRef(rowEnabled)
   useEffect(() => {
@@ -521,7 +532,7 @@ function Header({ name, wf, actions, definition, onSave, onChangeDescription }: 
     setNow(on)
     workflowApi.setEnabled(wf.id, on).then(actions.onToggled).catch((e) => {
       setNow(!on)
-      setErr(`Couldn’t turn ${name} ${on ? 'on' : 'off'}: ${errMsg(e)}`)
+      setErr(`Couldn’t turn ${name} ${on ? 'on' : 'off'}: ${failText(e, 'turn workflows on or off')}`)
     })
   }
   // on success the screen swaps this pane out, so only a failure comes back here
@@ -529,7 +540,7 @@ function Header({ name, wf, actions, definition, onSave, onChangeDescription }: 
     if (!onSave) return
     setErr(null)
     setSaving(true)
-    onSave().catch((e) => { setErr(`Couldn’t save ${name}: ${errMsg(e)}`); setSaving(false) })
+    onSave().catch((e) => { setErr(`Couldn’t save ${name}: ${failText(e, 'save workflows')}`); setSaving(false) })
   }
   const version = definition.version ?? '—'
   const edited = !wf ? 'AI draft — not saved'
@@ -542,7 +553,7 @@ function Header({ name, wf, actions, definition, onSave, onChangeDescription }: 
       <div className="flex flex-col gap-1 flex-1 basis-[240px] min-w-0">
         <div className="flex items-center gap-2.5">
           <h2 className="m-0 text-[20px] leading-[1.25] tracking-[-0.2px] text-tx min-w-0" style={{ fontWeight: 700 }}>{name}</h2>
-          {wf && (
+          {wf && mayToggle && (
             <Toggle
               checked={enabled}
               label={`${name} on`}
@@ -551,10 +562,16 @@ function Header({ name, wf, actions, definition, onSave, onChangeDescription }: 
               onChange={toggle}
             />
           )}
+          {wf && !mayToggle && <span className="text-[12px] text-tx-3">{enabled ? 'On' : 'Off'}</span>}
         </div>
         {definition.description && <p className="m-0 text-[12px] leading-[1.45] text-tx-3">{definition.description}</p>}
         <p className="m-0 text-[12px] leading-[1.45] text-tx-3">{edited}</p>
         {wf && !wf.canDisable && wf.alwaysOnReason && <p className="m-0 text-[12px] leading-[1.45] text-tx-3">{wf.alwaysOnReason}</p>}
+        {wf && (!mayRun || !mayToggle || (wf.source === 'custom' && !mayEdit)) && (
+          <p className="m-0 text-[12px] leading-[1.45] text-tx-3">
+            {[!mayRun && 'Running it needs a role that can start agent runs.', (!mayToggle || (wf.source === 'custom' && !mayEdit)) && 'Changing it needs a role that can edit workflows and agents.'].filter(Boolean).join(' ')}
+          </p>
+        )}
         {err && <p role="alert" className="m-0 text-[12px] leading-[1.45] text-[var(--poor)]">{err}</p>}
       </div>
       {!wf && onSave && (
@@ -565,15 +582,11 @@ function Header({ name, wf, actions, definition, onSave, onChangeDescription }: 
       )}
       {wf && actions && (
         <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
-          <WatchButton wf={wf} />
-          <button className="btn ghost" onClick={actions.onHistory}><Icon name="clock" /> History</button>
-          {wf.source === 'custom' && (
-            <>
-              <button className="btn ghost icon" title="Edit workflow" onClick={actions.onEdit}><Icon name="edit" /></button>
-              <button className="btn ghost icon danger" title="Delete workflow" onClick={actions.onDelete}><Icon name="trash" /></button>
-            </>
-          )}
-          <button className="btn primary disabled:opacity-50 disabled:cursor-not-allowed" disabled={!enabled} title={enabled ? undefined : 'Turn it on to run it'} onClick={actions.onRun}><Icon name="play" /> Run workflow</button>
+          {mayRuns && <WatchButton wf={wf} />}
+          {mayRuns && <button className="btn ghost" onClick={actions.onHistory}><Icon name="clock" /> History</button>}
+          {wf.source === 'custom' && mayEdit && <button className="btn ghost icon" title="Edit workflow" onClick={actions.onEdit}><Icon name="edit" /></button>}
+          {wf.source === 'custom' && mayDelete && <button className="btn ghost icon danger" title="Delete workflow" onClick={actions.onDelete}><Icon name="trash" /></button>}
+          {mayRun && <button className="btn primary disabled:opacity-50 disabled:cursor-not-allowed" disabled={!enabled} title={enabled ? undefined : 'Turn it on to run it'} onClick={actions.onRun}><Icon name="play" /> Run workflow</button>}
         </div>
       )}
     </div>
@@ -583,7 +596,7 @@ function Header({ name, wf, actions, definition, onSave, onChangeDescription }: 
 /** `children` close the pane, under the stages (the threat-hunt lead list). */
 export default function WorkflowReaderPane(props: ReaderProps & { children?: ReactNode }) {
   const draft = 'draft' in props ? props.draft : null
-  const { phase, definition, pre, missing } = useSource('wf' in props ? props.wf.id : null, draft, 'draft' in props ? props.grants : [])
+  const { phase, definition, pre, missing, refused } = useSource('wf' in props ? props.wf.id : null, draft, 'draft' in props ? props.grants : [])
   const [selected, setSelected] = useState<number | null>(null)
   // a new draft may have other stages at the same place
   useEffect(() => setSelected(null), [draft])
@@ -619,7 +632,7 @@ export default function WorkflowReaderPane(props: ReaderProps & { children?: Rea
       )}
       <div className="wfk-pane flex flex-col gap-3.5 px-[22px] pt-5 pb-[110px]">
         {phase === 'loading' && <div className="muted text-[12.5px]">Loading…</div>}
-        {phase === 'error' && <p className="m-0 text-[13px] text-tx-2">Couldn’t load this workflow.</p>}
+        {phase === 'error' && <p className="m-0 text-[13px] text-tx-2">{refused ? `This workflow is not shown: ${refused[0].toLowerCase()}${refused.slice(1)}` : 'Couldn’t load this workflow.'}</p>}
         {phase === 'ready' && (
           <>
             <Header name={'wf' in props ? props.wf.name : props.draft.name} wf={'wf' in props ? props.wf : null} actions={'wf' in props ? props : null} definition={definition} onSave={'draft' in props ? props.onSave : undefined} onChangeDescription={'draft' in props ? props.onChangeDescription : undefined} />
