@@ -280,8 +280,7 @@ def _challenge(p: Mapping[str, Any]) -> str:
     if p.get("event") == "evidence":
         return f"Added evidence to the challenge of a person's {stood}{cites}{reopened}"
     return (
-        f"Challenged a person's {stood}: an agent would conclude {said}"
-        f"{cites}{reopened}"
+        f"Challenged a person's {stood}: it would conclude {said}" f"{cites}{reopened}"
     )
 
 

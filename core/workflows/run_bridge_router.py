@@ -1844,7 +1844,7 @@ def _left_open_by_conclusion(
     challenged = bool(stands.get("challenged"))
     said = (
         f"a challenge to a person's conclusion ({standing}, by "
-        f"{stands['closed_by']}) is open, and no agent closes the case until a "
+        f"{stands['closed_by']}) is open; no agent closes the case until a "
         "person answers it"
         if challenged
         else f"a person's conclusion stands: {standing}, by {stands['closed_by']}. "

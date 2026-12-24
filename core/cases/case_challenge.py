@@ -71,7 +71,9 @@ def missing(conclusion: object, evidence: object) -> list[str]:
     if not str(conclusion or "").strip():
         said.append(f"conclusion (one of {', '.join(CONCLUSIONS)})")
     if not str(evidence or "").strip():
-        said.append("evidence (what you found that the conclusion does not hold)")
+        said.append(
+            "evidence (what you found that the person's conclusion does not account for)"
+        )
     return said
 
 
@@ -180,8 +182,9 @@ def raise_challenge(
         CaseWorkflowService().reopen_case(
             session,
             case_id,
-            f"An agent challenged a person's {closure.closure_category}: "
-            f"it would conclude {conclusion}",
+            f"An agent challenged a person's "
+            f"{closure.closure_category.replace('_', ' ')}: it would conclude "
+            f"{conclusion.replace('_', ' ')}",
             challenge=True,
         )
     closure.challenge = challenge
