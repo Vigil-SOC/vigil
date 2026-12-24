@@ -84,16 +84,22 @@ _CASE_OWNED_MODELS = (
 
 
 def case_to_write(
-    session: Session, case_id: str, what: str = "Case", *, wait: bool = False
+    session: Session,
+    case_id: str,
+    what: str = "Case",
+    *,
+    wait: bool = False,
+    write: Optional[str] = None,
 ) -> Case:
     """The case taken through the gate (``case_for_write``), locked to the end
     of the transaction, for a write to one of its records. A case the caller may
     not read, or none (a demo case has no row), raises ``NotFoundError``; another
-    write holding it past the gate's wait, ``CaseBusy``. Take it before the first
-    trail append."""
-    from core.storage.service import case_for_write
+    write holding it past the gate's wait, ``CaseBusy``; a write the seal refuses
+    on a closed case (``write``, an edit unless said), ``CaseClosed``. Take it
+    before the first trail append."""
+    from core.storage.service import EDIT, case_for_write
 
-    case = case_for_write(session, case_id, wait=wait)
+    case = case_for_write(session, case_id, wait=wait, write=write or EDIT)
     if not isinstance(case, Case):
         raise NotFoundError(f"{what} not found")
     return case
@@ -502,17 +508,23 @@ def add_relationship(
     created_by: str,
     notes: Optional[str] = None,
     wait: bool = False,
+    write: Optional[str] = None,
 ) -> CaseRelationship:
     """One link and its entry on this case's trail; ``created_by`` is the actor.
 
     Both cases must be ones the caller may read: a target they may not read is
     not there, as one that doesn't exist. ``wait``: the gate's, for Vigil's own
-    link that nothing would retry.
+    link that nothing would retry. A link made by hand is sealed on a closed
+    case; Vigil's link to a new case passes ``write=OPEN`` (#6967).
     """
     # Both through the gate, in case-id order, so a link the other way waits.
     for one in sorted({case_id, related_case_id}):
         case_to_write(
-            session, one, "Case" if one == case_id else "Related case", wait=wait
+            session,
+            one,
+            "Case" if one == case_id else "Related case",
+            wait=wait,
+            write=write,
         )
     rel = CaseRelationship(
         case_id=case_id,
@@ -547,6 +559,7 @@ def link_cases(
     created_by: str,
     notes: Optional[str] = None,
     wait: bool = False,
+    write: Optional[str] = None,
 ) -> None:
     """Link two cases both ways, skipping a direction that already has the link.
 
@@ -572,6 +585,7 @@ def link_cases(
                 created_by=created_by,
                 notes=notes,
                 wait=wait,
+                write=write,
             )
 
 

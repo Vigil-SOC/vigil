@@ -17,7 +17,7 @@ contract); the console router does not use them.
 import logging
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -97,6 +97,8 @@ from core.storage.schemas import (
     CaseSchema,
 )
 from core.storage.schemas.case_api import (
+    CLOSED_RESPONSE,
+    CaseClosedResponse,
     CaseCloseResponse,
     CaseConflictResponse,
     CaseDetailResponse,
@@ -116,7 +118,13 @@ from core.storage.schemas.case_api import (
     CaseSummaryResponse,
     ClosureDispositionsResponse,
 )
-from core.storage.service import case_for_write
+from core.storage.service import (
+    DECISION,
+    EDIT,
+    OPEN,
+    case_for_write,
+    landed_after_close,
+)
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 from core.workflows.workflows_service import WorkflowsService
@@ -923,7 +931,8 @@ def restrict_case(
     named only by itself, when it is the one restricting.
     """
     _refuse_demo_restrict()
-    if (case := case_for_write(session, case_id)) is None:
+    # Who may read a case is never sealed (#6967).
+    if (case := case_for_write(session, case_id, write=OPEN)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case_readers.restrict(
         session,
@@ -953,7 +962,8 @@ def change_case_readers(
     acting directly (a person must do this). The list may not end empty.
     """
     _refuse_demo_restrict()
-    if (case := case_for_write(session, case_id)) is None:
+    # Who may read a case is never sealed (#6967).
+    if (case := case_for_write(session, case_id, write=OPEN)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case_readers.change_readers(
         session,
@@ -980,7 +990,8 @@ def lift_case_restriction(
 ):
     """Open a restricted case to everyone again: a person's own act. Beta."""
     _refuse_demo_restrict()
-    if (case := case_for_write(session, case_id)) is None:
+    # Who may read a case is never sealed (#6967).
+    if (case := case_for_write(session, case_id, write=OPEN)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case_readers.lift(
         session, case, case_readers.http_restricter(session, current_user)
@@ -1048,8 +1059,9 @@ def _conflict_response(conflicts: List[CaseFieldConflict]) -> JSONResponse:
 
 _STALE_RESPONSE = {
     409: {
-        "model": CaseConflictResponse,
-        "description": "A field in `expected` no longer holds that value.",
+        "model": Union[CaseConflictResponse, CaseClosedResponse],
+        "description": "A field in `expected` no longer holds that value, or "
+        "the case is closed (`CASE_CLOSED`): reopen it to change it.",
     }
 }
 
@@ -1083,8 +1095,10 @@ def update_case(
     """
     # Every read the edit makes comes from this locked row, on the session that
     # writes: a read on a second connection would need a free one while this
-    # lock has other edits of the case queued up holding theirs.
-    if (case := case_for_write(session, case_id)) is None:
+    # lock has other edits of the case queued up holding theirs. On a closed
+    # case only a reopen, with whatever edits it carries, gets past the seal.
+    write = OPEN if case_data.status not in (None, CLOSED) else EDIT
+    if (case := case_for_write(session, case_id, write=write)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case = case if isinstance(case, dict) else CaseSchema.dump(case)
     if case_data.expected and (
@@ -1150,7 +1164,9 @@ def update_case(
 
     # The write and a close share this session: a refused trail append raises
     # (500, nothing written); Paused is a 503.
-    if not data_service.append_to_case(case_id, entries, session=session, **updates):
+    if not data_service.append_to_case(
+        case_id, entries, session=session, write=write, **updates
+    ):
         raise HTTPException(status_code=500, detail="Failed to update case")
 
     if "assignee" in updates:
@@ -1180,7 +1196,8 @@ def update_case(
             _sync_actor(session, current_user.username),
         )
 
-    return {"success": True}
+    # An API token's edit of a closed case lands, and says so (#6967).
+    return {"success": True, "after_close": landed_after_close(session, case_id)}
 
 
 @router.post(
@@ -1610,8 +1627,9 @@ def close_case(
     from core.cases.case_workflow_service import CaseWorkflowService
 
     # Always through the read check: without it, omitting expected would close
-    # a restricted case the caller may not read (#6602).
-    if (case := case_for_write(session, case_id)) is None:
+    # a restricted case the caller may not read (#6602). A person may Agree or
+    # close again without reopening; Vigil's agents may not (#6967).
+    if (case := case_for_write(session, case_id, write=DECISION)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case = case if isinstance(case, dict) else CaseSchema.dump(case)
     if data.expected and (conflicts := _stale_fields(session, case, data.expected)):
@@ -1659,7 +1677,10 @@ def close_case(
 
 
 @router.post(
-    "/{case_id}/merge", dependencies=_CASES_CLOSE, response_model=CaseMergeResponse
+    "/{case_id}/merge",
+    dependencies=_CASES_CLOSE,
+    response_model=CaseMergeResponse,
+    responses=CLOSED_RESPONSE,
 )
 def merge_cases(
     case_id: str,

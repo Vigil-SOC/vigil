@@ -21,7 +21,6 @@ from core.auth.deactivation import when_committed
 from core.auth.permissions import (
     case_restricted,
     deny_unless,
-    may_read_case,
     missing_permission,
     permission_refusal,
 )
@@ -47,6 +46,7 @@ from core.exceptions import NotFoundError, SOCError, TeamRefused
 from core.integrations.mcp.surface import current_caller
 from core.platform.notices import notify, send_notices
 from core.storage.models import Case, Principal, Team, TeamMembership, User
+from core.storage.service import EDIT, OPEN, case_for_write
 from core.teams import clean_name, default_team
 from core.time import utcnow
 
@@ -382,6 +382,16 @@ def note_hand_back(session: Session, case_id: str, handoff: Optional[dict]) -> N
     )
 
 
+def _taken(session: Session, case_id: str, write: str = EDIT) -> Case:
+    """The case through the gate, sealed when closed (#6967); a restricted case
+    the caller can't read is not there (#4354). Its findings load on use."""
+    case = case_for_write(session, case_id, write=write)
+    if not isinstance(case, Case):
+        raise NotFoundError(f"Case {case_id} not found")
+    session.expire(case, ["findings"])
+    return case
+
+
 def move_case(
     session: Session,
     case_id: str,
@@ -401,10 +411,7 @@ def move_case(
     Naming someone else needs ``cases.assign``, and that person is on the
     destination and holds ``cases.write``. A closed case is refused.
     """
-    case = session.get(Case, case_id, with_for_update=True)
-    # A restricted case the caller can't read is not there (#4354).
-    if case is None or not may_read_case(case):
-        raise NotFoundError(f"Case {case_id} not found")
+    case = _taken(session, case_id)
     if case.team_id != source_team_id:
         current = case.team.name if case.team is not None else case.team_id
         raise MoveRefused(f"This case moved to {current}.", 409, "CASE_MOVED")
@@ -488,10 +495,7 @@ def claim_case(session: Session, case_id: str, user: User):
         or owner_states(session, [user.username]).get(user.username) != CURRENT
     ):
         raise MoveRefused("Assign to me is for a current person.", 400, "NOT_A_PERSON")
-    case = session.get(Case, case_id, with_for_update=True)
-    # A restricted case the caller can't read is not there (#4354).
-    if case is None or not may_read_case(case):
-        raise NotFoundError(f"Case {case_id} not found")
+    case = _taken(session, case_id)  # an owner change: sealed when closed
     team_name = case.team.name if case.team is not None else case.team_id
     if not _member(session, user.username, case.team_id):
         raise OwnerOffTeam(case_id, team_name)
@@ -522,10 +526,8 @@ def acknowledge_case(session: Session, case_id: str, username: str) -> Case:
     Locks the row, clears the live handoff, and records one ``case.acknowledge``.
     Someone other than the owner is refused; nothing pending is a 409.
     """
-    case = session.get(Case, case_id, with_for_update=True)
-    # A restricted case the caller can't read is not there (#4354).
-    if case is None or not may_read_case(case):
-        raise NotFoundError(f"Case {case_id} not found")
+    # Nothing waits on a closed case's owner, which the check below answers.
+    case = _taken(session, case_id, OPEN)
     owner = _blank(case.assignee)
     if owner != username:
         held = f"{owner} holds this case" if owner else "Nobody holds this case"
@@ -643,8 +645,9 @@ def move_reopened_archived_team(session: Session, case_id: str) -> None:
     One entry names the reopener. The reason is ``team archived`` and the
     entry is marked automatic. This is the only team change nobody chose.
     """
-    case = session.get(Case, case_id, with_for_update=True)
-    if case is None:
+    # The reopen calling this holds the case already.
+    case = case_for_write(session, case_id, wait=True, write=OPEN)
+    if not isinstance(case, Case):
         return
     source = _lock_team(session, case.team_id)
     if source.archived_at is None:

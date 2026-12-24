@@ -112,6 +112,38 @@ def close_channel() -> str:
     return CHANNEL_AGENT
 
 
+# Who the closed-case seal holds for (#6967, epic D11, D29).
+SEAL_OUTSIDE = "outside"
+SEAL_PERSON = "person"
+SEAL_AGENT = "agent"
+
+
+def seal_caller() -> str:
+    """Who is asking, for the seal on a closed case, from how they signed in.
+
+    ``outside``: an API token, a bearer session or an outside /mcp client, none
+    with tool claims; the seal marks their writes instead, until the next major
+    version. ``person``: the console's cookie, or the dev-mode bypass, which is
+    a person here only (``close_channel`` keeps it an agent). ``agent``: Vigil's
+    own agents and chat, and anything with nobody bound (the daemon, run delivery).
+    """
+    # Lazy: tool_principal reads the JWT secret on import, which an upgrade lacks.
+    from core.auth.current_user import dev_principal
+    from core.auth.tool_principal import current_claims
+    from core.integrations.mcp.surface import surface_user
+
+    if current_claims() is not None:
+        return SEAL_AGENT
+    actor = _http.get()
+    if (actor is not None and actor.via in ("token", "bearer")) or surface_user():
+        return SEAL_OUTSIDE
+    if close_channel() == CHANNEL_COOKIE or (
+        actor is None and dev_principal.get() is not None
+    ):
+        return SEAL_PERSON
+    return SEAL_AGENT
+
+
 def closing_person() -> Optional[str]:
     """The person a close is on behalf of, or None when no person is behind it.
 

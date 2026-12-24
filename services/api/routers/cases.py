@@ -39,7 +39,7 @@ from core.cases.case_record import merge_record, unread_row
 from core.cases.case_sla_service import CaseSLAService, SlaOutcome
 from core.cases.case_state import case_run_refs, primary_choice, run_ids
 from core.documents.extract import ACCEPTED_TYPES, DocumentRefused, spool_upload
-from core.exceptions import CaseBusy, NotFoundError
+from core.exceptions import CaseBusy, CaseClosed, NotFoundError
 from core.memory import parallel_hold
 from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
 from core.storage.database_data_service import DatabaseDataService
@@ -56,6 +56,7 @@ from core.storage.schemas import (
     CaseWatcherSchema,
 )
 from core.storage.schemas.case_api import (
+    CLOSED_RESPONSE,
     CaseCommentsResponse,
     CaseEscalationsResponse,
     CaseHeldImportsResponse,
@@ -134,7 +135,10 @@ async def clear_all_cases(
 
 
 @router.post(
-    "/{case_id}/activities", dependencies=_CASES_WRITE, response_model=CaseSchema
+    "/{case_id}/activities",
+    dependencies=_CASES_WRITE,
+    response_model=CaseSchema,
+    responses=CLOSED_RESPONSE,
 )
 def add_case_activity(case_id: str, activity: ActivityAdd):
     """
@@ -172,7 +176,10 @@ def add_case_activity(case_id: str, activity: ActivityAdd):
 
 
 @router.post(
-    "/{case_id}/resolution-steps", dependencies=_CASES_WRITE, response_model=CaseSchema
+    "/{case_id}/resolution-steps",
+    dependencies=_CASES_WRITE,
+    response_model=CaseSchema,
+    responses=CLOSED_RESPONSE,
 )
 def add_resolution_step(case_id: str, step: ResolutionStepAdd):
     """
@@ -355,7 +362,10 @@ async def get_comments(case_id: str):
 
 
 @router.post(
-    "/{case_id}/comments", dependencies=_CASES_WRITE, response_model=CaseCommentSchema
+    "/{case_id}/comments",
+    dependencies=_CASES_WRITE,
+    response_model=CaseCommentSchema,
+    responses=CLOSED_RESPONSE,
 )
 def add_comment(
     case_id: str,
@@ -383,6 +393,7 @@ class CommentUpdate(BaseModel):
     "/{case_id}/comments/{comment_id}",
     dependencies=_CASES_WRITE,
     response_model=CaseSuccessResponse,
+    responses=CLOSED_RESPONSE,
 )
 def update_comment(
     case_id: str,
@@ -404,6 +415,7 @@ def update_comment(
     "/{case_id}/comments/{comment_id}",
     dependencies=_CASES_WRITE,
     response_model=CaseSuccessResponse,
+    responses=CLOSED_RESPONSE,
 )
 def delete_comment(
     case_id: str,
@@ -514,6 +526,7 @@ class ChainOfCustodyAdd(BaseModel):
     "/{case_id}/evidence/{evidence_id}/chain-of-custody",
     dependencies=_CASES_WRITE,
     response_model=CaseSuccessResponse,
+    responses=CLOSED_RESPONSE,
 )
 def add_custody_entry(
     case_id: str,
@@ -547,7 +560,10 @@ class TaskAdd(BaseModel):
 
 
 @router.post(
-    "/{case_id}/tasks", dependencies=_CASES_WRITE, response_model=CaseTaskSchema
+    "/{case_id}/tasks",
+    dependencies=_CASES_WRITE,
+    response_model=CaseTaskSchema,
+    responses=CLOSED_RESPONSE,
 )
 def add_task(
     case_id: str,
@@ -595,6 +611,7 @@ class TaskUpdate(BaseModel):
     "/{case_id}/tasks/{task_id}",
     dependencies=_CASES_WRITE,
     response_model=CaseTaskSchema,
+    responses=CLOSED_RESPONSE,
 )
 def update_task(
     case_id: str,
@@ -637,6 +654,7 @@ class RelationshipAdd(BaseModel):
     "/{case_id}/relationships",
     dependencies=_CASES_WRITE,
     response_model=CaseRelationshipSchema,
+    responses=CLOSED_RESPONSE,
 )
 def add_relationship(
     case_id: str,
@@ -841,7 +859,7 @@ async def attach_case_document(
             pages=pages,
             collected_by=current_user.username or current_user.user_id,
         )
-    except (CaseBusy, NotFoundError):
+    except (CaseBusy, CaseClosed, NotFoundError):
         raise
     except Exception as exc:  # noqa: BLE001 -- the reason is in the log
         logger.error("could not attach a document to %s: %s", case_id, exc)

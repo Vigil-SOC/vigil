@@ -37,6 +37,7 @@ from core.auth.principals import SYSTEM_PRINCIPAL_ID
 from core.auth.tool_principal import SYSTEM_UNDO, Claims
 from core.cases.case_access import lost_reader
 from core.deps import provide_mcp_registry
+from core.exceptions import CaseClosed
 from core.integrations import bindings
 from core.integrations.mcp.registry import MCPRegistry
 from core.integrations.mcp.surface import acting_as
@@ -751,6 +752,17 @@ async def invoke(
             )
         return _failure(
             exc.kind, owner=exc.owner, source=tried.get("source"), detail=exc.detail
+        )
+    except CaseClosed as exc:
+        # The seal on a closed case (#6967): final, so refused, never retried.
+        return _failure(
+            "refused",
+            owner="operator",
+            source=tried.get("source"),
+            detail=exc.message,
+            code="case_closed",
+            closed_by=exc.body.get("closed_by"),
+            closed_at=exc.body.get("closed_at"),
         )
     except TypeError as exc:
         # The arguments passed the agent's check against the schema, so a handler

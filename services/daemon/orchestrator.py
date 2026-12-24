@@ -283,10 +283,11 @@ def _link_cases(case_a: str, case_b: str, notes: str) -> None:
     from core.auth.permissions import builtin_reader
     from core.cases.case_records_service import link_cases
     from core.storage.connection import get_db_manager
-    from core.storage.service import in_database
+    from core.storage.service import OPEN, in_database
 
     # Intake's own work: the built-in reader, which links restricted cases too,
     # on the Postgres cases whatever the demo toggle (#2236); nothing retries it.
+    # A link to a new case reaches a closed one too (#6967).
     with builtin_reader(), get_db_manager().session_scope() as session:
         link_cases(
             in_database(session),
@@ -296,6 +297,7 @@ def _link_cases(case_a: str, case_b: str, notes: str) -> None:
             created_by=ORCHESTRATOR_ACTOR,
             notes=notes,
             wait=True,
+            write=OPEN,
         )
 
 
@@ -1089,10 +1091,12 @@ def _record_case_activity(
     """Add an entry to the Case's activity. Raises on failure."""
     from core.auth.permissions import builtin_reader
     from core.cases.agent_closure import activity_actor
-    from core.storage.service import append_to_case, in_database
+    from core.storage.service import OPEN, append_to_case, in_database
 
     # Intake reaches a restricted case too, as the attach does (#4354). Nothing
     # retries this note, so it waits for the case however long it is held.
+    # Vigil's note about an alert or a new linked case: a closed case takes it,
+    # marked After close (#6967).
     with builtin_reader(), get_db_manager().session_scope() as session:
         in_database(session)
         entry = {
@@ -1102,7 +1106,12 @@ def _record_case_activity(
             "details": details,
             **activity_actor(ORCHESTRATOR_ACTOR, session),
         }
-        if append_to_case(session, case_id, {"activities": entry}, wait=True) is None:
+        if (
+            append_to_case(
+                session, case_id, {"activities": entry}, wait=True, write=OPEN
+            )
+            is None
+        ):
             raise LookupError(f"case {case_id} is gone")
 
 
@@ -1247,6 +1256,7 @@ def _raise_case_priority(case_id: str, severity: Optional[str]) -> bool:
     True when it raised it."""
     from core.auth.permissions import builtin_reader
     from core.cases.case_workflow_service import preferred_merge_priority
+    from core.exceptions import CaseClosed
     from core.storage import case_trail_hook
     from core.storage.models import Case
     from core.storage.service import case_for_write
@@ -1254,7 +1264,10 @@ def _raise_case_priority(case_id: str, severity: Optional[str]) -> bool:
     rated = (severity or "").strip().lower()
     # Intake reaches a restricted case too, as the attach does (#4354).
     with builtin_reader(), get_db_manager().session_scope() as session:
-        case = case_for_write(session, case_id)
+        try:
+            case = case_for_write(session, case_id)
+        except CaseClosed:
+            return False  # closed since intake chose it: sealed (#6967)
         if not isinstance(case, Case):
             return False
         # Judged against the priority under the lock: a person's Critical saved
@@ -1390,14 +1403,18 @@ def _record_human_ask_document(
     if not case_id or not document:
         return
     from core.auth.permissions import builtin_reader
+    from core.exceptions import CaseClosed
     from core.storage.models import Case, CaseEvidence
     from core.storage.service import case_for_write, in_database
 
     # Through the gate (#6965), a restricted case included, as intake reaches it.
+    # A closed case takes no document (#6967); the launch goes on without it.
     with builtin_reader():
-        if not isinstance(
-            case_for_write(in_database(session), case_id, wait=True), Case
-        ):
+        try:
+            taken = case_for_write(in_database(session), case_id, wait=True)
+        except CaseClosed:
+            return
+        if not isinstance(taken, Case):
             return
     now = utcnow()
     session.add(

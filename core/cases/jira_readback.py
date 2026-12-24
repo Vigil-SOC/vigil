@@ -26,7 +26,7 @@ from core.integrations._base.config import resolve
 from core.integrations.jira import resolution_map
 from core.integrations.jira.descriptor import JIRA
 from core.storage.models import CaseClosureInfo, CaseExternalLink
-from core.storage.service import case_for_write, in_database
+from core.storage.service import OPEN, case_for_write, in_database
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
@@ -157,7 +157,9 @@ def _apply(link_id: int, issue: dict, mapping: dict[str, str]) -> None:
         # The case before the trail's lock, as every case write takes them; a
         # console close takes the same two in the same order. Busy: next tick.
         # The linked case is a Postgres row whatever the demo toggle (#2236).
-        if case_for_write(in_database(session), case_id) is None:
+        # Not sealed (#6967): its comments land marked After close, and its
+        # close of a closed case never replaces a person's (below).
+        if case_for_write(in_database(session), case_id, write=OPEN) is None:
             return
 
         for history in histories:
@@ -197,6 +199,7 @@ def _apply(link_id: int, issue: dict, mapping: dict[str, str]) -> None:
                     session=session,
                     notice_ids=notices,
                     source=SYSTEM,
+                    write=OPEN,
                 )
                 if written is None:
                     raise RuntimeError(
@@ -280,6 +283,7 @@ def _resolve(session, case_id, key, resolution, histories, mapping) -> None:
                 closure_category=ClosureCategory(category),
                 closed_by=closer,
                 closure_notes=f"Resolved in Jira {key} as {resolution} by {resolver}.",
+                write=OPEN,
             )
     elif closure.closure_category != category:
         # Neither replaces the other: the entry is the flag.
