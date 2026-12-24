@@ -6,6 +6,9 @@ import { EmptyState, SettingsCard, ToggleRow } from '../../shared/ui'
 import { useAuth } from '../../contexts/AuthContext'
 import type { SectionProps } from './types'
 
+// A placeholder kept on one line, as the model reads it.
+const Marker = ({ text }: { text: string }) => <span className="font-mono whitespace-nowrap">{text}</span>
+
 export default function PersonalDataCard({ notify }: SectionProps) {
   const { can } = useAuth()
   const canWrite = can('put /api/ai/personal-data-masking')
@@ -36,7 +39,12 @@ export default function PersonalDataCard({ notify }: SectionProps) {
     <SettingsCard
       id="personal-data"
       title="Personal data in model input"
-      desc="Payment card numbers, IBANs and US social security numbers in log text are replaced with [PAYMENT-CARD], [BANK-ACCOUNT] and [US-SSN] before a model reads them or an agent's tool result is stored."
+      desc={
+        <>
+          Payment card numbers, IBANs and US social security numbers in log text are replaced with <Marker text="[PAYMENT-CARD]" />,{' '}
+          <Marker text="[BANK-ACCOUNT]" /> and <Marker text="[US-SSN]" /> before a model reads them or an agent’s tool result is stored.
+        </>
+      }
     >
       {failed && <EmptyState error compact icon="alert" title="Couldn’t load the setting" body={failed} />}
       {enabled !== null && (
