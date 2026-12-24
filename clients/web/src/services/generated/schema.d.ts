@@ -20246,6 +20246,11 @@ export interface components {
         NeedsYouJira: {
             /** Issues */
             issues: components["schemas"]["NeedsYouJiraIssue"][];
+            /**
+             * Look
+             * @description Why no agent has looked at the resolution: automatic runs are off, a run was on the case, the case was looked at within the hour, a Parallel Run is on, Vigil could not check whether one is, or the queued look has not started.
+             */
+            look?: string | null;
             prepared: components["schemas"]["NeedsYouJiraClose"];
             /**
              * Unsettled

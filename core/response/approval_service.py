@@ -3676,6 +3676,17 @@ def _unprepared(note: str) -> Dict[str, Any]:
     return {"category": None, "reason": None, "note": note}
 
 
+# Why the poll queued no look for a resolution, as ``cursor["look"]["refused"]`` keeps it.
+_LOOK_REFUSED = {
+    "off": "No agent looked: automatic runs are off",
+    "live": "No agent looked: a run was already on the case",
+    "recent": "No agent looked: an agent looked at this case within the hour",
+    "hold": "No agent looked: a Parallel Run is on",
+    "unreadable": "No agent looked: Vigil couldn't check whether a Parallel Run is on",
+}
+_LOOK_NOT_STARTED = "No agent has looked yet: the queued look has not started"
+
+
 def _jira_entries(
     wanted: Optional[str],
     outstanding: set[str],
@@ -3686,8 +3697,10 @@ def _jira_entries(
     ids of those the caller can't read: each of those gives the placeholder line.
 
     A run live on the case hides it, unless the run is blocked on a person. Where
-    agents may not close the case it shows at once; where they may, only while no
-    look is recorded for the resolution (``cursor["look"]``, written elsewhere).
+    agents may not close the case it shows at once; where they may, it also hides
+    while the look the resolution started (``cursor["look"]``, #6945) is still
+    queued, for an hour. It shows when no look was queued (a gate refused, or the
+    resolution predates looks), the look ended, or it did not start in the hour.
     A resolution a person kept open, or reopened the case after, adds nothing.
     """
     from core.cases import jira_readback
@@ -3696,7 +3709,7 @@ def _jira_entries(
     from core.integrations.jira import resolution_map
     from core.integrations.jira.descriptor import JIRA
     from core.response.ceiling import close_held, finding_keys
-    from core.storage.models import CaseExternalLink
+    from core.storage.models import CaseExternalLink, IntakeTrigger
     from core.workflows.run_bridge_router import _outstanding_response
 
     with get_db_manager().session_scope() as session:
@@ -3742,6 +3755,15 @@ def _jira_entries(
     mapping = resolution_map.parse(resolve(JIRA).get(resolution_map.FIELD))
     reopens = _vigil_reopens(set(by_case) - hidden)
     held_in_force = _containment_in_force(set(by_case) - hidden)
+    with get_db_manager().session_scope() as session:
+        queued_looks = {
+            c
+            for (c,) in session.query(IntakeTrigger.payload["case_id"].astext).filter(
+                IntakeTrigger.kind == "case_review",
+                IntakeTrigger.state == "queued",
+                IntakeTrigger.payload["case_id"].astext.in_(set(by_case)),
+            )
+        }
     items: List[Dict[str, Any]] = []
     unreadable: set[str] = set()
     for case_id, one in by_case.items():
@@ -3759,16 +3781,29 @@ def _jira_entries(
             standing.append((key, cursor))
         if not standing:
             continue
-        # Agents may close: it waits for a look no one has recorded yet. Before the
-        # read check, so a case with nothing waiting adds no placeholder either.
-        if not close_held(
+        # Agents may close: it waits while the look the resolution started is queued
+        # (a live run left above). Before the read check, so a case with nothing
+        # waiting adds no placeholder either.
+        why_no_look = None
+        waiting = True
+        for _k, c in standing:
+            look = c.get("look") or {}
+            if look.get("history_id") != c.get("resolution_history_id"):
+                waiting = False  # none for this resolution: a stale one is not it
+            elif look.get("refused"):
+                waiting = False
+                why_no_look = why_no_look or _LOOK_REFUSED.get(look["refused"])
+            elif case_id not in queued_looks:
+                waiting = False  # it ran, or was dropped, and the case is still open
+            elif (
+                started := jira_readback.when(look.get("at"))
+            ) is None or utcnow() - started >= jira_readback.LOOK_EVERY:
+                waiting = False
+                why_no_look = why_no_look or _LOOK_NOT_STARTED
+        if waiting and not close_held(
             None,
             lambda: finding_keys(case_id=case_id),
             priority=one["priority"],
-        ) and all(
-            c.get("look")
-            and c["look"].get("history_id") == c.get("resolution_history_id")
-            for _k, c in standing
         ):
             continue
         if case_id in hidden:
@@ -3823,6 +3858,7 @@ def _jira_entries(
                     "issues": [jira_readback.ticket_view(k, c) for k, c in links],
                     "prepared": _prepared_close(links, mapping),
                     "unsettled": unsettled,
+                    "look": why_no_look,
                 },
                 "_ord": (_JIRA_RANK, created or "\uffff", case_id),
             }

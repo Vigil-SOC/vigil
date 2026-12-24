@@ -296,6 +296,10 @@ class NeedsYouJira(BaseModel):
         default_factory=list,
         description="What a close would leave: runs, response work, containment in force, unread alerts.",
     )
+    look: Optional[str] = Field(
+        default=None,
+        description="Why no agent has looked at the resolution: automatic runs are off, a run was on the case, the case was looked at within the hour, a Parallel Run is on, Vigil could not check whether one is, or the queued look has not started.",
+    )
 
 
 class NeedsYouItem(BaseModel):
