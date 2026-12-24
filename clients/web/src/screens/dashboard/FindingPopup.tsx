@@ -9,6 +9,7 @@ import { findingIps } from '../../data/findingIps'
 import { ipRoleLabels } from '../../data/ipRoles'
 import { useToast } from '../../shell/toast'
 import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import { mapApiFinding, formatFindingScore, rankTechniques, type ApiFinding } from '../../data/mappers'
 import { techniqueName } from '../../data/mitre'
 import { CauseSelect } from '../../shared/falsePositiveCause'
@@ -66,6 +67,7 @@ export default function FindingPopup({
   const [raw, setRaw] = useState<RawFinding | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
 
   const [acting, setActing] = useState(false)
@@ -80,7 +82,13 @@ export default function FindingPopup({
   // excluding an address from here, while looking at the finding that names it
   const { notify } = useToast()
   // each action is offered only when the server would take it (a hidden-identity role reads, #6994)
-  const { can } = useAuth()
+  const { can, refreshUser } = useAuth()
+  // A refused action re-reads permissions, so the control goes; the typed reason and chosen cause stay.
+  const refusedAs = (e: unknown, text: string): string | null => {
+    if (refusalOf(e) !== 'permission') return null
+    void refreshUser()
+    return text
+  }
   const canDismiss = can('post /api/findings/{finding_id}/noise') && can('delete /api/findings/{finding_id}/noise')
   const canExclude = can('post /api/exclusions')
   const canTriage = can('post /api/findings/{finding_id}/intake')
@@ -116,6 +124,7 @@ export default function FindingPopup({
       .catch((e) => {
         if (cancelled) return
         const code = (e as { code?: string })?.code
+        setRefused(refusalOf(e) === 'permission')
         setError(
           code === 'ECONNABORTED'
             ? 'The local Vigil API did not respond. It may be restarting.'
@@ -143,7 +152,7 @@ export default function FindingPopup({
       })
       .catch((e) => {
         const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-        setExcludeError(typeof detail === 'string' ? detail : (e as { message?: string })?.message || 'Could not exclude this address')
+        setExcludeError(refusedAs(e, 'Your role can no longer exclude addresses.') ?? (typeof detail === 'string' ? detail : (e as { message?: string })?.message || 'Could not exclude this address'))
       })
       .finally(() => setExcluding(false))
   }
@@ -161,8 +170,8 @@ export default function FindingPopup({
         if (triageFor.current === target) setRaw(res.data as RawFinding)
         onChanged?.()
       })
-      .catch(() => {
-        if (triageFor.current === target) setDismissError(dismissed ? 'Couldn’t undo the dismissal' : 'Couldn’t dismiss this finding')
+      .catch((e) => {
+        if (triageFor.current === target) setDismissError(refusedAs(e, 'Your role can no longer dismiss findings.') ?? (dismissed ? 'Couldn’t undo the dismissal' : 'Couldn’t dismiss this finding'))
       })
       .finally(() => setActing(false))
   }
@@ -175,7 +184,7 @@ export default function FindingPopup({
     setTriageError(null)
     sendFindingToTriage(target)
       .then(note => { if (triageFor.current === target) setTriageNote(note) })
-      .catch(() => { if (triageFor.current === target) setTriageError(SEND_TO_TRIAGE_FAILED) })
+      .catch((e) => { if (triageFor.current === target) setTriageError(refusedAs(e, 'Your role can no longer send findings to triage.') ?? SEND_TO_TRIAGE_FAILED) })
       .finally(() => setTriaging(false))
   }
 
@@ -207,7 +216,8 @@ export default function FindingPopup({
           <span>Loading finding details…</span>
         </div>
       )}
-      {phase === 'error' && (
+      {phase === 'error' && refused && <div className="muted">Finding not shown: your role can’t read findings.</div>}
+      {phase === 'error' && !refused && (
         <div className="muted">
           Couldn’t load finding: {error}{' '}
           <button className="btn ghost" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { caseMetricsApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import type { Phase } from '../cases/useCases'
+import { refusalOf } from '../../shared/decisionOffer'
 
 interface AnalystRow {
   analyst_id: string
@@ -30,6 +31,7 @@ export function useCaseMetrics(days: number) {
   const [data, setData] = useState<CaseMetricsData | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -73,6 +75,7 @@ export function useCaseMetrics(days: number) {
       .catch((e) => {
         if (cancelled) return
         setError((e as { message?: string })?.message || 'Failed to load case metrics')
+        setRefused(refusalOf(e) === 'permission')
         setPhase('error')
       })
     return () => {
@@ -80,5 +83,5 @@ export function useCaseMetrics(days: number) {
     }
   }, [days, reloadKey])
 
-  return { data, phase, error, reload }
+  return { data, phase, error, refused, reload }
 }

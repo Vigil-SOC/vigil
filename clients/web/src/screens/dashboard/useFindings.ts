@@ -4,6 +4,10 @@ import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { mapApiFinding, type ApiFinding } from '../../data/mappers'
 import type { Finding } from '../../data/data'
 import type { Phase } from '../cases/useCases'
+import { refusalOf } from '../../shared/decisionOffer'
+
+/** A refused read reads as refused, never as an outage or an empty queue. */
+export const FINDINGS_REFUSED = 'Findings not shown: your role can’t read findings.'
 
 export type { Phase } from '../cases/useCases'
 
@@ -14,6 +18,7 @@ export function useFindings(exclusions: ExclusionView = 'hide') {
   const [total, setTotal] = useState(0)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
   const [staleAsOf, setStaleAsOf] = useState<Date | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
@@ -49,11 +54,23 @@ export function useFindings(exclusions: ExclusionView = 'hide') {
         })
         .catch((e) => {
           if (controller.signal.aborted) return
+          // a refusal drops what was shown: it is no longer this person's to read
+          if (refusalOf(e) === 'permission') {
+            lastSuccess = null
+            setRows([])
+            setTotal(0)
+            setStaleAsOf(null)
+            setError(FINDINGS_REFUSED)
+            setRefused(true)
+            setPhase('error')
+            return
+          }
           if (lastSuccess) {
             setStaleAsOf(lastSuccess)
             return
           }
           setError((e as { message?: string })?.message || 'Failed to load findings')
+          setRefused(false)
           setPhase('error')
         })
         .finally(() => { pending = false })
@@ -67,19 +84,27 @@ export function useFindings(exclusions: ExclusionView = 'hide') {
     }
   }, [reloadKey, exclusions])
 
-  return { rows, total, phase, error, reload, staleAsOf }
+  return { rows, total, phase, error, refused, reload, staleAsOf }
 }
 
+/** Each half is null when its read was refused, so the other still shows. */
 interface DashKpis {
-  findingsTotal: number
-  findingsCritical: number
-  findingsHigh: number
-  casesTotal: number
-  casesOpen: number
-  casesInvestigating: number
-  /** restricted cases this reader can't see, not counted above */
-  casesHidden: number
+  findings: { total: number; critical: number; high: number } | null
+  cases: {
+    total: number
+    open: number
+    investigating: number
+    /** restricted cases this reader can't see, not counted above */
+    hidden: number
+  } | null
 }
+
+// a refused half answers null; any other failure fails both
+const unlessRefused = <T,>(p: Promise<T>): Promise<T | null> =>
+  p.catch((e) => {
+    if (refusalOf(e) === 'permission') return null
+    throw e
+  })
 
 interface FindingsSummary {
   total?: number
@@ -102,19 +127,21 @@ export function useDashboardKpis() {
       pending = controller
       const { signal } = controller
       // excluded findings are not counted: the KPIs describe the queue
-      Promise.all([findingsApi.getSummary({ exclusions: 'hide' }, signal), casesApi.getSummary(signal)])
+      Promise.all([unlessRefused(findingsApi.getSummary({ exclusions: 'hide' }, signal)), unlessRefused(casesApi.getSummary(signal))])
         .then(([fRes, cRes]) => {
           if (signal.aborted) return
-          const f = (fRes.data || {}) as FindingsSummary
-          const c = cRes.data
+          const f = fRes ? ((fRes.data || {}) as FindingsSummary) : null
+          const c = cRes?.data
           setKpis({
-            findingsTotal: f.total ?? 0,
-            findingsCritical: f.by_severity?.critical ?? 0,
-            findingsHigh: f.by_severity?.high ?? 0,
-            casesTotal: c.total ?? 0,
-            casesOpen: c.by_status?.open ?? 0,
-            casesInvestigating: c.by_status?.investigating ?? 0,
-            casesHidden: c.restricted_not_counted ?? 0,
+            findings: f && { total: f.total ?? 0, critical: f.by_severity?.critical ?? 0, high: f.by_severity?.high ?? 0 },
+            cases: c
+              ? {
+                  total: c.total ?? 0,
+                  open: c.by_status?.open ?? 0,
+                  investigating: c.by_status?.investigating ?? 0,
+                  hidden: c.restricted_not_counted ?? 0,
+                }
+              : null,
           })
           setPhase('ready')
         })
