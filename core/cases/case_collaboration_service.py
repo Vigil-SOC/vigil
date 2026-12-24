@@ -11,7 +11,6 @@ from urllib.parse import quote
 from sqlalchemy import and_
 from sqlalchemy.orm import Session
 
-from core.audit import trail
 from core.auth.permissions import CaseReader, may_read_case
 from core.cases import case_trail
 from core.cases.case_notification_service import (
@@ -19,10 +18,11 @@ from core.cases.case_notification_service import (
     may_receive,
     principal_of,
 )
-from core.cases.case_records_service import readable_case
+from core.cases.case_records_service import case_to_read, case_to_write
 from core.exceptions import NotFoundError, SOCError
 from core.platform.notices import notify, send_notices
 from core.storage.models import Case, CaseAuditLog, CaseComment, CaseWatcher
+from core.storage.service import case_held, closed_since
 from core.storage.unit_of_work import unit_of_work
 
 logger = logging.getLogger(__name__)
@@ -100,6 +100,7 @@ def remove_watchers_who_cannot_read(session: Session, case: Case) -> List[str]:
 
     if not case_restricted(case):
         return []
+    case = case_held(session, case)
     removed: List[str] = []
     watchers = (
         session.query(CaseWatcher).filter(CaseWatcher.case_id == case.case_id).all()
@@ -167,7 +168,7 @@ class CaseCollaborationService:
         joined = session is not None
         try:
             with unit_of_work(session) as session:
-                case = readable_case(session, case_id)
+                case = case_to_write(session, case_id)
                 mentions = extract_mentions(content)
 
                 comment = CaseComment(
@@ -179,6 +180,7 @@ class CaseCollaborationService:
                     is_edited=False,
                     is_deleted=False,
                     source=source,
+                    after_close=closed_since(session, case),
                 )
 
                 session.add(comment)
@@ -205,9 +207,7 @@ class CaseCollaborationService:
                 send_notices(sent)  # the comment has committed
             return comment
         except Exception as exc:
-            if isinstance(exc, (trail.Paused, NotFoundError)) or (
-                joined and isinstance(exc, case_trail.TrailWriteError)
-            ):
+            if isinstance(exc, NotFoundError) or case_trail.propagates(exc, joined):
                 raise
             logger.exception("CaseCollaborationService.add_comment failed")
             return None
@@ -364,7 +364,8 @@ class CaseCollaborationService:
     def _comment_on_case(
         self, session: Session, case_id: str, comment_id: int
     ) -> Optional[CaseComment]:
-        readable_case(session, case_id)
+        """The comment, read under its case's lock for an edit or delete."""
+        case_to_write(session, case_id)
         return (
             session.query(CaseComment)
             .filter(
@@ -392,7 +393,7 @@ class CaseCollaborationService:
             List of CaseComment objects
         """
         with unit_of_work(session) as session:
-            readable_case(session, case_id)
+            case_to_read(session, case_id)
             query = session.query(CaseComment).filter(CaseComment.case_id == case_id)
 
             if not include_deleted:
@@ -427,7 +428,7 @@ class CaseCollaborationService:
         joined = session is not None
         try:
             with unit_of_work(session) as session:
-                case = readable_case(session, case_id)
+                case = case_to_write(session, case_id)
                 # Someone who may not read the case can't watch it.
                 principal = _principal_of(session, user_id)
                 if not may_read_case(case, CaseReader(principal)):
@@ -494,7 +495,7 @@ class CaseCollaborationService:
         joined = session is not None
         try:
             with unit_of_work(session) as session:
-                readable_case(session, case_id)
+                case_to_write(session, case_id)
                 watcher = (
                     session.query(CaseWatcher)
                     .filter(
@@ -536,7 +537,7 @@ class CaseCollaborationService:
             List of CaseWatcher objects
         """
         with unit_of_work(session) as session:
-            readable_case(session, case_id)
+            case_to_read(session, case_id)
             return (
                 session.query(CaseWatcher).filter(CaseWatcher.case_id == case_id).all()
             )

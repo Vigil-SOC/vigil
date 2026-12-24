@@ -227,6 +227,9 @@ class CaseComment(Base):
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Null for a comment written in Vigil; else where it came from ("jira").
     source: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Added to a closed case (#6965): the closed_at of the close it followed,
+    # fixed when written, so a reopen leaves it. Null otherwise.
+    after_close: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(

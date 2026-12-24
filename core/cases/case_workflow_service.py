@@ -495,6 +495,8 @@ class CaseWorkflowService:
         """
         from core.storage.models import CaseClosureInfo
 
+        # The status write calling this holds the case already.
+        case_for_write(session, case_id, wait=True)
         closure = session.get(CaseClosureInfo, case_id)
         if closure is not None:
             # The reason went with the determination it explained.
