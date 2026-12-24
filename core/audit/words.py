@@ -933,6 +933,8 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     + (f": {_word(p['outcome'])}" if p.get("outcome") else ""),
     "agent.directive": lambda p: "Gave a run a directive"
     + (f" ({_word(p['kind'])})" if p.get("kind") else ""),
+    "agent.close_sweep": lambda p: f"Stopped {p.get('stopped', 0)} runs left"
+    " going on cases closed before the upgrade",
     # The trail itself (core/audit/)
     trail.ACTION_CHECKPOINT: _checkpoint,
     trail.ACTION_EXPORT: "Exported the trail",

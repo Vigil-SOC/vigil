@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from contextlib import nullcontext
+from datetime import datetime
 from typing import Any, ContextManager, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -474,6 +475,61 @@ def _stopped(tool: str) -> bool:
     return tool in gated_tools([tool]) and execution_held()
 
 
+class RunBeforeClose(CaseClosed):
+    """A run's act refused because its case closed after the run started (#7150)."""
+
+    def __init__(self, case_id: str, closed_at: str, tool: str):
+        super().__init__(case_id, closed_at=closed_at)
+        self.message = (
+            f"{tool} was not called: case {case_id} was closed at {closed_at}, "
+            "after this run started, and a run from before a close cannot act. "
+            "A new run on the case can."
+        )
+
+
+def _closed_before(
+    body: InvokeRequest, claims: Claims, tool: str, args: Dict[str, Any]
+) -> Optional[RunBeforeClose]:
+    """The refusal for a run started before its case's last close, else None. A
+    checkpoint a person approved before the close still runs."""
+    from core.cases.close_stop import before_close
+
+    found = before_close(claims.run_id)
+    if found is None:
+        return None
+    case_id, closed_at = found
+    if body.checkpoint_id and body.run_id:
+        try:
+            action = _checkpoint_action(body, tool, args)
+        except Exception:  # noqa: BLE001 — unreadable is not approved
+            logger.exception("could not read approvals for %s", body.run_id)
+            action = None
+        approved_at = action and action.approved_at
+        if (
+            approved_at
+            and datetime.fromisoformat(approved_at.replace("Z", "+00:00")).replace(
+                tzinfo=None
+            )
+            < closed_at
+        ):
+            return None
+    when = closed_at.isoformat() + "Z"
+    try:
+        from core.storage.service import OPEN
+        from core.workflows.run_bridge_router import _add_activity
+
+        _add_activity(
+            case_id,
+            "agent_act_after_close",
+            f"Run {claims.run_id} tried {tool} after the case closed; it was refused.",
+            {"run_id": claims.run_id, "tool": tool, "closed_at": when},
+            write=OPEN,  # Vigil's note about the close: never sealed (#6967)
+        )
+    except Exception:  # noqa: BLE001 — the act is refused either way
+        logger.exception("refusal of %s not noted on case %s", tool, case_id)
+    return RunBeforeClose(case_id, when, tool)
+
+
 class Denied(Exception):
     """Not allowed for whom the call runs as. A run parks on the reason."""
 
@@ -597,6 +653,22 @@ async def _run(
     # Into what is sent only: an approval and the trail hold what the model asked.
     if limits is not None:
         args = _scoped(args, tool, limits, registry)
+
+    # A run from before its case's last close acts no more, a reopen included
+    # (#7150). Refused, not denied: a denial parks the run on a person, so this
+    # comes before the role and ceiling checks.
+    if (
+        claims is not None
+        and claims.run_id
+        and claims is not SYSTEM_UNDO
+        and body.action_id is None
+        and tool in await asyncio.to_thread(gated_tools, [tool])
+    ):
+        closed = await asyncio.to_thread(_closed_before, body, claims, tool, raw)
+        if closed is not None:
+            if attributed(claims) or _recording(tool, body) is not None:
+                _outcome(claims, tool, raw, "denied")
+            raise closed
 
     denial = None if claims is None else _denial(claims, tool, raw)
     # A run whose person can no longer read its own case parks on the reason
