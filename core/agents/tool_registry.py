@@ -707,8 +707,9 @@ def list_cases(
     if severity and priority and severity != priority:
         cases = []
     else:
-        # One row past the page says whether another page exists.
-        cases = _data().get_cases(
+        # One row past the page says whether another page exists. A failed
+        # read raises; an empty list means nothing matched.
+        cases = _reached().get_cases(
             limit=limit + 1,
             offset=offset,
             status=status,
@@ -1330,7 +1331,12 @@ def add_finding_to_case(*, case_id: str, finding_id: str) -> Args:
     from core.cases import case_journal_service
 
     data = _data()
-    linked = case_journal_service.link_finding(data, case_id, finding_id)
+    try:
+        linked = case_journal_service.link_finding(
+            data, case_id, finding_id, strict=True
+        )
+    except LookupError:
+        raise no_such("alert", finding_id)
     if linked is None:
         if _no_case(case_id):
             raise no_such_case(case_id)

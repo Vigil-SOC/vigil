@@ -444,14 +444,12 @@ class DatabaseDataService:
                 cases = [c for c in cases if c.get("priority") == priority]
             return cases[offset : offset + limit]
         if self._db_available:
-            try:
-                cases = self._db_service.get_cases(
+            # A failed read raises: [] means the read worked and nothing matched.
+            return CaseSchema.dump_many(
+                self._db_service.get_cases(
                     status=status, priority=priority, limit=limit, offset=offset
                 )
-                return CaseSchema.dump_many(cases)
-            except Exception as e:
-                logger.error(f"Error getting cases from DB: {e}")
-                return []
+            )
         return []
 
     def get_cases_summary(self) -> Dict[str, Any]:
