@@ -29,7 +29,7 @@ export interface Strip {
 /** The payload's name for the permission row a hunt's hand off adds. */
 export const HANDOFF_ROW = 'HANDOFF_IR'
 
-export const LOOP_CAPTION = 'The loop: repeats until an explanation is proven or ruled out, or a limit is reached'
+export const LOOP_CAPTION = 'The loop: repeats until an explanation is proven or set aside, or a limit is reached'
 
 /** The four classes, in the order the reader lists them: the board's label, and the
  *  pill a stage that holds an Ask checkpoint wears. */
@@ -70,7 +70,7 @@ const weigh: StageDef = {
 }
 const decide: StageDef = {
   title: 'Decide',
-  body: 'Proven, ruled out or still open: it records the verdict, and stops to ask you first if a checkpoint says so.',
+  body: 'Proven, set aside or still open: it records the verdict, and stops to ask you first if a checkpoint says so.',
   roles: ['lead'],
   tools: [],
   checkpoints: ['verdict_review'],

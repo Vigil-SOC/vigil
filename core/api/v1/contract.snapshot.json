@@ -4048,6 +4048,27 @@
             "title": "By Status",
             "type": "object"
           },
+          "demo_mode": {
+            "default": false,
+            "title": "Demo Mode",
+            "type": "boolean"
+          },
+          "limited_to_teams": {
+            "default": false,
+            "title": "Limited To Teams",
+            "type": "boolean"
+          },
+          "open_cases": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Cases"
+          },
           "restricted_not_counted": {
             "default": 0,
             "title": "Restricted Not Counted",

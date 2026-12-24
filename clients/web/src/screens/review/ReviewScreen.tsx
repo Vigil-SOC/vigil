@@ -11,6 +11,7 @@ import { errorText } from '../../shared/errorText'
 import { EmptyState } from '../../shared/ui'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { utcDayClock } from '../../shared/utc'
+import { notifyCasesChanged } from '../cases/useCases'
 import './review.css'
 
 const CALLS: { call: RecheckCall; label: string }[] = [
@@ -101,6 +102,7 @@ export default function ReviewScreen(_props: ConsoleScreenProps) {
     try {
       const res = await recheckReviewApi.openCase(selected)
       setTicket((prev) => prev && { ...prev, case_id: res.data.case_id, can_open: false })
+      notifyCasesChanged()
       load(true)
     } catch (e) {
       setTicketError(errorText(e, 'Could not open a Case.'))

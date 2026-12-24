@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { casesApi, findingsApi, type ExclusionView } from '../../services/api'
+import { findingsApi, type ExclusionView } from '../../services/api'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { mapApiFinding, type ApiFinding } from '../../data/mappers'
 import type { Finding } from '../../data/data'
@@ -87,19 +87,12 @@ export function useFindings(exclusions: ExclusionView = 'hide') {
   return { rows, total, phase, error, refused, reload, staleAsOf }
 }
 
-/** Each half is null when its read was refused, so the other still shows. */
+/** ``findings`` is null when its read was refused. */
 interface DashKpis {
   findings: { total: number; critical: number; high: number } | null
-  cases: {
-    total: number
-    open: number
-    investigating: number
-    /** restricted cases this reader can't see, not counted above */
-    hidden: number
-  } | null
 }
 
-// a refused half answers null; any other failure fails both
+// a refused read answers null; any other failure is thrown
 const unlessRefused = <T,>(p: Promise<T>): Promise<T | null> =>
   p.catch((e) => {
     if (refusalOf(e) === 'permission') return null
@@ -111,7 +104,8 @@ interface FindingsSummary {
   by_severity?: Record<string, number>
 }
 
-/** the summary endpoints, so these are true totals and not the capped list */
+/** the findings summary, so these are true totals and not the capped list. The case count is read
+ *  apart (``useOpenCases``): the two load and fail on their own. */
 export function useDashboardKpis() {
   const [kpis, setKpis] = useState<DashKpis | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
@@ -127,27 +121,17 @@ export function useDashboardKpis() {
       pending = controller
       const { signal } = controller
       // excluded findings are not counted: the KPIs describe the queue
-      Promise.all([unlessRefused(findingsApi.getSummary({ exclusions: 'hide' }, signal)), unlessRefused(casesApi.getSummary(signal))])
-        .then(([fRes, cRes]) => {
+      unlessRefused(findingsApi.getSummary({ exclusions: 'hide' }, signal))
+        .then((fRes) => {
           if (signal.aborted) return
           const f = fRes ? ((fRes.data || {}) as FindingsSummary) : null
-          const c = cRes?.data
           setKpis({
             findings: f && { total: f.total ?? 0, critical: f.by_severity?.critical ?? 0, high: f.by_severity?.high ?? 0 },
-            cases: c
-              ? {
-                  total: c.total ?? 0,
-                  open: c.by_status?.open ?? 0,
-                  investigating: c.by_status?.investigating ?? 0,
-                  hidden: c.restricted_not_counted ?? 0,
-                }
-              : null,
           })
           setPhase('ready')
         })
         .catch(() => {
           if (signal.aborted) return
-          controller.abort() // stop the other summary request if it is still running
           setPhase('error')
         })
         .finally(() => { pending = null })

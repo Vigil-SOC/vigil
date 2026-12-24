@@ -30,6 +30,7 @@ import { LevelBadge, slaLevel } from '../../shared/LevelBadge'
 import { InfoTip } from '../../shared/InfoTip'
 import { useAuth } from '../../contexts/AuthContext'
 import { OwnerFix, PersonPicker, isOwnerNotCurrent, isOwnerOffTeam, onTeam, usePeople, type Person } from '../../shared/people'
+import { refreshOpenCases, useOpenCases } from '../../shared/openCases'
 import { useToast } from '../../shell/toast'
 import { inputCls } from './CaseSections'
 import { CasePage } from './CasePage'
@@ -397,7 +398,8 @@ function CasesTable({
   const me = user?.username ?? ''
   // Free-text search is refused a role that hides identities (#6997): no box to type into.
   const clear = hasPermission(ENTITIES_CLEAR)
-  const { people, failed: peopleFailed, loaded: peopleLoaded } = usePeople()
+  const { people, failed: peopleFailed, loaded: peopleLoaded, reload: reloadPeople } = usePeople()
+  const openCases = useOpenCases()
   const { names: readerNames } = useReaderNames()
   const myTeams = people.find((person) => person.username === me)?.teams ?? []
   const mineKey = myTeams.map((team) => team.id).join('\n')
@@ -414,16 +416,23 @@ function CasesTable({
   }, [listedTeams, people])
   // null until the directory answers, so a person on a team does not flash the whole queue.
   // A failed read cannot name their teams, so the list stays every readable case.
+  // Sample cases belong to no team, so demo mode opens on every one: a person on a team waits for the
+  // count's answer, which says whether this is demo.
   const teamIds = useMemo(() => {
     if (!peopleLoaded) return null
     if (teamPick === 'all') return []
     if (teamPick !== 'mine') return [teamPick]
     if (peopleFailed || !mineKey) return []
-    return mineKey.split('\n')
-  }, [peopleLoaded, teamPick, peopleFailed, mineKey])
+    if (!openCases.settled) return null
+    return openCases.demo ? [] : mineKey.split('\n')
+  }, [peopleLoaded, teamPick, peopleFailed, mineKey, openCases.settled, openCases.demo])
   // A query carried in from a link is not sent for a role that hides identities: it is refused.
   const sent = useMemo(() => (clear || !filters.query ? filters : { ...filters, query: '' }), [clear, filters])
   const { rows, total, hidden, strip, phase, error, reload } = useCases(sent, teamIds)
+  // the menu badge and the Findings card count what this list opened on: read them again as it loads
+  useEffect(() => {
+    if (phase === 'ready') refreshOpenCases()
+  }, [phase])
   const [overall, setOverall] = useState<AgreementTally | undefined>()
   const [rateReady, setRateReady] = useState(false)
   useEffect(() => {
@@ -604,7 +613,7 @@ function CasesTable({
               <button className="btn ghost" aria-pressed={showAdvanced} onClick={() => setShowAdvanced((v) => !v)}>
                 Advanced
               </button>
-              <button className="btn ghost icon" title="Refresh" aria-label="Refresh" onClick={reload}><Icon name="refresh" /></button>
+              <button className="btn ghost icon" title="Refresh" aria-label="Refresh" onClick={() => { reloadPeople(); reload() }}><Icon name="refresh" /></button>
               <button className="btn primary" onClick={() => setNewOpen(true)}><Icon name="plus" /> New case</button>
             </>
           }
@@ -654,9 +663,10 @@ function CasesTable({
               <Select
                 name="Team"
                 searchable={teamChoices.length > 8}
-                value={teamPick === 'mine' && myTeams.length === 0 ? 'all' : teamPick}
+                value={teamPick === 'mine' && (myTeams.length === 0 || openCases.demo) ? 'all' : teamPick}
                 options={[
-                  ...(myTeams.length > 0 ? [{ value: 'mine', label: 'My teams' }] : []),
+                  // sample cases belong to no team, so demo mode has no My teams
+                  ...(myTeams.length > 0 && !openCases.demo ? [{ value: 'mine', label: 'My teams' }] : []),
                   { value: 'all', label: 'Everyone’s' },
                   ...teamChoices.map((team) => ({ value: team.id, label: team.name })),
                 ]}
@@ -710,7 +720,8 @@ function CasesTable({
               {activeFilters || filters.query
                 ? `Showing ${total.toLocaleString()} ${filters.state === 'closed' ? `closed case${total === 1 ? '' : 's'}` : `of ${openCount.toLocaleString()}`}`
                 : `${openCount.toLocaleString()} open case${openCount === 1 ? '' : 's'}`}
-              {hidden > 0 && ` · ${hidden.toLocaleString()} restricted not counted`}
+              {hidden > 0 && ` · ${hidden.toLocaleString()} restricted not counted (any team or state)`}
+              {teamPick === 'mine' && peopleFailed && ' · Every case you can read, because your teams couldn’t be read'}
               {activeFilters > 0 && <> · <button type="button" onClick={clearAll}>Clear</button></>}
             </span>
           )}
@@ -842,7 +853,7 @@ function CasesTable({
         </div>
       )}
 
-      <NewCaseDialog open={newOpen} onClose={() => setNewOpen(false)} onCreated={reload} />
+      <NewCaseDialog open={newOpen} onClose={() => setNewOpen(false)} onCreated={notifyCasesChanged} />
     </div>
   )
 }
