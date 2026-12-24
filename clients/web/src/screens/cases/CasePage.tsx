@@ -862,7 +862,7 @@ function caseCounts(primary: RunFold | null, folds: (RunFold | null)[], record: 
   }
 }
 
-const DOOR_ORDER = ['proven', 'standing', 'weakened', 'forming', 'ruled out']
+const DOOR_ORDER = ['proven', 'standing', 'weakened', 'forming', 'set aside', 'ruled out']
 /** Where a word sits in DOOR_ORDER; a word outside it comes last. */
 const doorRank = (word: string) => (DOOR_ORDER.includes(word) ? DOOR_ORDER.indexOf(word) : DOOR_ORDER.length)
 
