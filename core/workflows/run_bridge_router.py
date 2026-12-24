@@ -527,6 +527,11 @@ def _deliver(
         approvals,
     )
 
+    # A hunt or adjudication that proved a hypothesis says so on its row (#7022),
+    # read once here from its record. Before the need step below, which reads it.
+    if update.outcome == "completed":
+        step("proven", _mark_proven, run_id, run_service)
+
     # The case the run was started from, so its report reaches the case rather than
     # living only in the run row. One an operator deleted is not recreated.
     origin = _origin_case(run_id, run_service)
@@ -599,6 +604,9 @@ def _deliver(
                 run_id,
                 conclusion=case_alarm.INVESTIGATED,
             )
+        # A lesser alarm, or a proven hypothesis, tells its case's owner or team once.
+        if update.outcome == "completed":
+            step("need", _tell_need, origin, run_id)
         # Only a run that reached its conclusion can dismiss its case.
         if update.outcome == "completed":
             step("retitle", _retitle_case, origin, run_id, update.title)
@@ -1139,6 +1147,41 @@ def _in_force(
     except Exception:  # noqa: BLE001 — unread, the ask goes to a person
         logger.exception("could not read whether %s on %s holds", action_type, target)
         return None
+
+
+# Marks the row when the run's record proved a hypothesis and handed none off, read on
+# the app's loop. A failed read raises: the delivery stays pending, nothing is guessed.
+def _mark_proven(run_id: str, run_service: WorkflowRunService) -> None:
+    from functools import partial
+
+    from anyio import from_thread
+
+    from core.agents.projections import read_projection
+    from core.response.approval_service import _HYPOTHESIS_KINDS, PROVEN_MARK
+    from core.response.completion_notice import _hypothesis_outcome
+
+    with get_db_manager().session_scope() as session:
+        kind = session.execute(
+            text(
+                "SELECT trigger_context->>'run_kind' FROM workflow_runs WHERE run_id = :r"
+            ),
+            {"r": run_id},
+        ).scalar()
+    if kind not in _HYPOTHESIS_KINDS:
+        return
+    projection = from_thread.run(partial(read_projection, run_id, strict=True))
+    # Only proven: a handoff already opened the confirmed attack's alarm.
+    if projection and _hypothesis_outcome(projection) == "a hypothesis was proven":
+        run_service.mark_ending(run_id, PROVEN_MARK)
+
+
+# Needs you's own read of the run: a lesser kind tells the case once (#7022).
+def _tell_need(case_id: str, run_id: str) -> None:
+    from core.response.approval_service import lesser_need
+
+    said = lesser_need(run_id)
+    if said:
+        case_alarm.tell(case_id, run_id, *said)
 
 
 # A vendor lookup's word for a target the act no longer holds on: a released

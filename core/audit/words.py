@@ -269,6 +269,20 @@ def _alarm(p: Mapping[str, Any]) -> str:
     return "Updated the alarm"
 
 
+def _need(p: Mapping[str, Any]) -> str:
+    """A lesser alarm's notice (#7022). Who, by name, is beside the hash."""
+    event = p.get("event")
+    if event == "notified":
+        told = _ALARM_TOLD.get(str(p.get("who")), "people")
+        return f"Told {told} the case needs them"
+    if event == "no_recipient":
+        return "Could tell nobody the case needs them"
+    if event in ("send_failed", "email_failed"):
+        how = "by email " if event == "email_failed" else ""
+        return f"Could not tell a person {how}the case needs them"
+    return "Noted the case needs someone"
+
+
 def _findings(verb: str, key: str) -> Callable[[Mapping[str, Any]], str]:
     def said(p: Mapping[str, Any]) -> str:
         ids = p.get(key)
@@ -764,6 +778,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
         else ": the person who handed it over could not be told"
     ),
     "case.alarm": _alarm,
+    "case.need": _need,
     "case.reopen": _reopen_team,
     "case.edit": lambda p: "Edited the case" + _fields(p.get("changed")),
     "case.findings.link": _findings("Linked", "linked"),

@@ -2216,6 +2216,8 @@ _KIND_RANK = {
     "alarm_held_unknown": 1,
     "alarm_held_malicious": 2,
     "alarm_held_suspicious": 3,
+    # A proven hypothesis (#7022): first of the unsettled, behind an interrupted run.
+    "hypothesis_proven": 4.9,
     "not_settled": 5,
     "held_benign": 6,
     "held_blocked": 7,
@@ -2223,6 +2225,22 @@ _KIND_RANK = {
 }
 # A not_settled run the emergency Stop interrupted, ahead of the rest of that group.
 _INTERRUPTED_RANK = 4
+# Set on a hunt's or adjudication's ending at delivery when its record proved a
+# hypothesis and handed none off (completion_notice._hypothesis_outcome, #7022). A
+# run delivered before that has none, so it is never listed.
+PROVEN_MARK = "hypothesis_proven"
+PROVEN_LEAD = "A hypothesis was proven"
+_HYPOTHESIS_KINDS = ("hunt", "adjudicate")
+# The kinds that tell the case's owner or team once (#7022). An upheld malicious
+# call is the confirmed attack's own alarm (case_alarm.confirm), not one of these.
+LESSER_KINDS = frozenset(
+    {
+        "alarm_upheld",
+        "alarm_held_malicious",
+        "alarm_held_suspicious",
+        "hypothesis_proven",
+    }
+)
 
 
 def _naive(value: Optional[datetime]) -> Optional[datetime]:
@@ -2503,9 +2521,15 @@ def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, An
             "kind": kind,
             "group": group,
             "reason": _sentence(lead, detail),
+            "lead": lead,
             "rank": _KIND_RANK[kind],
         }
 
+    if (
+        run.run_kind in _HYPOTHESIS_KINDS
+        and _ending_text(ending.get(PROVEN_MARK)) == "true"
+    ):
+        return pack("hypothesis_proven", "not_settled", PROVEN_LEAD, run.reason)
     if _emergency_stop(run) and not asked:
         # The emergency Stop interrupted it (#7021): it waits to be started again,
         # ahead of the case's other unsettled runs, which it was meant to settle.
@@ -2596,6 +2620,87 @@ def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, An
             run.reason,
         )
     return None
+
+
+def lesser_need(run_id: str) -> Optional[tuple[str, str]]:
+    """``(kind, lead)`` when this ended run puts its case in Needs you as a lesser
+    alarm, by ``_classify_run``'s own rule; else None."""
+    with get_db_manager().session_scope() as session:
+        row = session.get(WorkflowRun, run_id)
+        if row is None:
+            return None
+        ctx = row.trigger_context if isinstance(row.trigger_context, dict) else {}
+        run = _GroupedRun(
+            run_id=row.run_id,
+            case_id=_text_id(ctx.get("case_id")) or "",
+            title="",
+            status=row.status,
+            outcome=row.outcome,
+            reason=row.reason or "",
+            run_kind=ctx.get("run_kind") or "",
+            ending=row.ending,
+            step_score=row.step_score,
+            started_at=_naive(row.started_at),
+            finished_at=_naive(row.finished_at),
+            closed_at=None,
+        )
+    said = _classify_run(run, _person_names([run]))
+    if said is None or said["kind"] not in LESSER_KINDS:
+        return None
+    ending = run.ending if isinstance(run.ending, dict) else {}
+    if (
+        said["kind"] == "alarm_upheld"
+        and _ending_text(ending.get("disposition")).lower() == "malicious"
+    ):
+        return None
+    return said["kind"], said["lead"]
+
+
+def _proven_caseless() -> List[Dict[str, Any]]:
+    """Hunts and adjudications with no case whose record proved a hypothesis (#7022):
+    one line each, built like ``_parked_runs``'s, and no case is opened."""
+    case_key = WorkflowRun.trigger_context["case_id"].astext
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(
+                WorkflowRun.run_id,
+                WorkflowRun.workflow_name,
+                WorkflowRun.finished_at,
+            )
+            .where(WorkflowRun.deleted_at.is_(None))
+            .where(WorkflowRun.status == "completed")
+            .where(or_(case_key.is_(None), case_key == ""))
+            .where(WorkflowRun.ending[PROVEN_MARK].astext == "true")
+            .where(
+                WorkflowRun.trigger_context["run_kind"].astext.in_(_HYPOTHESIS_KINDS)
+            )
+            .where(
+                or_(WorkflowRun.delivery.is_(None), WorkflowRun.delivery != "pending")
+            )
+        ).all()
+    found = []
+    for run_id, name, finished in rows:
+        created = _iso_utc(finished) if finished else ""
+        found.append(
+            {
+                "kind": "open_case",
+                "group": "not_settled",
+                "source_id": run_id,
+                "title": name or "Hunt",
+                "reason": PROVEN_LEAD,
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": None,
+                "case_ids": [],
+                "finding_id": None,
+                "run_id": run_id,
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "_ord": (_KIND_RANK["hypothesis_proven"], created or "\uffff", run_id),
+            }
+        )
+    return found
 
 
 def _emergency_stop(run: Any) -> bool:
@@ -3327,6 +3432,8 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         items.append(parked)
     entries, hidden_entries = _group_entries(outstanding, wanted, blocked)
     items.extend(entries)
+    if wanted is None:
+        items.extend(_proven_caseless())
     if wanted is None:
         unreadable.update(hidden_entries)
     elif wanted in hidden_entries:
