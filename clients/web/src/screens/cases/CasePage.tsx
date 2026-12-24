@@ -1761,6 +1761,8 @@ export function CasePage({
 
   const tabCounts = runs.length > 1 ? caseCounts(fold, runs.map((one) => one.fold), rows.length) : counts(fold, rows.length)
   const shown = chip === 'all' ? rows : rows.filter((row) => recordChip(row.kind, row.source) === chip)
+  // Record entries added to the case while it stood closed; a reopen keeps them.
+  const lateCount = rows.filter((row) => row.after_close).length
   const chipCounts = useMemo(() => {
     const counts: Record<RecordChip, number> = { agent: 0, human: 0, memory: 0, system: 0 }
     for (const row of rows) counts[recordChip(row.kind, row.source)] += 1
@@ -2289,6 +2291,11 @@ export function CasePage({
                   </span>
                   <p className="case-closed-verdict">{closure?.verdict || 'No reason given'}</p>
                   {closure?.verdict && reasonSource(closure) && <span className="case-closed-line">{reasonSource(closure)}</span>}
+                  {lateCount > 0 && (
+                    <button type="button" className="case-closed-late" onClick={() => chooseTab('Record')}>
+                      {lateCount} {lateCount === 1 ? 'entry' : 'entries'} added after close
+                    </button>
+                  )}
                   {closedScore && <DismissalScore score={closedScore} />}
                   {verdict && closureFlag(closure, verdict.word) && <VerdictBlock verdict={verdict} card={false} />}
                   <ClosedRows fold={fold} phase={foldPhase} shown={[report, closure?.verdict ?? '']} />
@@ -2489,6 +2496,7 @@ export function CasePage({
                         <UtcTime className="rec-time" at={row.at} />
                         <span className={`rec-type ${type}`}>{type[0].toUpperCase() + type.slice(1)}</span>
                         <span className="rec-text" title={row.text}>
+                          {row.after_close && <span className="after-close">After close</span>}
                           {runLabel && <span className="rec-run">{runLabel}</span>}
                           {row.text || row.kind}
                           {row.chained && <span className="rec-chained">chained</span>}

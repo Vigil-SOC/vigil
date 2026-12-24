@@ -44,6 +44,7 @@ from core.cases.case_record import merge_record, unread_row
 from core.cases.case_sla_service import CaseSLAService, SlaOutcome
 from core.cases.case_state import case_run_refs, primary_choice, run_ids
 from core.documents.extract import ACCEPTED_TYPES, DocumentRefused, spool_upload
+from core.exceptions import CaseBusy, NotFoundError
 from core.memory import parallel_hold
 from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
 from core.storage.database_data_service import DatabaseDataService
@@ -278,7 +279,7 @@ _SLA_REFUSALS = {
 
 @router.post("/{case_id}/sla", dependencies=_CASES_WRITE, response_model=CaseSLASchema)
 @covered(hides=True)
-async def assign_sla(
+def assign_sla(
     case_id: str,
     data: SLAAssign,
     current_user: User = Depends(get_current_user),
@@ -316,7 +317,7 @@ async def get_case_sla(case_id: str):
     response_model=CaseSuccessResponse,
 )
 @covered(hides=True)
-async def pause_sla(case_id: str, current_user: User = Depends(get_current_user)):
+def pause_sla(case_id: str, current_user: User = Depends(get_current_user)):
     """Pause SLA timer. Who paused it is the signed-in user."""
     sla_service = CaseSLAService()
     success = sla_service.pause_sla(case_id, signed_in=current_user.username)
@@ -331,7 +332,7 @@ async def pause_sla(case_id: str, current_user: User = Depends(get_current_user)
     response_model=CaseSuccessResponse,
 )
 @covered(hides=True)
-async def resume_sla(case_id: str, current_user: User = Depends(get_current_user)):
+def resume_sla(case_id: str, current_user: User = Depends(get_current_user)):
     """Resume SLA timer. Who resumed it is the signed-in user."""
     sla_service = CaseSLAService()
     success = sla_service.resume_sla(case_id, signed_in=current_user.username)
@@ -372,7 +373,7 @@ async def get_comments(case_id: str):
     "/{case_id}/comments", dependencies=_CASES_WRITE, response_model=CaseCommentSchema
 )
 @covered(hides=True)
-async def add_comment(
+def add_comment(
     case_id: str,
     data: CommentAdd,
     current_user: User = Depends(get_current_user),
@@ -400,7 +401,7 @@ class CommentUpdate(BaseModel):
     response_model=CaseSuccessResponse,
 )
 @covered(hides=True)
-async def update_comment(
+def update_comment(
     case_id: str,
     comment_id: int,
     data: CommentUpdate,
@@ -422,7 +423,7 @@ async def update_comment(
     response_model=CaseSuccessResponse,
 )
 @covered(hides=True)
-async def delete_comment(
+def delete_comment(
     case_id: str,
     comment_id: int,
     current_user: User = Depends(get_current_user),
@@ -464,7 +465,7 @@ class WatcherAdd(BaseModel):
     "/{case_id}/watchers", dependencies=_CASES_WRITE, response_model=CaseWatcherSchema
 )
 @covered(hides=True)
-async def add_watcher(
+def add_watcher(
     case_id: str,
     data: WatcherAdd,
     current_user: User = Depends(get_current_user),
@@ -490,7 +491,7 @@ async def add_watcher(
     response_model=CaseSuccessResponse,
 )
 @covered(hides=True)
-async def remove_watcher(
+def remove_watcher(
     case_id: str,
     user_id: str,
     current_user: User = Depends(get_current_user),
@@ -536,7 +537,7 @@ class ChainOfCustodyAdd(BaseModel):
     response_model=CaseSuccessResponse,
 )
 @covered(hides=True)
-async def add_custody_entry(
+def add_custody_entry(
     case_id: str,
     evidence_id: int,
     data: ChainOfCustodyAdd,
@@ -571,7 +572,7 @@ class TaskAdd(BaseModel):
     "/{case_id}/tasks", dependencies=_CASES_WRITE, response_model=CaseTaskSchema
 )
 @covered(hides=True)
-async def add_task(
+def add_task(
     case_id: str,
     data: TaskAdd,
     session: UnitOfWorkSession,
@@ -663,7 +664,7 @@ class RelationshipAdd(BaseModel):
     response_model=CaseRelationshipSchema,
 )
 @covered(hides=True)
-async def add_relationship(
+def add_relationship(
     case_id: str,
     data: RelationshipAdd,
     session: UnitOfWorkSession,
@@ -867,7 +868,9 @@ async def attach_case_document(
     except DocumentRefused as refused:
         raise HTTPException(status_code=refused.status, detail=refused.reason) from None
     try:
-        evidence = attach_document(
+        # Off the event loop: the write waits on the case's lock.
+        evidence = await asyncio.to_thread(
+            attach_document,
             session,
             case_id,
             path,
@@ -876,6 +879,8 @@ async def attach_case_document(
             pages=pages,
             collected_by=current_user.username or current_user.user_id,
         )
+    except (CaseBusy, NotFoundError):
+        raise
     except Exception as exc:  # noqa: BLE001 -- the reason is in the log
         logger.error("could not attach a document to %s: %s", case_id, exc)
         raise HTTPException(

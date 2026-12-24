@@ -17,7 +17,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from core.cases import case_trail
-from core.cases.case_records_service import readable_case
+from core.cases.case_records_service import case_to_read, case_to_write
 from core.cases.linked_entities import LINKED_SOURCE
 from core.exceptions import NotFoundError
 from core.memory.case_distil import flag_mark
@@ -30,7 +30,6 @@ from core.storage.models import (
     case_findings,
 )
 from core.storage.schemas import CaseIOCSchema
-from core.storage.service import case_for_write
 from core.storage.shared_ioc_repository import (
     fold_key,
     make_key,
@@ -155,7 +154,7 @@ class CaseIOCService:
         joined = session is not None
         try:
             with unit_of_work(session) as session:
-                readable_case(session, case_id)
+                case_to_write(session, case_id)
                 ioc, created = self._add(
                     session,
                     case_id,
@@ -209,9 +208,8 @@ class CaseIOCService:
         if key is None:
             raise ValueError("ioc_type and value must be set and not oversized")
         with unit_of_work(session) as session:
-            readable_case(session, case_id)
             # Before any indicator row is written: that insert share-locks the Case.
-            case = case_for_write(session, case_id)
+            case = case_to_write(session, case_id)
             rows = [
                 r
                 for r in session.query(CaseIOC).filter(CaseIOC.case_id == case_id)
@@ -271,7 +269,7 @@ class CaseIOCService:
     ) -> List[CaseIOC]:
         """Add a batch in the caller's transaction: one ``case.ioc.bulk``
         entry with the count of new IOCs, not one per IOC. Raises on failure."""
-        readable_case(session, case_id)
+        case_to_write(session, case_id)
         added: List[CaseIOC] = []
         created: List[CaseIOC] = []
         for ioc_data in iocs:
@@ -412,7 +410,7 @@ class CaseIOCService:
             List of CaseIOC objects
         """
         with unit_of_work(session) as session:
-            readable_case(session, case_id)
+            case_to_read(session, case_id)
             query = session.query(CaseIOC).filter(CaseIOC.case_id == case_id)
 
             if ioc_type:
@@ -437,7 +435,7 @@ class CaseIOCService:
         a marked one is never "not linked". Computed on read; nothing is stored.
         """
         with unit_of_work(session) as session:
-            readable_case(session, case_id)  # 404 unless the caller may read it
+            case_to_read(session, case_id)  # 404 unless the caller may read it
             recorded = self.get_case_iocs(case_id, session=session)
             rows = [(CaseIOCSchema.dump(i), i.ioc_type, i.value) for i in recorded]
 

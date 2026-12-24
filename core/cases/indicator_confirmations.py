@@ -17,7 +17,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from core.cases import case_trail
-from core.cases.case_records_service import readable_case
+from core.cases.case_records_service import case_to_read, case_to_write
 from core.memory.offered import _RESTRICTED_CASE
 from core.storage.models import (
     Case,
@@ -25,7 +25,6 @@ from core.storage.models import (
     Finding,
     case_findings,
 )
-from core.storage.service import case_for_write
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 
@@ -87,15 +86,6 @@ def offered(case_id: str, session: Optional[Session] = None) -> List[Dict[str, A
         return sorted(out.values(), key=lambda i: (str(i["value"]), i["stix_id"]))
 
 
-def _lock(session: Session, case_id: str) -> None:
-    """Hold the case row until commit, so two confirms of one indicator queue.
-
-    Through the one write gate (#6963): another write holding the case past
-    its wait raises ``CaseBusy``.
-    """
-    case_for_write(session, case_id)
-
-
 def move_confirmations(session: Session, source_id: str, target_id: str) -> None:
     """A merge carries the source's confirmations to the target with its
     findings; one the target already holds is dropped, not duplicated."""
@@ -149,11 +139,11 @@ def confirm(
     """Record that the case's match on ``stix_id`` was really seen.
 
     Returns the row and whether it is new; confirming twice changes nothing.
-    A STIX id the case did not match is ``NotOffered``. Read check is the
-    caller's lock or ``readable_case``.
+    A STIX id the case did not match is ``NotOffered``. The case is taken
+    through the gate (#6963), so two confirms of one indicator queue; another
+    write holding it past its wait raises ``CaseBusy``.
     """
-    _lock(session, case_id)
-    readable_case(session, case_id)
+    case_to_write(session, case_id)
     if (row := _held(session, case_id, stix_id)) is not None:
         return row, False
     match = next(
@@ -184,8 +174,7 @@ def withdraw(session: Session, case_id: str, stix_id: str, *, by: str) -> bool:
     Refuses a STIX id the case neither matched nor holds a confirmation for: one
     whose finding has since left the case can still be withdrawn.
     """
-    _lock(session, case_id)
-    readable_case(session, case_id)
+    case_to_write(session, case_id)
     row = _held(session, case_id, stix_id)
     if row is None:
         if not any(i["stix_id"] == stix_id for i in offered(case_id, session)):
@@ -259,7 +248,7 @@ def figures(
 def listing(session: Session, case_id: str) -> Dict[str, Any]:
     """What the case page and close dialog show: each offered indicator, plus any
     confirmation whose match has left the case, with its state and figures."""
-    case = readable_case(session, case_id)
+    case = case_to_read(session, case_id)
     held = {
         r.stix_id: r
         for r in session.execute(
