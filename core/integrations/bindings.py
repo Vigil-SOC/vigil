@@ -42,6 +42,8 @@ CAPABILITY_NAMES: Tuple[str, ...] = (
     "findings_search",
     "entity_recall",
     "shell",
+    # The Jira resolution on a run's own case (#6944).
+    "ticket_resolution",
     "get_finding",
     "detection_coverage",
     "intel_observable",

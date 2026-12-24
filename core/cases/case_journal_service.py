@@ -52,6 +52,7 @@ RESERVED_TYPES = frozenset(
         "intake_failure",
         "lead",
         "run_retried",
+        "request_not_run",
     }
 )
 
