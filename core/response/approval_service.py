@@ -94,6 +94,17 @@ CONTAINMENT_TYPES = frozenset(DONE_STATE)
 RUNNING = "running"
 # A claim this old outlived its process: the row may be approved again.
 _STALE_RUN = timedelta(minutes=15)
+# Failed-step items (#7013): a release owed this long, and an act the tool never
+# confirmed this long, come back to a person in Needs you.
+RELEASE_OWED_AFTER = timedelta(hours=1)
+UNCONFIRMED_AFTER = timedelta(hours=24)
+# Keys the new code writes, so a row from before is never listed: execution_result
+# ``failed_at`` and ``requested_at``; parameters ``watched_since`` (approved to be
+# sent by Vigil), ``release_blocked_since`` (an end-time release first not done) and
+# ``dealt_with`` (a person's answers, append-only).
+WATCHED = "watched_since"
+RELEASE_BLOCKED = "release_blocked_since"
+DEALT_WITH = "dealt_with"
 
 
 def _stale_run(row: ApprovalActionRow) -> bool:
@@ -259,6 +270,10 @@ class NotHeld(Exception):
 class NotUndoable(Exception):
     """The row is not an executed containment in its done state, or a lift of
     it is still open (#5060)."""
+
+
+class OpenLift(NotUndoable):
+    """A row undoing it is still open: not a release that cannot be done."""
 
 
 def _open_lift(session, action_id: str) -> Optional[str]:
@@ -1163,6 +1178,14 @@ class ApprovalService:
                         **({"tool": call[0], "args": call[1]} if call else {}),
                         "permitted": permitted or accepted_by(approved_by),
                     }
+                    if row.action_type in CONTAINMENT_TYPES and runs_here(
+                        row.parameters
+                    ):
+                        # What lists an act that is never sent or never answered (#7013).
+                        row.parameters = {
+                            **(row.parameters or {}),
+                            WATCHED: utcnow().isoformat(),
+                        }
                     if stopped and runs_here(row.parameters):
                         row.held = True
                     session.flush()
@@ -1394,9 +1417,15 @@ class ApprovalService:
                     return None
                 row.status = ActionStatus.FAILED.value
                 row.executed_at = utcnow()
+                # failed_at is what lists a failure in Needs you (#7013): a row
+                # without it, from before, shows on its case only.
                 row.execution_result = _carried(
                     row.execution_result,
-                    {**(result or {}), "error": error},
+                    {
+                        **(result or {}),
+                        "error": error,
+                        "failed_at": utcnow().isoformat(),
+                    },
                     row.action_type,
                 )
                 session.flush()
@@ -1459,6 +1488,7 @@ class ApprovalService:
             raise ActionNotFound(action_id)
         case_ids = case_ids_for(found)
         refusal: Optional[str] = None
+        open_lift = False
         pending: Optional[PendingAction] = None
         db = get_db_manager()
         # A refusal is raised after the transaction: session_scope logs any
@@ -1483,6 +1513,7 @@ class ApprovalService:
                 )
             else:
                 refusal = _open_lift(session, action_id)
+                open_lift = refusal is not None
             if refusal is None:
                 built = build(original)
                 if isinstance(built, str):
@@ -1535,7 +1566,9 @@ class ApprovalService:
                 )
                 pending = _row_to_pending(undo)
         if refusal is not None or pending is None:
-            raise NotUndoable(refusal or f"{action_id} could not be undone")
+            raise (OpenLift if open_lift else NotUndoable)(
+                refusal or f"{action_id} could not be undone"
+            )
         logger.info(
             "Action %s undoes %s, by %s", pending.action_id, action_id, approved_by
         )
@@ -1666,6 +1699,22 @@ class ApprovalService:
                 write_undo_note(session, original, row, now)
             session.flush()
             return _row_to_pending(row)
+
+    def note_release_blocked(self, action_id: str) -> None:
+        """Record, once, when an end-time release first could not be done (#7013).
+        Needs you lists it once it has been owed for an hour."""
+        with get_db_manager().session_scope() as session:
+            row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+            if (
+                row is None
+                or row.status != ActionStatus.EXECUTED.value
+                or (row.parameters or {}).get(RELEASE_BLOCKED)
+            ):
+                return
+            row.parameters = {
+                **(row.parameters or {}),
+                RELEASE_BLOCKED: utcnow().isoformat(),
+            }
 
     def claim_run(self, action_id: str, by: str) -> Optional[PendingAction]:
         """Mark an approved, unheld row running, once. None when it is not one,
@@ -3992,6 +4041,272 @@ def _jira_entries(
     return items, unreadable
 
 
+# ---- Failed steps (#7013) ---------------------------------------------------
+# A containment or drafted fix that failed, a release owed for an hour, and an act
+# the tool never confirmed for a day come back to a person. All derived at each read
+# from the keys the new code writes (see WATCHED): no ask object, no new table.
+
+
+def _when(value: Any) -> Optional[datetime]:
+    """``value`` as a naive UTC time, or None."""
+    return _naive(_at(value))
+
+
+def _superseded(session, row: ApprovalActionRow) -> bool:
+    """Whether another executed row of the same act on the same target, made later,
+    is in force: the step worked some other way."""
+    from core.response.proposal_targets import UNDONE_STATE, undone
+
+    undoing = bool((row.parameters or {}).get("undoes"))
+    state = (UNDONE_STATE if undoing else DONE_STATE).get(row.action_type)
+    if state is None:
+        return False
+    marked = ApprovalActionRow.parameters["undoes"].astext
+    others = session.execute(
+        select(ApprovalActionRow)
+        .where(ApprovalActionRow.action_type == row.action_type)
+        .where(ApprovalActionRow.target == row.target)
+        .where(ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+        .where(ApprovalActionRow.created_at > row.created_at)
+        .where(ApprovalActionRow.execution_result["state"].astext == state)
+        .where(marked.isnot(None) if undoing else marked.is_(None))
+    ).scalars()
+    return any(not undone(o.action_type, o.execution_result) for o in others)
+
+
+def step_trigger(
+    session, row: ApprovalActionRow, now: datetime
+) -> Optional[Dict[str, Any]]:
+    """Why ``row`` is a failed step now, or None: ``why`` (failed, owed,
+    unconfirmed, interrupted), when it began waiting (``since``), and the person's
+    ``answer`` that dealt with it, if one stands. A row without the keys the new
+    code writes is never one, and one something else cleared is not."""
+    from core.auth.tool_principal import SYSTEM_UNDO
+
+    if row.action_type not in (*CONTAINMENT_TYPES, OPEN_FIX):
+        return None
+    params, result = row.parameters or {}, row.execution_result or {}
+    undoing = bool(params.get("undoes"))
+    began = None  # what an answer must come after, when not ``since``
+    if row.status == ActionStatus.FAILED.value:
+        since = _when(result.get("failed_at"))
+        # A system undo that failed is tried again: the owed release speaks for it.
+        if since is None or (undoing and row.approved_by == SYSTEM_UNDO.username):
+            return None
+        why = "failed"
+    elif row.status == ActionStatus.EXECUTED.value:
+        if result.get("state") == "requested":
+            since = _when(result.get("requested_at"))
+            if since is None or now - since < UNCONFIRMED_AFTER:
+                return None
+            why = "unconfirmed"
+        else:
+            began = _when(params.get(RELEASE_BLOCKED))
+            due = _release_due(row, now) if began else None
+            if began is None or due is None or now - due[1] < RELEASE_OWED_AFTER:
+                return None
+            # A release under way is waiting on the tool, not owed.
+            if _open_lift(session, row.action_id):
+                return None
+            since, why = due[1], "owed"
+    elif row.status == ActionStatus.APPROVED.value:
+        reading = attempt_of(row) if params.get(WATCHED) and is_act(row) else None
+        if not (reading or {}).get("interrupted"):
+            return None
+        since = _when(reading.get("unanswered_at")) or _when(
+            reading.get("set_going_at")
+        )
+        if since is None or now - since < UNCONFIRMED_AFTER:
+            return None
+        why = "interrupted"
+    else:
+        return None
+    if why != "owed" and _superseded(session, row):
+        return None
+    after = began or since
+    answer = next(
+        (
+            one
+            for one in params.get(DEALT_WITH) or []
+            if isinstance(one, dict) and (_when(one.get("at")) or datetime.min) >= after
+        ),
+        None,
+    )
+    return {"why": why, "since": since, "answer": answer}
+
+
+def _clock(value: Any) -> str:
+    """``value`` as a reader's UTC time, or as it was stored."""
+    at = _when(value)
+    return f"{at:%Y-%m-%d %H:%M} UTC" if at else str(value)
+
+
+def _step_reason(action: PendingAction, why: str, since: datetime) -> str:
+    result = action.execution_result or {}
+    when = _clock(since)
+    if why == "failed":
+        return f"Failed: {str(result.get('error') or 'no reason recorded')[:300]}"
+    if why == "owed":
+        return (
+            f"The release was due {when} and has not worked since. Vigil cannot "
+            "end it: the tool is not connected, has no undo, or its setup changed"
+        )
+    if why == "unconfirmed":
+        return f"The tool accepted it at {when} and has not confirmed it since"
+    reading = action.attempt or {}
+    if reading.get("started"):
+        return (
+            f"The attempt set going at {when} by "
+            f"{reading.get('unanswered_by') or 'unknown'} has no recorded answer: "
+            "Vigil cannot tell whether it took effect"
+        )
+    return (
+        f"Approved by {action.approved_by} and set going at {when}, it was never sent"
+    )
+
+
+def _step_item(
+    action: PendingAction,
+    trigger: Dict[str, Any],
+    resolved: List[str],
+    closed: bool,
+    stored: set[str],
+) -> Dict[str, Any]:
+    why, since = trigger["why"], trigger["since"]
+    params = action.parameters or {}
+    # Run again re-approves a failed or interrupted act; a failed lift is lifted again
+    # from its original; an owed release is lifted now. An unconfirmed act has none.
+    again, via = None, None
+    if why == "owed":
+        again, via = action.action_id, "undo"
+    elif params.get("undoes") and why == "failed":
+        again, via = params["undoes"], "undo"
+    elif why in ("failed", "interrupted"):
+        again, via = action.action_id, "approve"
+    return {
+        "kind": "failed_step",
+        "step": why,
+        "source_id": action.action_id,
+        "title": action.title,
+        "reason": _step_reason(action, why, since),
+        "created_at": _iso_utc(since),
+        "reversibility": action.reversibility,
+        "case_id": resolved[0] if resolved else None,
+        "case_ids": resolved,
+        "finding_id": next(
+            (one for one in _evidence_ids(action) if one in stored), None
+        ),
+        "run_id": action.workflow_run_id,
+        "containment": params.get("containment"),
+        "run_again_id": again,
+        "run_again_via": via,
+        "closed_case": closed,
+        "_ord": (_ASK_RANK, _iso_utc(since), action.action_id),
+    }
+
+
+def _failed_steps(wanted: Optional[str]) -> tuple[List[Dict[str, Any]], set[str]]:
+    """One failed_step item per row that is one, and the ids of cases the caller
+    can't read that hold one: each of those is counted by its placeholder. On a
+    closed case a containment's item stays and any other failed step leaves."""
+    now = utcnow()
+    kinds = [*CONTAINMENT_TYPES, OPEN_FIX]
+    result, params = ApprovalActionRow.execution_result, ApprovalActionRow.parameters
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(ApprovalActionRow)
+            .where(ApprovalActionRow.action_type.in_(kinds))
+            .where(
+                or_(
+                    (ApprovalActionRow.status == ActionStatus.FAILED.value)
+                    & result["failed_at"].astext.isnot(None),
+                    (ApprovalActionRow.status == ActionStatus.EXECUTED.value)
+                    & (
+                        result["requested_at"].astext.isnot(None)
+                        | params[RELEASE_BLOCKED].astext.isnot(None)
+                    ),
+                    (ApprovalActionRow.status == ActionStatus.APPROVED.value)
+                    & params[WATCHED].astext.isnot(None),
+                )
+            )
+        ).scalars()
+        found = []
+        for row in rows:
+            trigger = step_trigger(session, row, now)
+            if trigger is not None and trigger["answer"] is None:
+                found.append((_row_to_pending(row), trigger))
+    if not found:
+        return [], set()
+    actions = [action for action, _ in found]
+    runs, investigations, evidence_cases, stored, statuses = _case_lookups(actions)
+    resolved = {
+        a.action_id: _case_ids_for_action(a, runs, investigations, evidence_cases)
+        for a in actions
+    }
+    hidden, _readers = _restricted_cases({c for ids in resolved.values() for c in ids})
+    items: List[Dict[str, Any]] = []
+    unreadable: set[str] = set()
+    for (original, trigger), action in zip(found, screen_actions(actions, resolved)):
+        cases = resolved[original.action_id]
+        if wanted is not None and wanted not in cases:
+            continue
+        closed = _cases_closed(statuses, cases)
+        if closed and original.action_type == OPEN_FIX:
+            continue
+        if action.restricted:
+            unreadable.update(c for c in cases if c in hidden)
+            if wanted is None:
+                item = _restricted_item(action, "failed_step")
+                item["_ord"] = (_ASK_RANK, _iso_utc(trigger["since"]), action.action_id)
+                items.append(item)
+            continue
+        items.append(_step_item(original, trigger, cases, closed, stored))
+    return items, unreadable
+
+
+class StepAnswered(Exception):
+    """The step already has a person's answer: ``answer`` is the one that stands."""
+
+    def __init__(self, answer: Dict[str, Any]):
+        super().__init__("already dealt with")
+        self.answer = answer
+
+
+class NotAFailedStep(Exception):
+    """The row is not a failed step a person may answer now."""
+
+
+def deal_with_step(action_id: str, by: str, why: str) -> Dict[str, Any]:
+    """Append ``{by, at, why}`` to the row's answers, under its lock. The first
+    answer to a step stands: a second raises ``StepAnswered`` with it. Raises
+    ``ActionNotFound``, ``NotAFailedStep`` (it is not listed, or its case is
+    closed: answering there comes later)."""
+    now = utcnow()
+    with get_db_manager().session_scope() as session:
+        row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+        if row is None:
+            raise ActionNotFound(action_id)
+        _refuse_unreadable(row)
+        trigger = step_trigger(session, row, now)
+        if trigger is None:
+            raise NotAFailedStep(f"{action_id} is not a step waiting on a person")
+        if trigger["answer"] is not None:
+            raise StepAnswered(trigger["answer"])
+        action = _row_to_pending(row)
+        cases = _resolved_cases(session, action)
+        if _cases_closed(_lock_case_statuses(session, cases), cases):
+            raise NotAFailedStep(
+                "Its case is closed: answering a step there comes later"
+            )
+        answer = {"by": by, "at": now.isoformat(), "why": why}
+        row.parameters = {
+            **(row.parameters or {}),
+            DEALT_WITH: [*(row.parameters or {}).get(DEALT_WITH, []), answer],
+        }
+        session.flush()
+        return answer
+
+
 def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:
     """Pending asks, and every pending or approved row, from one read.
 
@@ -4077,7 +4392,8 @@ def _case_count(items: List[Dict[str, Any]], unreadable: set[str]) -> int:
 def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     """What waits on a person.
 
-    Pending asks, oldest first, then hunts stopped at a limit, and one entry
+    Pending asks, oldest first (and, among them, failed steps: a containment or
+    fix that failed, a release owed an hour, an act unconfirmed a day), then hunts stopped at a limit, and one entry
     per open case whose run since it last moved on ended in an alarm, unsettled
     or held-dismissal group. ``count`` is cases, not items: one per distinct
     case, one per item with no case, and one placeholder per case the caller
@@ -4190,6 +4506,10 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     # Open challenges, even while a run works the case (#7005).
     challenged, hidden_challenges = _challenge_entries(wanted)
     hidden_entries |= hidden_challenges
+    # A failed, owed or unconfirmed step (#7013): ranked with the asks.
+    steps, hidden_steps = _failed_steps(wanted)
+    items.extend(steps)
+    hidden_entries |= hidden_steps
     if wanted is None:
         items.extend(_proven_caseless())
         items.extend(challenged)
@@ -4300,17 +4620,28 @@ def add_decision_answers(
     from core.auth.permissions import APPROVE_PERMISSION, missing_permission
     from core.response.ceiling import read_ceiling
 
+    steps = [
+        item
+        for item in items
+        if item["kind"] == "failed_step"
+        and not item.get("restricted")
+        and not item.get("closed_case")
+        and not str(item["source_id"]).startswith("demo-")  # no row behind it
+    ]
     asked = [
         item
         for item in items
         if item["kind"] in ("approval", "checkpoint", "recommendation")
         and not item.get("restricted")
     ]
-    if not asked:
+    if not asked and not steps:
         return
     four_eyes = read_ceiling().four_eyes and principal_id is not None
     with get_db_manager().session_scope() as session:
         allowed = missing_permission(user_id, APPROVE_PERMISSION, session) is None
+        # Run again and Mark dealt with take the permission an approval does (#7013).
+        for item in steps:
+            item["can_decide"] = allowed
         for item in asked:
             blocked = None if allowed else "permission"
             if allowed and four_eyes and item.get("can_carry_out") is not False:
@@ -4452,12 +4783,34 @@ def _retry_due(failed: List[datetime], now: datetime) -> bool:
     return now - max(failed) >= wait - timedelta(seconds=30)
 
 
+def _release_due(
+    row: ApprovalActionRow, now: datetime
+) -> Optional[tuple[str, datetime]]:
+    """(the undo's reason, when it was due) for an executed act with an end time
+    that has passed or whose cases closed, still in its done state; else None."""
+    from core.response.proposal_targets import undone
+
+    params, result = row.parameters or {}, row.execution_result or {}
+    if (
+        params.get("undoes")
+        or result.get("state") != DONE_STATE.get(row.action_type)
+        or undone(row.action_type, result)
+    ):
+        return None
+    if params.get("ended"):
+        return str(params["ended"]), _at(params.get("ended_at")) or now
+    try:
+        until = datetime.fromisoformat(str(params.get("until")).replace("Z", ""))
+    except ValueError:
+        return None
+    return (f"ended at {params['until']}", until) if until <= now else None
+
+
 def ended_acts() -> List[tuple[str, str]]:
     """(action_id, the undo's reason) for each act carried out with an end time,
     still in its done state, whose end time has passed or whose cases closed
     (#6359). A failed undo leaves it here, tried again under ``_retry_due``."""
     from core.auth.tool_principal import SYSTEM_UNDO
-    from core.response.proposal_targets import undone
 
     now = utcnow()
     with get_db_manager().session_scope() as session:
@@ -4467,24 +4820,11 @@ def ended_acts() -> List[tuple[str, str]]:
             .where(ApprovalActionRow.parameters["until"].astext.isnot(None))
             .order_by(ApprovalActionRow.created_at.asc())
         ).scalars()
-        due = []
-        for row in rows:
-            params, result = row.parameters or {}, row.execution_result or {}
-            if (
-                params.get("undoes")
-                or result.get("state") != DONE_STATE.get(row.action_type)
-                or undone(row.action_type, result)
-            ):
-                continue
-            if params.get("ended"):
-                due.append((row.action_id, str(params["ended"])))
-                continue
-            try:
-                until = datetime.fromisoformat(str(params["until"]).replace("Z", ""))
-            except ValueError:
-                continue
-            if until <= now:
-                due.append((row.action_id, f"ended at {params['until']}"))
+        due = [
+            (row.action_id, found[0])
+            for row in rows
+            if (found := _release_due(row, now)) is not None
+        ]
         if not due:
             return []
         failed: Dict[str, List[datetime]] = {}

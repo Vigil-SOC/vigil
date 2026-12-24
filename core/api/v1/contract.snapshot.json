@@ -366,6 +366,57 @@
         "title": "ApprovalAttempt",
         "type": "object"
       },
+      "ApprovalInForce": {
+        "description": "Whether an act holds now, derived at each read from the row's own result and\nlast reading (#7012). Nothing is stored and no vendor is asked.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "in_force: when Vigil last confirmed it. no_longer_in_force: when it was undone.",
+            "title": "At"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "no_longer_in_force: who undid it, when recorded.",
+            "title": "By"
+          },
+          "state": {
+            "description": "in_force: the tool confirmed it and nothing since says otherwise. no_longer_in_force: an undo the tool confirmed. cant_tell: Vigil has no reading that says (still running, no way to read it back, no recorded answer). not_applicable: nothing lasting, or the step was not carried out by Vigil.",
+            "enum": [
+              "in_force",
+              "no_longer_in_force",
+              "cant_tell",
+              "not_applicable"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "words": {
+            "description": "The answer in the words the console shows, with its time or reason.",
+            "title": "Words",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "words"
+        ],
+        "title": "ApprovalInForce",
+        "type": "object"
+      },
       "ApprovalListResponse": {
         "properties": {
           "actions": {
@@ -5320,6 +5371,40 @@
         "title": "ClosureInfo",
         "type": "object"
       },
+      "DealtWithRequest": {
+        "properties": {
+          "why": {
+            "description": "Why the step is dealt with. Required, and kept with who and when.",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "why"
+        ],
+        "title": "DealtWithRequest",
+        "type": "object"
+      },
+      "DealtWithResponse": {
+        "properties": {
+          "answer": {
+            "$ref": "#/components/schemas/StepAnswer"
+          },
+          "recorded": {
+            "description": "False when another person answered first: answer is theirs, the one that stands.",
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "answer",
+          "recorded"
+        ],
+        "title": "DealtWithResponse",
+        "type": "object"
+      },
       "DirectiveRequest": {
         "properties": {
           "actor": {
@@ -6665,6 +6750,18 @@
             "description": "An approval or checkpoint: whether Vigil can carry the step out. False is a recommendation: Accept records it as accepted, not carried out.",
             "title": "Can Carry Out"
           },
+          "can_decide": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "failed_step: whether the caller may Run again or Mark dealt with it (the decide permission, a person). Absent on a closed case's item.",
+            "title": "Can Decide"
+          },
           "can_reject": {
             "anyOf": [
               {
@@ -6731,6 +6828,12 @@
             ],
             "description": "The run's own checkpoint this item answers, so a page reading the run can tell it was answered.",
             "title": "Checkpoint Id"
+          },
+          "closed_case": {
+            "default": false,
+            "description": "failed_step: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.",
+            "title": "Closed Case",
+            "type": "boolean"
           },
           "containment": {
             "anyOf": [
@@ -6831,14 +6934,15 @@
             "description": "A jira_resolution open_case: each Jira issue of the case, the close its resolutions prepare, and what is unsettled on the case."
           },
           "kind": {
-            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.",
+            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject. failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with).",
             "enum": [
               "approval",
               "checkpoint",
               "recommendation",
               "parked",
               "blocked",
-              "open_case"
+              "open_case",
+              "failed_step"
             ],
             "title": "Kind",
             "type": "string"
@@ -6872,6 +6976,34 @@
             ],
             "description": "An approval or checkpoint: how the calls behind it were reviewed. Absent on parked, open_case, and a restricted placeholder."
           },
+          "run_again_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "failed_step: the action Run again acts on, None for an unconfirmed act, which only a person's answer or the tool's confirmation ends.",
+            "title": "Run Again Id"
+          },
+          "run_again_via": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approve",
+                  "undo"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "failed_step: Run again is POST /approvals/{run_again_id}/approve or /undo.",
+            "title": "Run Again Via"
+          },
           "run_id": {
             "anyOf": [
               {
@@ -6886,6 +7018,24 @@
           "source_id": {
             "title": "Source Id",
             "type": "string"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "enum": [
+                  "failed",
+                  "owed",
+                  "unconfirmed",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "failed_step: what went wrong: it failed; its release is owed; the tool never confirmed it; or it was set going and never answered.",
+            "title": "Step"
           },
           "step_score": {
             "anyOf": [
@@ -6948,6 +7098,18 @@
             },
             "title": "Issues",
             "type": "array"
+          },
+          "look": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why no agent has looked at the resolution: automatic runs are off, a run was on the case, the case was looked at within the hour, a Parallel Run is on, Vigil could not check whether one is, or the queued look has not started.",
+            "title": "Look"
           },
           "prepared": {
             "$ref": "#/components/schemas/NeedsYouJiraClose"
@@ -7301,6 +7463,17 @@
             ],
             "title": "Idempotency Key"
           },
+          "in_force": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalInForce"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the act holds now. Absent on a restricted placeholder."
+          },
           "parameters": {
             "anyOf": [
               {},
@@ -7309,6 +7482,18 @@
               }
             ],
             "title": "Parameters"
+          },
+          "permitted_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What permitted the act: a person's acceptance, or the autonomy level and limits read when a run no person started released it. 'not recorded' on an older row; null before it is accepted, and on a restricted placeholder.",
+            "title": "Permitted By"
           },
           "reason": {
             "anyOf": [
@@ -8469,6 +8654,29 @@
           "count"
         ],
         "title": "StatusBreakdownRow",
+        "type": "object"
+      },
+      "StepAnswer": {
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "title": "By",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "at",
+          "why"
+        ],
+        "title": "StepAnswer",
         "type": "object"
       },
       "ToolBinding": {
@@ -9821,6 +10029,80 @@
           }
         },
         "summary": "Approve Action",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
+    "/api/v1/approvals/{action_id}/dealt-with": {
+      "post": {
+        "operationId": "post_api_v1_approvals_action_id_dealt-with",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "title": "Action Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DealtWithRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DealtWithResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Not a person in the console: an agent or MCP client cannot answer."
+          },
+          "409": {
+            "description": "Not a step waiting on a person, or its case is closed."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mark Dealt With",
         "tags": [
           "approvals"
         ]
