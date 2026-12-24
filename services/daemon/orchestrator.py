@@ -730,11 +730,11 @@ def insert_not_offered(
     priority: str,
     reason: str,
     payload: Optional[Dict[str, Any]] = None,
-) -> None:
+) -> bool:
     """Put the gate's no on the ledger. The row is never queued, so nothing drains it.
 
     An alert with a row already keeps it: Triage reads the latest row, and a person
-    sending the alert to triage is a later word than this one.
+    sending the alert to triage is a later word than this one. True when it wrote one.
     """
     from core.storage.connection import get_db_manager
     from core.storage.models import IntakeTrigger
@@ -742,7 +742,7 @@ def insert_not_offered(
     try:
         with get_db_manager().session_scope() as session:
             if session.query(IntakeTrigger.id).filter_by(finding_id=finding_id).first():
-                return
+                return False
             session.add(
                 IntakeTrigger(
                     kind="detection",
@@ -754,9 +754,11 @@ def insert_not_offered(
                     decided_at=utcnow(),
                 )
             )
+        return True
     except Exception as e:
         # The reason is a note on the alert; a miss costs the note, not the triage.
         logger.error("Failed to record why %s was not offered: %s", finding_id, e)
+        return False
 
 
 @dataclass(frozen=True)

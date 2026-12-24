@@ -426,12 +426,36 @@ def _noise_mark(p: Mapping[str, Any]) -> str:
     return f"Marked {p.get('finding_id') or 'an alert'} as noise"
 
 
+def _dismissal_undone(p: Mapping[str, Any]) -> str:
+    """Whose dismissal an undo or a rescue ended (#7061)."""
+    if p.get("undone_by_kind") == "agent":
+        return f", an agent's dismissal (run {p.get('undone_run') or 'not recorded'})"
+    if p.get("undone_by_kind"):
+        return ", a person's dismissal"
+    return ""
+
+
 def _noise_clear(p: Mapping[str, Any]) -> str:
-    return f"Cleared the noise mark on {p.get('finding_id') or 'an alert'}"
+    return (
+        f"Cleared the noise mark on {p.get('finding_id') or 'an alert'}"
+        + _dismissal_undone(p)
+    )
 
 
 def _rescue(p: Mapping[str, Any]) -> str:
-    return f"Marked {p.get('finding_id') or 'an alert'} as real and queued it for investigation"
+    return (
+        f"Marked {p.get('finding_id') or 'an alert'} as real and queued it for investigation"
+        + _dismissal_undone(p)
+    )
+
+
+def _dismiss(p: Mapping[str, Any]) -> str:
+    permit = p.get("permitted")
+    return (
+        f"Dismissed {p.get('finding_id') or 'an alert'} as noise"
+        f" (run {p.get('run_id') or 'not recorded'};"
+        f" permitted by {permit.get('text') if isinstance(permit, Mapping) else 'not recorded'})"
+    )
 
 
 def _import(verb: str) -> Callable[[Mapping[str, Any]], str]:
@@ -907,6 +931,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     trail.ACTION_FINDING_NOISE_MARK: _noise_mark,
     trail.ACTION_FINDING_NOISE_CLEAR: _noise_clear,
     trail.ACTION_FINDING_RESCUE: _rescue,
+    trail.ACTION_FINDING_DISMISS: _dismiss,
     # The site proposal (core/site_proposal.py)
     "site.proposal.save": "Saved a site proposal",
     "site.proposal.discard": "Discarded a site proposal",

@@ -1775,6 +1775,7 @@ REASONING: one sentence summing up the verdict
     async def _evaluate_for_response(self, finding: Dict[str, Any]):
         """Evaluate if finding needs autonomous response."""
         from core.detections.inventory import emulated
+        from core.findings.dismissal_samples import draw_for_triage
         from core.storage.intake_queue import (
             insert_intake_trigger,
             intake_severity_band,
@@ -1872,16 +1873,23 @@ REASONING: one sentence summing up the verdict
                     f"Finding {finding.get('finding_id')} queued for autonomous investigation"
                 )
         else:
-            insert_not_offered(
+            reason = not_offered_reason(
+                recommended_action,
+                band,
+                confidence,
+                self.response_config.review_threshold,
+                threat_intel_phrase(check, feed_on),
+                basis,
+            )
+            wrote = insert_not_offered(
                 finding_id=finding.get("finding_id"),
                 priority=band,
-                reason=not_offered_reason(
-                    recommended_action,
-                    band,
-                    confidence,
-                    self.response_config.review_threshold,
-                    threat_intel_phrase(check, feed_on),
-                    basis,
-                ),
+                reason=reason,
                 payload=payload,
             )
+            # Only a dismissal that stood is drawn for a check (#7061); an alert
+            # unqueued for its severity alone is not one.
+            if wrote and recommended_action == "dismiss":
+                await asyncio.to_thread(
+                    draw_for_triage, finding.get("finding_id"), reason
+                )

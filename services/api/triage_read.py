@@ -13,6 +13,7 @@ is ``rank_intake_row``; this module does not keep a second sort key.
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import date, datetime
 from typing import Optional
 
@@ -26,6 +27,7 @@ from sqlalchemy import (
     func,
     literal,
     null,
+    select,
 )
 from sqlalchemy.orm import aliased, noload
 
@@ -43,11 +45,13 @@ from core.findings.arrival_counts import (
     utc_day_bounds,
     window_fields,
 )
+from core.findings import dismissal_samples
 from core.findings.source_evidence import project_finding_source_evidence_for_list
 from core.findings.source_link import resolve_source_link
 from core.storage.connection import get_db_manager
 from core.storage.models import (
     Case,
+    DismissalSample,
     Finding,
     IntakeTrigger,
     Investigation,
@@ -57,6 +61,8 @@ from core.storage.models import (
 from core.storage.shared_ioc_repository import CaseMatch
 from core.time import utcnow
 from services.daemon.orchestrator import _link_note, intake_rank_inputs, rank_intake_row
+
+logger = logging.getLogger(__name__)
 
 ROW_CAP = 200
 ARRIVAL_INFO = (
@@ -389,8 +395,24 @@ def _rows(session, window: Window):
 
 
 def _filtered(
-    query, rows, kind: Optional[str], source: Optional[str], state: Optional[str]
+    query,
+    rows,
+    kind: Optional[str],
+    source: Optional[str],
+    state: Optional[str],
+    drawn: Optional[date] = None,
 ):
+    if drawn is not None:
+        # Alerts whose dismissal was drawn that UTC day, answered or not.
+        start, end = dismissal_samples.day_bounds(drawn)
+        query = query.filter(
+            rows.c.kind == "detection",
+            rows.c.finding_id.in_(
+                select(DismissalSample.finding_id).where(
+                    DismissalSample.drawn_at >= start, DismissalSample.drawn_at < end
+                )
+            ),
+        )
     if kind:
         query = query.filter(rows.c.kind == kind)
     if state:
@@ -416,6 +438,7 @@ def _page_keys(
     now: datetime,
     config: OrchestratorConfig,
     groups: list[Group],
+    drawn: Optional[date] = None,
 ) -> tuple[list[RowKey], int]:
     """``(intake_id, finding_id, state)`` of the rows shown, in order, and how many rows match."""
     # The filters are equalities on the grouped columns, so the grouped counts
@@ -428,6 +451,16 @@ def _page_keys(
         and (not source or row_source == source)
     ]
     matched = sum(n for _, n in matching)
+    if drawn is not None:
+        # The sample is not one of the grouped columns, so count it directly.
+        matched = _filtered(
+            session.query(func.count()).select_from(rows),
+            rows,
+            kind,
+            source,
+            state,
+            drawn,
+        ).scalar()
     # Every queued row, with only what rank_intake_row reads; never ORDER BY severity.
     # Not read at all when the counts say no matching row is queued.
     queued_rows = (
@@ -444,6 +477,7 @@ def _page_keys(
             kind,
             source,
             state,
+            drawn,
         ).order_by(rows.c.intake_id)
         if any(row_state == "queued" for row_state, _ in matching)
         else ()
@@ -495,6 +529,7 @@ def _page_keys(
                 kind,
                 source,
                 state,
+                drawn,
             )
             .order_by(
                 rows.c.order_at.desc().nullslast(),
@@ -1160,6 +1195,24 @@ def _demo_triage(
     }
 
 
+def _sample_stats(session, drawn: Optional[date]) -> dict:
+    """The check of agents' dismissals, or ``error`` when it could not be read: a
+    failed read never reads as zero. Its own savepoint, so a failure leaves the
+    rest of the read as it was."""
+    try:
+        with session.begin_nested():
+            return {
+                **dismissal_samples.stats(session, drawn),
+                "drawn_on": drawn.isoformat() if drawn else None,
+            }
+    except Exception as exc:  # noqa: BLE001
+        logger.error("could not read the dismissal samples: %s", exc)
+        return {
+            "error": "The dismissal check could not be read",
+            "note": dismissal_samples.NOT_COUNTED,
+        }
+
+
 def triage_payload(
     *,
     kind: Optional[str] = None,
@@ -1168,12 +1221,16 @@ def triage_payload(
     day: Optional[date] = None,
     now: Optional[datetime] = None,
     range: str = "today",
+    drawn: Optional[date] = None,
 ) -> dict:
     """Queued rows by ``rank_intake_row``, then decided rows newest first.
 
     ``range="today"`` keeps rows that arrived on ``day`` (the UTC day by
     default), ``"24h"`` rows from the 24 hours before ``now``, and ``"all"``
     every row. One window bounds every count.
+
+    ``drawn`` keeps the alerts whose dismissal was drawn for a check that UTC day
+    (answered ones stay) and narrows ``dismissal_samples`` to the same day.
     """
     if now is None:
         now = utcnow()
@@ -1208,9 +1265,10 @@ def triage_payload(
         counts = _counts(groups)
         strip = _strip(session, groups, counts, window)
         keys, matched = _page_keys(
-            session, rows, kind, source, state, now, config, groups
+            session, rows, kind, source, state, now, config, groups, drawn
         )
         shown, findings, workflows, case_ids = _load(session, keys)
+        samples = _sample_stats(session, drawn)
     link_configs: dict[str, dict[str, str]] = {}
     presented = []
     for row in shown:
@@ -1228,6 +1286,7 @@ def triage_payload(
         "matched": matched,
         "strip": strip,
         "counts": counts,
+        "dismissal_samples": samples,
         "sources": _sources(window, now),
         "range": range,
         **window_fields(range, window),

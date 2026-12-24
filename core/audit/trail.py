@@ -61,6 +61,8 @@ ACTION_ERASURE = "audit.erasure"
 ACTION_FINDING_NOISE_MARK = "finding.noise.mark"
 ACTION_FINDING_NOISE_CLEAR = "finding.noise.clear"
 ACTION_FINDING_RESCUE = "finding.rescue"
+# An agent dismissed an alert as noise: a run, or console chat (#7061).
+ACTION_FINDING_DISMISS = "finding.dismiss"
 OUTCOME_DONE = "done"
 OUTCOME_DENIED = "denied"
 OUTCOME_RECORDED_LATE = "recorded late"

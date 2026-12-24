@@ -416,6 +416,24 @@ def record_close(
     )
 
 
+def workflow_run() -> tuple[Optional[str], Optional[str]]:
+    """``(agent, run id)`` of a workflow run with no person behind the call, else
+    ``(None, None)``. Console chat's claims, an /mcp client and an API token are
+    not a run, so a ``run_id`` alone does not make one (#7061)."""
+    from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
+    from core.auth.tool_principal import current_claims
+
+    agent = _headless_agent()
+    claims = current_claims()
+    if (
+        not agent
+        or claims is None
+        or claims.agent_id == agent_principal_id(CHAT_PLUGIN_ID)
+    ):
+        return None, None
+    return agent, claims.run_id
+
+
 # Who this server acts as when it writes a name into a record.
 #
 # A caller that supplies its own name is not identifying itself, it is choosing

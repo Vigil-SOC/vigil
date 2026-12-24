@@ -80,6 +80,7 @@ from core.storage.models.detection_rule import (
     DetectionRuleVersion,
     SiemSearch,
 )
+from core.storage.models.dismissal_sample import DismissalSample
 from core.storage.models.directory import (
     DirectoryGroup,
     DirectoryGroupMember,
@@ -185,6 +186,7 @@ __all__ = [
     "DetectionProposal",
     "DetectionProposalEvent",
     "DirectoryGroup",
+    "DismissalSample",
     "DirectoryGroupMember",
     "DirectoryPending",
     "DetectionRule",

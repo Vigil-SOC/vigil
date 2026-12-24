@@ -660,7 +660,10 @@ def dismiss_finding(
 ) -> Args:
     if refusal := permission_refusal("findings.write"):
         return refusal
-    from core.cases.agent_closure import actor, service_session
+    from core.audit import trail
+    from core.cases import case_trail
+    from core.cases.agent_closure import actor, run_agent, service_session, workflow_run
+    from core.findings import dismissal_samples
     from core.time import utcnow
 
     reason = (reason or "").strip()
@@ -683,6 +686,27 @@ def dismiss_finding(
         finding.noise_marked_by_kind = ClosedByKind.AGENT.value
         finding.noise_reason = reason
         finding.noise_cause = cause
+        run_id = run_agent()[1]
+        # What permitted it: the write permission checked above; no autonomy
+        # ceiling gates a dismissal.
+        case_trail.append_or_legacy(
+            session,
+            action=trail.ACTION_FINDING_DISMISS,
+            signed_in=actor(),
+            case_id=None,
+            operator_text=reason,
+            ids=lambda: {
+                "finding_id": finding_id,
+                "run_id": run_id,
+                "permitted": {"text": "findings.write"},
+            },
+        )
+        # A workflow run's own dismissal is drawn, in this transaction; chat,
+        # an API token and an outside MCP client are not (#7061).
+        if workflow_run()[0]:
+            dismissal_samples.draw(
+                session, finding_id, dismissal_samples.KIND_RUN, reason, run_id
+            )
         return {
             "success": True,
             "finding_id": finding_id,
