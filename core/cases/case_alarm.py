@@ -436,15 +436,148 @@ def view(session: Optional[Session], row: dict) -> Optional[dict]:
     }
 
 
+def _told_of_run(run_id: str):
+    """A notice that told someone about this run: the alarm's by its ``run_id``, a
+    lesser one by its ``runs``, which a join adds to."""
+    from sqlalchemy import and_, or_
+
+    from core.storage.models import CaseNotification
+
+    meta = CaseNotification.notification_metadata
+    return or_(
+        and_(
+            CaseNotification.notification_type == KIND,
+            meta["run_id"].astext == run_id,
+        ),
+        and_(
+            CaseNotification.notification_type == NEED_KIND,
+            meta["runs"].contains([run_id]),
+        ),
+    )
+
+
 def suppressed_for_run(session: Session, run_id: str) -> set[str]:
-    """Principals who got this run's alarm notice: the run-completed notice skips them."""
+    """Principals who got this run's alarm or lesser notice: the run-completed notice
+    skips them."""
     from core.storage.models import CaseNotification
 
     return set(
-        session.scalars(
-            select(CaseNotification.user_id).where(
-                CaseNotification.notification_type == KIND,
-                CaseNotification.notification_metadata["run_id"].astext == run_id,
-            )
-        )
+        session.scalars(select(CaseNotification.user_id).where(_told_of_run(run_id)))
     )
+
+
+# A lesser alarm (#7022): an upheld suspicious call, a held malicious or suspicious
+# one, a proven hypothesis. Told once, never followed up, and never on ``cases.alarm``.
+NEED_ACTION = "case.need"
+NEED_KIND = "case_need"
+# What each lesser kind (approval_service._classify_run's) asks of whoever has the case.
+_NEED_ASK = {
+    "alarm_upheld": "decide whether the suspicious activity is an attack",
+    "alarm_held_malicious": "review the malicious call the reviewer held",
+    "alarm_held_suspicious": "review the suspicious call the reviewer held",
+    "hypothesis_proven": "read the proven hypothesis and decide what follows",
+}
+_NEED_WHO = {
+    "owner": "You own this case: {ask}.",
+    "team": "Nobody owns it yet: claim the case, then {ask}.",
+    "leads": "Nobody on its team can claim it: assign someone, or move it to a team.",
+}
+
+
+def _need_entry(session: Session, case_id: str, event: str, text=None, **fields):
+    if not trail.in_use(session):
+        return
+    payload = {trail.ACTION: NEED_ACTION, trail.ACTOR: trail.SYSTEM, "case_id": case_id}
+    payload.update(
+        {"event": event, **{k: v for k, v in fields.items() if v is not None}}
+    )
+    trail.append(session, payload, operator_text=text)
+
+
+def tell(case_id: str, run_id: str, kind: str, lead: str) -> None:
+    """Tell the case's owner, else its team, else the leads, once about this run's
+    lesser alarm, then mail what is new. ``lead`` is Needs you's own sentence."""
+    from core.auth.permissions import builtin_reader
+    from core.platform.notices import send_notices
+    from core.storage.unit_of_work import unit_of_work
+
+    with builtin_reader(), unit_of_work() as session:
+        sent = _tell(session, case_id, run_id, kind, lead)
+    send_notices(sent)
+
+
+def _tell(session: Session, case_id: str, run_id: str, kind: str, lead: str):
+    from core.platform.notices import join_unread, notify
+    from core.storage.models import CaseNotification
+
+    # Under the case's lock, so a second delivery of this run, or another run's,
+    # waits for this one and then sees what it wrote.
+    case = case_for_write(session, case_id, wait=True)
+    if not isinstance(case, Case) or case.status == "closed" or live(case.alarm):
+        return []  # a confirmed attack already told whoever has this case
+    if session.scalar(
+        select(CaseNotification.notification_id).where(_told_of_run(run_id)).limit(1)
+    ):
+        return []
+    principals, who = _recipients(session, case, _blank(case.assignee))
+    if not principals:
+        _need_entry(session, case_id, "no_recipient", run_id=run_id, kind=kind)
+        return []
+    severity = (case.priority or "unknown").lower()
+    message = f"{lead}. Severity: {severity}. " + _NEED_WHO[who].format(
+        ask=_NEED_ASK.get(kind, "open it")
+    )
+    sent: list[int] = []
+    told: list[str] = []
+    joined: list[str] = []
+    for principal in principals:
+        try:
+            with session.begin_nested():
+                if join_unread(
+                    session, principal, NEED_KIND, case_id, f"Also: {lead}.", run_id
+                ):
+                    joined.append(principal)
+                    continue
+                notice_id = notify(
+                    principal,
+                    NEED_KIND,
+                    f"Case {case_id} needs you",
+                    message,
+                    link=_link(case_id),
+                    priority="high",
+                    metadata={"case_id": case_id, "run_id": run_id, "runs": [run_id]},
+                    session=session,
+                    about_case=case_id,
+                )
+        except Exception as exc:  # noqa: BLE001 - one failed send blocks nothing
+            logger.exception("lesser notice on %s not written", case_id)
+            _need_entry(
+                session,
+                case_id,
+                "send_failed",
+                principal=principal,
+                error=type(exc).__name__,
+            )
+            continue
+        if notice_id is not None:
+            sent.append(notice_id)
+            told.append(principal)
+    names = dict(
+        session.execute(
+            select(User.principal_id, User.username).where(
+                User.principal_id.in_(told + joined)
+            )
+        ).all()
+    )
+    _need_entry(
+        session,
+        case_id,
+        "notified" if told or joined else "no_recipient",
+        ", ".join(names.get(p, p) for p in told + joined) or None,
+        who=who,
+        kind=kind,
+        principals=told or None,
+        joined=joined or None,
+        run_id=run_id,
+    )
+    return sent
