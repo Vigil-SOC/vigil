@@ -6,7 +6,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 import httpx
 
@@ -303,6 +303,13 @@ def _refusal(response: httpx.Response) -> str:
     return "; ".join(texts) or f"HTTP {response.status_code}: {response.text[:200]}"
 
 
+# What a refused token says: there is no login to retry with, so a person must act.
+TOKEN_REFUSED = (
+    "Splunk refused the authentication token: it may have expired or been "
+    "revoked. Replace it in Settings."
+)
+
+
 def _as_int(value: object) -> Optional[int]:
     try:
         return int(value)  # type: ignore[call-overload]
@@ -316,10 +323,11 @@ class SplunkService:
     def __init__(
         self,
         server_url: str,
-        username: str,
-        password: str,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
         verify_ssl: bool = True,
         ca_cert_path: Optional[str] = None,
+        token: Optional[str] = None,
         integration_id: str = "splunk",
     ):
         """
@@ -332,6 +340,8 @@ class SplunkService:
             verify_ssl: Whether to verify SSL certificates (default: True)
             ca_cert_path: PEM trusted for this client only, instead of the
                 default store (ignored when verify_ssl is False)
+            token: Splunk authentication token, sent as a Bearer header; when
+                set, username and password are never posted
             integration_id: whose saved proxy to use (an instance's, #5353)
         """
         self.server_url = server_url.rstrip("/")
@@ -339,9 +349,32 @@ class SplunkService:
         self.password = password
         self.verify_ssl = verify_ssl
         self.ca_cert_path = ca_cert_path or None
+        self.token = token or None
+        self._token_refused = False
         self.integration_id = integration_id
         self._session: Optional[httpx.Client] = None
         self.session_key: Optional[str] = None
+        self.last_status: Optional[int] = None
+        self._auth_exc: Optional[BaseException] = None
+
+    @property
+    def who(self) -> str:
+        """Who searches, for user-facing messages."""
+        return "The saved Splunk token's user" if self.token else str(self.username)
+
+    @property
+    def signed_in(self) -> bool:
+        """A session key in hand, or a token Splunk has not refused."""
+        return bool(self.session_key) or bool(self.token and not self._token_refused)
+
+    def _ensure_auth(self) -> None:
+        # A token needs no login; a refused one surfaces from _request's 401.
+        if self.token or self.session_key or self.authenticate():
+            return
+        raise SplunkSearchError(
+            "Splunk login failed; check the credentials",
+            status_code=self.last_status,
+        ) from self._auth_exc
 
     @property
     def session(self) -> httpx.Client:
@@ -349,6 +382,12 @@ class SplunkService:
         # it, naming the file, instead of the constructor ("not configured").
         # verify/timeout are constructor-only on httpx.Client.
         if self._session is None:
+            headers = {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+            }
+            if self.token:
+                headers["Authorization"] = f"Bearer {self.token}"
             self._session = httpx.Client(
                 verify=tls_verify(self.verify_ssl, self.ca_cert_path),
                 proxy=integration_proxy(self.integration_id),
@@ -356,10 +395,7 @@ class SplunkService:
                 follow_redirects=_FOLLOW_REDIRECTS,
                 # Checked on every hop, so a redirect cannot reach a refused address.
                 event_hooks={"request": [_guard]},
-                headers={
-                    "Content-Type": "application/x-www-form-urlencoded",
-                    "Accept": "application/json",
-                },
+                headers=headers,
             )
         return self._session
 
@@ -419,10 +455,15 @@ class SplunkService:
         The retry is per request: a 401 while polling a job re-sends that
         GET, not the job POST. A second 401, or a failed login, is returned
         as-is. ``authenticate`` posts the login itself and is not retried.
+        With a token there is nothing to log in with: a 401 raises
+        SplunkSearchError naming the token.
         """
         response = self.session.request(method, url, **kwargs)
         if response.status_code != 401:
             return response
+        if self.token:
+            self._token_refused = True
+            raise SplunkSearchError(TOKEN_REFUSED, status_code=401)
         # Clear first so a failed login leaves the key unset and the next
         # call tries again, instead of keeping the rejected one.
         self._drop_session_key()
@@ -439,7 +480,7 @@ class SplunkService:
             Tuple of (success, message)
         """
         try:
-            if not self.authenticate():
+            if not self.token and not self.authenticate():
                 return (
                     False,
                     "Authentication failed",
@@ -461,6 +502,8 @@ class SplunkService:
                 kind_of(status=response.status_code),
             )
 
+        except SplunkSearchError as e:  # the token was refused
+            return False, str(e), kind_of(e)
         except (*_HTTP_ERRORS, OSError) as e:
             return False, f"Connection error: {str(e)}", kind_of(e)
 
@@ -500,6 +543,8 @@ class SplunkService:
         refusal = side_effect_refusal(
             query, self._macro_entries() if "`" in query else None
         )
+        if self._token_refused:  # the macro read hit it: say so, not "refused SPL"
+            raise SplunkSearchError(TOKEN_REFUSED, status_code=401)
         if refusal:
             # The model's own query: Vigil's rule, not a Splunk answer.
             raise SplunkSearchError(refusal, status_code=400)
@@ -535,11 +580,7 @@ class SplunkService:
         all_fields: bool = False,
         deadline_s: float = SEARCH_DEADLINE_S,
     ) -> SearchResult:
-        if not self.session_key and not self.authenticate():
-            raise SplunkSearchError(
-                "Splunk login failed; check the credentials",
-                status_code=self.last_status,
-            ) from self._auth_exc
+        self._ensure_auth()
 
         search_url = f"{self.server_url}/services/search/jobs"
         job = {
@@ -663,8 +704,7 @@ class SplunkService:
 
     def _get_json(self, path: str, **params: object) -> dict:
         """One authenticated REST GET (not a search). Raises on any refusal."""
-        if not self.session_key and not self.authenticate():
-            raise SplunkSearchError("Splunk login failed; check the credentials")
+        self._ensure_auth()
         response = self._request(
             "GET", f"{self.server_url}{path}", params={"output_mode": "json", **params}
         )
@@ -775,11 +815,24 @@ class SplunkService:
             out[str(entry.get("name"))] = out.get(str(entry.get("name"))) or enabled
         return out
 
-    def default_indexes(self, owner: str) -> Optional[List[str]]:
+    def current_user(self) -> Optional[str]:
+        """Who Splunk says is signed in: the saved username, or the token's user."""
+        if not self.token:
+            return self.username
+        try:
+            context = self._get_json("/services/authentication/current-context")
+            return (context["entry"][0]["content"] or {}).get("username")
+        except (SplunkSearchError, KeyError, IndexError, *_HTTP_ERRORS) as e:
+            logger.info("Splunk token's user unreadable: %s", e)
+            return None
+
+    def default_indexes(self, owner: Optional[str]) -> Optional[List[str]]:
         """``srchIndexesDefault`` over ``owner``'s roles and imported roles; None
         when Splunk won't say. REST reads only, as ``can_search_index``."""
         from urllib.parse import quote
 
+        if not owner:
+            return None
         try:
             user = self._get_json(f"/services/authentication/users/{quote(owner)}")
             roles = (user["entry"][0]["content"] or {}).get("roles") or []
@@ -800,3 +853,23 @@ def saved_search_key(entry: Dict) -> str:
     acl = entry.get("acl") or {}
     key = f"{acl.get('app')}/{entry.get('name')}"
     return f"{key}@{acl.get('owner')}" if acl.get("sharing") == "user" else key
+
+
+def service_from(
+    config: Mapping[str, Any], integration_id: str = "splunk"
+) -> SplunkService:
+    """The one way to build a client from the splunk integration's resolved config.
+
+    A saved token wins over a username and password. ``integration_id`` names
+    whose saved proxy to use (an instance's, #5353).
+    """
+    verify = True if config.get("verify_ssl") is None else config["verify_ssl"]
+    return SplunkService(
+        server_url=config.get("server_url") or "",
+        username=config.get("username"),
+        password=config.get("password"),
+        verify_ssl=verify,
+        ca_cert_path=config.get("ca_cert_path"),
+        token=config.get("token"),
+        integration_id=integration_id,
+    )

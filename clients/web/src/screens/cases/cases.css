@@ -848,6 +848,37 @@
 
 .case-page .case-disagree { display: flex; }
 
+/* An agent's challenge beside the conclusion it questions, and a person's answer (#7006). */
+.case-page .case-challenge .challenge-evidence {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--stack-gap);
+  background: var(--stack-bg);
+  border-radius: var(--stack-radius);
+  overflow: hidden;
+}
+.case-page .case-challenge .challenge-evidence li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 12px;
+  background: var(--stack-row-bg);
+  min-width: 0;
+}
+.case-page .challenge-text { margin: 0; font-size: 13px; line-height: 1.45; color: var(--tx0); white-space: pre-line; overflow-wrap: anywhere; max-width: var(--text-max); }
+.case-page .challenge-meta { margin: 0; font-size: 12px; color: var(--tx2); overflow-wrap: anywhere; }
+.case-page .challenge-meta .mono, .case-page .case-challenge .case-closed-line .mono { font-size: 12px; }
+.case-page .challenge-answer { margin: 0; font-size: 13px; font-weight: 600; color: var(--tx0); overflow-wrap: anywhere; }
+.case-page .challenge-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.case-page .challenge-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--tx3); }
+.case-page .challenge-choice { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.case-page .challenge-choice label { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--tx1); overflow-wrap: anywhere; cursor: pointer; }
+.case-page .challenge-choice input { margin-top: 2px; flex: none; }
+.case-page .challenge-buttons { justify-content: flex-end; }
+
 .case-page .case-assess > span:first-child { margin-right: 4px; }
 .case-page .case-assess .case-assess-done { color: var(--tx1); }
 .case-page .case-actions { display: flex; flex-wrap: wrap; gap: 8px; }

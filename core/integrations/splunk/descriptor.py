@@ -1,5 +1,7 @@
 """Splunk integration descriptor — source of truth for Splunk's registry entries."""
 
+from typing import Any, Mapping, Tuple
+
 from core.integrations._base.descriptor import (
     IntegrationDescriptor,
     IntegrationField,
@@ -8,8 +10,20 @@ from core.integrations._base.descriptor import (
 )
 from core.integrations._base.tls import CA_CERT_HELP
 
-# What the self-hosted tool needs to log in; the MCP credential gate reads it too.
-SPLUNK_SELFHOSTED_REQUIRED = ("server_url", "username", "password")
+
+def splunk_missing(config: Mapping[str, Any]) -> Tuple[str, ...]:
+    """What the self-hosted client lacks to sign in: a URL plus a token, or both
+    username and password. Every "is Splunk configured" gate reads this."""
+    absent = () if config.get("server_url") else ("server_url",)
+    if config.get("token"):
+        return absent
+    return absent + tuple(f for f in ("username", "password") if not config.get(f))
+
+
+def splunk_unread_secrets(config: Mapping[str, Any]) -> Tuple[str, ...]:
+    """Secrets a save never sends: a token wins, so the password goes unread."""
+    return ("password",) if config.get("token") else ()
+
 
 _DOCS = "https://docs.splunk.com/Documentation/Splunk/latest/RESTREF/RESTprolog"
 
@@ -33,11 +47,11 @@ SPLUNK = register_descriptor(
         # The self-hosted REST server Vigil ships; the official one is SPLUNK_MCP.
         mcp_servers={
             # Self-hosted Splunk via REST API. Configure in Settings (server URL such as
-            # https://splunk.example.com:8089, username, password). The tool reads via
-            # resolve(), which also accepts SPLUNK_URL, SPLUNK_USERNAME and
-            # SPLUNK_PASSWORD from the environment; there is no required env
-            # placeholder, so the server stays dormant until server_url, username and
-            # password all resolve. Port 8089 uses HTTPS by default.
+            # https://splunk.example.com:8089, then an authentication token, or a
+            # username and password). The tool reads via resolve(), which also accepts
+            # SPLUNK_URL, SPLUNK_USERNAME and SPLUNK_PASSWORD from the environment;
+            # there is no required env placeholder, so the server stays dormant until
+            # splunk_missing() finds nothing absent. Port 8089 uses HTTPS by default.
             "splunk-selfhosted": {
                 "command": "python3",
                 "args": ["core/integrations/splunk/tool.py"],
@@ -53,10 +67,29 @@ SPLUNK = register_descriptor(
                 placeholder="https://splunk.example.com:8089",
                 help="Splunk management port (usually 8089)",
             ),
+            # A token, or a username and password: either signs in (splunk_missing).
             IntegrationField(
-                "username", label="Username", required=True, placeholder="admin"
+                "token",
+                secret=True,
+                label="Authentication Token",
+                help=(
+                    "A Splunk authentication token, sent as Authorization: Bearer. "
+                    "Needed unless a username and password are set; when both are "
+                    "saved, the token is used."
+                ),
             ),
-            IntegrationField("password", secret=True, label="Password", required=True),
+            IntegrationField(
+                "username",
+                label="Username",
+                placeholder="admin",
+                help="With the password, signs in when no token is set.",
+            ),
+            IntegrationField(
+                "password",
+                secret=True,
+                label="Password",
+                help="With the username, signs in when no token is set.",
+            ),
             # Unset verifies: skipping it sends the login password to whoever answers.
             IntegrationField(
                 "verify_ssl",
@@ -133,8 +166,9 @@ SPLUNK = register_descriptor(
         name="Splunk (Self-Hosted)",
         description=(
             "Run SPL searches against a self-hosted Splunk over its REST API (port "
-            "8089) for log analysis, correlation searches, and alert triage. Server "
-            "URL and credentials are configured in Settings."
+            "8089) for log analysis, correlation searches, and alert triage. The "
+            "server URL and an authentication token, or a username and password, "
+            "are configured in Settings."
         ),
         functionality_type="Log Analysis & SIEM",
         docs_url=_DOCS,

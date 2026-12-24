@@ -49,7 +49,7 @@ import { RunNotes, RunTag } from './RunTag'
 import { BlindSpots, CheckedList, blindSpotsOf } from './RunChecks'
 import { EvidenceCard, IOCsCard } from './CaseSections'
 import { FeedIndicators } from './FeedIndicators'
-import { CloseCaseDialog, type ClosureCategory } from './ClosureFields'
+import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, type ClosureCategory } from './ClosureFields'
 import { CaseSide } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
@@ -2130,6 +2130,22 @@ export function CasePage({
     }
   }
 
+  // An agent's challenge to the conclusion that stands (#7006): answered here, Keep or Change.
+  const openChallenge = closure?.challenge && !closure.challenge.answered ? closure.challenge : null
+  const challengeCard = closure?.challenge ? (
+    <ChallengeCard
+      key={closure.challenge.raised_at ?? ''}
+      caseId={id}
+      challenge={closure.challenge}
+      standing={closure.closure_category}
+      standingBy={closure.closed_by}
+      closed={closed}
+      canAnswer={canWrite}
+      onAnswered={() => { void loadNeeds(); onChanged() }}
+    />
+  ) : null
+  const carriedCards = (c?.carriedChallenges ?? []).map((one) => <CarriedChallengeCard key={one.case_id} carried={one} />)
+
   // The close on screen, for Agree, Disagree and Reopen to name: refused if it is no longer standing.
   const seenClose: Schema<'CaseExpected'> = { status: 'closed', ...(closure?.closed_at ? { closed_at: closure.closed_at } : {}) }
 
@@ -2583,7 +2599,7 @@ export function CasePage({
                           {closure?.person_conclusion && (
                             <label className="case-reopen-holds">
                               <input type="checkbox" checked={noLongerHolds} onChange={(e) => setNoLongerHolds(e.target.checked)} disabled={busy} />
-                              <span>The conclusion no longer holds: clear {CLOSURE_CATEGORIES.find((item) => item.value === closure.closure_category)?.label ?? closure.closure_category}, by {closure.closed_by}. Unticked, it stays on the reopened case.</span>
+                              <span>The conclusion no longer holds: clear {CLOSURE_CATEGORIES.find((item) => item.value === closure.closure_category)?.label ?? closure.closure_category}, by {closure.closed_by}. Unticked, it stays on the reopened case.{openChallenge && ' Ticked, this answers the agent’s challenge to it, with your reason.'}</span>
                             </label>
                           )}
                         </ReopenPanel>
@@ -2592,6 +2608,8 @@ export function CasePage({
                     </div>
                   )}
                 </section>
+                {challengeCard}
+                {carriedCards}
                 {report && <ReportCard key={runId} report={report} />}
                 <GuideCard fold={fold} runId={runId} linked={linkedFindings} />
                 {startedCard}
@@ -2610,6 +2628,8 @@ export function CasePage({
                     {closure.verdict && reasonSource(closure) && <span className="case-closed-line">{reasonSource(closure)}</span>}
                   </section>
                 )}
+                {challengeCard}
+                {carriedCards}
                 {verdict && <VerdictBlock verdict={verdict} card />}
                 {startedCard}
                 {running && <NowCard fold={fold} phase={foldPhase} watch={watch} />}
@@ -2794,6 +2814,8 @@ export function CasePage({
             initialReason={prepared?.reason}
             evidenceOpened={evidenceOpened}
             expected={c ? { status: c.stored.status } : undefined}
+            challenge={openChallenge}
+            standing={closure?.closure_category}
             onIndicatorsWritten={onFeedWrite}
             onClose={() => setClosing(false)}
             onClosed={() => { void loadNeeds(); afterClose(); onChanged() }}
@@ -2806,6 +2828,8 @@ export function CasePage({
             expected={seenClose}
             onStale={onChanged}
             title="Disagree · close it as"
+            challenge={openChallenge}
+            standing={closure?.closure_category}
             onIndicatorsWritten={onFeedWrite}
             onClose={() => setDisagreeing(false)}
             onClosed={() => { setAssessed('Disagreed'); afterClose(); onChanged() }}
