@@ -234,10 +234,10 @@ class ClosedCase:
         Absent -- a legacy row, or a close that never wrote one -- reads as
         ``agent``. That understates rather than overstates: ``analyst`` is the
         highest-trust record this system produces, and a close nobody can
-        attribute has not earned it.
+        attribute has not earned it. A close made in Jira reads as ``jira``.
         """
         channel = (self.closure.close_channel if self.closure is not None else "") or ""
-        return Trust.ANALYST if trust_word(channel) == "analyst" else Trust.AGENT
+        return Trust(trust_word(channel))
 
 
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
@@ -412,15 +412,7 @@ def _coverage_rows(
                 "investigation_id": closed.case.case_id,
                 "method": "case",
                 "outcome": "disproven" if k.marked else _COVERAGE_OUTCOMES[category],
-                "trust": (
-                    (
-                        Trust.ANALYST
-                        if trust_word(k.channel) == "analyst"
-                        else Trust.AGENT
-                    )
-                    if own
-                    else closed.trust
-                ).value,
+                "trust": (Trust(trust_word(k.channel)) if own else closed.trust).value,
                 "concluded_by": k.by if own else closer,
                 "concluded_at": (
                     max(k.at, closed.concluded_at)

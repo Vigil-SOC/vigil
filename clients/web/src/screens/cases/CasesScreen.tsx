@@ -105,6 +105,7 @@ const CLOSED_TODAY_TIP = {
 const CLOSED_BY_LABEL: Record<ClosedByFilter, string> = {
   agent: 'Closed by an agent',
   person: 'Closed by a person',
+  jira: 'Closed from Jira',
   draw: 'Sampled dismissal',
 }
 const STATE_WORDS = STATE_OPTIONS.filter((o) => o.value && o.value !== 'closed')

@@ -74,6 +74,8 @@ _SLA_AT_RISK = 0.75
 
 # ``case_closure_info.close_channel`` for a close that is not a console cookie.
 _AGENT_CHANNEL = "agent"
+# A Jira close is neither a person's nor an agent's.
+_JIRA_CHANNEL = "jira"
 
 
 def _as_list(value: Filterable) -> List[str]:
@@ -356,28 +358,27 @@ def _finding_source_exists(data_source: str):
     )
 
 
-def _closed_by_person_exists(person_channels: Sequence[str]):
-    """A closure row whose channel reads as a person; no row reads as an agent."""
+def _closed_on_exists(channels: Sequence[str]):
+    """A closure row on one of these channels; no row is on any."""
     return exists(
         select(CaseClosureInfo.case_id).where(
             CaseClosureInfo.case_id == Case.case_id,
-            CaseClosureInfo.close_channel.in_(list(person_channels)),
+            CaseClosureInfo.close_channel.in_(list(channels)),
         )
     )
 
 
-def _drawn_on_agent_channel(person_channels: Sequence[str]):
-    """A sampled dismissal still closed on a channel that is not a person's.
+def _drawn_on_agent_channel():
+    """A sampled dismissal still closed on the agent channel.
 
-    The channel test is the one ``_closed_by_person_exists`` uses, on the row
-    that holds ``sampled_at``. Answering the draw moves that channel onto a
-    person, so the case leaves this filter.
+    Answering the draw moves the row's channel onto a person, so the case
+    leaves this filter.
     """
     return exists(
         select(CaseClosureInfo.case_id).where(
             CaseClosureInfo.case_id == Case.case_id,
             CaseClosureInfo.sampled_at.isnot(None),
-            CaseClosureInfo.close_channel.notin_(list(person_channels)),
+            CaseClosureInfo.close_channel == _AGENT_CHANNEL,
         )
     )
 
@@ -863,9 +864,9 @@ class CaseRepository:
         executing, outside ``needs_you_ids``; ``idle`` keeps the other open
         cases outside ``needs_you_ids``. ``closed_by``
         keeps closed cases: ``person`` is a person channel, ``agent`` is any
-        other close, and ``draw`` is a sampled dismissal still on a channel
-        that is not a person's. ``person_channels`` are the close channels
-        that read as a person.
+        close that is neither a person's nor Jira's, and ``draw`` is a sampled
+        dismissal still on the agent channel. ``jira`` is a close made in Jira, in
+        none of the other three. ``person_channels`` are the close channels that read as a person.
         ``alerts_span`` keeps cases holding an alert created in ``(start, end)``,
         either bound open. ``counted_span`` keeps those and also the cases opened
         in it that hold no alert (``alertless_opened_exists``).
@@ -969,13 +970,15 @@ class CaseRepository:
         if idle:
             stmt = stmt.where(_idle(live, needs_you_ids))
         if closed_by:
-            person = _closed_by_person_exists(person_channels)
             if closed_by == "person":
-                stmt = stmt.where(person)
+                stmt = stmt.where(_closed_on_exists(person_channels))
+            elif closed_by == "jira":
+                stmt = stmt.where(_closed_on_exists((_JIRA_CHANNEL,)))
             elif closed_by == "draw":
-                stmt = stmt.where(_drawn_on_agent_channel(person_channels))
+                stmt = stmt.where(_drawn_on_agent_channel())
             else:
-                stmt = stmt.where(~person)
+                # Neither a person's nor Jira's; no closure row reads as an agent.
+                stmt = stmt.where(~_closed_on_exists((*person_channels, _JIRA_CHANNEL)))
         if alerts_span is not None:
             stmt = stmt.where(_alerts_in_span_exists(alerts_span))
         if counted_span is not None:

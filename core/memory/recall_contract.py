@@ -25,6 +25,8 @@ class Trust(str, Enum):
 
     ANALYST = "analyst"
     AGENT = "agent"
+    # A close made in Jira: findable and labelled, never weighed as either's.
+    JIRA = "jira"
 
 
 class Stance(str, Enum):

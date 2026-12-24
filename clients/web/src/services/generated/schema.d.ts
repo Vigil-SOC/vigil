@@ -2495,7 +2495,7 @@ export interface paths {
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
          *     live states) that do not need you, ``idle=true`` keeps the other open cases
-         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
+         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|jira|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -11296,7 +11296,7 @@ export interface paths {
          *     workflow has it); both compose with the other filters. ``working=true``
          *     keeps open cases with an assigned or executing run (the Status column's
          *     live states) that do not need you, ``idle=true`` keeps the other open cases
-         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|draw`` keeps
+         *     that do not need you (the Overview's idle count), ``closed_by=agent|person|jira|draw`` keeps
          *     closed cases by who closed them (``draw`` is a sampled dismissal still on
          *     the agent channel), and ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
@@ -29315,7 +29315,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 idle?: boolean;
-                closed_by?: ("agent" | "person" | "draw") | null;
+                closed_by?: ("agent" | "person" | "jira" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
@@ -45312,7 +45312,7 @@ export interface operations {
                 needs_you?: boolean;
                 working?: boolean;
                 idle?: boolean;
-                closed_by?: ("agent" | "person" | "draw") | null;
+                closed_by?: ("agent" | "person" | "jira" | "draw") | null;
                 alerts_from?: ("today" | "24h" | "all") | null;
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;

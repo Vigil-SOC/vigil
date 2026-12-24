@@ -131,6 +131,7 @@ _UNMEASURED = (
 _LIVE_ORDER = (
     "resolved_auto",
     "resolved_person",
+    "resolved_jira",
     "working",
     "case_idle",
     "needs_you",
@@ -165,7 +166,14 @@ def completion_level(sample: int, completed: int) -> Optional[str]:
 
 # These nodes open Cases, which lists cases; the node says how many its alerts are in.
 _CASE_STATES = frozenset(
-    {"needs_you", "working", "case_idle", "resolved_auto", "resolved_person"}
+    {
+        "needs_you",
+        "working",
+        "case_idle",
+        "resolved_auto",
+        "resolved_person",
+        "resolved_jira",
+    }
 )
 
 
