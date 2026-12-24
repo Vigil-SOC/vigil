@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { searchApi, workflowApi } from '../services/api'
 import { Icon } from '../shared/icons'
 import { useToast } from './toast'
+import { ENTITIES_CLEAR } from './landing'
 import type { ConsoleScreenGoOptions, SeedDocument } from '../shared/types'
 import {
   argumentRows,
@@ -11,6 +12,7 @@ import {
   attachRefusal,
   bindLine,
   buildRows,
+  exactHits,
   fetchRefs,
   keyAction,
   lookupWanted,
@@ -24,6 +26,7 @@ import {
   type RunningHunt,
   readRecents,
   removeRecent,
+  SEARCH_OFF,
   tagText,
   targetRow,
   writeRecent,
@@ -70,7 +73,9 @@ export default function CommandBar({
   /** Home draws the bar full width under the headline. Everywhere else it stays in the header. */
   placement?: 'header' | 'hero'
 }) {
-  const { user, can } = useAuth()
+  const { user, can, hasPermission } = useAuth()
+  // without real values the bar finds by exact id alone: free text would confirm a guessed name (#6998)
+  const hidden = !hasPermission(ENTITIES_CLEAR)
   // asking Vigil is chat; without it the bar still searches and runs what the person may run
   const canChat = can('post /api/claude/chat/stream')
   const { notify } = useToast()
@@ -141,9 +146,9 @@ export default function CommandBar({
     let live = true
     const round = new AbortController()
     const timer = setTimeout(() => {
-      void searchApi.query(q, round.signal).then((res) => {
+      void (hidden ? exactHits(q, can, round.signal) : searchApi.query(q, round.signal).then((res) => res.data)).then((found) => {
         if (!live) return
-        setHits(res.data)
+        setHits(found)
         setActive(null)
       }).catch(() => {})
     }, 150)
@@ -152,7 +157,7 @@ export default function CommandBar({
       round.abort()
       clearTimeout(timer)
     }
-  }, [open, query])
+  }, [open, query, hidden]) // eslint-disable-line react-hooks/exhaustive-deps -- can is read when the round starts
 
   const line = parseLine(query, can)
   const commandLine = line?.kind === 'command' ? line : null
@@ -165,7 +170,7 @@ export default function CommandBar({
     let live = true
     const round = new AbortController()
     const timer = setTimeout(() => {
-      fetchRefs(wantKind, wantWord, round.signal).then(
+      fetchRefs(wantKind, wantWord, round.signal, hidden ? can : undefined).then(
         (found) => {
           if (live) setAnswer({ kind: wantKind, word: wantWord, failed: false, ...found })
         },
@@ -179,7 +184,7 @@ export default function CommandBar({
       round.abort()
       clearTimeout(timer)
     }
-  }, [wantKind, wantWord])
+  }, [wantKind, wantWord, hidden]) // eslint-disable-line react-hooks/exhaustive-deps -- can is read when the round starts
 
   // Rows from another kind are never offered: a case id must not land after /investigate.
   const shownAnswer = answer?.kind === wantKind ? answer : null
@@ -554,6 +559,7 @@ export default function CommandBar({
               </span>
             </div>
           )}
+          {hidden && query.trim() && !query.trim().startsWith('/') && <div className="vg-command-empty" role="status">{SEARCH_OFF}</div>}
           {!canChat && <div className="vg-command-empty">Asking Vigil needs chat access, which your account does not have. Search and commands still work.</div>}
           <div className="vg-command-scroll" id="vg-command-results" role="listbox">
             {rows.length === 0 && <div className="vg-command-empty">{line?.kind === 'unknown' ? `No command ${line.token}.${canChat ? ' Tab asks Vigil.' : ''}` : 'No matches'}</div>}
