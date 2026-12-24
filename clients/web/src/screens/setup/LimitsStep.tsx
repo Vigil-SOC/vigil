@@ -14,6 +14,8 @@ import {
   type OrchestratorConfig,
 } from '../settings/useSettings'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
+import { useAuth } from '../../contexts/AuthContext'
 import ChoiceCard from './ChoiceCard'
 
 function fmtRuntime(seconds: number): string {
@@ -39,9 +41,10 @@ const PROFILE_FIELDS: {
   { key: 'max_total_hourly_cost', label: 'Max hourly cost', fmt: capped((n) => `${fmtCost(n)} / h`) },
 ]
 
-type LoadPhase = 'loading' | 'ready' | 'error'
+type LoadPhase = 'loading' | 'ready' | 'error' | 'refused'
 
 export default function LimitsStep() {
+  const { refreshUser } = useAuth()
   const [profiles, setProfiles] = useState<InvestigationProfiles>({})
   // The one current copy of the stored config; every save writes the whole of it.
   const [config, setConfig] = useState<OrchestratorConfig>(ORCHESTRATOR_DEFAULTS)
@@ -61,8 +64,8 @@ export default function LimitsStep() {
         setConfig({ ...ORCHESTRATOR_DEFAULTS, ...stripOrchestratorProfiles(row) })
         setProfilesPhase('ready')
       })
-      .catch(() => {
-        if (live) setProfilesPhase('error')
+      .catch((e) => {
+        if (live) setProfilesPhase(refusalOf(e) === 'permission' ? 'refused' : 'error')
       })
     return () => {
       live = false
@@ -76,7 +79,11 @@ export default function LimitsStep() {
       await configApi.setOrchestrator(next)
       setConfig(next)
     } catch (err) {
-      setError(errorText(err, 'Could not save the limits.'))
+      // a missing permission re-reads who this is: the step goes from the wizard
+      if (refusalOf(err) === 'permission') {
+        void refreshUser()
+        setError('Your role can no longer change investigation limits.')
+      } else setError(errorText(err, 'Could not save the limits.'))
     } finally {
       setSavingLimits(false)
     }
@@ -99,7 +106,9 @@ export default function LimitsStep() {
 
   return (
     <div className="flex flex-col gap-4">
-      {profilesPhase === 'error' ? (
+      {profilesPhase === 'refused' ? (
+        <p className="text-sm text-tx-2">Investigation profiles not shown: your role can’t read them.</p>
+      ) : profilesPhase === 'error' ? (
         <p className="text-sm text-high">Could not read investigation profiles.</p>
       ) : (
         <div className="flex flex-col gap-3">

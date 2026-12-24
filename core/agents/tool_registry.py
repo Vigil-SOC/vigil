@@ -47,7 +47,11 @@ from core.cases.case_status import (
     status_change,
 )
 from core.cases.closure import (
+    CHALLENGE_TOOL,
+    ChallengeOpen,
+    ChallengeRefused,
     ClosedByKind,
+    ClosureCategory,
     ConclusionStands,
     FalsePositiveCause,
     false_positive_cause_value,
@@ -113,6 +117,9 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "create_case": "cases.write",
     "add_finding_to_case": "cases.write",
     "update_case": "cases.write",
+    # Any run that can read the case may challenge it (#7005): not a case write,
+    # so not held to its own case; tools_router still holds it to the Stop.
+    CHALLENGE_TOOL: "cases.read",
     "restrict_case": "cases.restrict",
     "change_case_readers": "cases.restrict",
     "add_resolution_step": "cases.write",
@@ -136,6 +143,10 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     FIND_INTEGRATION_TOOLS: "integrations.read",
 }
 
+
+# Own tools that take only a read permission and still write (#7005): every check
+# of "is this a write" holds them as writes (the Stop, a try, the write marks).
+READ_PERMISSION_WRITES = frozenset({CHALLENGE_TOOL})
 
 # Permissions that write to a case: a run may name only its own case (#6686).
 CASE_WRITES = frozenset({"cases.write", "cases.restrict"})
@@ -842,11 +853,27 @@ def conclusion_refusal(case_id: str, category: Optional[str] = None) -> Optional
     )
 
 
+# Vigil's own agent's close refused while a challenge is open (#7005). Read
+# before anything is written; close_case checks again under the lock.
+def challenge_refusal(case_id: str) -> Optional[Args]:
+    if current_claims() is None or not _data().is_using_database():
+        return None
+    from core.cases.closure import conclusion_author, open_challenge
+    from core.storage.models import CaseClosureInfo
+
+    with service_session() as session:
+        closure = session.get(CaseClosureInfo, case_id)
+        if open_challenge(closure) is None:
+            return None
+        exc = ChallengeOpen(closure.closure_category, conclusion_author(closure))
+    return conclusion_stands(exc)
+
+
 def conclusion_stands(exc: ConclusionStands) -> Args:
     """The refusal as a tool answers it."""
     return {
         "error": str(exc),
-        "code": "conclusion_stands",
+        "code": exc.code,
         "standing_conclusion": {
             "closure_category": exc.category,
             "closed_by": exc.author,
@@ -1052,6 +1079,9 @@ def update_case(
     # Only a person reopens over a person's conclusion (#7004).
     if change is StatusChange.REOPEN and (refusal := conclusion_refusal(case_id)):
         return refusal
+    # No agent closes while a challenge is open (#7005).
+    if change is StatusChange.CLOSE and (refusal := challenge_refusal(case_id)):
+        return refusal
     # Vigil's own agent (a run's or console chat's signed claims) says why it
     # reopens; an outside /mcp client may leave it out (#7003).
     if change is StatusChange.REOPEN and not reason and current_claims() is not None:
@@ -1234,6 +1264,93 @@ def update_case(
             else f"the title was not applied: {why}"
         )
     return result
+
+
+# Conclusions a challenge may name: unspecified concludes nothing.
+CHALLENGE_CONCLUSIONS = tuple(
+    c.value for c in ClosureCategory if c is not ClosureCategory.UNSPECIFIED
+)
+
+
+# A live run disputes a person's conclusion (#7005), on any case it reads: the one
+# write not held to its own case. An open challenge takes its evidence instead.
+def challenge_conclusion(
+    *,
+    case_id: str,
+    conclusion: str = "",
+    evidence: str = "",
+    finding_ids: Optional[list] = None,
+) -> Args:
+    claims = current_claims()
+    if (
+        claims is None
+        or not claims.run_id
+        or claims.agent_id == agent_principal_id(CHAT_PLUGIN_ID)
+    ):
+        return {
+            "error": "Only a live run challenges a person's conclusion; a person "
+            "disputes one in the console. Nothing was changed."
+        }
+    conclusion = str(conclusion or "").strip().lower()
+    evidence = str(evidence or "").strip()
+    missing = [
+        n for n, v in (("conclusion", conclusion), ("evidence", evidence)) if not v
+    ]
+    if missing:
+        return {
+            "error": f"Missing {' and '.join(missing)}: a challenge says the "
+            "conclusion you would reach and the evidence it rests on. Nothing was "
+            "changed.",
+            "code": "challenge_incomplete",
+            "missing": missing,
+        }
+    if conclusion not in CHALLENGE_CONCLUSIONS:
+        return {
+            "error": f"conclusion must be one of {', '.join(CHALLENGE_CONCLUSIONS)}, "
+            f"got {conclusion!r}. Nothing was changed.",
+            "code": "challenge_incomplete",
+        }
+    if not _reached().is_using_database():
+        return {"error": "Demo cases can't be challenged"}
+    # The case-read check: a case the run can't read is not there.
+    if _no_case(case_id):
+        raise no_such_case(case_id)
+    # Bounded: model text, stored on the case and its entry.
+    evidence = evidence[:4000]
+    ids = list(
+        dict.fromkeys(str(i).strip()[:100] for i in finding_ids or [] if str(i).strip())
+    )[:50]
+    from core.cases.case_workflow_service import CaseWorkflowService
+
+    try:
+        with service_session() as session:
+            done = CaseWorkflowService().challenge(
+                session,
+                case_id,
+                conclusion=ClosureCategory(conclusion),
+                evidence=evidence,
+                finding_ids=ids,
+                run_id=claims.run_id,
+            )
+    except ChallengeRefused as exc:
+        return {"error": exc.message, "code": exc.code}
+    if done is None:
+        raise no_such_case(case_id)
+    stood = done["challenge"].get("stood") or {}
+    said = (
+        "Raised a challenge"
+        if done["raised"]
+        else "Added your evidence to the challenge already open"
+    ) + (", and reopened the case" if done["reopened"] else "")
+    return {
+        "success": True,
+        "case_id": case_id,
+        "raised": done["raised"],
+        "reopened": done["reopened"],
+        "message": f"{said}. The person's conclusion stands "
+        f"({stood.get('category')}, by {done['author']}) until a "
+        "person answers it; no agent may close the case meanwhile.",
+    }
 
 
 def closed_refusal(exc: Any) -> Args:
@@ -2033,6 +2150,7 @@ _OWNED = frozenset(
         "create_case",
         "add_finding_to_case",
         "update_case",
+        CHALLENGE_TOOL,
         "add_resolution_step",
         "restrict_case",
         "change_case_readers",

@@ -43,6 +43,7 @@ MAX_RULE_LEVEL = 16
 _ELASTIC_STATUS = {
     "acknowledged": "acknowledged",
     "in_progress": "acknowledged",
+    "investigating": "acknowledged",
     "closed": "closed",
     "resolved": "closed",
     "open": "open",

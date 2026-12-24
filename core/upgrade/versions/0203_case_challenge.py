@@ -1,11 +1,11 @@
-"""A Slack member ID bound to an account (#7102).
+"""An agent's challenge to a person's conclusion (#7005).
 
 Chains after ``0202_case_alarm``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0203_user_slack_id"
+revision = "0203_case_challenge"
 down_revision = "0202_case_alarm"
 
 

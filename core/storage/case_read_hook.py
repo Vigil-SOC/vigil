@@ -39,3 +39,8 @@ def may_read_as(case: Any, principal_id: Any) -> bool:
 def read_clause() -> Any:
     """The same test as a SQL clause on ``cases``."""
     return _installed().case_read_clause()
+
+
+def reader_principal_id() -> Any:
+    """The caller's principal id, or None for Vigil's own work."""
+    return _installed().current_case_reader().principal_id

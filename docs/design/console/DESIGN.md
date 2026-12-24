@@ -12,7 +12,7 @@ The console's design system: vocabulary, the visual system, layout rules and the
 | — | Suggest only, Advise, Propose | Removed. Two tiers only. |
 | Alert | Trigger, detection, signal | Product term kept. Alerts are triaged into cases. |
 | Case | Incident, investigation, ticket | The unit of work. "Combined from N alerts". |
-| Explanation | Hypothesis | What the agents are testing. Statuses: forming, standing, weakened, ruled out, proven. |
+| Explanation | Hypothesis | What the agents are testing. Statuses: forming, standing, weakened, set aside, ruled out, proven. Set aside means the hunt stopped pursuing it; ruled out means it was recorded as disproved. |
 | Evidence row | Finding, IOC | One observation with source, tier, stance (supports / goes against / neither) and what it bears on. |
 | Checked | Queries, tool calls | Every question asked of a tool, with latency. |
 | Blind spot | Gap, missing telemetry | A question no source could answer. |

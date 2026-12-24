@@ -37,8 +37,8 @@ function statusWord(s: StatusRead): string {
 }
 
 export default function MedicScreen() {
-  const { hasPermission } = useAuth()
-  const { status, error, reload } = useStatus()
+  const { can } = useAuth()
+  const { status, error, refused, reload } = useStatus()
   const [params, setParams] = useSearchParams()
   const incidentId = params.get('incident')
   // the tab is in the URL; any other ?tab= reads as Incidents
@@ -49,7 +49,9 @@ export default function MedicScreen() {
   if (!status) {
     return (
       <div className="mdc-page">
-        {error
+        {refused
+          ? <EmptyState icon="info" title="Medic's status is not shown" body="Your role can't read Medic." />
+          : error
           ? <EmptyState error icon="alert" title="Couldn't load Medic's status" body={error === 'medic_off' ? undefined : 'Vigil could not read Medic’s status. Try again in a moment.'} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
           : <EmptyState loading icon="clock" title="Loading Medic…" />}
       </div>
@@ -109,7 +111,7 @@ export default function MedicScreen() {
         <EmptyState
           icon="info"
           title="Medic is off on this install."
-          body={hasPermission('medic.admin') ? <>Set <code>VIGIL_MEDIC_ENABLED=true</code> to turn it on (see docs/medic/enable.md).</> : undefined}
+          body={can('post /api/medic/fix-level') ? <>Set <code>VIGIL_MEDIC_ENABLED=true</code> to turn it on (see docs/medic/enable.md).</> : undefined}
         />
       ) : (
         <>

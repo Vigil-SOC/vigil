@@ -6,6 +6,8 @@ import { VigilLogo } from '../../shared/VigilLogo'
 import { feedbackHref, userInitials } from '../../shell/UserMenu'
 
 interface RailStep {
+  /** the step's place among all of setup's steps; the rail numbers only the ones shown */
+  index: number
   title: string
   sub: string
 }
@@ -56,11 +58,13 @@ export type RailMark = 'number' | 'tick' | 'warning'
 
 interface RailProps {
   steps: readonly RailStep[]
-  /** zero-based; -1 when no step is active (the done page) */
+  /** a step's index; -1 when no step is active (the done page) */
   active: number
+  /** by the step's own number, index + 1 */
   mark: (n: number) => RailMark
   onPick: (index: number) => void
-  onDemo: () => void
+  /** absent for someone who may not turn demo data on */
+  onDemo: (() => void) | null
   demoBusy: boolean
 }
 
@@ -69,14 +73,14 @@ export function Rail({ steps, active, mark, onPick, onDemo, demoBusy }: RailProp
     <aside className="su-rail" aria-label="Setup steps">
       <span className="su-rail-head">Set up Vigil</span>
       {steps.map((s, i) => {
-        const m = mark(i + 1)
+        const m = mark(s.index + 1)
         return (
           <button
             key={s.title}
             type="button"
-            className={`su-rail-item${i === active ? ' on' : ''}${m === 'tick' ? ' passed' : ''}${m === 'warning' ? ' warning' : ''}`}
-            aria-current={i === active ? 'step' : undefined}
-            onClick={() => onPick(i)}
+            className={`su-rail-item${s.index === active ? ' on' : ''}${m === 'tick' ? ' passed' : ''}${m === 'warning' ? ' warning' : ''}`}
+            aria-current={s.index === active ? 'step' : undefined}
+            onClick={() => onPick(s.index)}
           >
             <span className="su-rail-n">
               {m === 'tick' ? (
@@ -107,9 +111,11 @@ export function Rail({ steps, active, mark, onPick, onDemo, demoBusy }: RailProp
           what to connect.
         </p>
       </div>
-      <button type="button" className="su-demo" disabled={demoBusy} onClick={onDemo}>
-        Skip setup and look around with demo data
-      </button>
+      {onDemo && (
+        <button type="button" className="su-demo" disabled={demoBusy} onClick={onDemo}>
+          Skip setup and look around with demo data
+        </button>
+      )}
     </aside>
   )
 }

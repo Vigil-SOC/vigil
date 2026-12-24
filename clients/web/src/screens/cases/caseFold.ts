@@ -376,18 +376,18 @@ export function honestLine(): string {
 
 /** A status the word is fixed by; null when it reads off the bearing. One entry per status in
  *  services/agent/contracts/facts.json: a status added there fails the typecheck until it has one. */
-const STATUS_WORD: Record<HypothesisStatus, 'proven' | 'ruled out' | null> = {
+const STATUS_WORD: Record<HypothesisStatus, 'proven' | 'set aside' | 'ruled out' | null> = {
   active: null,
   proven: 'proven',
   handed_off: 'proven',
   disproven: 'ruled out',
-  parked: 'ruled out',
+  parked: 'set aside',
   inconclusive: null,
 }
 
-/** The design's word for a hypothesis: forming, standing, weakened, ruled out or proven, never a ledger status.
- *  A hand-off is proven with a next step; an abandoned explanation is ruled out; one the hunt ended on
- *  unresolved (inconclusive) still reads off its bearing, since unresolved is not cleared. A status this
+/** The design's word for a hypothesis: forming, standing, weakened, set aside, ruled out or proven, never a ledger status.
+ *  A hand-off is proven with a next step; an abandoned (parked) explanation is set aside, a disproven one ruled out;
+ *  one the hunt ended on unresolved (inconclusive) still reads off its bearing, since unresolved is not cleared. A status this
  *  build does not know, from a newer agent, reads as unrecognised with its raw word, never as a standing. */
 export function explanationWord(status: string, supports: number, weakens: number, unhunted = false): string {
   // Every subject was refused: the claim stays active but was never looked at, so no bearing is read off it.
@@ -406,6 +406,7 @@ export const EXPLANATION_TONE: Record<string, 'good' | 'fair' | 'ac' | 'muted'> 
   standing: 'good',
   weakened: 'fair',
   forming: 'ac',
+  'set aside': 'muted',
   'ruled out': 'muted',
 }
 
@@ -442,7 +443,7 @@ export function actionWords(token: string): string {
     case 'DEEPEN':
       return 'Dig deeper into the same lead'
     case 'ABANDON':
-      return 'Rule out an explanation'
+      return 'Set an explanation aside'
     case 'VALIDATE':
       return 'Check an explanation against the evidence'
     case 'CHECKPOINT':
@@ -1085,7 +1086,7 @@ export function stoppedRun(fold: RunFold | null, row: RunMeta | null = null): St
 /** A run that ended for good without failing: what it found, in one statement read off the ledger's own
  *  verdicts, and the open question it could not conclude past, when its reason names one. */
 export interface EndedRun {
-  /** "1 proven · 1 ruled out"; for a run that tests no explanations, its findings. */
+  /** "1 proven · 1 set aside"; for a run that tests no explanations, its findings. */
   line: string
   /** What follows the Idle pill: "hunt concluded, handed to IR", or "hunt concluded · " and the line. */
   reason: string
@@ -1099,7 +1100,7 @@ export interface EndedRun {
 // The termination predicate's refusal names the question it would not conclude past.
 const BLOCKED_BY = /\bopen question (q-[\w-]+)/
 
-const ENDED_ORDER = ['proven', 'standing', 'weakened', 'forming', 'ruled out']
+const ENDED_ORDER = ['proven', 'standing', 'weakened', 'forming', 'set aside', 'ruled out']
 
 export function endedRun(fold: RunFold | null, row: RunMeta | null = null): EndedRun | null {
   if (!fold) {

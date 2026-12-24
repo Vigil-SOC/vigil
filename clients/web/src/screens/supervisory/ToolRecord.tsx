@@ -3,6 +3,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import { spanText } from '../../shared/duration'
 import { InfoTip } from '../../shared/InfoTip'
 import api from '../../services/api'
+import { refusalOf } from '../../shared/decisionOffer'
 import type { ToolRecord, WorkflowTools } from './supervisoryTypes'
 
 const KIND_WORD: Record<string, string> = {
@@ -12,10 +13,12 @@ const KIND_WORD: Record<string, string> = {
   compose: 'Workflow',
 }
 
-/** GET /supervisory/tool-record, under platform.read rather than the page's ai_autonomy.read. */
+/** GET /supervisory/tool-record, under its own gate rather than the page's. */
 function useToolRecord(allowed: boolean) {
+  const { refreshUser } = useAuth()
   const [data, setData] = useState<ToolRecord | null>(null)
   const [failed, setFailed] = useState(false)
+  const [refused, setRefused] = useState(false)
   const gen = useRef(0)
   const load = useCallback(() => {
     if (!allowed) return
@@ -24,14 +27,19 @@ function useToolRecord(allowed: boolean) {
     api.get<ToolRecord>('/supervisory/tool-record').then(
       (r) => {
         if (mine !== gen.current) return
+        setRefused(false)
         if (Array.isArray(r.data?.workflows)) setData(r.data)
         else setFailed(true)
       },
-      () => { if (mine === gen.current) setFailed(true) },
+      (e) => {
+        if (mine !== gen.current) return
+        // refused: never "No answered runs"; the re-read takes the section's read away
+        if (refusalOf(e) === 'permission') { void refreshUser(); setRefused(true); setData(null) } else setFailed(true)
+      },
     )
-  }, [allowed])
+  }, [allowed, refreshUser])
   useEffect(load, [load])
-  return { data, failed, reload: load }
+  return { data, failed, refused, reload: load }
 }
 
 const num = (n: number | null) => (n === null ? '—' : String(n))
@@ -99,9 +107,10 @@ function Workflow({ w, earlyTurns }: { w: WorkflowTools; earlyTurns: number }) {
 
 /** Each workflow's tools: held, called, failed, cited and time. Independent of the supervisory model's state. */
 export function ToolRecordSection() {
-  const { hasPermission } = useAuth()
-  const allowed = hasPermission('platform.read')
-  const { data, failed, reload } = useToolRecord(allowed)
+  const { can } = useAuth()
+  const allowed = can('get /api/supervisory/tool-record')
+  const { data, failed, refused, reload } = useToolRecord(allowed)
+  const shown = allowed && !refused
   return (
     <section className="spv-card spv-side" aria-label="Tool record">
       <div className="spv-row">
@@ -114,9 +123,10 @@ export function ToolRecordSection() {
           align="end"
         />
       </div>
-      {!allowed && <p className="spv-quiet">Reading the tool record needs platform.read.</p>}
-      {allowed && !data && !failed && <p className="spv-quiet">Loading…</p>}
-      {allowed && failed && (
+      {refused && <p className="spv-quiet" role="status">The tool record is not shown: your role can’t read it.</p>}
+      {!allowed && !refused && <p className="spv-quiet">Reading the tool record needs access to read platform settings.</p>}
+      {shown && !data && !failed && <p className="spv-quiet">Loading…</p>}
+      {shown && failed && (
         <p className="spv-status-warn" role="alert">
           Couldn't read the tool record ·{' '}
           <button type="button" className="spv-link" onClick={reload}>Retry</button>

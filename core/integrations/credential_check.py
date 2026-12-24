@@ -148,6 +148,7 @@ async def _splunk(iid: Optional[str] = None) -> Outcome:
         password=config["password"],
         verify_ssl=config["verify_ssl"],
         ca_cert_path=config.get("ca_cert_path"),
+        integration_id=iid or SPLUNK.id,
     )
     try:
         # sync client: login, then GET /services/server/info

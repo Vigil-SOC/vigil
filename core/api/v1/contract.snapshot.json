@@ -1138,6 +1138,17 @@
             ],
             "title": "Conclusion"
           },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
           "ended_by": {
             "anyOf": [
               {
@@ -1165,6 +1176,22 @@
               }
             ],
             "title": "Ended How"
+          },
+          "followed_up_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Followed Up At"
+          },
+          "followed_up_late": {
+            "default": false,
+            "title": "Followed Up Late",
+            "type": "boolean"
           },
           "holder": {
             "anyOf": [
@@ -1198,6 +1225,50 @@
               }
             ],
             "title": "Owes"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owed",
+                  "sent",
+                  "failed",
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "page_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Error"
+          },
+          "paging_on": {
+            "default": false,
+            "title": "Paging On",
+            "type": "boolean"
+          },
+          "resolve_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolve Error"
           },
           "state": {
             "enum": [
@@ -3186,7 +3257,8 @@
                 "enum": [
                   "alarm",
                   "not_settled",
-                  "held_dismissal"
+                  "held_dismissal",
+                  "challenge"
                 ],
                 "type": "string"
               },
@@ -3975,6 +4047,27 @@
             },
             "title": "By Status",
             "type": "object"
+          },
+          "demo_mode": {
+            "default": false,
+            "title": "Demo Mode",
+            "type": "boolean"
+          },
+          "limited_to_teams": {
+            "default": false,
+            "title": "Limited To Teams",
+            "type": "boolean"
+          },
+          "open_cases": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Cases"
           },
           "restricted_not_counted": {
             "default": 0,
@@ -6074,7 +6167,8 @@
                 "enum": [
                   "alarm",
                   "not_settled",
-                  "held_dismissal"
+                  "held_dismissal",
+                  "challenge"
                 ],
                 "type": "string"
               },
@@ -6082,7 +6176,7 @@
                 "type": "null"
               }
             ],
-            "description": "Which wait an open_case run ending is: an alarm, a run that did not settle, or a held dismissal. Absent on an ask and on a demo case.",
+            "description": "Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, or an agent's open challenge to a person's conclusion. Absent on an ask, a demo case and a restricted placeholder.",
             "title": "Group"
           },
           "hypotheses": {

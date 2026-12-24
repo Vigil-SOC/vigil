@@ -15,13 +15,19 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, text
 
 from core.agents.attribution import note_child, note_terminal
+from core.agents.builtins import ORCHESTRATOR_ACTOR
 from core.agents.internal_auth import authorise_run
 from core.auth import tool_principal
 from core.auth.permissions import builtin_reader_request
 from core.auth.tool_principal import Claims
 from core.cases import case_alarm
 from core.cases.agent_closure import TITLE_EDITED, activity_actor
-from core.cases.closure import ClosureCategory, FalsePositiveCause
+from core.cases.closure import (
+    CHANNEL_AGENT,
+    CHANNEL_COOKIE,
+    ClosureCategory,
+    FalsePositiveCause,
+)
 from core.deps import provide_approvals, provide_mcp_registry, provide_workflow_runs
 from core.exceptions import CaseClosed
 from core.integrations.mcp.registry import MCPRegistry
@@ -527,6 +533,11 @@ def _deliver(
         approvals,
     )
 
+    # A hunt or adjudication that proved a hypothesis says so on its row (#7022),
+    # read once here from its record. Before the need step below, which reads it.
+    if update.outcome == "completed":
+        step("proven", _mark_proven, run_id, run_service)
+
     # The case the run was started from, so its report reaches the case rather than
     # living only in the run row. One an operator deleted is not recreated.
     origin = _origin_case(run_id, run_service)
@@ -599,6 +610,9 @@ def _deliver(
                 run_id,
                 conclusion=case_alarm.INVESTIGATED,
             )
+        # A lesser alarm, or a proven hypothesis, tells its case's owner or team once.
+        if update.outcome == "completed":
+            step("need", _tell_need, origin, run_id)
         # Only a run that reached its conclusion can dismiss its case.
         if update.outcome == "completed":
             step("retitle", _retitle_case, origin, run_id, update.title)
@@ -789,12 +803,30 @@ def _process_handoff(
     registry: Optional[MCPRegistry] = None,
 ) -> bool:
     """False when the handoff's case or its activity could not be filed."""
+    from core.storage.service import OPEN
+
     ok = True
+    # A case closed by the time the handoff arrives takes no root-cause run (a
+    # reopened one is not closed, and takes it as ever). Unread: as if open.
+    closer = _closed_by(origin) if origin else None
+    if closer == CHANNEL_COOKIE:
+        # A person closed it: the handoff is noted there and nothing starts.
+        ok = _record_handoff(origin, run_id, handoff, write=OPEN)
+        if start_rca and not _rca_exists(run_id, handoff, run_service):
+            _record_root_cause_not_started(origin, run_id, handoff, CASE_CLOSED)
+        return ok
+    if closer:
+        # Any other close: the handoff opens a case linked to the closed one, as an
+        # alert matching a closed case does. The hunt stays on its own case.
+        case_id = _open_case(run_id, handoff)
+        if case_id is None:
+            return False
+        ok = _link_handoff_case(case_id, origin, run_id)
     # A hunt that already has a case hands off onto it: one case for the presenter
     # to follow, and the root-cause run files back onto it.
-    if origin:
+    elif origin:
         ok = _record_handoff(origin, run_id, handoff)
-        case_id: Optional[str] = origin
+        case_id = origin
     else:
         opened = _open_case(run_id, handoff)
         ok = opened is not None
@@ -811,6 +843,51 @@ def _process_handoff(
         return ok
     _start_root_cause(run_id, handoff, case_id)
     return ok
+
+
+# Who closed the case, as its closure row says; None when it is open, reopened since
+# (the row outlives a reopen, so the status decides) or unreadable.
+def _closed_by(case_id: str) -> Optional[str]:
+    from core.cases.agent_closure import service_session
+    from core.storage.models import Case, CaseClosureInfo
+
+    try:
+        with service_session() as session:
+            row = session.execute(
+                select(Case.status, CaseClosureInfo.close_channel)
+                .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
+                .where(Case.case_id == case_id)
+            ).first()
+    except Exception:  # noqa: BLE001 - unread: the handoff goes as if it were open
+        logger.exception("could not read the status of case %s", case_id)
+        return None
+    # No closure row is no person's close.
+    return (row[1] or CHANNEL_AGENT) if row and row[0] == "closed" else None
+
+
+# Both ways, once: link_cases skips a direction already there, so a second arrival
+# adds nothing. The built-in reader, as intake's own link: the case may be restricted.
+def _link_handoff_case(new_id: str, closed_id: str, run_id: str) -> bool:
+    from core.auth.permissions import builtin_reader
+    from core.cases.case_records_service import link_cases
+    from core.storage.service import OPEN, in_database
+
+    try:
+        with builtin_reader(), get_db_manager().session_scope() as session:
+            link_cases(
+                in_database(session),
+                new_id,
+                closed_id,
+                relationship_type="related_to",
+                created_by=ORCHESTRATOR_ACTOR,
+                notes=f"Handed off by run {run_id} after this case was closed",
+                wait=True,
+                write=OPEN,
+            )
+        return True
+    except Exception:  # noqa: BLE001 - the next arrival links it again
+        logger.exception("could not link %s to closed case %s", new_id, closed_id)
+        return False
 
 
 # What a root-cause run needs that this deployment does not bind, read the way a
@@ -1139,6 +1216,41 @@ def _in_force(
     except Exception:  # noqa: BLE001 — unread, the ask goes to a person
         logger.exception("could not read whether %s on %s holds", action_type, target)
         return None
+
+
+# Marks the row when the run's record proved a hypothesis and handed none off, read on
+# the app's loop. A failed read raises: the delivery stays pending, nothing is guessed.
+def _mark_proven(run_id: str, run_service: WorkflowRunService) -> None:
+    from functools import partial
+
+    from anyio import from_thread
+
+    from core.agents.projections import read_projection
+    from core.response.approval_service import _HYPOTHESIS_KINDS, PROVEN_MARK
+    from core.response.completion_notice import _hypothesis_outcome
+
+    with get_db_manager().session_scope() as session:
+        kind = session.execute(
+            text(
+                "SELECT trigger_context->>'run_kind' FROM workflow_runs WHERE run_id = :r"
+            ),
+            {"r": run_id},
+        ).scalar()
+    if kind not in _HYPOTHESIS_KINDS:
+        return
+    projection = from_thread.run(partial(read_projection, run_id, strict=True))
+    # Only proven: a handoff already opened the confirmed attack's alarm.
+    if projection and _hypothesis_outcome(projection) == "a hypothesis was proven":
+        run_service.mark_ending(run_id, PROVEN_MARK)
+
+
+# Needs you's own read of the run: a lesser kind tells the case once (#7022).
+def _tell_need(case_id: str, run_id: str) -> None:
+    from core.response.approval_service import lesser_need
+
+    said = lesser_need(run_id)
+    if said:
+        case_alarm.tell(case_id, run_id, *said)
 
 
 # A vendor lookup's word for a target the act no longer holds on: a released
@@ -1805,12 +1917,22 @@ def _conclusion_held(
     case_id: str, category: ClosureCategory
 ) -> Optional[Dict[str, Any]]:
     """A person's conclusion standing on the case that this close's differs
-    from; None when none, or unread: the close checks again under the lock."""
+    from, or any while a challenge is open (``challenge``, #7005); None when
+    none, or unread: the close checks again under the lock."""
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import standing_conclusion
+    from core.cases.closure import conclusion_author, open_challenge
+    from core.storage.models import CaseClosureInfo
 
     try:
         with service_session() as session:
+            closure = session.get(CaseClosureInfo, case_id)
+            if open_challenge(closure) is not None:
+                return {
+                    "closure_category": closure.closure_category,
+                    "closed_by": conclusion_author(closure),
+                    "challenge": True,
+                }
             stands = standing_conclusion(session, case_id)
     except Exception:  # noqa: BLE001
         logger.exception("could not read the conclusion of case %s", case_id)
@@ -1827,17 +1949,29 @@ def _left_open_by_conclusion(
     stands: Dict[str, Any],
     quoted: Optional[Dict[str, Any]],
 ) -> None:
+    from core.cases.closure import CHALLENGE_TOOL
+
     standing = stands["closure_category"].replace("_", " ")
+    challenged = bool(stands.pop("challenge", False))
+    said = (
+        f"a challenge to a person's {standing}, by {stands['closed_by']}, is open "
+        "until a person answers it"
+        if challenged
+        else f"a person's conclusion stands: {standing}, by {stands['closed_by']}. "
+        f"An agent disputes it only with {CHALLENGE_TOOL}"
+    )
     _add_activity(
         case_id,
         "agent_run_left_open",
         f"Left open for a person: the investigation concluded {disposition}, "
-        f"and a person's conclusion stands: {standing}, by {stands['closed_by']}",
+        f"and {said}",
         {
             "run_id": run_id,
             "disposition": disposition,
             "closure_category": CLOSES[disposition][0].value,
-            "reason": "a person's conclusion stands",
+            "reason": (
+                "a challenge is open" if challenged else "a person's conclusion stands"
+            ),
             "standing_conclusion": stands,
             "step_score": quoted,
         },
@@ -1882,7 +2016,7 @@ def _close_by_run(
     from core.cases import person_edits
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import CaseWorkflowService
-    from core.cases.closure import ConclusionStands
+    from core.cases.closure import ChallengeOpen, ConclusionStands
     from core.storage.models import Case
     from core.storage.service import OPEN, case_for_write
 
@@ -1911,8 +2045,11 @@ def _close_by_run(
                     **({"false_positive_cause": cause.value} if cause else {}),
                 )
             except ConclusionStands as exc:
-                # A person's differing conclusion stands (#7004): nothing written.
+                # A person's differing conclusion stands (#7004), or a challenge
+                # is open (#7005): nothing written.
                 stood = {"closure_category": exc.category, "closed_by": exc.author}
+                if isinstance(exc, ChallengeOpen):
+                    stood["challenge"] = True
             else:
                 # In the close's own transaction: an entry of the close, not after it.
                 _add_activity(
@@ -2434,7 +2571,9 @@ def _filed(
 
 # Once per handoff.
 # False when it could not be written, for a delivery to try again.
-def _record_handoff(case_id: str, run_id: str, handoff: TerminalHandoff) -> bool:
+def _record_handoff(
+    case_id: str, run_id: str, handoff: TerminalHandoff, write: Optional[str] = None
+) -> bool:
     try:
         if not _filed(case_id, "agent_run_handoff", run_id, handoff):
             _add_activity(
@@ -2442,6 +2581,7 @@ def _record_handoff(case_id: str, run_id: str, handoff: TerminalHandoff) -> bool
                 "agent_run_handoff",
                 f"Handed off to incident response: {handoff.title}",
                 {"run_id": run_id, "handoff_id": handoff.case_id},
+                write=write,
             )
         # A handoff to incident response is a confirmed attack (#7019). Each
         # handoff is its own evidence; one already told sends nothing.
@@ -2466,20 +2606,31 @@ ROOT_CAUSE_NOT_STARTED = (
     "Root cause was not started: it needs a SIEM to search, and none is connected. "
     "Connect one, then run Root cause analysis on this case from Workflows."
 )
+# The reason in place of the unbound capabilities: a person closed the case.
+CASE_CLOSED = "case_closed"
+ROOT_CAUSE_NOT_STARTED_CLOSED = (
+    "Root cause was not started: a person closed this case before the hunt's "
+    "handoff arrived. Reopen the case, then run Root cause analysis on it from "
+    "Workflows."
+)
 
 
 # Once per handoff, like the handoff itself: the terminal re-carries it, finds no
 # root-cause run (none was started) and asks again.
 def _record_root_cause_not_started(
-    case_id: Optional[str], run_id: str, handoff: TerminalHandoff, unbound: List[str]
+    case_id: Optional[str], run_id: str, handoff: TerminalHandoff, unbound: Any
 ) -> None:
+    from core.storage.service import OPEN
+
+    # ``unbound``: the capabilities this deployment lacks, or CASE_CLOSED.
+    closed = unbound == CASE_CLOSED
     if not case_id:
         logger.warning(
             "root-cause run for handoff %s of %s not started (unbound: %s), and "
             "there is no case to say so on",
             handoff.case_id,
             run_id,
-            ", ".join(unbound),
+            unbound if isinstance(unbound, str) else ", ".join(unbound),
         )
         return
     try:
@@ -2488,8 +2639,18 @@ def _record_root_cause_not_started(
         _add_activity(
             case_id,
             "agent_run_root_cause_not_started",
-            ROOT_CAUSE_NOT_STARTED,
-            {"run_id": run_id, "handoff_id": handoff.case_id, "unbound": unbound},
+            ROOT_CAUSE_NOT_STARTED_CLOSED if closed else ROOT_CAUSE_NOT_STARTED,
+            (
+                {"run_id": run_id, "handoff_id": handoff.case_id, "reason": CASE_CLOSED}
+                if closed
+                else {
+                    "run_id": run_id,
+                    "handoff_id": handoff.case_id,
+                    "unbound": unbound,
+                }
+            ),
+            # Vigil's note about ending the work: never sealed (#6967).
+            write=OPEN,
         )
     except Exception:  # noqa: BLE001 — the handoff is filed either way
         logger.exception(

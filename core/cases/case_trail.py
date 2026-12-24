@@ -44,7 +44,11 @@ ACKNOWLEDGE = "case.acknowledge"
 HANDOFF_OVERDUE = "case.handoff.overdue"
 # A confirmed attack's alarm: opened, told, ended, reopened, a failed send (#7019).
 ALARM = "case.alarm"
+# A lesser alarm's one notice: told, nobody to tell, a failed send (#7022).
+NEED = "case.need"
 REOPEN = "case.reopen"
+# An agent's challenge to a person's conclusion: raised, or evidence added (#7005).
+CHALLENGE = "case.challenge"
 TASK = "case.task"
 TASK_UPDATE = "case.task.update"
 LINK = "case.link"

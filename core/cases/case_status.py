@@ -55,11 +55,18 @@ def record_status_change(
             closed_by=closed_by,
             by_model=by_model,
             take_ownership=take_ownership,
+            moved=True,
             reason=reason,
             authority=authority,
         )
     else:
-        workflow.reopen_case(session, case_id, reason, no_longer_holds=no_longer_holds)
+        workflow.reopen_case(
+            session,
+            case_id,
+            reason,
+            no_longer_holds=no_longer_holds,
+            reopened_by=closed_by,
+        )
 
 
 def record_created_closed(session: Session, case_id: str, *, closed_by: str) -> None:
