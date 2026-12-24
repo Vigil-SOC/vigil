@@ -1081,6 +1081,12 @@ def update_case(
 
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
+    # What lets this model close, read before the write takes the case's lock.
+    authority = None
+    if change is StatusChange.CLOSE:
+        from core.cases.case_workflow_service import close_authority_now
+
+        authority = close_authority_now()
     with service_session() if change else nullcontext() as session:
         if (updates or entries) and not data.append_to_case(
             case_id, entries, session=session, **updates
@@ -1095,12 +1101,16 @@ def update_case(
                 by_model=change is StatusChange.CLOSE,
                 take_ownership=assignee is None,
                 reason=reason,
+                authority=authority,
             )
     result: Args = {"success": True, "case_id": case_id}
     if reason and not change:
         result["reason_note"] = (
             f"the case was already {status}; the rest was saved and the reason "
             "was not recorded"
+            if status == case.get("status")
+            else "only a close or a reopen keeps a reason; the rest was saved "
+            "and the reason was not recorded"
         )
     if run_title:
         from core.workflows.run_bridge_router import _retitle_case

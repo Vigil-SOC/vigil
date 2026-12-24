@@ -121,7 +121,7 @@ def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
     flag_modified(target, "activities")
 
 
-def _authority(run_id: Optional[str]) -> Optional[dict]:
+def close_authority_now(run_id: Optional[str] = None) -> Optional[dict]:
     """What let this model close: the run's workflow tier, or the fleet's (#7003)."""
     from core.cases.agent_closure import run_agent
     from core.response.ceiling import close_authority
@@ -157,6 +157,7 @@ class CaseWorkflowService:
         reason: Optional[str] = None,
         run_id: Optional[str] = None,
         no_conclusion: bool = False,
+        authority: Optional[dict] = None,
     ):
         """Mark a case closed and record its closure metadata.
 
@@ -230,6 +231,8 @@ class CaseWorkflowService:
         determination records what it ``replaces``, read here from the locked
         row before it is overwritten. ``run_id`` is a run's own close, for the
         entry's authority; ``no_conclusion`` marks a case created closed.
+        ``authority`` is what let a model close, read by a caller before it
+        locked anything; else it is read here, before the case's lock.
         """
         if false_positive_cause is _CAUSE_OMITTED:
             stated_cause: object = _CAUSE_OMITTED
@@ -243,6 +246,9 @@ class CaseWorkflowService:
 
         # Through the gate, so every closer, Jira's included, holds the row: a
         # simultaneous close waits and then reads this one's closure.
+        # Read before the lock: the ceiling reads take connections of their own.
+        if by_model and authority is None:
+            authority = close_authority_now(run_id)
         case = case_for_write(session, case_id)
         if not isinstance(case, Case):
             return None
@@ -408,11 +414,11 @@ class CaseWorkflowService:
                 evidence_opened=closure.evidence_opened,
                 step_score=step_score,
                 channel=channel,
-                reason=reason or stated,
+                reason=(reason or "").strip() or stated,
                 replaces=replaces,
                 run_id=run_id,
                 no_conclusion=no_conclusion,
-                authority=_authority(run_id) if by_model else None,
+                authority=authority if by_model else None,
             )
             if determining and take_ownership:
                 self._take_on_close(session, case)

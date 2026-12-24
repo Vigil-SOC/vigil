@@ -35,6 +35,7 @@ def record_status_change(
     by_model: bool = False,
     take_ownership: bool = True,
     reason: Optional[str] = None,
+    authority: Optional[dict] = None,
 ) -> None:
     """Record a status edit's close with no category stated, or its reopen.
 
@@ -53,6 +54,7 @@ def record_status_change(
             by_model=by_model,
             take_ownership=take_ownership,
             reason=reason,
+            authority=authority,
         )
     else:
         workflow.reopen_case(session, case_id, reason)

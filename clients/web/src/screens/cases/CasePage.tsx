@@ -1570,6 +1570,10 @@ export function CasePage({
   // The list maps every status other than open/investigating to closed, so a
   // `new` case must not use that fallback while the detail read is in flight.
   const closed = combinedState === 'closed' || (phase === 'ready' && !combinedState && c?.status === 'closed')
+  // A reason typed for a close that has since ended (reopened elsewhere) is not carried to the next close.
+  useEffect(() => {
+    if (!closed) { setReopenWhy(null); setReopenWhyErr('') }
+  }, [closed])
   const workflowAgreement = latest ? agreement.find((row) => row.workflow_id === latest.workflow_id) : undefined
   const reviewable = canWrite && closure?.closed_by_kind === 'agent' && !assessed
   const pill = combinedState || (phase === 'loading' ? '…' : c?.status || '—')

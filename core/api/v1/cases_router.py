@@ -1198,8 +1198,13 @@ def update_case(
     if reason and not change:
         return {
             "success": True,
-            "reason_note": f"The case was already {case_data.status}; the rest "
-            "was saved and the reason was not recorded.",
+            "reason_note": (
+                f"The case was already {case_data.status}; the rest was saved "
+                "and the reason was not recorded."
+                if case_data.status == case.get("status")
+                else "Only a close or a reopen keeps a reason; the rest was saved "
+                "and the reason was not recorded."
+            ),
         }
     if reason and data_service.is_demo_mode():
         return {

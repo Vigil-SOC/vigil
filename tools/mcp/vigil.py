@@ -402,7 +402,7 @@ def update_case(
     """Update a case. Closing or reopening records the closure row.
 
     When you close or reopen it, say why in ``reason``: it goes on the case's
-    Record. A reason with no status change is refused."""
+    Record. A reason sent without a status is refused."""
     return _call(
         tool_registry.update_case,
         case_id=case_id,
