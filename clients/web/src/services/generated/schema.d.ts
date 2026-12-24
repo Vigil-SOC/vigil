@@ -13633,6 +13633,34 @@ export interface components {
             /** Unanswered By */
             unanswered_by?: string | null;
         };
+        /**
+         * ApprovalInForce
+         * @description Whether an act holds now, derived at each read from the row's own result and
+         *     last reading (#7012). Nothing is stored and no vendor is asked.
+         */
+        ApprovalInForce: {
+            /**
+             * At
+             * @description in_force: when Vigil last confirmed it. no_longer_in_force: when it was undone.
+             */
+            at?: string | null;
+            /**
+             * By
+             * @description no_longer_in_force: who undid it, when recorded.
+             */
+            by?: string | null;
+            /**
+             * State
+             * @description in_force: the tool confirmed it and nothing since says otherwise. no_longer_in_force: an undo the tool confirmed. cant_tell: Vigil has no reading that says (still running, no way to read it back, no recorded answer). not_applicable: nothing lasting, or the step was not carried out by Vigil.
+             * @enum {string}
+             */
+            state: "in_force" | "no_longer_in_force" | "cant_tell" | "not_applicable";
+            /**
+             * Words
+             * @description The answer in the words the console shows, with its time or reason.
+             */
+            words: string;
+        };
         /** ApprovalListResponse */
         ApprovalListResponse: {
             /** Actions */
@@ -20743,8 +20771,15 @@ export interface components {
             held: boolean;
             /** Idempotency Key */
             idempotency_key?: string | null;
+            /** @description Whether the act holds now. Absent on a restricted placeholder. */
+            in_force?: components["schemas"]["ApprovalInForce"] | null;
             /** Parameters */
             parameters?: unknown | null;
+            /**
+             * Permitted By
+             * @description What permitted the act: a person's acceptance, or the autonomy level and limits read when a run no person started released it. 'not recorded' on an older row; null before it is accepted, and on a restricted placeholder.
+             */
+            permitted_by?: string | null;
             /** Reason */
             reason?: string | null;
             /** Rejection Reason */

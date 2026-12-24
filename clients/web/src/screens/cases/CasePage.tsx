@@ -29,6 +29,7 @@ import { CaseRecommendations } from './CaseContainments'
 import { isCaseAskItem } from './caseAsks'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
 import { reviewWords } from '../../shared/review'
+import { rejectWords } from '../../shared/disposition'
 import { RunModal, type RunSeed } from '../workflows/WorkflowsScreen'
 import { Icon } from '../../shared/icons'
 import { useToast } from '../../shell/toast'
@@ -438,7 +439,7 @@ function RejectForm({ item, busy, onReject }: NeedProps) {
         onReject(item, text)
       }}
     >
-      <label htmlFor={`reject-${item.source_id}`}>Why? The reason goes back to the agents.</label>
+      <label htmlFor={`reject-${item.source_id}`}>{rejectWords(item.kind === 'checkpoint' || item.checkpoint_id?.trim() ? 'checkpoint' : item.containment ? 'containment' : 'other')}</label>
       <textarea
         id={`reject-${item.source_id}`}
         className="feedback-box"
