@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { refusalOf } from '../../shared/decisionOffer'
 import { timelineApi } from '../../services/api'
 import type { TimelineEvent, TimelineKind } from './attackData'
 import type { Phase } from '../cases/useCases'
@@ -24,6 +25,7 @@ export function useTimeline(start?: string, end?: string, enabled = true) {
   const [hasMore, setHasMore] = useState(false)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -66,6 +68,7 @@ export function useTimeline(start?: string, end?: string, enabled = true) {
       .catch((e) => {
         if (cancelled) return
         setError((e as { message?: string })?.message || 'Failed to load timeline')
+        setRefused(refusalOf(e) === 'permission')
         setPhase('error')
       })
     return () => {
@@ -73,5 +76,5 @@ export function useTimeline(start?: string, end?: string, enabled = true) {
     }
   }, [start, end, enabled, reloadKey])
 
-  return { events, hasMore, phase, error, reload }
+  return { events, hasMore, phase, error, refused, reload }
 }
