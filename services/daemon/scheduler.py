@@ -657,8 +657,9 @@ class TaskScheduler:
     async def _run_jira_readback(self):
         """Read back the Jira issues exported cases have (#6223)."""
         from core.cases.jira_readback import poll
+        from services.daemon.kev_hunts import orchestrator_on
 
-        read = await asyncio.to_thread(poll)
+        read = await asyncio.to_thread(poll, orchestrator_on)
         if read:
             logger.info("Read back %d Jira issue(s)", read)
 

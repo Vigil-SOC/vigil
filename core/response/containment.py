@@ -34,6 +34,7 @@ from core.response.approval_service import (
     ActionStatus,
     ApprovalService,
     PendingAction,
+    _at,
     runs_here,
     screen_actions,
     stored_reversibility,
@@ -676,7 +677,13 @@ async def _carry_out(
         )
     # A run no person started acts under the ceiling, and the trail says so.
     by = claims.username or CEILING_APPROVER
-    base = {"tool": tool, "vendor": vendor, "vendor_id": vendor_id, "run_by": by}
+    base = {
+        "tool": tool,
+        "vendor": vendor,
+        "vendor_id": vendor_id,
+        "run_by": by,
+        "permitted": await _permitted(action, claims),
+    }
     if error == STOPPED:
         # Stopped after the approval: held until a person releases it.
         held = await asyncio.to_thread(service.unclaim_run, action.action_id, True)
@@ -716,10 +723,132 @@ async def _carry_out(
     return await read_state(updated, registry)
 
 
+async def _permitted(action: PendingAction, claims) -> Dict[str, Any]:
+    """What lets this act go, kept on its result beside ``run_by`` (#7012): what its
+    approval recorded, else the person's acceptance, else the ceiling as it reads now.
+    """
+    from core.response.approval_service import accepted_by
+    from core.response.ceiling import autonomy_permit, read_ceiling
+
+    recorded = (action.parameters or {}).get("permitted")
+    if isinstance(recorded, dict) and recorded.get("text"):
+        return recorded
+    if claims.username:
+        return accepted_by(action.approved_by or claims.username)
+    try:
+        ceiling = await asyncio.to_thread(read_ceiling)
+        return await asyncio.to_thread(autonomy_permit, ceiling, claims.run_id)
+    except Exception:  # noqa: BLE001 — the act goes on; the row reads not recorded
+        logger.exception("ceiling not read for %s", action.action_id)
+        return {}
+
+
 def _confirms_undo(action: PendingAction, state: Optional[str]) -> bool:
     """An undo row whose act the tool reports done: the original, and the note,
     are recorded with it (#6884)."""
     return bool(_undoes(action)) and state == UNDONE_STATE.get(action.action_type)
+
+
+# Whether an act holds now (#7012), as ``standing_of`` answers it.
+IN_FORCE, NO_LONGER_IN_FORCE, CANT_TELL, DOESNT_APPLY = (
+    "in_force",
+    "no_longer_in_force",
+    "cant_tell",
+    "not_applicable",
+)
+
+
+def _utc(value: Any) -> str:
+    when = _at(value)
+    return when.strftime("%Y-%m-%d %H:%M UTC") if when else "an unknown time"
+
+
+def _standing(state: str, words: str, at: Any = None, by: Optional[str] = None):
+    return {"state": state, "words": words, "at": at, "by": by}
+
+
+def standing_of(action: PendingAction) -> Dict[str, Any]:
+    """Whether the act holds now, from its own row and last reading alone: nothing is
+    stored and no vendor is asked. ``state`` is in force (``at``: when Vigil last
+    confirmed it), no longer in force (``at`` and ``by``: when and who undid it),
+    can't tell, or doesn't apply, with ``words`` the console and agents both show.
+    Not ``in_force``, the lookup made before an act is proposed."""
+    kind, params = action.action_type, action.parameters or {}
+    result, attempt = action.execution_result or {}, action.attempt or {}
+    status = action.status
+    if kind not in DONE_STATE or params.get("undoes"):
+        return _standing(
+            DOESNT_APPLY, "Doesn't apply: this step leaves nothing in force"
+        )
+    if kind not in UNDONE_STATE:
+        return _standing(
+            DOESNT_APPLY, "Doesn't apply: a session revoke leaves nothing lasting"
+        )
+    if status == ActionStatus.PENDING.value:
+        return _standing(DOESNT_APPLY, "Doesn't apply yet: it has not been accepted")
+    if status in (ActionStatus.REJECTED.value, ActionStatus.NOT_TAKEN.value):
+        return _standing(DOESNT_APPLY, "Doesn't apply: it was not carried out")
+    if (
+        status == ActionStatus.ACCEPTED.value
+        or not action.can_carry_out
+        or attempt.get("carried_by", "vigil") != "vigil"
+    ):
+        return _standing(
+            DOESNT_APPLY,
+            "Vigil doesn't know: it doesn't carry this step out, so it can't see whether it holds",
+        )
+    state = result.get("state")
+    settled = status == ActionStatus.EXECUTED.value and state in (
+        DONE_STATE[kind],
+        UNDONE_STATE[kind],
+    )
+    if attempt.get("started") and not settled:
+        return _standing(
+            CANT_TELL,
+            f"Can't tell: the attempt set going {_utc(attempt.get('unanswered_at'))} has "
+            "no recorded answer, so Vigil can't tell whether it took effect",
+        )
+    if status == ActionStatus.APPROVED.value:
+        if action.held:
+            return _standing(CANT_TELL, "Can't tell yet: a stop is holding it")
+        if attempt.get("interrupted"):
+            return _standing(
+                DOESNT_APPLY, "Doesn't apply: it was approved and never sent"
+            )
+        return _standing(CANT_TELL, "Can't tell yet: the act is still in progress")
+    if status == ActionStatus.FAILED.value:
+        return _standing(DOESNT_APPLY, "Doesn't apply: the act failed")
+    if state == UNDONE_STATE[kind]:
+        at, by = result.get("undone_at"), result.get("undone_who")
+        return _standing(
+            NO_LONGER_IN_FORCE,
+            f"No longer in force since {_utc(at)}: {state} by {by or 'someone not recorded'}",
+            at,
+            by,
+        )
+    if state == REQUESTED:
+        return _standing(
+            CANT_TELL,
+            "Can't tell yet: the tool took the request and Vigil has not read it done",
+        )
+    if state != DONE_STATE[kind]:
+        return _standing(
+            CANT_TELL, f"Can't tell: the tool's last answer was {state or 'none'}"
+        )
+    entry = _entry(kind, result.get("vendor"))
+    if entry is None or not (entry["state_read"] or entry["lookup"]):
+        vendor = result.get("vendor")
+        why = (
+            f"{vendor} has no way to read it back"
+            if vendor
+            else "the row does not say which tool ran it"
+        )
+        return _standing(
+            CANT_TELL,
+            f"Can't tell: {why}. Vigil recorded the act {_utc(result.get('read_at') or action.executed_at)}",
+        )
+    at = result.get("read_at") or action.executed_at
+    return _standing(IN_FORCE, f"In force: Vigil last confirmed it {_utc(at)}", at)
 
 
 async def read_state(action: PendingAction, registry) -> PendingAction:
@@ -1109,7 +1238,11 @@ async def _release(
 ) -> PendingAction:
     from core.auth.principals import SYSTEM_PRINCIPAL_ID
     from core.auth.tool_principal import bound_claims
-    from core.response.ceiling import read_ceiling, unattended_refusal
+    from core.response.ceiling import (
+        autonomy_permit,
+        read_ceiling,
+        unattended_refusal,
+    )
     from core.response.reversals import PersonHold
 
     registry = await live_registry(registry)
@@ -1151,6 +1284,7 @@ async def _release(
             CEILING_APPROVER,
             SYSTEM_PRINCIPAL_ID,
             call,
+            permitted=await asyncio.to_thread(autonomy_permit, ceiling, claims.run_id),
         )
     if approved is None:
         return action
@@ -1236,7 +1370,7 @@ async def _release_fix(action: PendingAction, claims) -> PendingAction:
     lets that run take a reversible act; otherwise it waits for a person."""
     from core.auth.principals import SYSTEM_PRINCIPAL_ID
     from core.response import open_fix
-    from core.response.ceiling import read_ceiling
+    from core.response.ceiling import autonomy_permit, read_ceiling
 
     ceiling = await asyncio.to_thread(read_ceiling)
     why = "four-eyes is on" if ceiling.four_eyes else None
@@ -1252,6 +1386,7 @@ async def _release_fix(action: PendingAction, claims) -> PendingAction:
         action.action_id,
         CEILING_APPROVER,
         SYSTEM_PRINCIPAL_ID,
+        permitted=await asyncio.to_thread(autonomy_permit, ceiling, claims.run_id),
     )
     if approved is None:
         return action

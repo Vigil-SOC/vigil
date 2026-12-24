@@ -13633,6 +13633,34 @@ export interface components {
             /** Unanswered By */
             unanswered_by?: string | null;
         };
+        /**
+         * ApprovalInForce
+         * @description Whether an act holds now, derived at each read from the row's own result and
+         *     last reading (#7012). Nothing is stored and no vendor is asked.
+         */
+        ApprovalInForce: {
+            /**
+             * At
+             * @description in_force: when Vigil last confirmed it. no_longer_in_force: when it was undone.
+             */
+            at?: string | null;
+            /**
+             * By
+             * @description no_longer_in_force: who undid it, when recorded.
+             */
+            by?: string | null;
+            /**
+             * State
+             * @description in_force: the tool confirmed it and nothing since says otherwise. no_longer_in_force: an undo the tool confirmed. cant_tell: Vigil has no reading that says (still running, no way to read it back, no recorded answer). not_applicable: nothing lasting, or the step was not carried out by Vigil.
+             * @enum {string}
+             */
+            state: "in_force" | "no_longer_in_force" | "cant_tell" | "not_applicable";
+            /**
+             * Words
+             * @description The answer in the words the console shows, with its time or reason.
+             */
+            words: string;
+        };
         /** ApprovalListResponse */
         ApprovalListResponse: {
             /** Actions */
@@ -13875,7 +13903,10 @@ export interface components {
         };
         /** Body_attach_case_document_api_cases__case_id__attachments_post */
         Body_attach_case_document_api_cases__case_id__attachments_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Name */
             name?: string | null;
@@ -13887,7 +13918,10 @@ export interface components {
         };
         /** Body_import_detection_skill_api_detection_rules_detection_skill_import_post */
         Body_import_detection_skill_api_detection_rules_detection_skill_import_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Proven Event Ids */
             proven_event_ids?: string | null;
@@ -13901,7 +13935,10 @@ export interface components {
         };
         /** Body_import_list_api_session_policy_breached_list_post */
         Body_import_list_api_session_policy_breached_list_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_ingest_from_string_api_ingest_ingest_string_post */
@@ -13921,7 +13958,10 @@ export interface components {
         };
         /** Body_read_hunt_document_api_workflows_threat_hunt_document_post */
         Body_read_hunt_document_api_workflows_threat_hunt_document_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_and_ingest_file_api_ingest_upload_post */
@@ -13931,7 +13971,10 @@ export interface components {
              * @default finding
              */
             data_type: string;
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Format */
             format?: string | null;
@@ -13943,22 +13986,34 @@ export interface components {
         };
         /** Body_upload_api_kev_post */
         Body_upload_api_kev_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_skill_api_skills_upload_post */
         Body_upload_skill_api_skills_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_survey_api_deployment_survey_post */
         Body_upload_survey_api_deployment_survey_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_tickets_api_parallel_run__run_id__tickets_post */
         Body_upload_tickets_api_parallel_run__run_id__tickets_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /**
              * Source
@@ -20155,6 +20210,11 @@ export interface components {
              * @description Every case this item is on. A proposal several cases made is one item listing them all.
              */
             case_ids?: string[];
+            /**
+             * Case Title
+             * @description The title of case_id, when readable. Absent on caseless items and restricted placeholders.
+             */
+            case_title?: string | null;
             /** Checkpoint Class */
             checkpoint_class?: string | null;
             /**
@@ -20256,6 +20316,11 @@ export interface components {
         NeedsYouJira: {
             /** Issues */
             issues: components["schemas"]["NeedsYouJiraIssue"][];
+            /**
+             * Look
+             * @description Why no agent has looked at the resolution: automatic runs are off, a run was on the case, the case was looked at within the hour, a Parallel Run is on, Vigil could not check whether one is, or the queued look has not started.
+             */
+            look?: string | null;
             prepared: components["schemas"]["NeedsYouJiraClose"];
             /**
              * Unsettled
@@ -20753,8 +20818,15 @@ export interface components {
             held: boolean;
             /** Idempotency Key */
             idempotency_key?: string | null;
+            /** @description Whether the act holds now. Absent on a restricted placeholder. */
+            in_force?: components["schemas"]["ApprovalInForce"] | null;
             /** Parameters */
             parameters?: unknown | null;
+            /**
+             * Permitted By
+             * @description What permitted the act: a person's acceptance, or the autonomy level and limits read when a run no person started released it. 'not recorded' on an older row; null before it is accepted, and on a restricted placeholder.
+             */
+            permitted_by?: string | null;
             /** Reason */
             reason?: string | null;
             /** Rejection Reason */
@@ -24818,6 +24890,8 @@ export interface components {
             full_name?: string | null;
             /** Role Id */
             role_id?: string | null;
+            /** Slack User Id */
+            slack_user_id?: string | null;
         };
         /** UseCaseChange */
         UseCaseChange: {

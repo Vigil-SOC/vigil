@@ -102,7 +102,7 @@ def _offer() -> int:
         raise _Stop("the KEV hunts per day setting is 0")
     if not is_enabled(SCHEDULED_WORKFLOW):
         raise _Stop("the threat hunt workflow is off")
-    if not _orchestrator_on():
+    if not orchestrator_on():
         raise _Stop("the orchestrator's automatic runs are off")
     pairs = _ranked()
     if not pairs:
@@ -140,7 +140,7 @@ def _offer() -> int:
         raise _Stop("nothing is due: each served pair is covered by a hunt or held")
 
 
-def _orchestrator_on() -> bool:
+def orchestrator_on() -> bool:
     """The row the orchestrator syncs its switch from; no row is the startup config."""
     with unit_of_work() as session:
         row = session.get(SystemConfig, "orchestrator.settings")
