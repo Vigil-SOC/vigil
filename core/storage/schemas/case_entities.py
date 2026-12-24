@@ -94,6 +94,8 @@ class CaseCommentSchema(ORMSchema):
     is_deleted: Optional[bool] = None
     # Null for Vigil's own comments; "jira" for one read back from the issue.
     source: Optional[str] = None
+    # Added to a closed case: the time of the close it followed (#6965).
+    after_close: OptDateTime = None
     created_at: OptDateTime = None
     updated_at: OptDateTime = None
 

@@ -32,6 +32,7 @@ from core.cases.agent_closure import principal_for_username
 from core.exceptions import SOCError
 from core.integrations.mcp.surface import current_caller
 from core.storage.models import Case, CaseTask, Principal, Team, User
+from core.storage.service import case_held
 from core.time import utcnow
 
 PERSON_MUST = "A person must do this: adding readers or lifting a restriction widens who can read the case"
@@ -212,8 +213,12 @@ def _initial(
 
 
 def _stamp(
-    case: Case, readers: Optional[List[str]], teams: Optional[List[str]] = None
+    session: Session,
+    case: Case,
+    readers: Optional[List[str]],
+    teams: Optional[List[str]] = None,
 ) -> None:
+    case = case_held(session, case)  # each caller took it through the gate
     case.reader_principal_ids = readers or None
     case.reader_team_ids = teams or None
     case.updated_at = utcnow()
@@ -250,7 +255,7 @@ def restrict(
             "This case is already restricted: add or remove readers instead", 409
         )
     names, named_teams = _initial(session, case, readers, actor, teams)
-    _stamp(case, names, named_teams)
+    _stamp(session, case, names, named_teams)
     session.flush()
     case_trail.append_case(
         session,
@@ -292,7 +297,7 @@ def change_readers(
     if not (added or removed or added_teams or removed_teams):
         return result
     require_person(session, result, teams)
-    _stamp(case, result, teams)
+    _stamp(session, case, result, teams)
     session.flush()
     if added or added_teams:
         case_trail.append_case(
@@ -322,7 +327,7 @@ def lift(session: Session, case: Case, actor: Restricter) -> None:
         raise ReadersRefused("This case is not restricted", 409)
     if not actor.person_direct:
         raise ReadersRefused(PERSON_MUST, 403)
-    _stamp(case, None)
+    _stamp(session, case, None)
     session.flush()
     case_trail.append_case(
         session,
@@ -386,7 +391,7 @@ def merge_readers(
         if actor is None or not actor.person_direct:
             raise ReadersRefused(PERSON_MUST_MERGE, 403)
         _may_restrict(session, actor)
-        _stamp(target, mine + added, teams + added_teams)
+        _stamp(session, target, mine + added, teams + added_teams)
         session.flush()
         case_trail.append_case(
             session,
@@ -412,7 +417,7 @@ def merge_readers(
         _may_restrict(session, actor)
         readers = list(source.reader_principal_ids or [])
         source_teams = list(source.reader_team_ids or [])
-        _stamp(target, readers, source_teams)
+        _stamp(session, target, readers, source_teams)
         session.flush()
         case_trail.append_case(
             session,

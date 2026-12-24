@@ -408,6 +408,10 @@ def append_closure_block(
     ``settling`` is false for a merge onto a case that is already closed: that
     append does not mark the target's existing asks Not taken.
     """
+    from core.storage.service import case_for_write
+
+    # The close or merge calling this holds the case already.
+    case_for_write(session, case_id, wait=True)
     closure = session.get(CaseClosureInfo, case_id)
     if closure is None:
         return

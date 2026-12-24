@@ -1189,16 +1189,16 @@ def _named(session: Any, names: Optional[list]) -> Optional[list]:
 
 
 def _change_readers(case_id: str, change: Callable[[Any, Any, Any], Any]) -> Args:
-    from core.auth.permissions import may_read_case
     from core.cases.case_readers import ReadersRefused
     from core.storage.models import Case
+    from core.storage.service import case_for_write
 
     if not _data().is_using_database():
         return {"error": "Demo cases can't be restricted"}
     try:
         with service_session() as session:
-            case = session.get(Case, case_id, with_for_update=True)
-            if case is None or not may_read_case(case):
+            case = case_for_write(session, case_id)
+            if not isinstance(case, Case):
                 raise no_such_case(case_id)
             readers = change(session, case, _restricter(session))
             teams = list(case.reader_team_ids or [])

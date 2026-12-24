@@ -15,6 +15,9 @@ name: Erasure nightly
 # erased, an id listed twice (each named), or an emptyDir install that does not refuse.
 # On failure the list, both pods' logs and the pod placement are uploaded.
 #
+# The emptyDir release also carries the Helm leg of the hidden-identity leak check
+# (#6995, scripts/leak_check.py); nightly.yml's egress job carries the Compose leg.
+#
 # Only what the API needs runs: the backend (built from Dockerfile.backend and loaded
 # into kind), the chart's Postgres and Redis. No Medic, daemon, workers or Bifrost.
 # The RWX storage is the runner's own kernel NFS server, exported to the nodes;
@@ -145,6 +148,8 @@ jobs:
             postgresPassword: "$(openssl rand -hex 12)"
             vigilAppPassword: "$(openssl rand -hex 12)"
             jwtSecretKey: "$(openssl rand -hex 24)"
+            # The leak check's agent leg calls /internal/tools/invoke with it.
+            agentInternalToken: "$(openssl rand -hex 24)"
           EOF
           # Two backend pods can never share a node.
           cat > "$CHART/spread.yaml" <<'EOF'
@@ -322,6 +327,7 @@ jobs:
       # The same install on default values (a per-pod emptyDir), in its own namespace:
       # there is no shared place for the list, so an erasure must refuse and say what to change.
       - name: An emptyDir install refuses an erasure
+        id: ephemeral
         run: |
           set -euo pipefail
           kubectl create namespace ephemeral
@@ -340,6 +346,18 @@ jobs:
           cat "$WORK/refused.json"; echo
           [[ $status == 400 && $(jq -r .detail "$WORK/refused.json") == "$want" ]] \
             || { echo "::error::an emptyDir install answered HTTP $status, not the refusal: $want"; exit 1; }
+
+      # Hidden identities (#6995), on a Helm install: a hidden-identity person walks
+      # every route and sees no seeded real value; every uncovered route refuses them.
+      # scripts/leak_check.py runs in the backend pod; the image is this checkout's,
+      # so is the route table. Bootstrap and an admin are not needed: it seeds itself.
+      - name: Hidden-identity leak check
+        # Also when the refusal itself failed: the release is installed by then.
+        if: always() && steps.ephemeral.outcome != 'skipped'
+        run: |
+          python3 scripts/leak_check.py \
+            --table clients/web/src/services/generated/permissions.generated.ts \
+            -- kubectl -n ephemeral exec -i deploy/ephemeral-vigil-backend --
 
       - name: Pod placement, logs and the list
         if: failure()
