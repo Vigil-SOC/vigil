@@ -328,6 +328,7 @@ class SplunkService:
         verify_ssl: bool = True,
         ca_cert_path: Optional[str] = None,
         token: Optional[str] = None,
+        integration_id: str = "splunk",
     ):
         """
         Initialize Splunk service.
@@ -341,6 +342,7 @@ class SplunkService:
                 default store (ignored when verify_ssl is False)
             token: Splunk authentication token, sent as a Bearer header; when
                 set, username and password are never posted
+            integration_id: whose saved proxy to use (an instance's, #5353)
         """
         self.server_url = server_url.rstrip("/")
         self.username = username
@@ -349,6 +351,7 @@ class SplunkService:
         self.ca_cert_path = ca_cert_path or None
         self.token = token or None
         self._token_refused = False
+        self.integration_id = integration_id
         self._session: Optional[httpx.Client] = None
         self.session_key: Optional[str] = None
         self.last_status: Optional[int] = None
@@ -387,7 +390,7 @@ class SplunkService:
                 headers["Authorization"] = f"Bearer {self.token}"
             self._session = httpx.Client(
                 verify=tls_verify(self.verify_ssl, self.ca_cert_path),
-                proxy=integration_proxy("splunk"),
+                proxy=integration_proxy(self.integration_id),
                 timeout=DEFAULT_TIMEOUT,
                 follow_redirects=_FOLLOW_REDIRECTS,
                 # Checked on every hop, so a redirect cannot reach a refused address.
@@ -852,10 +855,13 @@ def saved_search_key(entry: Dict) -> str:
     return f"{key}@{acl.get('owner')}" if acl.get("sharing") == "user" else key
 
 
-def service_from(config: Mapping[str, Any]) -> SplunkService:
+def service_from(
+    config: Mapping[str, Any], integration_id: str = "splunk"
+) -> SplunkService:
     """The one way to build a client from the splunk integration's resolved config.
 
-    A saved token wins over a username and password.
+    A saved token wins over a username and password. ``integration_id`` names
+    whose saved proxy to use (an instance's, #5353).
     """
     verify = True if config.get("verify_ssl") is None else config["verify_ssl"]
     return SplunkService(
@@ -865,4 +871,5 @@ def service_from(config: Mapping[str, Any]) -> SplunkService:
         verify_ssl=verify,
         ca_cert_path=config.get("ca_cert_path"),
         token=config.get("token"),
+        integration_id=integration_id,
     )

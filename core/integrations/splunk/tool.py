@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 # Spawned as ``python3 core/integrations/splunk/tool.py`` with a narrowed env, so
 # the repo root is not on sys.path and PYTHONPATH is not forwarded. Add it here so
@@ -38,6 +39,20 @@ from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.splunk.descriptor import SPLUNK, splunk_missing
 
 logger = logging.getLogger(__name__)
+
+
+def _instance_id() -> Optional[str]:
+    """This server's instance id (#5353, ``splunk-emea``), None on the base server."""
+    try:
+        from core.integrations.integration_bridge_service import base_of
+
+        named = os.environ.get("VIGIL_INTEGRATION_ID")  # noqa: ENV001 - set per server
+        return named if named and base_of(named) == SPLUNK.id else None
+    except Exception:  # noqa: BLE001 - read as the base, as resolve() would
+        return None
+
+
+INSTANCE = _instance_id()
 SPL_TEMPLATES = {
     "failed login": "index=* (failed OR failure) (login OR logon) | stats count by src_ip, user | sort -count",
     "powershell": "index=* sourcetype=WinEventLog:Security EventCode=4688 powershell.exe | table _time, Computer, User, CommandLine",
@@ -61,7 +76,7 @@ def get_splunk_service():
     try:
         from core.integrations.splunk.client import service_from
 
-        config = resolve(SPLUNK)
+        config = resolve(SPLUNK, INSTANCE)
         # A way to sign in, not just the URL: a URL alone builds a client whose
         # every search fails at auth, which reads as "search failed" rather than
         # "not configured".
@@ -71,7 +86,7 @@ def get_splunk_service():
             # call. Field names only, never what was found.
             logger.debug("Splunk not configured: missing %s", ", ".join(absent))
             return None
-        return service_from(config)
+        return service_from(config, INSTANCE or SPLUNK.id)
     except Exception as exc:  # noqa: BLE001
         # A DB, decrypt or descriptor failure must not read as "not configured":
         # that silence is how #1113 went undiagnosed. The class name only: a
@@ -436,10 +451,30 @@ def _scope_note(splunk) -> str:
     return note
 
 
+def _which_splunk() -> str:
+    """On an instance, which Splunk its tools search, so an agent offered two
+    can tell them apart. The base server's descriptions stay as they were."""
+    if not INSTANCE:
+        return ""
+    try:
+        url = resolve(SPLUNK, INSTANCE).get("server_url")
+    except Exception:  # noqa: BLE001 - the name alone still tells them apart
+        url = None
+    if url:  # never a user:password@ an operator may have typed into it
+        parts = urlsplit(str(url))
+        url = parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl()
+    at = f" at {url}" if url else ""
+    return (
+        f"Searches the Splunk instance {INSTANCE}{at} only, not the other "
+        "connected Splunk deployments."
+    )
+
+
 async def handle_list_tools():
     # Blocking REST and search reads: off the MCP loop, as handle_call_tool's search.
     telemetry = await asyncio.to_thread(_telemetry_summary)
-    return [
+    which = await asyncio.to_thread(_which_splunk)
+    tools = [
         types.Tool(
             name="splunk_generate_spl",
             description="Generate SPL from natural language",
@@ -510,6 +545,11 @@ async def handle_list_tools():
             },
         ),
     ]
+    if which:
+        for tool in tools:
+            if tool.name != "splunk_generate_spl":  # reaches no Splunk
+                tool.description = f"{which}\n{tool.description}"
+    return tools
 
 
 async def handle_call_tool(name: str, arguments: dict | None):

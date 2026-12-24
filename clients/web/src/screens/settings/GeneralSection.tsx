@@ -6,6 +6,7 @@ import { stepUpDetailOf } from '../../services/stepUp'
 import { notificationService } from '../../services/notifications'
 import { useAuth } from '../../contexts/AuthContext'
 import { useGeneralSettings } from './useSettings'
+import { notifyCasesChanged } from '../cases/useCases'
 import { AccessNote, CHANGES_PLATFORM, useWriteFailure } from './access'
 import type { SectionProps } from './types'
 
@@ -89,6 +90,7 @@ export default function GeneralSection({ notify }: SectionProps) {
         notify('ok', count != null ? `Cleared ${count} investigations.` : 'All investigations cleared.')
       } else if (clearAction === 'cases') {
         const res = await casesApi.deleteAll()
+        notifyCasesChanged()
         const count = res.data.deleted
         const kept = res.data.restricted_kept ?? 0
         notify(
@@ -108,6 +110,8 @@ export default function GeneralSection({ notify }: SectionProps) {
           try {
             await clear()
             cleared.push(label)
+            // the cases are gone even if a later step fails
+            if (label === 'cases') notifyCasesChanged()
           } catch (e) {
             // Stop here: a refused or cancelled investigations step must not
             // go on to delete cases and findings. A missing permission re-reads the person.

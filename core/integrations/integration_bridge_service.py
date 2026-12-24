@@ -172,10 +172,6 @@ def instances_allowed(base: str) -> Tuple[bool, Optional[str]]:
         if descriptor.instances:
             return True, None  # launches nothing: an instance is a config row
         return False, f"{base} has no catalogue server"
-    if base == "splunk":
-        # Its federation source (alert collection) takes no instance, so a
-        # second one would copy splunk-selfhosted and never collect.
-        return False, f"{base}'s alert collection takes no second instance"
     server = launched_server(base)
     if server is None:
         if all("url" in entries[n] for n in servers):

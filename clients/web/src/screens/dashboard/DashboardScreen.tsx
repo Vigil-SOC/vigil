@@ -4,6 +4,7 @@ import ipaddr from 'ipaddr.js'
 import { Icon } from '../../shared/icons'
 import { Pie, Hbars } from '../../shared/charts'
 import { useFindings, useDashboardKpis } from './useFindings'
+import { refreshOpenCases, useOpenCases } from '../../shared/openCases'
 import type { Finding } from '../../data/data'
 import { formatFindingScore } from '../../data/mappers'
 import { useAttack, type LayerVerdict } from './useAttack'
@@ -104,6 +105,9 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   const { rows, total, phase, error, refused, reload, staleAsOf } = useFindings(exView)
   const partial = phase === 'ready' && total > rows.length
   const { kpis, phase: kpiPhase, reload: reloadKpis } = useDashboardKpis()
+  // the case count is its own read: it loads, fails and shows its notice apart from the findings figures
+  const cases = useOpenCases()
+  useEffect(() => { refreshOpenCases() }, [])
   const [initialPreferences] = useState(loadFindingsViewPreferences)
   const [query, setQuery] = useState('')
   const [range, setRange] = useState<DateRange>(EMPTY_RANGE)
@@ -265,26 +269,38 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   const refresh = () => {
     reload()
     reloadKpis()
+    refreshOpenCases()
   }
 
   const kpi = (n: number | undefined) => (n === undefined ? NDASH : String(n))
   const fk = kpis?.findings ?? undefined
-  const ck = kpis?.cases ?? undefined
-  // the halves whose read was refused, by name
-  const kpiRefused = [kpis?.findings === null && 'Findings', kpis?.cases === null && 'Case'].filter(Boolean).join(' and ')
+  // what the case card says under its number; nothing for someone who can't read cases
+  const caseNote = cases.noAccess
+    ? 'You don’t have access to cases.'
+    : cases.count === null
+      ? ' '
+      : [
+          cases.limitedToTeams ? 'covers your teams' : 'not closed',
+          cases.hidden > 0 ? `${cases.hidden.toLocaleString()} restricted not counted (any team or state)` : '',
+        ].filter(Boolean).join(' · ')
+  // a failed read names the figures it is about
+  const notices = [
+    kpiPhase === 'error' ? `Findings figures are ${kpis ? 'out of date' : 'unavailable'}.` : '',
+    cases.failed && !cases.noAccess ? `The open cases figure is ${cases.count !== null ? 'out of date' : 'unavailable'}.` : '',
+  ].filter(Boolean)
 
   return (
     <>
-      {kpiRefused && (
+      {kpis?.findings === null && (
         <div className="exclusions-banner" role="status">
           <Icon name="lock" size={14} />
-          {kpiRefused} totals not shown: your role can’t read them.
+          Findings totals not shown: your role can’t read them.
         </div>
       )}
-      {kpiPhase === 'error' && (
+      {notices.length > 0 && (
         <div className="exclusions-banner" role="status">
           <Icon name="refresh" size={14} />
-          {kpis ? 'Dashboard totals are out of date.' : 'Dashboard totals are unavailable.'} Retrying automatically.
+          {notices.join(' ')} Retrying automatically.
         </div>
       )}
       <div className="grid grid-cols-4 border-b border-line">
@@ -294,9 +310,9 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
           <span className="text-xs text-tx-faint">{fk ? `${fk.critical} critical · ${fk.high} high` : ' '}</span>
         </div>
         <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0">
-          <span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Active Cases</span>
-          <div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{kpi(ck?.total)}</span></div>
-          <span className="text-xs text-tx-faint [overflow-wrap:anywhere]">{ck ? `${ck.open} open · ${ck.investigating} investigating${ck.hidden > 0 ? ` · ${ck.hidden} restricted not counted` : ''}` : ' '}</span>
+          <span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Open cases</span>
+          <div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{cases.count === null ? NDASH : cases.count.toLocaleString()}</span></div>
+          <span className="text-xs text-tx-faint [overflow-wrap:anywhere]">{caseNote}</span>
         </div>
         <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0">
           <span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Critical Alerts</span>

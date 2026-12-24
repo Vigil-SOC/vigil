@@ -115,9 +115,11 @@ function FunctionTile({ f }: { f: FunctionEvidence }) {
 }
 
 export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) {
-  const { hasPermission } = useAuth()
-  const canWrite = hasPermission('ai_autonomy.write')
-  const { data, error, reload, dismiss, apply, settle, undo } = useSupervisory()
+  const { can } = useAuth()
+  const mayApply = can('post /api/supervisory/suggestions/{suggestion_id}/apply')
+  const mayDismiss = can('post /api/supervisory/suggestions/{suggestion_id}/dismiss')
+  const mayUndo = can('post /api/supervisory/history/{history_id}/undo')
+  const { data, error, refused, reload, dismiss, apply, settle, undo } = useSupervisory()
   // suggestion id → its apply, while the card still offers Undo
   const [applied, setApplied] = useState<Record<string, HistoryEntry>>({})
   const timers = useRef(new Map<string, number>())
@@ -178,7 +180,9 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
   if (!data) {
     return (
       <div className="spv-page">
-        {error
+        {refused
+          ? <EmptyState icon="info" title="Proposed calibrations are not shown" body="Your role can’t read AI autonomy settings." />
+          : error
           ? <EmptyState error icon="alert" title="Couldn't load Proposed calibrations" body="Vigil could not read its suggestions. Try again in a moment." primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />
           : <EmptyState loading icon="clock" title="Loading Proposed calibrations…" />}
       </div>
@@ -232,7 +236,9 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
                 s={s}
                 expanded={expanded === s.id}
                 onToggle={() => setExpanded(expanded === s.id ? null : s.id)}
-                canWrite={canWrite}
+                canApply={mayApply}
+                canDismiss={mayDismiss}
+                canUndo={mayUndo}
                 applied={applied[s.id] ?? null}
                 onApply={() => applyIt(s)}
                 onUndo={() => undoIt(applied[s.id])}
@@ -256,7 +262,7 @@ export default function SupervisoryScreen({ go, openCase }: ConsoleScreenProps) 
         <aside className="spv-aside">
           <CoveragePanel items={coverage} />
           <FailuresPanel failures={data.failures} />
-          <HistoryPanel items={data.history} canUndo={canWrite} onUndo={undoIt} openSuggestion={openSuggestion} />
+          <HistoryPanel items={data.history} canUndo={mayUndo} onUndo={undoIt} openSuggestion={openSuggestion} />
           <TrackRecordPanel items={data.track_record ?? []} />
           <SettingsPanel items={data.settings} />
           <LearnsPanel days={data.learns_from.days} items={data.learns_from.items} />

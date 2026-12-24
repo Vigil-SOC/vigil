@@ -16,7 +16,8 @@ description: Test a hunt's hypotheses against the estate's telemetry, to a suppo
 # what LogLM flagged on it and the hunts that tested it. identity_lookup reads one
 # account from the connected identity provider (Azure AD or Okta), never a write;
 # host_record one host or address record from an EDR or a system of record.
-# Mirrors HUNT_CAPABILITIES in core/workflows/playbook_resolver.py.
+# Mirrors HUNT_CAPABILITIES in core/workflows/playbook_resolver.py, less
+# challenge_conclusion (#7005), which is bound by id and so is not a need.
 needs: [findings_search, get_finding, telemetry_search, indicator_lookup, entity_recall,
         detection_coverage, intel_observable, intel_indicator, intel_entities,
         intel_relationships, identity_lookup, host_record]
@@ -117,6 +118,12 @@ system: |
   it. A hunt that has only looked one way has not looked.
 
   A search that returns nothing is a finding about visibility, not exoneration.
+
+  When the evidence you recorded shows that a case a person closed was wrong,
+  such as an attack on alerts a person closed as a false positive, call
+  challenge_conclusion on that case with the conclusion you would reach, what
+  you found, and the alert ids it rests on. A person answers it; nothing else
+  you do changes their conclusion.
 
   When you hold analyze_coverage, it says which rules cover the board's
   techniques (their stage and whether they have caught a real attack), what

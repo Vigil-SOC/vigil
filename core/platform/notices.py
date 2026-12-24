@@ -326,14 +326,16 @@ def _record_mail_failed(
     trail that is refusing must not make this fail again through the alert
     notice's own email.
     """
-    alarm = kind == "case_alarm" and isinstance(case_id, str)
+    # A lesser alarm's notice (#7022) goes on its case's record as its own action.
+    on_case = {"case_alarm": "case.alarm", "case_need": "case.need"}.get(kind)
+    alarm = on_case is not None and isinstance(case_id, str)
     try:
         with get_db_manager().session_scope() as session:
             if trail.in_use(session):
                 trail.append(
                     session,
                     {
-                        trail.ACTION: "case.alarm" if alarm else "notice.email_failed",
+                        trail.ACTION: on_case if alarm else "notice.email_failed",
                         trail.ACTOR: trail.SYSTEM,
                         **(
                             {"case_id": case_id, "event": "email_failed"}
@@ -485,6 +487,34 @@ def end_notices(session: Session, ids: List[int], line: str) -> None:
         row.message = f"{row.message}\n{line}"
         if not row.is_read:
             row.is_read, row.read_at = True, now
+
+
+def join_unread(
+    session: Session, principal_id: str, kind: str, case_id: str, line: str, run_id
+) -> bool:
+    """Add ``line`` to this person's unread ``kind`` notice about ``case_id``, noting
+    ``run_id`` in its ``runs``, and return True; False when there is none. Nothing is
+    mailed. A confirmed attack's notice is never joined (#7022)."""
+    if kind == "case_alarm":
+        return False
+    row = (
+        _own_notices(session, principal_id)
+        .filter(
+            CaseNotification.notification_type == kind,
+            CaseNotification.is_read.is_(False),
+            CaseNotification.notification_metadata["case_id"].astext == case_id,
+        )
+        .order_by(CaseNotification.created_at.desc())
+        .with_for_update()
+        .first()
+    )
+    if row is None:
+        return False
+    meta = dict(row.notification_metadata or {})
+    meta["runs"] = [*(meta.get("runs") or []), run_id]
+    row.message = f"{row.message}\n{line}"
+    row.notification_metadata = meta
+    return True
 
 
 def mark_read(user: User, ids: Optional[List[int]] = None) -> Dict[str, Any]:

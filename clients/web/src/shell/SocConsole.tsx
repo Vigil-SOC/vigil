@@ -5,7 +5,7 @@ import '../../../../docs/design/console/tokens/tokens.css'
 import '../styles.css'
 import './shell.css'
 import { useAuth } from '../contexts/AuthContext'
-import { approvalsApi, authApi, autonomyApi, casesApi, configApi, consoleApi, integrationHealthApi, mcpApi } from '../services/api'
+import { approvalsApi, authApi, autonomyApi, configApi, consoleApi, integrationHealthApi, mcpApi } from '../services/api'
 import { Icon } from '../shared/icons'
 import { InfoTip } from '../shared/InfoTip'
 import { anyActs } from '../shared/autonomy'
@@ -58,6 +58,7 @@ import {
 import SettingsScreen from '../screens/settings/SettingsScreen'
 import { AUTONOMY_CHANGED, DEMO_MODE_CHANGED } from '../screens/settings/useSettings'
 import { ROUTABILITY_CHANGED } from '../screens/settings/routabilityChanged'
+import { openCasesText, refreshOpenCases, resetOpenCases, useOpenCases } from '../shared/openCases'
 import NotFoundScreen from '../screens/notfound/NotFoundScreen'
 import OverviewScreen from '../screens/overview/OverviewScreen'
 import TriageScreen from '../screens/triage/TriageScreen'
@@ -257,7 +258,7 @@ function SocConsoleInner() {
 
   useDesktopNotifications()
   const [needsYou, setNeedsYou] = useState(0)
-  const [openCases, setOpenCases] = useState(0)
+  const openCases = useOpenCases()
 
   const openChat = useCallback((prompt?: string, options?: { document?: SeedDocument; agent?: ChatAgent; conversationId?: string }) => {
     setChatOpen(true)
@@ -364,21 +365,15 @@ function SocConsoleInner() {
         .catch(() => {
           /* keep the previous count */
         })
-      // the Cases badge counts open cases, the same rule as the Cases screen's "All open" chip
-      casesApi
-        .getSummary()
-        .then((res) => {
-          if (live) setOpenCases(res.data.total - (res.data.by_status.closed ?? 0))
-        })
-        .catch(() => {
-          /* keep the previous count */
-        })
+      // the Cases badge counts the open cases in the list Cases opens on for this person
+      refreshOpenCases()
     }
     pollNeedsYou()
     const stop = pollWhileVisible(pollNeedsYou, 20_000)
     return () => {
       live = false
       stop()
+      resetOpenCases()
     }
   }, [])
 
@@ -607,10 +602,12 @@ function SocConsoleInner() {
   // inMenu: a More row, which carries its page's description and never goes icons-only
   const navButton = (item: NavItem, inMenu = false) => {
     const [icon, label, key] = item
-    const count = key === 'home' ? needsYou : key === 'cases' ? openCases : 0
+    // Cases: the badge stops at 99+ and stays blank for zero or unread; the words say which, and what it covers
+    const count = key === 'home' ? needsYou : key === 'cases' ? openCases.count ?? 0 : 0
+    const casesText = key === 'cases' ? openCasesText(openCases) : ''
     const active = valid && key === current
     const bare = iconsOnly && !inMenu
-    const desc = inMenu ? titles[key]?.[1] : ''
+    const desc = inMenu ? [titles[key]?.[1], casesText].filter(Boolean).join(' · ') : ''
     return (
       // a router link, so the screen can open in a new tab and the base path is kept
       <Link
@@ -619,8 +616,8 @@ function SocConsoleInner() {
         role={inMenu ? 'menuitem' : undefined}
         className={`vg-nav-btn${active ? ' active' : ''}${desc ? ' has-desc' : ''}`}
         aria-current={active ? 'page' : undefined}
-        title={inMenu ? undefined : label}
-        aria-label={count ? `${label} (${count} ${key === 'cases' ? 'open' : 'waiting'})` : label}
+        title={inMenu ? undefined : casesText ? `${label}: ${casesText}` : label}
+        aria-label={casesText ? `${label} (${casesText})` : count ? `${label} (${count} waiting)` : label}
         onClick={() => setMoreOpen(false)}
       >
         {/* icons-only: Home's count becomes a dot on the icon, Cases' is dropped */}

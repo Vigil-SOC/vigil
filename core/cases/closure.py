@@ -10,7 +10,7 @@ edited.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Mapping, Sequence
+from typing import Mapping, Optional, Sequence
 
 # No repo imports there, so no cycle back into memory.
 from core.memory.recall_contract import VerdictOutcome
@@ -151,16 +151,65 @@ def conclusion_author(closure) -> str:
     return (closure.closed_by_text or closure.closed_by or "a person").strip()
 
 
+# The one agent tool that disputes a person's conclusion (#7005).
+CHALLENGE_TOOL = "challenge_conclusion"
+
+
 class ConclusionStands(Exception):
     """A close or reopen by Vigil's own agent refused: a person's conclusion stands."""
 
-    def __init__(self, category: str, author: str, *, reopen: bool = False):
+    code = "conclusion_stands"
+
+    def __init__(
+        self,
+        category: str,
+        author: str,
+        *,
+        reopen: bool = False,
+        message: Optional[str] = None,
+    ):
         self.category, self.author = category, author
         act = "reopen the case or change it" if reopen else "change it"
         super().__init__(
-            f"A person's conclusion stands on this case: {category}, by {author}. "
-            f"Only a person can {act}. Nothing was changed."
+            message
+            or f"A person's conclusion stands on this case: {category}, by {author}. "
+            f"Only a person can {act}. If your evidence says otherwise, call "
+            f"{CHALLENGE_TOOL} with the conclusion you would reach and that "
+            "evidence: it reopens the case with your challenge for a person to "
+            "answer. Nothing was changed."
         )
+
+
+class ChallengeOpen(ConclusionStands):
+    """Any agent's close refused while a challenge on the case is open (#7005)."""
+
+    code = "challenge_open"
+
+    def __init__(self, category: str, author: str):
+        super().__init__(
+            category,
+            author,
+            message=f"A challenge to a person's conclusion on this case ({category}, "
+            f"by {author}) is open, so no agent may close the case until a person "
+            f"answers it. Add any new evidence with {CHALLENGE_TOOL}. Nothing was "
+            "changed.",
+        )
+
+
+class ChallengeRefused(Exception):
+    """A challenge refused before anything is written, with what to do instead."""
+
+    def __init__(self, message: str, code: str):
+        super().__init__(message)
+        self.message, self.code = message, code
+
+
+def open_challenge(closure) -> Optional[dict]:
+    """The challenge on this closure row while no person has answered it (#7005)."""
+    challenge = getattr(closure, "challenge", None)
+    if not isinstance(challenge, dict) or challenge.get("answered"):
+        return None
+    return challenge
 
 
 def closure_says_real(category: str | None) -> bool | None:
@@ -180,7 +229,10 @@ __all__: Sequence[str] = (
     "CHANNEL_AGENT",
     "CHANNEL_COOKIE",
     "CHANNEL_JIRA",
+    "CHALLENGE_TOOL",
     "CLOSURE_OUTCOMES",
+    "ChallengeOpen",
+    "ChallengeRefused",
     "ClosedByKind",
     "ClosureCategory",
     "ConclusionStands",
@@ -190,6 +242,7 @@ __all__: Sequence[str] = (
     "closure_says_real",
     "conclusion_author",
     "false_positive_cause_value",
+    "open_challenge",
     "person_concluded",
     "trust_word",
 )

@@ -23,7 +23,12 @@ from core.federation.contract import (
     register_adapter,
 )
 from core.integrations._base.config import resolve
-from core.integrations._base.ids import EXTERNAL_ID_MAX, FINDING_ID_MAX, fit_id
+from core.integrations._base.ids import (
+    EXTERNAL_ID_MAX,
+    FINDING_ID_MAX,
+    fit_id,
+    instance_prefix,
+)
 from core.integrations.splunk.descriptor import SPLUNK
 from core.time import utcnow
 
@@ -54,13 +59,15 @@ _SEVERITY_MAP = {
 
 
 class SplunkAdapter:
-    name = "splunk"
-
-    def __init__(self) -> None:
+    def __init__(self, instance: Optional[str] = None) -> None:
+        # An instance (#5353) is its own source: its id names the source,
+        # its findings' data_source and the label in their ids.
+        self._instance = instance
+        self.name = self.integration_id = instance or "splunk"
         self._service = None
 
     def is_configured(self) -> bool:
-        return is_integration_enabled("splunk")
+        return is_integration_enabled(self.integration_id)
 
     def default_interval(self) -> int:
         return 300  # 5 min — SIEM cadence
@@ -75,8 +82,8 @@ class SplunkAdapter:
         # A configured source whose service cannot be built is failing, not
         # empty: let the error reach the runner so the cursor is kept.
         # resolve() reads the password from the secrets store; unset fields are None.
-        cfg = resolve(SPLUNK)
-        self._service = service_from(cfg)
+        cfg = resolve(SPLUNK, self.integration_id)
+        self._service = service_from(cfg, self.integration_id)
         return self._service
 
     async def fetch(
@@ -138,7 +145,7 @@ class SplunkAdapter:
         events = events[:max_items]
         findings = []
         for event in events:
-            f = _splunk_event_to_finding(event)
+            f = _splunk_event_to_finding(event, self._instance)
             if f is not None:
                 findings.append(f)
 
@@ -157,7 +164,9 @@ class SplunkAdapter:
         return FetchResult(findings=findings, cursor=cursor_out or fresh_cursor())
 
 
-def _splunk_event_to_finding(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _splunk_event_to_finding(
+    event: Dict[str, Any], instance: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
     # The notable's own id first: `_cd` addresses one copy of the event in the
     # index, so a notable stored in two buckets would become two findings (#6684).
     raw_id = str(
@@ -168,7 +177,7 @@ def _splunk_event_to_finding(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         or uuid.uuid4().hex
     )
     external_id = fit_id("", raw_id, EXTERNAL_ID_MAX)
-    finding_id = fit_id("splunk-", raw_id, FINDING_ID_MAX)
+    finding_id = fit_id(instance_prefix("splunk-", instance), raw_id, FINDING_ID_MAX)
 
     severity_raw = (event.get("urgency") or event.get("severity") or "medium").lower()
     severity = _SEVERITY_MAP.get(severity_raw, "medium")
@@ -194,7 +203,7 @@ def _splunk_event_to_finding(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     return {
         "finding_id": finding_id,
-        "data_source": "splunk",
+        "data_source": instance or "splunk",
         "external_id": external_id,
         "timestamp": event.get("_time") or utcnow().isoformat(),
         "severity": severity,
@@ -307,8 +316,9 @@ def _warn_unreadable(event: Dict[str, Any], fields: List[str]) -> None:
     )
 
 
-def _factory() -> FederationAdapter:
-    return SplunkAdapter()
+def _factory(instance: Optional[str] = None) -> FederationAdapter:
+    """The base source, or with ``instance`` that instance's own source (#5353)."""
+    return SplunkAdapter(instance)
 
 
-register_adapter(SplunkAdapter.name, _factory)
+register_adapter("splunk", _factory)

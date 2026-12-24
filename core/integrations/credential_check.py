@@ -145,7 +145,7 @@ async def _splunk(iid: Optional[str] = None) -> Outcome:
         return False, f"Missing {', '.join(absent)} (or a token)"
     if absent:
         return _absent(absent)
-    service = service_from(config)
+    service = service_from(config, iid or SPLUNK.id)
     try:
         # sync client: login (none with a token), then GET /services/server/info
         return await asyncio.to_thread(service.test_connection)

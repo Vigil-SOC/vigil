@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useAuth } from '../../contexts/AuthContext'
 import api from '../../services/api'
+import { refusalOf } from '../../shared/decisionOffer'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import type { DecisionRecord, FeedbackBody, FixLevel, FixLevelName, IncidentDetail, IncidentPage, PackState, SensorList, StatusRead } from './medicTypes'
 
@@ -26,6 +28,21 @@ export const problemCode = (e: unknown): string => problemBody(e).code?.toString
 /** `reason` on a passed-through refusal, or '' when the body has none. */
 export const problemReason = (e: unknown): string => problemBody(e).reason?.toString() ?? ''
 
+/** A read the server refused for a missing permission: re-read who the person is, once, and stop asking. */
+function useRefused() {
+  const { refreshUser } = useAuth()
+  const [refused, setRefused] = useState(false)
+  const told = useRef(false)
+  const refuse = useCallback((e: unknown) => {
+    if (refusalOf(e) !== 'permission') return false
+    if (!told.current) { told.current = true; void refreshUser() }
+    setRefused(true)
+    return true
+  }, [refreshUser])
+  const clear = useCallback(() => { told.current = false; setRefused(false) }, [])
+  return { refused, refuse, clear }
+}
+
 /** Calls `fn` every 30 s while the page is visible, and once more when it becomes visible again. */
 function useVisiblePoll(fn: () => void, on: boolean) {
   const latest = useRef(fn)
@@ -40,17 +57,23 @@ function useVisiblePoll(fn: () => void, on: boolean) {
 export function useStatus() {
   const [status, setStatus] = useState<StatusRead | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const { refused, refuse, clear } = useRefused()
   const gen = useRef(0)
   const load = useCallback(() => {
     const mine = ++gen.current
     api.get<StatusRead>('/medic/status').then(
-      (r) => { if (mine === gen.current) { setStatus(r.data); setError(null) } },
-      (e) => { if (mine === gen.current) setError(problemCode(e) || 'network') },
+      (r) => { if (mine === gen.current) { setStatus(r.data); setError(null); clear() } },
+      (e) => {
+        if (mine !== gen.current) return
+        // a refused read shows no stale status: the screen says it was refused instead
+        if (refuse(e)) setStatus(null)
+        setError(problemCode(e) || 'network')
+      },
     )
-  }, [])
+  }, [refuse, clear])
   useEffect(load, [load])
-  useVisiblePoll(load, true)
-  return { status, error, reload: load }
+  useVisiblePoll(load, !refused)
+  return { status, error, refused, reload: load }
 }
 
 /** GET /api/medic/sensors: every sensor, not paginated. Polled while visible; a failed read keeps the last good list and `failedSince` says since when. */
@@ -59,6 +82,7 @@ export function useSensors(enabled: boolean) {
   const [phase, setPhase] = useState<Phase>('loading')
   const [failedSince, setFailedSince] = useState<number | null>(null)
   const [lastGood, setLastGood] = useState<number | null>(null)
+  const { refused, refuse, clear } = useRefused()
   const gen = useRef(0)
   const load = useCallback(() => {
     const mine = ++gen.current
@@ -72,17 +96,19 @@ export function useSensors(enabled: boolean) {
         setPhase('ready')
         setFailedSince(null)
         setLastGood(Date.now())
+        clear()
       },
-      () => {
+      (e) => {
         if (mine !== gen.current) return
+        if (refuse(e)) { setList(null); setFailedSince(null); setPhase('error'); return }
         setFailedSince((t) => t ?? Date.now())
         setPhase((p) => (p === 'ready' ? p : 'error'))
       },
     )
-  }, [])
+  }, [refuse, clear])
   useEffect(() => { if (enabled) load() }, [enabled, load])
-  useVisiblePoll(load, enabled)
-  return { list, phase, failedSince, lastGood, reload: load }
+  useVisiblePoll(load, enabled && !refused)
+  return { list, phase, failedSince, lastGood, refused, reload: load }
 }
 
 export interface IncidentFilters {
@@ -105,6 +131,7 @@ export function useIncidents(filters: IncidentFilters, enabled: boolean) {
   const pages = useRef(1)
   const gen = useRef(0)
   const paging = useRef(false)
+  const { refused, refuse, clear } = useRefused()
   const key = `${filters.state}|${filters.lane}|${filters.unrated}`
 
   const read = useCallback(async (upTo: number) => {
@@ -130,12 +157,15 @@ export function useIncidents(filters: IncidentFilters, enabled: boolean) {
       setPhase('ready')
       setFailedSince(null)
       setLastGood(Date.now())
-    } catch {
+      clear()
+    } catch (e) {
       if (mine !== gen.current) return
+      // refused: no list at all, never "No incidents"
+      if (refuse(e)) { setPage(null); setFailedSince(null); setPhase('error'); return }
       setFailedSince((t) => t ?? Date.now())
       setPhase((p) => (p === 'ready' ? p : 'error'))
     }
-  }, [filters.state, filters.lane, filters.unrated])
+  }, [filters.state, filters.lane, filters.unrated, refuse, clear])
 
   // a new filter starts over; the list on screen is for the old one until the first read lands
   useEffect(() => {
@@ -145,7 +175,7 @@ export function useIncidents(filters: IncidentFilters, enabled: boolean) {
     setPage(null)
     read(1)
   }, [key, enabled, read])
-  useVisiblePoll(() => { if (!paging.current) read(pages.current) }, enabled)
+  useVisiblePoll(() => { if (!paging.current) read(pages.current) }, enabled && !refused)
 
   const loadMore = useCallback(() => {
     setMore(true)
@@ -153,7 +183,7 @@ export function useIncidents(filters: IncidentFilters, enabled: boolean) {
     read(pages.current + 1).finally(() => { paging.current = false; setMore(false) })
   }, [read])
 
-  return { page, phase, failedSince, lastGood, more, loadMore, reload: () => read(pages.current) }
+  return { page, phase, failedSince, lastGood, more, refused, loadMore, reload: () => read(pages.current) }
 }
 
 /** One incident's summary and opened record, and every decision record about it, following the cursor to the end. */
@@ -162,6 +192,7 @@ export function useIncidentDetail(id: string, enabled: boolean) {
   const [records, setRecords] = useState<DecisionRecord[]>([])
   const [phase, setPhase] = useState<Phase>('loading')
   const [code, setCode] = useState('')
+  const { refused, refuse, clear } = useRefused()
   const gen = useRef(0)
 
   const read = useCallback(async () => {
@@ -183,23 +214,26 @@ export function useIncidentDetail(id: string, enabled: boolean) {
       setRecords(all)
       setPhase('ready')
       setCode('')
+      clear()
     } catch (e) {
       if (mine !== gen.current) return
+      if (refuse(e)) { setDetail(null); setRecords([]); setPhase('error'); return }
       setCode(problemCode(e))
       if (problemCode(e) === 'not_found') setDetail(null)
       setPhase((p) => (p === 'ready' && problemCode(e) !== 'not_found' ? p : 'error'))
     }
-  }, [id])
+  }, [id, refuse, clear])
 
   useEffect(() => {
     if (!enabled) return
+    clear()
     setPhase('loading')
     setDetail(null)
     setRecords([])
     read()
-  }, [read, enabled])
-  useVisiblePoll(read, enabled)
-  return { detail, records, phase, code, reload: read }
+  }, [read, enabled, clear])
+  useVisiblePoll(read, enabled && !refused)
+  return { detail, records, phase, code, refused, reload: read }
 }
 
 /** POST /api/medic/incidents/{id}/feedback: the stored record. The admin is the session's, so the body names no user. */
@@ -224,6 +258,7 @@ export function usePack(enabled: boolean) {
   const [pack, setPack] = useState<PackState | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [unavailable, setUnavailable] = useState(false)
+  const { refused, refuse, clear } = useRefused()
   const gen = useRef(0)
   const load = useCallback(async (): Promise<PackState | null> => {
     const mine = ++gen.current
@@ -234,18 +269,20 @@ export function usePack(enabled: boolean) {
       setPack(data)
       setPhase('ready')
       setUnavailable(false)
+      clear()
       return data
     } catch (e) {
       if (mine !== gen.current) return null
+      if (refuse(e)) { setPack(null); setPhase('error'); return null }
       if (packProblem(e).code === 'pack_unavailable') { setUnavailable(true); setPack(null); setPhase('ready') } else setPhase((p) => (p === 'ready' ? p : 'error'))
       return null
     }
-  }, [])
+  }, [refuse, clear])
   useEffect(() => { if (enabled) load() }, [enabled, load])
-  useVisiblePoll(load, enabled)
+  useVisiblePoll(load, enabled && !refused)
   // a write's own answer is the truth; it replaces whatever an older read left
   const set = useCallback((p: PackState) => { gen.current++; setPack(p); setPhase('ready'); setUnavailable(false) }, [])
-  return { pack, phase, unavailable, reload: load, set }
+  return { pack, phase, unavailable, refused, reload: load, set }
 }
 
 /** The pack writes. Each waits for Medic's next cycle (up to about 20 s) and is never retried; the answer is the new PackState. */

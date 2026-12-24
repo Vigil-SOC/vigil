@@ -1732,8 +1732,9 @@ def close_case(
             the false-positive reason, root cause, executive summary and notes.
 
     Where a person's conclusion stands, Vigil's own agent may close only with
-    the same category; another is refused. Any other caller's close is accepted
-    and the person's conclusion stands, named in ``standing_conclusion``.
+    the same category; another is refused, as is any close of its while a
+    challenge is open. Any other caller's close is accepted and the person's
+    conclusion stands, named in ``standing_conclusion``.
 
     Example:
         close_case("case-123", "resolved",
@@ -1779,6 +1780,9 @@ def close_case(
         # Vigil's own agent closes over a person's conclusion only with the
         # same one, or none (#7004); before the autonomy check leaves it open.
         if refusal := tool_registry.conclusion_refusal(case_id, category.value):
+            return jdump(refusal)
+        # Nor while a challenge is open, whatever it concludes (#7005).
+        if refusal := tool_registry.challenge_refusal(case_id):
             return jdump(refusal)
         # After the arguments are checked, before anything is written. A
         # re-close of a closed case is held too, with no "left open" activity.

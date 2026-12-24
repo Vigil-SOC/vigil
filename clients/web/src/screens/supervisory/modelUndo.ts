@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import { autonomyApi, type ModelChangePreview } from '../../services/api'
 import type { HistoryEntry } from './supervisoryTypes'
 
@@ -18,6 +20,7 @@ function backWords(p: ModelChangePreview, to: string): { text: string; drops: bo
 }
 
 function detail(e: unknown): string {
+  if (refusalOf(e) === 'permission') return "your role can't read it"
   const d = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
   return typeof d === 'string' && d ? d : 'no reason given'
 }
@@ -27,6 +30,7 @@ function detail(e: unknown): string {
  * `ask` reads the preview the first time and runs `undo` the second; any other key undoes at once.
  */
 export function useModelUndo(entry: HistoryEntry | null) {
+  const { refreshUser } = useAuth()
   const [preview, setPreview] = useState<{ text: string; drops: boolean } | null>(null)
   const [asking, setAsking] = useState(false)
   const isModel = !!entry && entry.key.startsWith('model.')
@@ -39,7 +43,8 @@ export function useModelUndo(entry: HistoryEntry | null) {
       const p = (await autonomyApi.previewModelChange(component, entry.from.slice(0, slash), entry.from.slice(slash + 1))).data
       setPreview(backWords(p, entry.from))
     } catch (e) {
-      // 403 without ai_autonomy.read, 503 when it can't be judged: the undo still goes ahead on a second click
+      if (refusalOf(e) === 'permission') void refreshUser()
+      // a refused read, 503 when it can't be judged: the undo still goes ahead on a second click
       setPreview({ text: `The preview of going back is unavailable (${detail(e)}). The server still judges the change after the undo.`, drops: false })
     } finally {
       setAsking(false)

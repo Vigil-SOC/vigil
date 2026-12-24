@@ -6,7 +6,7 @@ from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
-from core.cases import case_readers, case_trail
+from core.cases import case_readers, case_trail, elastic_alert_sync
 from core.cases.agent_closure import (
     activity_actor,
     actor_identity,
@@ -29,18 +29,21 @@ from core.cases.closure import (
     CHANNEL_JIRA,
     REASON_GIVEN,
     REASON_NONE,
+    ChallengeOpen,
+    ChallengeRefused,
     ClosureCategory,
     ConclusionStands,
     closed_by_person,
     conclusion_author,
     false_positive_cause_value,
+    open_challenge,
     person_concluded,
     trust_word,
 )
 from core.cases.closure_block import append_closure_block
 from core.exceptions import NotFoundError
 from core.storage.models import Case, CaseTask, User
-from core.storage.service import DECISION, EDIT, OPEN, case_for_write
+from core.storage.service import DECISION, EDIT, OPEN, append_to_case, case_for_write
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -194,6 +197,7 @@ class CaseWorkflowService:
         by_model: bool = False,
         take_ownership: bool = True,
         step_score: Optional[dict] = None,
+        moved: Optional[bool] = None,
         write: Optional[str] = None,
         reason: Optional[str] = None,
         run_id: Optional[str] = None,
@@ -227,6 +231,10 @@ class CaseWorkflowService:
         accepted -- the cookie wins when a bearer is also present. A bearer
         token, an MCP credential, a verified tool principal, an unset caller,
         and the dev-mode bypass are ``agent``.
+
+        Once this commits, the case's Elastic alerts are closed too (#6895), when
+        the case moved from open to closed. ``moved`` is for a caller that wrote
+        the status before this call (a status edit): True says it did move.
 
         **An unstated close never overwrites a standing determination.** A
         status edit closes with ``unspecified``, which is not a determination,
@@ -330,12 +338,17 @@ class CaseWorkflowService:
         )
         if overridden and own_agent(run_id):
             raise ConclusionStands(closure.closure_category, conclusion_author(closure))
+        # No agent closes while a challenge waits on a person (#7005), whatever it
+        # concludes. A merge's close (off the trail) and outside callers are not refused.
+        if on_trail and own_agent(run_id) and open_challenge(closure):
+            raise ChallengeOpen(closure.closure_category, conclusion_author(closure))
         if closed_by_person(channel):
             from core.response.ceiling import drop_after_commit
 
             # A person's closure can take a workflow under its floor (#3624).
             drop_after_commit(session)
 
+        moved = case.status != "closed" if moved is None else moved
         case.status = "closed"
 
         # The branch that writes the category and the channel. An unspecified
@@ -500,6 +513,9 @@ class CaseWorkflowService:
         # including a close that leaves a standing determination (#6483).
         settle_for_close(session, case_id, closing_person() or actor_text, principal)
         append_closure_block(session, case_id)
+        # A merge's close holds no alerts: its findings moved before it.
+        if moved:
+            elastic_alert_sync.queue(session, case_id, closed_by)
         return closure
 
     @staticmethod
@@ -547,6 +563,8 @@ class CaseWorkflowService:
         reason: Optional[str] = None,
         *,
         no_longer_holds: bool = False,
+        challenge: bool = False,
+        reopened_by: Optional[str] = None,
     ) -> None:
         """Retract what closing the Case determined, keeping what it wrote.
 
@@ -566,8 +584,11 @@ class CaseWorkflowService:
         **A person's conclusion is kept** (#7004): its category, closer and
         standing reason stay on the open case unless a person reopening says
         it ``no_longer_holds``. Vigil's own agent may not reopen over one
-        (``ConclusionStands``, before anything is written). The entry says
-        whether it was kept.
+        (``ConclusionStands``, before anything is written), except to raise a
+        ``challenge`` (#7005, ``challenge`` below), which keeps it. The entry
+        says whether it was kept.
+
+        Once this commits, the case's Elastic alerts take its status (#6895).
         """
         from core.storage.models import CaseClosureInfo
 
@@ -575,7 +596,7 @@ class CaseWorkflowService:
         case_for_write(session, case_id, wait=True, write=OPEN)
         closure = session.get(CaseClosureInfo, case_id)
         stands = person_concluded(session, closure)
-        if stands and own_agent():
+        if stands and own_agent() and not challenge:
             raise ConclusionStands(
                 closure.closure_category, conclusion_author(closure), reopen=True
             )
@@ -596,6 +617,114 @@ class CaseWorkflowService:
 
         # What the close settled is asked again (#5107).
         reopen_settled(session, case_id)
+        elastic_alert_sync.queue(session, case_id, reopened_by)
+
+    def challenge(
+        self,
+        session: Session,
+        case_id: str,
+        *,
+        conclusion: ClosureCategory,
+        evidence: str,
+        finding_ids: List[str],
+        run_id: str,
+    ) -> Optional[dict]:
+        """An agent's challenge to the person's conclusion on the case (#7005).
+
+        Raised on the closure row, under the case's lock, with its
+        ``case.challenge`` entry in the caller's transaction: if the entry
+        fails, nothing changes. A closed case is reopened first, keeping the
+        conclusion (``reopen_case(challenge=True)``). Where a challenge is
+        already open, this call's evidence joins it instead.
+
+        Returns ``{challenge, raised, reopened, author}``, or None when the case is
+        unknown or the caller may not read it. Raises ``ChallengeRefused`` when
+        no person's conclusion stands, or when it is the one the agent reaches.
+        """
+        from core.storage.models import CaseClosureInfo
+
+        case = case_for_write(session, case_id, write=OPEN)
+        if not isinstance(case, Case):
+            return None
+        closure = session.get(CaseClosureInfo, case_id, populate_existing=True)
+        current = open_challenge(closure)
+        stands = person_concluded(session, closure)
+        if current is None and not stands:
+            raise ChallengeRefused(
+                "No person's conclusion stands on this case, so there is nothing "
+                "to challenge. To reopen it, use update_case with status open and "
+                "a reason. Nothing was changed.",
+                "no_conclusion",
+            )
+        if stands and conclusion.value == closure.closure_category:
+            raise ChallengeRefused(
+                f"A person already concluded {conclusion.value} on this case; a "
+                "challenge names a different conclusion. Nothing was changed.",
+                "same_conclusion",
+            )
+        stood = _stored_close(session, closure)
+        reopened = case.status == "closed" and stands
+        if reopened:
+            category = closure.closure_category.replace("_", " ")
+            append_to_case(session, case_id, {}, write=OPEN, status="open")
+            self.reopen_case(
+                session,
+                case_id,
+                f"To challenge a person's {category}: this run would conclude "
+                f"{conclusion.value.replace('_', ' ')}",
+                challenge=True,
+            )
+        now = utcnow().isoformat() + "Z"
+        piece = {
+            "text": evidence,
+            "finding_ids": finding_ids,
+            "run_id": run_id,
+            "conclusion": conclusion.value,
+            "at": now,
+        }
+        if current is None:
+            raised = {
+                "conclusion": conclusion.value,
+                "run_id": run_id,
+                "raised_at": now,
+                # The person's conclusion as it stood; the closer as a principal
+                # only, so an erasure reaches the name through the closure row.
+                "stood": stood,
+                "reopened": reopened,
+                "evidence": [piece],
+                "finding_ids": finding_ids,
+                "runs": [run_id],
+            }
+        else:
+            raised = {
+                **current,
+                "evidence": [*(current.get("evidence") or []), piece],
+                "finding_ids": list(
+                    dict.fromkeys([*(current.get("finding_ids") or []), *finding_ids])
+                ),
+                "runs": list(dict.fromkeys([*(current.get("runs") or []), run_id])),
+            }
+        closure.challenge = raised
+        # The evidence text beside the hash; the cited ids in it, for the next
+        # challenge to compare against.
+        case_trail.append_case(
+            session,
+            case_trail.CHALLENGE,
+            case_id,
+            operator_text=evidence,
+            event="raised" if current is None else "evidence",
+            conclusion=conclusion.value,
+            finding_ids=finding_ids,
+            run_id=run_id,
+            reopened=reopened,
+            **({"stood": stood} if current is None else {}),
+        )
+        return {
+            "challenge": raised,
+            "raised": current is None,
+            "reopened": reopened,
+            "author": conclusion_author(closure),
+        }
 
     def merge_cases(
         self,
@@ -655,6 +784,10 @@ class CaseWorkflowService:
             )
             remove_watchers_who_cannot_read(session, target)
 
+            # What the merge changes for the alerts: they follow the target, so
+            # they are sent only when open and closed differ between the two.
+            alerts_move = (source.status == "closed") != (target.status == "closed")
+            source_finding_ids = [f.finding_id for f in source.findings]
             target_finding_ids = {f.finding_id for f in target.findings}
             moved_findings = 0
             moved_finding_ids: List[str] = []
@@ -733,10 +866,16 @@ class CaseWorkflowService:
             # analyst's `false_positive` -- and being the category that writes
             # no Verdict, it would withdraw the one already written. A merge
             # relates two records; it does not overturn what one of them found.
-            from core.response.approval_service import reparent_for_merge
+            from core.response.approval_service import (
+                _end_for_close,
+                reparent_for_merge,
+                reparent_timed_for_merge,
+            )
 
             # The source's asks follow its evidence rather than settle (#5107).
             reparent_for_merge(session, source_case_id, target_case_id, merged_by)
+            # Its timed acts follow too, so the source's close below leaves them.
+            reparent_timed_for_merge(session, source_case_id, target_case_id)
             standing = session.get(CaseClosureInfo, source_case_id)
             stated = (standing.closure_category or "").strip() if standing else ""
             determined = stated not in ("", ClosureCategory.UNSPECIFIED.value)
@@ -765,10 +904,21 @@ class CaseWorkflowService:
                     write=OPEN,
                 )
 
+            if alerts_move and source_finding_ids:
+                elastic_alert_sync.queue(
+                    session,
+                    target_case_id,
+                    merged_by,
+                    finding_ids=source_finding_ids,
+                )
+
             # Moved asks no longer name the source. On an already-closed target
             # they would otherwise never appear in any closure notes (#6483). After
             # the source's close, so the block reads the acts that close ended.
             if target.status == "closed":
+                # The timed acts moved there end by the close rule, as the
+                # source's close no longer finds them.
+                _end_for_close(session, target_case_id)
                 append_closure_block(session, target_case_id, settling=False)
 
             # Both Cases changed what they hold, whether or not the close ran.
