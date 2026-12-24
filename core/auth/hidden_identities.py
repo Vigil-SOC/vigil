@@ -407,9 +407,9 @@ def hide(body: Any, known: Iterable[Any] = ()) -> Any:
 
 
 # A ledger call's result as the model read it (services/agent/core/security.ts):
-# the wrapper, a "N row(s) from …" line, then the rows as JSON, perhaps cut.
+# the wrapper, a one-line header, then the rows as JSON, perhaps cut. A failed
+# call is its header alone, and names nothing.
 _WRAPPER = re.compile(r"^\s*<vigil:tool_result[^>]*>\s*|\s*</vigil:tool_result>\s*$")
-_ROWS_LINE = re.compile(r"^\d+ rows?\b[^\n]*\n")
 _STRING = r'"((?:[^"\\]|\\.){1,256})"'
 # A field and its string, or its list of strings (usernames: [...]).
 _PAIR = re.compile(
@@ -427,7 +427,7 @@ def call_results(events: Optional[Iterable[Dict[str, Any]]]) -> List[Any]:
         result = (event.get("payload") or {}).get("result")
         if event.get("kind") != "call" or not isinstance(result, str):
             continue
-        body = _ROWS_LINE.sub("", _WRAPPER.sub("", result), count=1)
+        body = _WRAPPER.sub("", result).partition("\n")[2]
         try:
             out.append(json.loads(body))
         except ValueError:
