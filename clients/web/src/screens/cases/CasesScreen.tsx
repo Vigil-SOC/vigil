@@ -1538,7 +1538,7 @@ export function CasesDetail({
 }) {
   const {
     row: c, created, combinedState, investigations, closure, linkedFindings, openedFrom,
-    recheck, reviewersDiffer, phase, error, reload: reloadDetail, refresh,
+    recheck, reviewersDiffer, jira, phase, error, reload: reloadDetail, refresh,
   } = useCaseDetail(id)
   const { user, hasPermission } = useAuth()
   const canDelete = hasPermission('cases.delete')
@@ -1601,6 +1601,7 @@ export function CasesDetail({
         openedFrom={openedFrom}
         recheck={recheck}
         reviewersDiffer={reviewersDiffer}
+        jira={jira}
         phase={phase}
         error={error}
         pageKey={pageKey}
