@@ -52,7 +52,7 @@ JIRA = register_descriptor(
             IntegrationField(
                 "resolution_map",
                 label="Resolution Map",
-                placeholder="Won't Do=false_positive; Done=resolved",
+                placeholder="Won't Do=false_alarm; Done=attack_confirmed",
                 help=(
                     "Which resolutions of an exported issue prepare a close of its "
                     "case: Name=category pairs separated by "

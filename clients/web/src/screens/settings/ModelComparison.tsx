@@ -23,6 +23,7 @@ import { RESIDENCY_LABEL, type ResidencyClass } from '../../shared/residency'
 import { utcDayClock } from '../../shared/utc'
 import { useAuth } from '../../contexts/AuthContext'
 import { readFailure, useWriteFailure } from './access'
+import { closureLabel } from '../cases/useCases'
 import { heldWord, outcomeOf, scenarioCost, took, written } from '../../shared/useCase'
 
 type Result = InvestigationReplayResponse
@@ -44,12 +45,6 @@ const EFFORT_OPTIONS = [
   { value: 'medium', label: 'Medium' },
   { value: 'high', label: 'High' },
 ]
-const CLOSURE_LABEL: Record<string, string> = {
-  resolved: 'Resolved',
-  false_positive: 'False positive',
-  duplicate: 'Duplicate',
-  unable_to_resolve: 'Unable to resolve',
-}
 
 const isLive = (r: Result) => LIVE.includes(r.status)
 const classLabel = (cls: string | null | undefined) =>
@@ -464,7 +459,7 @@ function Pair({ pair, byId }: { pair: SideBySide['pairs'][number]; byId: Map<num
                 <button type="button" className="aim-cmp-case" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : d.case_id)}>
                   <span className="aim-replay-id">{d.case_id}</span>
                   {' · person closed it '}
-                  {d.closure_category ? (CLOSURE_LABEL[d.closure_category] ?? d.closure_category) : 'category not readable'}
+                  {d.closure_category ? closureLabel(d.closure_category) : 'category not readable'}
                   {' · '}
                   {a.model_id}: {d.a.disposition ?? 'no answer'} · {b.model_id}: {d.b.disposition ?? 'no answer'}
                 </button>

@@ -17,6 +17,8 @@ from core.cases.case_record import headline
 from core.cases.closure import (
     CHANNEL_AGENT,
     REASON_NONE,
+    api_category,
+    exact_outcome,
     person_concluded,
     trust_word,
 )
@@ -139,7 +141,8 @@ def closure_view(closure: Optional[CaseClosureInfo]) -> Optional[dict]:
     # The one text every reader starts from: the standing close's own reason.
     verdict = (closure.standing_reason or "").strip()
     return {
-        "closure_category": closure.closure_category,
+        "closure_category": api_category(closure.closure_category),
+        "outcome": exact_outcome(closure.closure_category),
         "false_positive_cause": closure.false_positive_cause,
         "closed_by": shown or closure.closed_by or "",
         "closed_by_kind": kind,

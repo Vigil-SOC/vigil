@@ -451,8 +451,12 @@ and not a missing one.
 _Avoid_: ETL, sync, ingest (those move data; this concludes about it)
 
 **Closure Category** (`cases`):
-What closing a **Case** determined: `resolved`, `false_positive`, `duplicate`,
-`unable_to_resolve`, or `unspecified` for a close that stated none. All but
+What closing a **Case** found: one of six outcomes -- `attack_confirmed`,
+`attack_blocked` (real), `expected_activity`, `false_alarm` (not real),
+`no_attack_found`, `not_determined` (inconclusive) -- or `duplicate`, or
+`unspecified` for a close that stated none. Older closes keep their word,
+`resolved`, `false_positive` or `unable_to_resolve`, and API callers still send
+and read those, with the exact outcome in an optional `outcome` field. All but
 `duplicate` map to a **Verdict** outcome; `duplicate` writes none. `unspecified`
 is a recorded absence, not a determination.
 _Avoid_: resolution, disposition, reason
@@ -461,7 +465,8 @@ _Avoid_: resolution, disposition, reason
 Which kind of fix a false-positive determination is: `expected` (the activity
 was expected or authorized), `too_broad` (the rule's logic needs work), `data`
 (a field, parser or source is wrong), or `other`. It refines a **Closure
-Category** of `false_positive` and a noise mark. Absence is a null column, not
+Category** of `false_alarm` (or the older `false_positive`) and a noise mark; an
+`expected_activity` close stores none and is counted as `expected`. Absence is a null column, not
 a member of the set.
 _Avoid_: not given, reason, disposition
 

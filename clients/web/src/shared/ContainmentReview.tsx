@@ -1,0 +1,140 @@
+import { useState } from 'react'
+import { approvalsApi, type NeedsYouItem } from '../services/api'
+import { errorText } from './errorText'
+import { UtcTime } from './UtcTime'
+import { visibleText } from './visibleText'
+import './kit.css'
+
+type Answer = 'keep' | 'end_time' | 'release'
+type Given = { who?: string | null; at: string; answer: Answer; reason: string; set?: string | null }
+
+const WEEK_MS = 7 * 24 * 3600 * 1000
+
+/** datetime-local reads the viewer's zone; the server takes UTC. */
+function localInput(at: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`
+}
+
+function givenWords(one: Given, verb: string): string {
+  if (one.answer === 'release') return verb.endsWith('e') ? `${verb}d` : `${verb}ed`
+  return one.answer === 'keep' ? 'Kept for review again' : 'Given an end time'
+}
+
+/**
+ * A containment left in force with no end time, due for review (#7015): what holds it, who
+ * permitted it and who owns the case, and the three answers. Each needs a reason. On a closed
+ * case, or without the permission, it shows the facts and no control. `onCase`: the step beside it
+ * already says whether it holds and who permitted it.
+ */
+export function ContainmentReview({ item, onAnswered, buttonClass, onCase = false }: { item: NeedsYouItem; onAnswered: () => void; buttonClass: string; onCase?: boolean }) {
+  const review = item.containment_review
+  const [mode, setMode] = useState<Answer | null>(null)
+  const [reason, setReason] = useState('')
+  const [date, setDate] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [first, setFirst] = useState<Given | null>(null)
+  if (!review) return null
+  const verb = review.undo_verb
+  const target = visibleText(review.target || item.title)
+
+  const open = (next: Answer) => {
+    setMode(next)
+    setError(null)
+    setDate(next === 'keep' ? localInput(new Date(Date.now() + WEEK_MS)) : '')
+  }
+
+  const submit = async () => {
+    if (!mode || busy) return
+    const when = date ? new Date(date) : null
+    if (mode !== 'release' && (!when || Number.isNaN(when.getTime()))) {
+      setError('Pick a date and time')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await approvalsApi.review(item.source_id, {
+        answer: mode,
+        review_at: review.review_at,
+        reason: reason.trim(),
+        date: mode === 'release' ? undefined : when?.toISOString(),
+      })
+      if (res.data.answered) onAnswered()
+      else {
+        // Someone answered first: it stands, and nothing was changed.
+        setFirst(res.data.answer as Given)
+        setMode(null)
+      }
+    } catch (err) {
+      setError(errorText(err, 'Could not answer the review'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="review">
+      {/* On the case the step's own lines already say whether it holds and who permitted it. */}
+      {!onCase && <p className="review-line">{review.in_force}</p>}
+      <p className="review-line">
+        Review was due <UtcTime at={review.review_at} utc />
+        {!onCase && <> · Permitted by: {visibleText(review.approver)}</>} · Case owner: {review.owner ? visibleText(review.owner) : 'Unassigned'}
+      </p>
+      {review.case_closed && <p className="review-line">This case is closed. Answering a review on a closed case comes later.</p>}
+      {first && (
+        <p className="review-line" role="status">
+          Already answered by {first.who ?? 'someone'} · <UtcTime at={first.at} utc />: {givenWords(first, verb)}
+          {first.answer !== 'release' && first.set ? <> (<UtcTime at={first.set} utc />)</> : null}, “{first.reason}”. Nothing was changed.
+        </p>
+      )}
+      {review.can_answer && !first && (
+        <div className="review-actions">
+          {mode === null ? (
+            <>
+              <button type="button" className={buttonClass} onClick={() => open('keep')}>Keep</button>
+              <button type="button" className={buttonClass} onClick={() => open('end_time')}>Give an end time</button>
+              <button type="button" className={buttonClass} onClick={() => open('release')}>{verb}</button>
+            </>
+          ) : (
+            <form
+              className="review-form"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void submit()
+              }}
+            >
+              {mode !== 'release' && (
+                <label>
+                  {mode === 'keep' ? 'Review again on (7 days offered)' : 'Ends at'}
+                  <input type="datetime-local" className="field-input" value={date} disabled={busy} onChange={(event) => setDate(event.target.value)} />
+                </label>
+              )}
+              <label>
+                Why? Kept with who answered, when and the date it replaced.
+                <textarea
+                  className="feedback-box"
+                  rows={2}
+                  maxLength={2000}
+                  value={reason}
+                  disabled={busy}
+                  autoFocus
+                  placeholder={mode === 'release' ? `Why is ${target} being released?` : 'Why?'}
+                  onChange={(event) => setReason(event.target.value)}
+                />
+              </label>
+              <div className="review-actions">
+                <button type="submit" className={buttonClass} disabled={busy || !reason.trim()}>
+                  {mode === 'keep' ? 'Keep it' : mode === 'end_time' ? 'Set the end time' : verb}
+                </button>
+                <button type="button" className={buttonClass} disabled={busy} onClick={() => setMode(null)}>Cancel</button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+      {error && <p className="review-line review-error" role="alert">{error}</p>}
+    </div>
+  )
+}

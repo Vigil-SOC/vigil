@@ -1005,6 +1005,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/{action_id}/released-outside": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Released Outside
+         * @description A person answers a containment released outside Vigil (#7014).
+         *
+         *     ``leave_released`` appends who, when and why to the action's own answers, ends the
+         *     item and leaves the act no longer in force. ``contain_again`` proposes the same act
+         *     on the same target as the person's own ask: it waits for approval like any
+         *     proposal, and the item ends when the target is contained again. Only a person
+         *     signed in to the console answers.
+         */
+        post: operations["post_api_approvals_action_id_released-outside"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/approvals/{action_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Containment Review
+         * @description Answer a containment's review (#7015): keep it with a later review date, give
+         *     it an end time (the existing end-time mechanism releases it when due), or release
+         *     it through the undo path. A reason is required and kept, with who and when and the
+         *     date it replaced, beside every earlier answer. The first answer to a review stands:
+         *     a second returns it with ``answered`` false and changes nothing. 409 when the
+         *     containment is not waiting on this review or its case is closed.
+         */
+        post: operations["post_api_approvals_action_id_review"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/{action_id}/undo": {
         parameters: {
             query?: never;
@@ -11101,6 +11152,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/approvals/{action_id}/released-outside": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Released Outside
+         * @description A person answers a containment released outside Vigil (#7014).
+         *
+         *     ``leave_released`` appends who, when and why to the action's own answers, ends the
+         *     item and leaves the act no longer in force. ``contain_again`` proposes the same act
+         *     on the same target as the person's own ask: it waits for approval like any
+         *     proposal, and the item ends when the target is contained again. Only a person
+         *     signed in to the console answers.
+         */
+        post: operations["post_api_v1_approvals_action_id_released-outside"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/approvals/{action_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Containment Review
+         * @description Answer a containment's review (#7015): keep it with a later review date, give
+         *     it an end time (the existing end-time mechanism releases it when due), or release
+         *     it through the undo path. A reason is required and kept, with who and when and the
+         *     date it replaced, beside every earlier answer. The first answer to a review stands:
+         *     a second returns it with ``answered`` false and changes nothing. 409 when the
+         *     containment is not waiting on this review or its case is closed.
+         */
+        post: operations["post_api_v1_approvals_action_id_review"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/approvals/{action_id}/undo": {
         parameters: {
             query?: never;
@@ -14410,6 +14512,8 @@ export interface components {
             false_positive_reason?: string | null;
             /** Lessons Learned */
             lessons_learned?: string | null;
+            /** Outcome */
+            outcome?: string | null;
             /** Recommendations */
             recommendations?: string | null;
             /** Recurrence Prevention */
@@ -14428,6 +14532,8 @@ export interface components {
         /**
          * CaseClosureView
          * @description What the closed summary shows. ``verdict`` is the stated reason.
+         *     ``closure_category`` is the old word; ``outcome`` the exact one of the six,
+         *     null on an older close (#7007).
          */
         CaseClosureView: {
             challenge?: components["schemas"]["ChallengeView"] | null;
@@ -14441,6 +14547,8 @@ export interface components {
             closure_category: string;
             /** False Positive Cause */
             false_positive_cause?: string | null;
+            /** Outcome */
+            outcome?: string | null;
             /**
              * Person Conclusion
              * @default false
@@ -16284,7 +16392,7 @@ export interface components {
          *     Verdict rather than a claim nobody made.
          * @enum {string}
          */
-        ClosureCategory: "resolved" | "false_positive" | "duplicate" | "unable_to_resolve" | "unspecified";
+        ClosureCategory: "attack_confirmed" | "attack_blocked" | "expected_activity" | "false_alarm" | "no_attack_found" | "not_determined" | "duplicate" | "unspecified" | "resolved" | "false_positive" | "unable_to_resolve";
         /**
          * ClosureDispositionsResponse
          * @description The disposition block closing this case now would append. Empty when
@@ -16318,6 +16426,7 @@ export interface components {
             false_positive_reason?: string | null;
             /** Lessons Learned */
             lessons_learned?: string | null;
+            outcome?: components["schemas"]["ClosureCategory"] | null;
             /** Reason */
             reason?: string | null;
             /** Recommendations */
@@ -17685,8 +17794,10 @@ export interface components {
          * FalsePositiveCause
          * @description Which kind of fix a false-positive determination is.
          *
-         *     It refines a ``false_positive`` close and a noise mark. Absence is a null
-         *     column, not a member: ``not_given`` is not stored.
+         *     It refines a ``false_alarm`` (or older ``false_positive``) close and a noise
+         *     mark. Absence is a null column, not a member: ``not_given`` is not stored.
+         *     An ``expected_activity`` close stores no cause: the outcome says it, and
+         *     readers that bucket by cause read it as ``expected`` (``false_cause``).
          * @enum {string}
          */
         FalsePositiveCause: "expected" | "too_broad" | "data" | "other";
@@ -20195,6 +20306,51 @@ export interface components {
             /** Scenarios */
             scenarios: number;
         };
+        /** NeedsYouContainmentReview */
+        NeedsYouContainmentReview: {
+            /** Action Type */
+            action_type: string;
+            /**
+             * Approver
+             * @description What permitted it, else who accepted it, else 'not recorded'.
+             */
+            approver: string;
+            /**
+             * Can Answer
+             * @description The caller may answer it now: they hold the approve permission, its case is open and demo mode is off.
+             * @default false
+             */
+            can_answer: boolean;
+            /** Carried Out At */
+            carried_out_at?: string | null;
+            /**
+             * Case Closed
+             * @description Every case it is on is closed: answering there comes later.
+             */
+            case_closed: boolean;
+            /**
+             * In Force
+             * @description Whether it holds now, as the case page words it.
+             */
+            in_force: string;
+            /**
+             * Owner
+             * @description The case's current owner, as plain text.
+             */
+            owner?: string | null;
+            /**
+             * Review At
+             * @description When the review fell due; sent back to answer it.
+             */
+            review_at: string;
+            /** Target */
+            target?: string | null;
+            /**
+             * Undo Verb
+             * @description Release, Enable, Unblock or Restore.
+             */
+            undo_verb: string;
+        };
         /** NeedsYouHypothesis */
         NeedsYouHypothesis: {
             /**
@@ -20234,7 +20390,7 @@ export interface components {
             can_carry_out?: boolean | null;
             /**
              * Can Decide
-             * @description failed_step: whether the caller may Run again or Mark dealt with it (the decide permission, a person). Absent on a closed case's item.
+             * @description failed_step or released_outside: whether the caller may Run again, Mark dealt with, Leave it released or Contain it again (the decide permission, a person). Absent on a closed case's item.
              */
             can_decide?: boolean | null;
             /**
@@ -20266,7 +20422,7 @@ export interface components {
             checkpoint_id?: string | null;
             /**
              * Closed Case
-             * @description failed_step: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.
+             * @description failed_step or released_outside: every case it is on is closed. It offers no control there: answering a step on a closed case comes later.
              * @default false
              */
             closed_case: boolean;
@@ -20277,6 +20433,8 @@ export interface components {
             containment?: {
                 [key: string]: unknown;
             } | null;
+            /** @description A containment_review: what is in force, who permitted it, and who owns the case. */
+            containment_review?: components["schemas"]["NeedsYouContainmentReview"] | null;
             /**
              * Created At
              * @description '' when nothing recorded when it started waiting.
@@ -20317,10 +20475,15 @@ export interface components {
             jira?: components["schemas"]["NeedsYouJira"] | null;
             /**
              * Kind
-             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject. failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with).
+             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject. containment_review: a containment carried out with no end time, due for review; its source_id is the action id. Answered with POST /approvals/{action_id}/review: can_approve says whether the caller may.failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with). released_outside: a confirmed containment the tool shows released that Vigil did not release, or that the tool no longer has by its own ID; its source_id is the act. Answered with Leave it released or Contain it again (POST /approvals/{source_id}/released-outside).
              * @enum {string}
              */
-            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "blocked" | "open_case" | "failed_step";
+            kind: "approval" | "checkpoint" | "recommendation" | "parked" | "blocked" | "open_case" | "containment_review" | "failed_step" | "released_outside";
+            /**
+             * Proposed Again Id
+             * @description released_outside: a person's proposal to contain it again that still waits; Contain it again is not offered while it does.
+             */
+            proposed_again_id?: string | null;
             /** Reason */
             reason: string;
             /**
@@ -20352,9 +20515,9 @@ export interface components {
             source_id: string;
             /**
              * Step
-             * @description failed_step: what went wrong: it failed; its release is owed; the tool never confirmed it; or it was set going and never answered.
+             * @description failed_step: what went wrong: it failed; its release is owed; the tool never confirmed it; or it was set going and never answered. released_outside: the tool shows it released, or no longer has it by its ID (gone: Vigil can't tell whether it was released).
              */
-            step?: ("failed" | "owed" | "unconfirmed" | "interrupted") | null;
+            step?: ("failed" | "owed" | "unconfirmed" | "interrupted" | "released" | "gone") | null;
             /**
              * Step Score
              * @description A containment an investigation filed: its step score's value, band ('none' when no factor is in force, 'unknown' when value is null), lowest factor, the line on what would raise it, and the factors.
@@ -20400,7 +20563,7 @@ export interface components {
             category?: string | null;
             /**
              * Note
-             * @description Why nothing is prepared: an issue unresolved, unmapped, or disagreeing.
+             * @description Why nothing is prepared: an issue unresolved, unmapped, or disagreeing; or, beside a category in an older word (resolved, false_positive, unable_to_resolve), that the person picks the outcome.
              */
             note?: string | null;
             /** Reason */
@@ -20707,6 +20870,49 @@ export interface components {
              * @default data/investigations
              */
             workdir_base: string;
+        };
+        /** OutsideAnswer */
+        OutsideAnswer: {
+            /**
+             * Action Id
+             * @description contain_again: the proposal it made.
+             */
+            action_id?: string | null;
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "left_released" | "contain_again";
+            /** Why */
+            why: string;
+        };
+        /** OutsideAnswerRequest */
+        OutsideAnswerRequest: {
+            /**
+             * Answer
+             * @description leave_released: the act stays no longer in force and the item ends; a reason is required. contain_again: proposes the act on the same target as a person's own ask, through the same gates as any proposal.
+             * @enum {string}
+             */
+            answer: "leave_released" | "contain_again";
+            /**
+             * Why
+             * @description Kept with who and when. Required for leave_released.
+             * @default
+             */
+            why: string;
+        };
+        /** OutsideAnswerResponse */
+        OutsideAnswerResponse: {
+            answer: components["schemas"]["OutsideAnswer"];
+            /**
+             * Recorded
+             * @description False when another person answered first: answer is theirs, the one that stands.
+             */
+            recorded: boolean;
         };
         /** PanelCve */
         PanelCve: {
@@ -22092,6 +22298,64 @@ export interface components {
             };
             /** Write */
             write: boolean;
+        };
+        /** ReviewAnswer */
+        ReviewAnswer: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "keep" | "end_time" | "release";
+            /** At */
+            at: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Replaced
+             * @description The review date this answer replaced.
+             */
+            replaced: string;
+            /**
+             * Set
+             * @description The new review date, or the end time given.
+             */
+            set?: string | null;
+            /** Who */
+            who?: string | null;
+        };
+        /** ReviewAnswerRequest */
+        ReviewAnswerRequest: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "keep" | "end_time" | "release";
+            /**
+             * Date
+             * @description keep: the new review date, not before now (7 days is offered). end_time: when the containment ends, still ahead. Not used by release.
+             */
+            date?: string | null;
+            /**
+             * Reason
+             * @description Why. Required.
+             */
+            reason: string;
+            /**
+             * Review At
+             * @description The review being answered: the item's `review_at`, as shown.
+             */
+            review_at: string;
+        };
+        /** ReviewAnswerResult */
+        ReviewAnswerResult: {
+            /** @description A release: the undo row it ran. */
+            action?: components["schemas"]["PendingActionResponse"] | null;
+            answer: components["schemas"]["ReviewAnswer"];
+            /**
+             * Answered
+             * @description False when the review was already answered: `answer` is the first one, and nothing changed.
+             */
+            answered: boolean;
         };
         /**
          * RolloutLimitsBody
@@ -24151,12 +24415,15 @@ export interface components {
         /**
          * StandingConclusion
          * @description A person's conclusion that stands on the case in place of the caller's (#7004).
+         *     ``closure_category`` is the old word; ``outcome`` the exact one (#7007).
          */
         StandingConclusion: {
             /** Closed By */
             closed_by: string;
             /** Closure Category */
             closure_category: string;
+            /** Outcome */
+            outcome?: string | null;
         };
         /** StartBody */
         StartBody: {
@@ -27528,6 +27795,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovalActionResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_approvals_action_id_released-outside": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutsideAnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutsideAnswerResponse"];
+                };
+            };
+            /** @description Not a person in the console: an agent or MCP client cannot answer. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a released-outside item waiting on a person, its case is closed, or a proposal to contain it again already waits. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_approvals_action_id_review: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewAnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewAnswerResult"];
                 };
             };
             /** @description Validation Error */
@@ -45697,6 +46052,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovalActionResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_v1_approvals_action_id_released-outside": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutsideAnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutsideAnswerResponse"];
+                };
+            };
+            /** @description Not a person in the console: an agent or MCP client cannot answer. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a released-outside item waiting on a person, its case is closed, or a proposal to contain it again already waits. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_api_v1_approvals_action_id_review: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewAnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewAnswerResult"];
                 };
             };
             /** @description Validation Error */

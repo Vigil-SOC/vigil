@@ -28,6 +28,7 @@ import { canApprove, chosenCandidate, containmentOf, undoable, type Containment 
 import { CaseRecommendations } from './CaseContainments'
 import { isCaseAskItem } from './caseAsks'
 import { FailedStepControls } from '../../shared/FailedStepControls'
+import { ReleasedOutsideControls } from '../../shared/ReleasedOutsideControls'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
 import { reviewWords } from '../../shared/review'
 import { rejectWords } from '../../shared/disposition'
@@ -104,7 +105,7 @@ import {
   integrationsHref,
 } from './caseFold'
 import './cases.css'
-import { CLOSURE_CATEGORIES, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
+import { CLOSURE_CATEGORIES, closureLabel, storedCategory, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
@@ -259,10 +260,12 @@ const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'pa
 function needsAsk(items: NeedsYouItem[]): string | undefined {
   const paused = items.find(blocks)
   if (paused) return paused.title
-  const rest = items.filter((it) => it.kind !== 'open_case')
+  const rest = items.filter((it) => it.kind !== 'open_case' && it.kind !== 'containment_review')
   if (rest.length === 0) {
     const open = items.find((it) => it.kind === 'open_case')
-    return open?.reason || open?.title
+    if (open) return open.reason || open.title
+    const reviews = items.filter((it) => it.kind === 'containment_review')
+    return reviews.length === 1 ? reviews[0].title : `${reviews.length} containments to review`
   }
   if (rest.length === 1) return rest[0].title
   return `${rest.length} proposed actions`
@@ -359,8 +362,16 @@ function CaseNeeds({
   if (items.length === 0) return null
   // An open case is why the case waits. It is not a proposal, so it is not in the action rows.
   const openCases = items.filter((it) => it.kind === 'open_case')
-  const steps = items.filter((it) => it.kind === 'failed_step')
-  const decisions = items.filter((it) => it.kind !== 'open_case' && it.kind !== 'failed_step')
+  const steps = items.filter((it) => it.kind === 'failed_step' || it.kind === 'released_outside')
+  // A containment due for review is answered beside its step, not here.
+  const decisions = items.filter(
+    (it) =>
+      it.kind !== 'open_case' &&
+      it.kind !== 'failed_step' &&
+      it.kind !== 'released_outside' &&
+      it.kind !== 'containment_review',
+  )
+  if (openCases.length === 0 && decisions.length === 0 && steps.length === 0) return null
   // Checkpoints, parked hunts and blocked runs keep the full card. With none, the first of the rest does; the others collapse.
   const fullCards = decisions.filter(blocks)
   const rest = decisions.filter((it) => !blocks(it))
@@ -533,7 +544,7 @@ function JiraNeed({ jira, onClose, onKeepOpen }: {
           </>
         )}
       </dl>
-      {!prepared.category && prepared.note && <p className="needs-why">{prepared.note}</p>}
+      {!closureCategoryOf(prepared.category) && prepared.note && <p className="needs-why">{prepared.note}</p>}
       {(onClose || onKeepOpen) && (
         <div className="needs-actions">
           {onClose && <button type="button" className="btn primary" disabled={keeping} onClick={() => onClose(prepared)}>Close</button>}
@@ -602,16 +613,17 @@ function OpenCaseNeed({ item, action, onJiraClose, onKeepOpen }: {
 /** A step that failed, is owed, or was never confirmed: what happened, then Run again and Mark dealt with. */
 function FailedStepNeed({ item, onChanged }: { item: NeedsYouItem; onChanged: () => void }) {
   const waited = waiting(item.created_at)
+  const outside = item.kind === 'released_outside'
   return (
     <article>
       <span className="needs-head">
         <span className="needs-dot" aria-hidden="true" />
-        Failed step{waited && ` · waiting ${waited}`}
+        {outside ? 'Released outside Vigil' : 'Failed step'}{waited && ` · waiting ${waited}`}
       </span>
       <h3>{visibleText(item.title)}</h3>
       {item.reason && <p className="needs-why">{item.reason}</p>}
       <div className="needs-actions">
-        <FailedStepControls item={item} variant="case" onChanged={onChanged} />
+        {outside ? <ReleasedOutsideControls item={item} variant="case" onChanged={onChanged} /> : <FailedStepControls item={item} variant="case" onChanged={onChanged} />}
       </div>
     </article>
   )
@@ -2167,7 +2179,7 @@ export function CasePage({
       key={closure.challenge.raised_at ?? ''}
       caseId={id}
       challenge={closure.challenge}
-      standing={closure.closure_category}
+      standing={storedCategory(closure)}
       standingBy={closure.closed_by}
       closed={closed}
       canAnswer={canWrite}
@@ -2246,7 +2258,8 @@ export function CasePage({
     setNote('')
     setMoved(null)
     const sent = body ?? {
-      closure_category: closure!.closure_category as ClosureCategory,
+      closure_category: closure!.closure_category as Schema<'ClosureInfo'>['closure_category'],
+      ...(closure!.outcome ? { outcome: closure!.outcome as ClosureCategory } : {}),
       evidence_opened: evidenceOpened,
       expected: seenClose,
     }
@@ -2291,9 +2304,10 @@ export function CasePage({
   const proposedAsks = served.filter(isCaseAskItem)
   const decisions = served.filter((it) => !isCaseAskItem(it))
   const shownNeeds = awaitingQueue && runCheckpoint ? [fromRun(runCheckpoint, id, runId), ...decisions] : decisions
-  const needsShown = shownNeeds.length + proposedAsks.length
+  // A closed case's containment review is listed, but does not make the case wait on a person.
+  const needsShown = shownNeeds.filter((it) => !(closed && it.kind === 'containment_review')).length + proposedAsks.length
   // An open case keeps the Needs you pill on. It is not a decision, so it does not offer Decide on Summary.
-  const toDecide = shownNeeds.filter((it) => it.kind !== 'open_case')
+  const toDecide = shownNeeds.filter((it) => it.kind !== 'open_case' && it.kind !== 'containment_review')
   const decideCount = toDecide.length + proposedAsks.length
   const waiting = [...shownNeeds, ...proposedAsks]
   const hypotheses = foldRecord(fold)?.hypotheses ?? []
@@ -2405,7 +2419,7 @@ export function CasePage({
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
   // Not offered when its read is refused (a role that hides identities, #6997).
   const containBlock = can('get /api/approvals') ? (
-    <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} />
+    <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} onAnswered={() => void loadNeeds()} />
   ) : null
 
   return (
@@ -2623,7 +2637,7 @@ export function CasePage({
                           {closure?.person_conclusion && (
                             <label className="case-reopen-holds">
                               <input type="checkbox" checked={noLongerHolds} onChange={(e) => setNoLongerHolds(e.target.checked)} disabled={busy} />
-                              <span>The conclusion no longer holds: clear {CLOSURE_CATEGORIES.find((item) => item.value === closure.closure_category)?.label ?? closure.closure_category}, by {closure.closed_by}. Unticked, it stays on the reopened case.{openChallenge && ' Ticked, this answers the agent’s challenge to it, with your reason.'}</span>
+                              <span>The conclusion no longer holds: clear {closureLabel(storedCategory(closure))}, by {closure.closed_by}. Unticked, it stays on the reopened case.{openChallenge && ' Ticked, this answers the agent’s challenge to it, with your reason.'}</span>
                             </label>
                           )}
                         </ReopenPanel>
@@ -2839,7 +2853,7 @@ export function CasePage({
             evidenceOpened={evidenceOpened}
             expected={c ? { status: c.stored.status } : undefined}
             challenge={openChallenge}
-            standing={closure?.closure_category}
+            standing={storedCategory(closure) || undefined}
             onIndicatorsWritten={onFeedWrite}
             onClose={() => setClosing(false)}
             onClosed={() => { void loadNeeds(); afterClose(); onChanged() }}
@@ -2853,7 +2867,7 @@ export function CasePage({
             onStale={onChanged}
             title="Disagree · close it as"
             challenge={openChallenge}
-            standing={closure?.closure_category}
+            standing={storedCategory(closure) || undefined}
             onIndicatorsWritten={onFeedWrite}
             onClose={() => setDisagreeing(false)}
             onClosed={() => { setAssessed('Disagreed'); afterClose(); onChanged() }}
