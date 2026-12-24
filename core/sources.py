@@ -105,7 +105,7 @@ class SourcesRefused(Exception):
 
 
 def catalogue_names() -> frozenset[str]:
-    """The baked catalogue's server names (descriptors plus ``mcp-config.json``),
+    """The baked catalogue's server names (the descriptors' ``mcp_servers``),
     read as the runner and ``verify_catalog`` read them."""
     from core.integrations._base.descriptor import catalog_entries
 

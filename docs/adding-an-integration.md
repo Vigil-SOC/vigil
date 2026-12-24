@@ -189,13 +189,12 @@ outside the image: an out-of-tree integration means copying its folder into
 ## A tool server
 
 A tool server for agents is defined on the descriptor, as `mcp_servers`: each
-server name maps to its entry, written unsubstituted the way `mcp-config.json`
-writes one (`command`/`args`/`cwd`/`env` for a launch, `url`/`headers`/`oauth`
-for a remote server). `mcp_server_names` is derived from its keys.
-`catalog_entries` in `core/integrations/_base/descriptor.py` builds the
-catalogue from every descriptor's `mcp_servers`, then any entries in
-`mcp-config.json` (it ships with none); a name defined in both places stops
-the backend at startup.
+server name maps to its entry, written unsubstituted in the standard MCP
+server-entry shape (`command`/`args`/`cwd`/`env` for a launch,
+`url`/`headers`/`oauth` for a remote server). `mcp_server_names` is derived
+from its keys. `catalog_entries` in `core/integrations/_base/descriptor.py`
+builds the catalogue from every descriptor's `mcp_servers`; a name two
+descriptors both define stops the backend at startup.
 
 A descriptor may exist only to own a tool server: `github`, `firecrawl`,
 `gcp_threat_intel` and `security_detections` hold nothing but their server,
@@ -233,3 +232,6 @@ ACME = register_descriptor(
 A tool server can also be **a declared source**: `sources/<name>.md` in the
 declared directory, with a literal https `url` and `{{field}}` credentials (see
 `core/sources.py`). It needs no code and no rebuild.
+
+So an integration's tool server is defined on its descriptor, and an
+operator's own server is a declared source.

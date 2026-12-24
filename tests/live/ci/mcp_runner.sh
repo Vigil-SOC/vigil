@@ -30,7 +30,7 @@ case "${1:-}" in
         if [ "$(stat -c %u "$dir")" = "$(id -u)" ]; then chmod o+x "$dir"; fi
       done
     done
-    sudo setpriv --reuid=10001 --regid=10001 --clear-groups test -r "$PWD/mcp-config.json" ||
+    sudo setpriv --reuid=10001 --regid=10001 --clear-groups test -r "$PWD/core/integrations/_base/descriptor.py" ||
       { echo "server uids cannot read $PWD" >&2; exit 1; }
 
     TOKEN=$("$PY" -c 'import secrets; print(secrets.token_hex(32))')

@@ -72,7 +72,7 @@ _ENV_VAR_OVERRIDES: Mapping[str, Mapping[str, str]] = {
         "customer_id": "CHRONICLE_CUSTOMER_ID",
         "region": "CHRONICLE_REGION",
     },
-    # mcp-config.json's PagerDuty server reads ${PAGERDUTY_API_KEY},
+    # The PagerDuty descriptor's server reads ${PAGERDUTY_API_KEY},
     # not PAGERDUTY_API_TOKEN.
     "pagerduty": {"api_token": "PAGERDUTY_API_KEY"},
     # env.example and every existing deployment spell the self-hosted REST
@@ -80,10 +80,11 @@ _ENV_VAR_OVERRIDES: Mapping[str, Mapping[str, str]] = {
     # env fallback for server_url keeps that name so an env-only deployment with
     # nothing saved in Settings still constructs the client.
     "splunk": {"server_url": "SPLUNK_URL"},
-    # mcp-config.json's official `splunk` entry reads these; pinned so renaming
-    # the card or its fields cannot move them off the names the catalog reads.
+    # The Splunk descriptor's official `splunk` entry reads these; pinned so
+    # renaming the card or its fields cannot move them off the names the
+    # catalog reads.
     "splunk-mcp": {"url": "SPLUNK_MCP_URL", "token": "SPLUNK_MCP_TOKEN"},
-    # env.example, the Helm chart and mcp-config.json spell the VStrike
+    # env.example, the Helm chart and the VStrike descriptor spell the VStrike
     # endpoint VSTRIKE_BASE_URL, not the canonical VSTRIKE_URL.
     "vstrike": {"url": "VSTRIKE_BASE_URL"},
     # @pebbletek/cribl-mcp reads CRIBL_*, not CRIBL_STREAM_*.

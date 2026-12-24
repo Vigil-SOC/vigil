@@ -1,7 +1,7 @@
 """Launch resolution and per-server identities for the runner's catalog.
 
 ``command``/``args``/``cwd``/``env`` come from the runner's own catalogue
-(``catalog_entries``: the image's descriptors plus its ``mcp-config.json``),
+(``catalog_entries``: the image's descriptors' ``mcp_servers``),
 read raw: ``MCPService.servers`` has already substituted
 ``${VAR}`` against this process's environment, which here holds the runner's
 token and none of the server's credentials. MCPService supplies only the
@@ -77,15 +77,15 @@ class Launch:
     env: Dict[str, str]
 
 
-def read_entries(root: Path) -> Dict[str, dict]:
+def read_entries() -> Dict[str, dict]:
     # A url entry is reached by the backend itself: nothing to launch, no uid.
-    return {k: v for k, v in catalog_entries(Path(root)).items() if "url" not in v}
+    return {k: v for k, v in catalog_entries().items() if "url" not in v}
 
 
 class Catalog:
     def __init__(self, root: Path):
         self.root = Path(root)
-        self.entries = read_entries(self.root)
+        self.entries = read_entries()
         stub = SimpleNamespace(get_mcp_env_vars=lambda: {})
         with _no_secret_fallback():
             self._service = MCPService(
@@ -175,5 +175,5 @@ def provision(state_dir: Path, names: List[str]) -> Dict[str, int]:
 
 
 if __name__ == "__main__":
-    names = sorted(read_entries(Path(__file__).resolve().parents[2]))
+    names = sorted(read_entries())
     print(json.dumps(provision(Path(sys.argv[1]), names), sort_keys=True))

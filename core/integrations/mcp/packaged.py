@@ -1,4 +1,4 @@
-"""Pinned npx/uvx specs in mcp-config.json and the installed copies of them.
+"""Pinned npx/uvx specs in the descriptors' ``mcp_servers`` and the installed copies of them.
 
 The MCP runner image (at build) and start.sh (on a host-native install) install
 every pinned npx package under ``npm_prefix()`` and every uvx tool under

@@ -383,12 +383,12 @@ entry, and a stored credential at once, so it is a migration, not an edit.
 _Avoid_: server name, integration name
 
 **MCP Server Name**:
-The key in `mcp-config.json` naming a server *process*, and the prefix on the
+The key in a descriptor's `mcp_servers` naming a server *process*, and the prefix on the
 tool names that process exposes. Deliberately distinct from Integration Id: one
 identifies stored config, the other a running process. One Integration may back
 several — Splunk has both an official server and the self-hosted one Vigil ships
-— so a descriptor declares a tuple, and CI asserts every name resolves to a real
-`mcp-config.json` key.
+— so a descriptor declares several keys in its `mcp_servers`, and the catalogue
+refuses a name defined twice.
 _Avoid_: integration id, tool name
 
 **Declared Gap**:
@@ -869,7 +869,7 @@ _Avoid_: page, tab, view
   Descriptor**
 - An **Integration Descriptor** declares exactly one **Integration Id** and zero
   or more **MCP Server Names**; the secret registry, the bridge's server map, and
-  `mcp-config.json` all derive from it rather than restating it
+  the MCP catalogue all derive from it rather than restating it
 - A **Vendor Slice** lives only under `core/integrations/<vendor>/`. The
   top-level `tools/` package holds no vendor servers — `tools/mcp/` is a separate
   thing: servers that talk to Vigil's *own* services, which are not Integrations
@@ -928,18 +928,18 @@ _Avoid_: page, tab, view
   (`core/storage/database_data_service` → top-level `database`) instead of killing
   it. No `core/platform/db/`; the top-level `database/` package is retired and its
   SQL moves to `infra/database/init/`.
-- **"integration id" meant five different strings.** `mcp-config.json` keys,
+- **"integration id" meant five different strings.** MCP catalogue keys,
   descriptor `id`, descriptor `mcp_server_name`, the frontend catalog `id`, and
   the snake_case key each `tools/*.py` passed to `get_integration_config()` all
   drifted apart. The damage was not cosmetic: six of the eleven `tools/` servers
   read a snake_case key the UI never writes, so their config resolved to `{}`;
   every `"<x>-server"` value in `INTEGRATION_TO_SERVER_MAP` matched no
-  `mcp-config.json` key, so the bridge's dedupe never fired and it fell through to
+  catalogue key, so the bridge's dedupe never fired and it fell through to
   spawning `python -m tools.<name>` for modules #484 had already moved. Resolved:
   exactly two identifiers survive — **Integration Id** (persisted, kebab-case) and
   **MCP Server Name** (process). They stay separate because they identify
   different things, and CI asserts each descriptor's server name resolves to a
-  real `mcp-config.json` key. No id is renamed: renaming is a data migration, and
+  real catalogue key. No id is renamed: renaming is a data migration, and
   the drift is fixable without one.
 - **`tools/` vs `core/integrations/`.** #484/#557 moved the ten vendors that had a
   slice to consolidate and left eleven single-file MCP servers behind, so location

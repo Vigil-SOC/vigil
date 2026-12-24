@@ -100,7 +100,7 @@ python scripts/create_workflow.py phishing-triage --agents triage,investigator,r
 
 ## Integrations
 
-Vigil connects agents to your existing tools through [MCP](https://modelcontextprotocol.io/). Integrations span SIEM and log search, EDR/XDR, cloud security (AWS, Azure, GCP), identity, threat intel, sandboxes, detection engineering, ticketing, chat and paging, network security, and data pipelines. The catalogue changes as vendors ship official MCP servers and contributors add new ones; each integration's tool server is defined in its folder (`mcp_servers` in `core/integrations/<name>/descriptor.py`), [`mcp-config.json`](mcp-config.json) holds the few no integration owns yet, and [vigilsoc.org/docs/integrations](https://vigilsoc.org/docs/integrations/) describes each one.
+Vigil connects agents to your existing tools through [MCP](https://modelcontextprotocol.io/). Integrations span SIEM and log search, EDR/XDR, cloud security (AWS, Azure, GCP), identity, threat intel, sandboxes, detection engineering, ticketing, chat and paging, network security, and data pipelines. The catalogue changes as vendors ship official MCP servers and contributors add new ones; each integration's tool server is defined in its folder (`mcp_servers` in `core/integrations/<name>/descriptor.py`), an operator's own server is a declared source (`sources/<name>.md`), and [vigilsoc.org/docs/integrations](https://vigilsoc.org/docs/integrations/) describes each one.
 
 An integration is one of two things:
 
@@ -451,7 +451,6 @@ vigil/
 │   ├── web/           # React + Tailwind frontend
 │   └── desktop/       # Desktop app
 ├── tools/mcp/         # Vigil's own MCP server and frozen tool snapshot
-├── mcp-config.json    # MCP servers no integration descriptor owns yet
 └── infra/             # Docker Compose, Helm chart, DB init
 ```
 

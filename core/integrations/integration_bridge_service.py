@@ -62,16 +62,9 @@ PATH_PLACEHOLDERS = frozenset({"workspaceFolder", "HOME", "PYTHONPATH", "VIGIL_D
 
 
 def _catalogue() -> Dict[str, dict]:
-    """``catalog_entries`` for the instance helpers below. A file that does not
-    parse reads as empty here, as before; ``load_catalog`` and the reload route
-    report it. A name defined twice still raises."""
-    try:
-        return catalog_entries()
-    except CatalogConflict:
-        raise
-    except (OSError, ValueError) as exc:
-        logger.warning("mcp-config.json not read for instances: %s", exc)
-        return {}
+    """``catalog_entries`` for the instance helpers below; a name defined twice
+    raises ``CatalogConflict``."""
+    return catalog_entries()
 
 
 def base_of(integration_id: str) -> Optional[str]:
@@ -303,7 +296,7 @@ class IntegrationBridgeService:
         """MCP server names backing an integration, straight from its descriptor.
 
         Previously a hand-written map whose every literal carried an invented
-        ``-server`` suffix that matched no real ``mcp-config.json`` key.
+        ``-server`` suffix that matched no real catalogue key.
         """
         descriptor = get_descriptor(integration_id)
         base = base_of(integration_id)
