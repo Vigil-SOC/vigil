@@ -16,8 +16,8 @@ from sqlalchemy.orm import Session
 
 from core.auth.permissions import may_read_case
 from core.cases import case_trail
-from core.cases.case_status import CLOSED
 from core.cases.case_records_service import case_to_read, case_to_write
+from core.cases.case_status import CLOSED
 from core.storage.connection import get_db_manager
 from core.storage.database_data_service import DatabaseDataService
 from core.storage.models import Case, CaseSLA, SLAPolicy, case_findings
