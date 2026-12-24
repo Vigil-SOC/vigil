@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { stepUpDetailOf } from '../../services/stepUp'
+import { refusalOf } from '../../shared/decisionOffer'
 import { factReadText } from '../../shared/factRead'
 import { Icon } from '../../shared/icons'
 import { utcDayClock } from '../../shared/utc'
@@ -86,7 +87,9 @@ export function SuggestionCard({
   s,
   expanded,
   onToggle,
-  canWrite,
+  canApply,
+  canDismiss,
+  canUndo,
   applied,
   onApply,
   onUndo,
@@ -97,8 +100,10 @@ export function SuggestionCard({
   s: Suggestion
   expanded: boolean
   onToggle: () => void
-  /** the viewer holds ai_autonomy.write, which Apply and Dismiss both need; without it the card only shows its evidence */
-  canWrite: boolean
+  /** what the server's gates allow; without Apply and Dismiss the card shows its evidence and a line on who acts */
+  canApply: boolean
+  canDismiss: boolean
+  canUndo: boolean
   /** set for a short window after an apply, while the card offers Undo */
   applied: HistoryEntry | null
   onApply: () => Promise<void>
@@ -111,10 +116,21 @@ export function SuggestionCard({
   const [dismissing, setDismissing] = useState(false)
   const [busy, setBusy] = useState<'apply' | 'undo' | 'dismiss' | null>(null)
   const [failed, setFailed] = useState<'apply' | 'undo' | 'dismiss' | null>(null)
+  // the last write was refused for a missing permission (the re-read takes its control away)
+  const [lost, setLost] = useState(false)
+  // the dismiss reason picked; a refused dismiss keeps it chosen in its group
+  const [picked, setPicked] = useState<DismissReason | null>(null)
   const run = (what: 'apply' | 'undo' | 'dismiss', call: () => Promise<void>) => {
     setBusy(what)
     setFailed(null)
-    call().then(() => setBusy(null), (e) => { setBusy(null); if (!stepUpDetailOf(e)) setFailed(what) })
+    call().then(() => setBusy(null), (e) => {
+      setBusy(null)
+      if (stepUpDetailOf(e)) return
+      setFailed(what)
+      const refused = refusalOf(e) === 'permission'
+      setLost(refused)
+      if (refused && what === 'dismiss') setDismissing(true)
+    })
   }
   const applying = busy === 'apply' || busy === 'dismiss'
   const back = useModelUndo(applied)
@@ -166,31 +182,33 @@ export function SuggestionCard({
             <span>Why dismiss it? It uses your answer to stop suggesting things like this.</span>
             <div className="spv-dismiss-row">
               {DISMISS_REASONS.map((r) => (
-                <button key={r} type="button" className="filter-chip" onClick={() => { setDismissing(false); run('dismiss', () => onDismiss(r)) }}>{r}</button>
+                <button key={r} type="button" className={`filter-chip${picked === r ? ' active' : ''}`} aria-pressed={picked === r} disabled={lost}
+                  onClick={() => { setPicked(r); setDismissing(false); run('dismiss', () => onDismiss(r)) }}>{r}</button>
               ))}
-              <button type="button" className="spv-cancel" onClick={() => setDismissing(false)}>Cancel</button>
+              <button type="button" className="spv-cancel" onClick={() => { setDismissing(false); setFailed(null); setLost(false) }}>Cancel</button>
             </div>
+            {lost && <p className="spv-why-not failed" role="alert">Your role can no longer dismiss suggestions.</p>}
           </div>
         ) : applied ? (
           <div className="spv-actions">
-            {applied.undoable !== false && (
+            {applied.undoable !== false && canUndo && (
               <button type="button" className="btn ghost" disabled={busy === 'undo' || back.asking} onClick={() => back.ask(() => run('undo', onUndo))}>
                 {busy === 'undo' ? 'Undoing…' : back.asking ? 'Checking…' : back.preview ? 'Undo anyway' : 'Undo'}
               </button>
             )}
-            {applied.undoable !== false && back.preview && busy !== 'undo' && (
+            {applied.undoable !== false && canUndo && back.preview && busy !== 'undo' && (
               <button type="button" className="spv-cancel" onClick={back.cancel}>Cancel</button>
             )}
             <span className="spv-applied" role="status">
               {failed === 'undo'
-                ? <span className="spv-failed" role="alert">Couldn't undo it; <code>{keyWords(s.key)}</code> {isFacts(s.key) ? 'still has the fact read' : `is still ${applied.to}`}</span>
+                ? <span className="spv-failed" role="alert">{lost ? 'Your role can no longer undo it' : "Couldn't undo it"}; <code>{keyWords(s.key)}</code> {isFacts(s.key) ? 'still has the fact read' : `is still ${applied.to}`}</span>
                 : <><Icon name="check" size={13} />Applied · <code>{keyWords(s.key)}</code> {isFacts(s.key) ? 'now answers at run start' : `is now ${applied.to}`}</>}
             </span>
             {back.preview && <p className={`spv-why-not spv-undo-preview${back.preview.drops ? ' drops' : ''}`} role="status">{back.preview.text}</p>}
           </div>
         ) : (
           <div className="spv-actions">
-            {canWrite && (
+            {canApply && (
               <button
                 type="button"
                 className="btn primary"
@@ -201,8 +219,8 @@ export function SuggestionCard({
                 {applying ? 'Applying…' : applyLabel(s)}
               </button>
             )}
-            {canWrite && (
-              <button type="button" className="btn ghost" disabled={applying} onClick={() => setDismissing(true)}>{busy === 'dismiss' ? 'Dismissing…' : 'Dismiss…'}</button>
+            {canDismiss && (
+              <button type="button" className="btn ghost" disabled={applying} onClick={() => { setPicked(null); setDismissing(true) }}>{busy === 'dismiss' ? 'Dismissing…' : 'Dismiss…'}</button>
             )}
             <button
               type="button"
@@ -215,10 +233,12 @@ export function SuggestionCard({
             </button>
             {failed === 'dismiss' ? (
               <p className="spv-why-not failed" role="alert">Couldn't dismiss it; try again.</p>
-            ) : canWrite && (blocked || failed === 'apply') && (
+            ) : failed === 'apply' || (canApply && blocked) ? (
               <p className={`spv-why-not${failed === 'apply' ? ' failed' : ''}`} id={`spv-why-not-${s.id}`} role={failed === 'apply' ? 'alert' : undefined}>
-                {failed === 'apply' ? "Couldn't apply it. The card shows the setting as it is now." : s.apply.reason}
+                {failed !== 'apply' ? s.apply.reason : lost ? 'Your role can no longer apply suggestions.' : "Couldn't apply it. The card shows the setting as it is now."}
               </p>
+            ) : !canApply && !canDismiss && (
+              <p className="spv-why-not">Applying or dismissing needs access to change AI autonomy.</p>
             )}
           </div>
         )}
