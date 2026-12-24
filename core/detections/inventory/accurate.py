@@ -39,9 +39,9 @@ from core.cases.closure import (
     CHANNEL_JIRA,
     ClosedByKind,
     FalsePositiveCause,
-    close_cause,
     closed_by_person,
     closure_says_real,
+    false_cause,
 )
 from core.detections.inventory import catalog
 from core.detections.inventory.readers import OVERLAY_SOURCE
@@ -240,7 +240,8 @@ def _closes(
                 _utc(closed_at),
                 closed_by_person(channel),
                 real,
-                None if real else _known_cause(close_cause(category, fp_cause)),
+                # An expected-activity close counts as cause expected (#7007).
+                None if real else _known_cause(false_cause(category, fp_cause)),
                 True,
                 "" if real else _free_text(reason),
             )

@@ -26,7 +26,7 @@ from core.cases.closure import (
     CHANNEL_AGENT,
     CHANNEL_COOKIE,
     ClosureCategory,
-    same_conclusion,
+    FalsePositiveCause,
 )
 from core.deps import provide_approvals, provide_mcp_registry, provide_workflow_runs
 from core.exceptions import CaseClosed
@@ -1553,24 +1553,27 @@ def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[s
         raise
 
 
-# The verdicts that close a case where the run may act: (outcome, step label,
-# what the activity calls the close), with no false-positive cause (#7007). A
-# dismissal closes it as not real: ``benign`` was real, authorised activity, so
-# expected activity; ``false_positive`` was the alert, not the attack it looked
-# like, so a false alarm. A blocked attempt was a real attack that failed.
-CLOSES: Dict[str, Tuple[ClosureCategory, str, str]] = {
+# The verdicts that close a case where the run may act: (category, false-positive
+# cause, step label, what the activity calls the close). Each closes with the
+# outcome it found (#7007): ``benign`` was real, authorised activity, so expected
+# activity; ``false_positive`` is a false alarm, the alert not the attack it
+# looked like; a blocked attempt was a real attack that failed. None names a cause.
+CLOSES: Dict[str, Tuple[ClosureCategory, Optional[FalsePositiveCause], str, str]] = {
     "benign": (
         ClosureCategory.EXPECTED_ACTIVITY,
+        None,
         DISMISSAL,
         "Closed as expected activity: the investigation concluded benign",
     ),
     "false_positive": (
         ClosureCategory.FALSE_ALARM,
+        None,
         DISMISSAL,
         "Closed as a false alarm: the investigation concluded false_positive",
     ),
     "blocked_attempt": (
         ClosureCategory.ATTACK_BLOCKED,
+        None,
         BLOCKED_ATTEMPT,
         "Closed as attack blocked: the investigation verified a blocked attempt",
     ),
@@ -1767,7 +1770,7 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     disposition = (update.disposition or "").strip().lower()
     if disposition not in CLOSES:
         return
-    category, step, closed_text = CLOSES[disposition]
+    category, _, step, closed_text = CLOSES[disposition]
     # close_case overwrites a standing false_positive close, an analyst's
     # included, so a case closed already, by anyone, is left as it is, and
     # with nothing said about leaving it open.
@@ -1960,7 +1963,7 @@ def _conclusion_held(
     none, or unread: the close checks again under the lock."""
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import standing_conclusion
-    from core.cases.closure import conclusion_author, open_challenge
+    from core.cases.closure import conclusion_author, open_challenge, same_conclusion
     from core.storage.models import CaseClosureInfo
 
     try:
@@ -1976,7 +1979,7 @@ def _conclusion_held(
     except Exception:  # noqa: BLE001
         logger.exception("could not read the conclusion of case %s", case_id)
         return None
-    if stands and not same_conclusion(stands["closure_category"], category.value):
+    if stands and not same_conclusion(category.value, stands["closure_category"]):
         return stands
     return None
 
@@ -1990,7 +1993,7 @@ def _left_open_by_conclusion(
 ) -> None:
     from core.cases.closure import CHALLENGE_TOOL
 
-    standing = stands["closure_category"].replace("_", " ")
+    standing = (stands.get("outcome") or stands["closure_category"]).replace("_", " ")
     challenged = bool(stands.pop("challenge", False))
     said = (
         f"a challenge to a person's {standing}, by {stands['closed_by']}, is open "
@@ -2059,7 +2062,7 @@ def _close_by_run(
     from core.storage.models import Case
     from core.storage.service import OPEN, case_for_write
 
-    category, _, _ = CLOSES[disposition]
+    category, cause, _, _ = CLOSES[disposition]
     stood: Optional[Dict[str, Any]] = None
     with service_session() as session:
         # A closed case is left as it stands, below: not refused, not retried.
@@ -2071,6 +2074,7 @@ def _close_by_run(
         held = person_edits.refused(session, case, run_id, {"status": "closed"})
         if not held:
             try:
+                # A cause only where the disposition names one; omitted, it stores null.
                 CaseWorkflowService().close_case(
                     session,
                     case_id,
@@ -2080,6 +2084,7 @@ def _close_by_run(
                     by_model=True,
                     run_id=run_id,
                     step_score=quoted,
+                    **({"false_positive_cause": cause.value} if cause else {}),
                 )
             except ConclusionStands as exc:
                 # A person's differing conclusion stands (#7004), or a challenge
@@ -2097,6 +2102,7 @@ def _close_by_run(
                         "run_id": run_id,
                         "disposition": disposition,
                         "closure_category": category.value,
+                        "false_positive_cause": cause.value if cause else None,
                         "step_score": quoted,
                         **details,
                     },

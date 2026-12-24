@@ -7,6 +7,7 @@ Defines all tools available to Claude via function calling
 # (#729) rather than transcribed here: a schema that drifts from the handler's
 # arguments fails as "no history", which reads as an entity nobody has looked at.
 from core.cases.case_status import CASE_STATUSES
+from core.cases.closure import CLOSE_CHOICES
 from core.llm.agent_schema import closed
 from core.memory.recall_contract import RECALL_PARAMETERS, RECALL_TOOL
 from core.skills.skill_library import READ_SKILL_TOOL
@@ -864,19 +865,14 @@ DEEPTEMPO_FINDING_TOOLS = [
                 "case_id": {"type": "string", "description": "The case to challenge"},
                 "conclusion": {
                     "type": "string",
-                    "enum": [
-                        "attack_confirmed",
-                        "attack_blocked",
-                        "expected_activity",
-                        "false_alarm",
-                        "no_attack_found",
-                        "not_determined",
-                        "duplicate",
-                    ],
+                    "enum": [c.value for c in CLOSE_CHOICES],
                     "description": (
-                        "What you would conclude you found: an attack confirmed, "
-                        "an attack blocked, expected activity, a false alarm, no "
-                        "attack found, not determined, or a duplicate of another case"
+                        "What you found: attack_confirmed (a real attack), "
+                        "attack_blocked (a real attempt that was stopped), "
+                        "expected_activity (real but authorised or routine), "
+                        "false_alarm (the alert was wrong), no_attack_found "
+                        "(looked and found none), not_determined (could not "
+                        "tell), or duplicate"
                     ),
                 },
                 "evidence": {

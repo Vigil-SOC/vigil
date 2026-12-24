@@ -306,6 +306,29 @@ undone), no other response work is left on the case, no newer run has completed
 on it and the workflow's ceiling still allows the close, the case closes as
 `resolved` on the run's behalf.
 
+### Read again once confirmed (#7014)
+
+A confirmed act (executed, in its done state) with a `lookup` and `state`, or a
+`state_read`, is also read from its tool, with no setting: by the daemon about
+once an hour, and when someone opens its case if the last check is over five
+minutes old. Reads only: nothing is contained again, and a stop does not stop it.
+Only an answer that states the target's state now counts, matched by the vendor's
+own ID. A lookup is read before a `state_read`, because Defender's action status
+stays `Succeeded` after a release. A record whose state is not the done word is
+**released** (a `requested` word, no record, or a record that states nothing is
+can't tell, never released). A `state_read` that reads `gone` (agentgateway says so
+for a hold its policy no longer has) is the tool no longer having it, by its ID.
+
+When a release is not Vigil's own, the act reads no longer in force, "released
+outside Vigil", and stays so whatever a later check finds. It is never released at
+its end time or its case's close. Needs you lists one "Released outside Vigil"
+item, with Leave it released (a reason is required) and Contain it again (a
+proposal, through every gate a proposal meets). The item ends when the target is
+contained again by any action, or a person leaves it released. An unreachable tool
+leaves the last answer standing and the case says it couldn't be checked since, and
+why; it is not an item. The case's Record gets one entry per change: no longer in
+force, in force again, checks failing, checks working again.
+
 ## Already in force
 
 Before a run's proposal is filed, each connected lookup that reads the act's

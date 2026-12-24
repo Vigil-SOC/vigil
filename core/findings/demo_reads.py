@@ -691,4 +691,59 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
             item["reason"] = (
                 f"Jira {sample[1]['issues'][0]['key']} resolved as False Positive by Dana Ortiz"
             )
-    return {"count": len(items), "items": items}
+    # The next open case, oldest first, is a containment left in force with no end
+    # time, due for review (#7015): shown with no answer, as demo mode carries out nothing.
+    open_ids = [
+        c["case_id"]
+        for c in sorted(
+            (
+                c
+                for c in cases
+                if c.get("status") != _CLOSED and isinstance(c.get("case_id"), str)
+            ),
+            key=lambda c: (
+                parse_utc(c.get("created_at")) or datetime.max,
+                c["case_id"],
+            ),
+        )
+    ]
+    for item in items:
+        if len(open_ids) > 1 and item["case_id"] == open_ids[1]:
+            item.update(
+                kind="containment_review",
+                title="Containment to review: Isolate host WS-0142",
+                reason="In force with no end time; it was due for review",
+                containment_review={
+                    "action_type": "isolate_host",
+                    "target": "WS-0142",
+                    "undo_verb": "Release",
+                    "review_at": item["created_at"],
+                    "carried_out_at": item["created_at"],
+                    "in_force": "In force: Vigil last confirmed it recently",
+                    "approver": "Dana Ortiz's acceptance",
+                    "owner": None,
+                    "case_closed": False,
+                    "can_answer": False,
+                },
+            )
+    if items:
+        # One failed step, on the newest open case: the sample's own, no row behind it.
+        case = items[-1]
+        items.append(
+            {
+                "kind": "failed_step",
+                "step": "failed",
+                "source_id": f"demo-step-{case['case_id']}",
+                "title": "Disable account j.rivera",
+                "reason": "Failed: the identity provider answered 503 and the account is still active",
+                "created_at": case["created_at"],
+                "reversibility": "reversible",
+                "case_id": case["case_id"],
+                "case_ids": [case["case_id"]],
+                "case_title": case.get("case_title") or case.get("title"),
+                "run_id": None,
+                "closed_case": False,
+            }
+        )
+    # A case counts once, whatever it holds.
+    return {"count": len({c for i in items for c in i["case_ids"]}), "items": items}

@@ -12,7 +12,7 @@ import { InfoTip } from '../../shared/InfoTip'
 import { RecordOutageBanner } from '../../shared/AutoOpsOffBanner'
 import { IN_FLIGHT, STOP_NEEDS_APPROVER, extendRun, useRunDetail, type Grant, type WfRunDetail } from '../workflows/runRead'
 import { KeepGoing, RefusedSubjects, provenanceTag } from '../workflows/huntParts'
-import { LevelBadge, slaLevel, type Level } from '../../shared/LevelBadge'
+import { LevelBadge, type Level } from '../../shared/LevelBadge'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { LATER_RELEASE } from '../../shared/later'
 import { SeverityMark } from '../../shared/SeverityMark'
@@ -27,6 +27,8 @@ import { StepScore } from '../../shared/StepScore'
 import { canApprove, chosenCandidate, containmentOf, undoable, type Containment } from '../../shared/containmentRead'
 import { CaseRecommendations } from './CaseContainments'
 import { isCaseAskItem } from './caseAsks'
+import { FailedStepControls } from '../../shared/FailedStepControls'
+import { ReleasedOutsideControls } from '../../shared/ReleasedOutsideControls'
 import { isNeedsYouGroup, NeedsYouGroup } from '../../shared/NeedsYouGroup'
 import { reviewWords } from '../../shared/review'
 import { rejectWords } from '../../shared/disposition'
@@ -51,14 +53,14 @@ import { BlindSpots, CheckedList, blindSpotsOf } from './RunChecks'
 import { EvidenceCard, IOCsCard } from './CaseSections'
 import { FeedIndicators } from './FeedIndicators'
 import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, type ClosureCategory } from './ClosureFields'
-import { CaseSide } from './CaseSide'
+import { CaseSide, SlaValue, type Sla } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
 import type { Citation } from '../../shell/citations'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
 import { CaseReopen, ClosedRefusal, closeRefused, ReopenPanel, type Refused } from './ClosedRefusal'
-import { caseConflicts, errorDetail, type CaseClosed, OWNER_CANNOT_READ_NOTE, runLabel, timeLeft, when } from './caseFormat'
+import { caseConflicts, errorDetail, type CaseClosed, OWNER_CANNOT_READ_NOTE, runLabel, when } from './caseFormat'
 import {
   addedBy,
   agentRows,
@@ -103,7 +105,7 @@ import {
   integrationsHref,
 } from './caseFold'
 import './cases.css'
-import { CLOSURE_CATEGORIES, closureLabel, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
+import { CLOSURE_CATEGORIES, closureLabel, storedCategory, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
@@ -258,10 +260,12 @@ const blocks = (it: NeedsYouItem) => it.kind === 'checkpoint' || it.kind === 'pa
 function needsAsk(items: NeedsYouItem[]): string | undefined {
   const paused = items.find(blocks)
   if (paused) return paused.title
-  const rest = items.filter((it) => it.kind !== 'open_case')
+  const rest = items.filter((it) => it.kind !== 'open_case' && it.kind !== 'containment_review')
   if (rest.length === 0) {
     const open = items.find((it) => it.kind === 'open_case')
-    return open?.reason || open?.title
+    if (open) return open.reason || open.title
+    const reviews = items.filter((it) => it.kind === 'containment_review')
+    return reviews.length === 1 ? reviews[0].title : `${reviews.length} containments to review`
   }
   if (rest.length === 1) return rest[0].title
   return `${rest.length} proposed actions`
@@ -291,6 +295,7 @@ function fromRun(cp: OpenCheckpointRow, caseId: string, runId: string | null): N
     hypotheses: cp.hypotheses,
     restricted: false,
     interrupted: false,
+    closed_case: false,
   }
 }
 
@@ -331,11 +336,14 @@ function CaseNeeds({
   onReject,
   foldOf,
   onTab,
+  onChanged,
   alarmAction,
   onJiraClose,
   onKeepOpen,
 }: {
   items: NeedsYouItem[]
+  /** A failed step was run again or dealt with: read the case's items again. */
+  onChanged: () => void
   busy: boolean
   error: string | null
   /** Claim or Acknowledge, on a confirmed attack's entry: beside any approval that waits. */
@@ -354,7 +362,16 @@ function CaseNeeds({
   if (items.length === 0) return null
   // An open case is why the case waits. It is not a proposal, so it is not in the action rows.
   const openCases = items.filter((it) => it.kind === 'open_case')
-  const decisions = items.filter((it) => it.kind !== 'open_case')
+  const steps = items.filter((it) => it.kind === 'failed_step' || it.kind === 'released_outside')
+  // A containment due for review is answered beside its step, not here.
+  const decisions = items.filter(
+    (it) =>
+      it.kind !== 'open_case' &&
+      it.kind !== 'failed_step' &&
+      it.kind !== 'released_outside' &&
+      it.kind !== 'containment_review',
+  )
+  if (openCases.length === 0 && decisions.length === 0 && steps.length === 0) return null
   // Checkpoints, parked hunts and blocked runs keep the full card. With none, the first of the rest does; the others collapse.
   const fullCards = decisions.filter(blocks)
   const rest = decisions.filter((it) => !blocks(it))
@@ -373,6 +390,9 @@ function CaseNeeds({
       {error && <p role="alert">{error}</p>}
       {openFirst ? openBlock : decisionBlock}
       {openFirst ? decisionBlock : openBlock}
+      {steps.map((item) => (
+        <FailedStepNeed key={item.source_id} item={item} onChanged={onChanged} />
+      ))}
       {rows.length > 0 && (
         <div className="needs-more">
           <h3>{lead[0]?.kind === 'approval' ? 'More proposed actions' : 'Proposed actions'} · {rows.length}</h3>
@@ -524,7 +544,7 @@ function JiraNeed({ jira, onClose, onKeepOpen }: {
           </>
         )}
       </dl>
-      {!prepared.category && prepared.note && <p className="needs-why">{prepared.note}</p>}
+      {!closureCategoryOf(prepared.category) && prepared.note && <p className="needs-why">{prepared.note}</p>}
       {(onClose || onKeepOpen) && (
         <div className="needs-actions">
           {onClose && <button type="button" className="btn primary" disabled={keeping} onClick={() => onClose(prepared)}>Close</button>}
@@ -586,6 +606,25 @@ function OpenCaseNeed({ item, action, onJiraClose, onKeepOpen }: {
           {again.said && <span className="needs-blocked" role="status">{again.said}</span>}
         </div>
       )}
+    </article>
+  )
+}
+
+/** A step that failed, is owed, or was never confirmed: what happened, then Run again and Mark dealt with. */
+function FailedStepNeed({ item, onChanged }: { item: NeedsYouItem; onChanged: () => void }) {
+  const waited = waiting(item.created_at)
+  const outside = item.kind === 'released_outside'
+  return (
+    <article>
+      <span className="needs-head">
+        <span className="needs-dot" aria-hidden="true" />
+        {outside ? 'Released outside Vigil' : 'Failed step'}{waited && ` · waiting ${waited}`}
+      </span>
+      <h3>{visibleText(item.title)}</h3>
+      {item.reason && <p className="needs-why">{item.reason}</p>}
+      <div className="needs-actions">
+        {outside ? <ReleasedOutsideControls item={item} variant="case" onChanged={onChanged} /> : <FailedStepControls item={item} variant="case" onChanged={onChanged} />}
+      </div>
     </article>
   )
 }
@@ -1531,7 +1570,8 @@ export function CasePage({
   // True only after this session's tab is Evidence, or a citation focuses an evidence row.
   // The run fetch on mount does not count. Reset when the case changes.
   const [evidenceOpened, setEvidenceOpened] = useState(landingTab === 'Evidence')
-  const [sla, setSla] = useState<{ due: string; health: string } | null>(null)
+  const [sla, setSla] = useState<Sla>('loading')
+  const [slaKey, setSlaKey] = useState(0) // bumped to read the SLA again
   const [heldImports, setHeldImports] = useState(0) // imported tickets a Parallel Run held out of this case's reads
   const [workflowNames, setWorkflowNames] = useState<Record<string, string>>({})
   // What the run form gates its fields on, per workflow; a workflow not listed cannot be run again from here.
@@ -1882,6 +1922,7 @@ export function CasePage({
 
   useEffect(() => {
     let cancelled = false
+    setSla('loading')
     casesApi
       .getSLA(id)
       .then((res) => {
@@ -1889,15 +1930,15 @@ export function CasePage({
         // null: the case has no SLA
         const due = res.data?.resolution_due
         const health = res.data?.health_status
-        setSla(due ? { due, health: health || '' } : null)
+        setSla(due ? { due, health: health || '' } : 'none')
       })
       .catch(() => {
-        if (!cancelled) setSla(null)
+        if (!cancelled) setSla('unreadable') // not "none": the deadline may exist
       })
     return () => {
       cancelled = true
     }
-  }, [id])
+  }, [id, slaKey])
 
   useEffect(() => {
     let cancelled = false
@@ -2138,7 +2179,7 @@ export function CasePage({
       key={closure.challenge.raised_at ?? ''}
       caseId={id}
       challenge={closure.challenge}
-      standing={closure.closure_category}
+      standing={storedCategory(closure)}
       standingBy={closure.closed_by}
       closed={closed}
       canAnswer={canWrite}
@@ -2217,7 +2258,8 @@ export function CasePage({
     setNote('')
     setMoved(null)
     const sent = body ?? {
-      closure_category: closure!.closure_category as ClosureCategory,
+      closure_category: closure!.closure_category as Schema<'ClosureInfo'>['closure_category'],
+      ...(closure!.outcome ? { outcome: closure!.outcome as ClosureCategory } : {}),
       evidence_opened: evidenceOpened,
       expected: seenClose,
     }
@@ -2262,9 +2304,10 @@ export function CasePage({
   const proposedAsks = served.filter(isCaseAskItem)
   const decisions = served.filter((it) => !isCaseAskItem(it))
   const shownNeeds = awaitingQueue && runCheckpoint ? [fromRun(runCheckpoint, id, runId), ...decisions] : decisions
-  const needsShown = shownNeeds.length + proposedAsks.length
+  // A closed case's containment review is listed, but does not make the case wait on a person.
+  const needsShown = shownNeeds.filter((it) => !(closed && it.kind === 'containment_review')).length + proposedAsks.length
   // An open case keeps the Needs you pill on. It is not a decision, so it does not offer Decide on Summary.
-  const toDecide = shownNeeds.filter((it) => it.kind !== 'open_case')
+  const toDecide = shownNeeds.filter((it) => it.kind !== 'open_case' && it.kind !== 'containment_review')
   const decideCount = toDecide.length + proposedAsks.length
   const waiting = [...shownNeeds, ...proposedAsks]
   const hypotheses = foldRecord(fold)?.hypotheses ?? []
@@ -2275,7 +2318,6 @@ export function CasePage({
     setRunFilter((held) => (held === runId ? held : null)) // citations point at the primary run
     if (cite.kind === 'evidence') focusEvidenceRow(cite.id)
   }
-  const left = sla && !closed ? timeLeft(sla.due) : '' // a closed case's clock has stopped
   // Needs you wins; otherwise a run that is paused or stopped says so over the server's combined state.
   const stopped = closed || needsShown > 0 || answeredHere ? null : stoppedRun(fold, runRow)
   const ended = closed || needsShown > 0 ? null : endedRun(fold, runRow)
@@ -2368,6 +2410,7 @@ export function CasePage({
       onReject={reject}
       foldOf={(run) => reads[run]?.fold ?? null}
       onTab={chooseTab}
+      onChanged={() => void loadNeeds()}
       alarmAction={alarmAction}
       onJiraClose={(prepared) => { setPrepared(prepared); setClosing(true) }}
       onKeepOpen={keepOpen}
@@ -2376,7 +2419,7 @@ export function CasePage({
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
   // Not offered when its read is refused (a role that hides identities, #6997).
   const containBlock = can('get /api/approvals') ? (
-    <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} />
+    <CaseRecommendations key={`recs-${id}`} caseId={id} needs={needsItems} refreshKey={needsCount} onRefused={() => void loadNeeds()} onAnswered={() => void loadNeeds()} />
   ) : null
 
   return (
@@ -2506,13 +2549,7 @@ export function CasePage({
               <span>Opened {created}</span>
               {jira.map((ticket) => <span key={ticket.key} className="case-ticket">{jiraTicketLine(ticket)}</span>)}
               <span>
-                <Icon name="clock" size={13} /> Resolve by {sla ? when(sla.due) : '—'}
-                {left && (
-                  <>
-                    {' · '}
-                    <span className={`case-sla ${slaLevel(sla?.health) ?? ''}`} title={sla?.health ? `SLA ${sla.health}` : undefined}>{left}</span>
-                  </>
-                )}
+                <Icon name="clock" size={13} /> {sla !== 'unreadable' && 'Resolve by '}<SlaValue sla={sla} closed={closed} onRetry={() => setSlaKey((k) => k + 1)} />
               </span>
               {heldImports > 0 && (
                 <span title="A Parallel Run is open, so Vigil's reads for this case leave out the tickets imported from its window.">
@@ -2600,7 +2637,7 @@ export function CasePage({
                           {closure?.person_conclusion && (
                             <label className="case-reopen-holds">
                               <input type="checkbox" checked={noLongerHolds} onChange={(e) => setNoLongerHolds(e.target.checked)} disabled={busy} />
-                              <span>The conclusion no longer holds: clear {closureLabel(closure.closure_category)}, by {closure.closed_by}. Unticked, it stays on the reopened case.{openChallenge && ' Ticked, this answers the agent’s challenge to it, with your reason.'}</span>
+                              <span>The conclusion no longer holds: clear {closureLabel(storedCategory(closure))}, by {closure.closed_by}. Unticked, it stays on the reopened case.{openChallenge && ' Ticked, this answers the agent’s challenge to it, with your reason.'}</span>
                             </label>
                           )}
                         </ReopenPanel>
@@ -2816,7 +2853,7 @@ export function CasePage({
             evidenceOpened={evidenceOpened}
             expected={c ? { status: c.stored.status } : undefined}
             challenge={openChallenge}
-            standing={closure?.closure_category}
+            standing={storedCategory(closure) || undefined}
             onIndicatorsWritten={onFeedWrite}
             onClose={() => setClosing(false)}
             onClosed={() => { void loadNeeds(); afterClose(); onChanged() }}
@@ -2830,7 +2867,7 @@ export function CasePage({
             onStale={onChanged}
             title="Disagree · close it as"
             challenge={openChallenge}
-            standing={closure?.closure_category}
+            standing={storedCategory(closure) || undefined}
             onIndicatorsWritten={onFeedWrite}
             onClose={() => setDisagreeing(false)}
             onClosed={() => { setAssessed('Disagreed'); afterClose(); onChanged() }}
@@ -2838,7 +2875,7 @@ export function CasePage({
         </div>
 
         <aside className="case-side" aria-label="Case details">
-          <CaseSide key={id} caseId={id} linked={linkedFindings} openedFrom={openedFrom} owner={c ? c.ownerName || 'Unassigned' : '—'} ownerStale={c?.ownerStale ?? false} latest={latest} workflowNames={workflowNames} sla={sla} closed={closed} fold={fold} onWritten={onSideWrite} />
+          <CaseSide key={id} caseId={id} linked={linkedFindings} openedFrom={openedFrom} owner={c ? c.ownerName || 'Unassigned' : '—'} ownerStale={c?.ownerStale ?? false} latest={latest} workflowNames={workflowNames} sla={sla} closed={closed} fold={fold} onWritten={onSideWrite} onRetrySla={() => setSlaKey((k) => k + 1)} />
           <details className="case-fold">
             <summary>Files</summary>
             <EvidenceCard caseId={id} title="Files" onWritten={onSideWrite} />

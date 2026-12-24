@@ -149,8 +149,8 @@ class CaseCloseStopsResponse(BaseModel):
 
 class CaseClosureView(BaseModel):
     """What the closed summary shows. ``verdict`` is the stated reason.
-    ``closure_category`` is the old word an outcome reads as; ``outcome`` is the
-    exact outcome, null for a close in another word (#7007)."""
+    ``closure_category`` is the old word; ``outcome`` the exact one of the six,
+    null on an older close (#7007)."""
 
     closure_category: str
     outcome: Optional[str] = None

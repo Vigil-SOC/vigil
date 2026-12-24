@@ -8,7 +8,7 @@ import { errMsg, fmtDuration, verdictOf, type WfRunDetail } from './runRead'
 import { refusalOf } from '../../shared/decisionOffer'
 import { readRefused } from './refused'
 import { rulesOf, type Preview, type RouteDraft } from './routeDraft'
-import { closureLabel, closureWord } from '../cases/useCases'
+import { closureLabel } from '../cases/useCases'
 import { words } from './agentText'
 
 /** A custom agent's route in the builder: the Route step's rules, preview and order, the saved agent's switches,
@@ -461,7 +461,7 @@ function CaseVerdict({ target, closers }: { target: Target; closers: Map<string,
     if (target.kind !== 'case_id') return
     let cancelled = false
     casesApi.getById(target.id)
-      .then((r) => !cancelled && setClosure(r.data.closure && r.data.status === 'closed' ? { verdict: r.data.closure.verdict, category: closureWord(r.data.closure) } : null))
+      .then((r) => !cancelled && setClosure(r.data.closure && r.data.status === 'closed' ? { verdict: r.data.closure.verdict, category: r.data.closure.outcome || r.data.closure.closure_category } : null))
       .catch((e) => !cancelled && setErr(errMsg(e)))
     return () => { cancelled = true }
   }, [target])

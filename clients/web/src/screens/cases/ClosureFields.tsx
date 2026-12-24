@@ -8,7 +8,7 @@ import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, type CaseConflict } from './CaseConflicts'
 import { FeedIndicators } from './FeedIndicators'
 import { caseConflicts, errorDetail } from './caseFormat'
-import { CLOSURE_CATEGORIES, NOT_REAL_CLOSES, closureLabel } from './useCases'
+import { API_CATEGORY, CLOSURE_CATEGORIES, closureLabel } from './useCases'
 import { UtcTime } from '../../shared/UtcTime'
 
 /** What a closer says a Case turned out to be. `duplicate` is bookkeeping rather
@@ -22,32 +22,36 @@ export type ClosureChoice = ClosureCategory | ''
 /** The close stays disabled until a category is chosen; "Not determined" is on offer so this never blocks. */
 const CLOSURE_CHOICE_NEEDED = 'Choose what it turned out to be to close the case.'
 
+/** The two outcomes that say the activity was not real. */
+const NOT_REAL: readonly string[] = ['false_alarm', 'expected_activity']
+
 /** The determination the epic exists for. "It is benign" with nothing behind it
  *  is the one claim nobody can weigh later, so it is the one reason required. */
 export function closureProblem(category: ClosureChoice, reason: string): string | null {
-  return NOT_REAL_CLOSES.includes(category) && !reason.trim()
-    ? `Say why this is ${category === 'expected_activity' ? 'expected activity' : 'a false alarm'} — it becomes the reason on the record.`
+  return NOT_REAL.includes(category) && !reason.trim()
+    ? `Say why this is ${category === 'false_alarm' ? 'a false alarm' : 'expected activity'} — it becomes the reason on the record.`
     : null
 }
 
-/** Causes a false alarm may name. Expected activity is an outcome of its own (#7007). */
-const ALARM_CAUSES = FALSE_POSITIVE_CAUSES.filter((item) => item.value !== 'expected')
+/** Causes a false alarm may name: "Expected activity" is its own outcome now (#7007). */
+const FALSE_ALARM_CAUSES = FALSE_POSITIVE_CAUSES.filter((item) => item.value !== 'expected')
 
-/** Which closes carry a cause: false alarm, and an older false positive an Agree re-sends. */
-const takesCause = (category: string) => category === 'false_alarm' || category === 'false_positive'
-
-/** The body for `casesApi.closeCase`: a not-real close's reason is its own field.
- *  A false alarm always states the cause, null when none was chosen, so a
- *  re-close does not keep a cause this person did not pick. */
+/** The body for `casesApi.closeCase`: the old word the API takes plus the exact
+ *  `outcome` (#7007). A not-real close's reason is its own field. A false alarm
+ *  always states the cause, null when none was chosen, so a re-close does not
+ *  keep a cause this person did not pick; expected activity stores none. */
 export function closurePayload(category: ClosureCategory, reason: string, cause: string) {
   const said = reason.trim() || undefined
-  const known = FALSE_POSITIVE_CAUSES.find((item) => item.value === cause)
+  const known = FALSE_ALARM_CAUSES.find((item) => item.value === cause)
   const stated: FalsePositiveCause | null = known ? known.value : null
   return {
-    closure_category: category,
-    ...(NOT_REAL_CLOSES.includes(category)
-      ? { false_positive_reason: said, ...(takesCause(category) ? { false_positive_cause: stated } : {}) }
-      : { closure_notes: said }),
+    closure_category: (API_CATEGORY[category] ?? category) as Schema<'ClosureInfo'>['closure_category'],
+    ...(category in API_CATEGORY ? { outcome: category } : {}),
+    ...(category === 'false_alarm'
+      ? { false_positive_reason: said, false_positive_cause: stated }
+      : category === 'expected_activity'
+        ? { false_positive_reason: said }
+        : { closure_notes: said }),
   }
 }
 
@@ -126,7 +130,7 @@ export function ClosureFields({ category, reason, cause, onCategory, onReason, o
             value={cause}
             placeholder="Optional"
             onSelect={onCause}
-            options={[{ value: '', label: 'Not given' }, ...ALARM_CAUSES]}
+            options={[{ value: '', label: 'Not given' }, ...FALSE_ALARM_CAUSES]}
           />
           <span className="text-[11.5px] font-normal normal-case tracking-normal text-tx-3 leading-[1.45]">
             Optional. Which kind of fix this is. Nothing chosen is recorded as no cause.
@@ -134,13 +138,13 @@ export function ClosureFields({ category, reason, cause, onCategory, onReason, o
         </label>
       )}
       <label className="flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
-        <span>{NOT_REAL_CLOSES.includes(category) ? 'Why it is benign' : 'Reason'}</span>
+        <span>{category === 'false_alarm' ? 'Why it is a false alarm' : category === 'expected_activity' ? 'Why it is expected' : 'Reason'}</span>
         <textarea
           className={inputCls}
           rows={3}
           value={reason}
           onChange={(e) => onReason(e.target.value)}
-          placeholder={NOT_REAL_CLOSES.includes(category)
+          placeholder={NOT_REAL.includes(category)
             ? 'The scanner runs from that host every Sunday…'
             : reasonNeeded ? 'Required — why, since closing answers the agent’s challenge.' : 'Optional — what a reader should know about how this ended.'}
           style={{ resize: 'vertical' }}

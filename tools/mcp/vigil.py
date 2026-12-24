@@ -25,7 +25,6 @@ from core.auth.permissions import (
     missing_permission,
     permission_refusal,
 )
-from core.cases import ticket_resolution
 from core.cases.agent_closure import acting_principal, actor, service_session
 from core.cases.assignee import (
     OwnerNotCurrent,
@@ -34,12 +33,14 @@ from core.cases.assignee import (
     task_is_open,
     with_owner_state,
 )
+from core.cases import ticket_resolution
 from core.cases.case_handoff import ESCALATE_REPLACED
 from core.cases.case_handoff import move_case as move_case_row
 from core.cases.case_status import CaseStatus
 from core.cases.closure import (
     ConclusionStands,
     FalsePositiveCause,
+    api_closure,
     false_positive_cause_value,
 )
 from core.integrations.mcp.surface import surface_user
@@ -1737,9 +1738,7 @@ def close_case(
 
     Args:
         case_id: The case ID
-        closure_category: Category ("resolved", "false_positive", "duplicate",
-            "unable_to_resolve"), or one of the six outcomes below. The closure
-            returned names an outcome by the old word it reads as.
+        closure_category: Category ("resolved", "false_positive", "duplicate", "unable_to_resolve")
         root_cause: Optional root cause analysis
         lessons_learned: Optional lessons learned
         recommendations: Optional recommendations
@@ -1751,11 +1750,11 @@ def close_case(
             A valid cause on any other category is dropped.
         reason: Why you close it, for the case's Record. Left out, the first of
             the false-positive reason, root cause, executive summary and notes.
-        outcome: Optional exact outcome, stored in place of the old word:
-            attack_confirmed or attack_blocked (read as resolved),
-            expected_activity or false_alarm (false_positive), no_attack_found or
-            not_determined (unable_to_resolve). It must agree with
-            closure_category; the closure returned carries it as ``outcome``.
+        outcome: Optional exact outcome, stored in place of the category, which
+            it must agree with: attack_confirmed or attack_blocked (resolved),
+            expected_activity or false_alarm (false_positive), no_attack_found
+            or not_determined (unable_to_resolve). The returned closure carries
+            the old word in ``closure_category`` and this in ``outcome``.
 
     Where a person's conclusion stands, Vigil's own agent may close only with
     the same category; another is refused, as is any close of its while a
@@ -1776,7 +1775,6 @@ def close_case(
         from core.cases.closure import (
             OUTCOMES,
             ClosureCategory,
-            api_closure,
             requested_category,
             same_conclusion,
         )
@@ -1786,22 +1784,24 @@ def close_case(
         # no outcome for one, so it writes a marker and no Verdict and the Case
         # never comes back. The API rejects one; so does this.
         try:
-            category = requested_category(
-                str(closure_category).strip().lower(),
-                str(outcome).strip().lower() if outcome else None,
-            )
-        except ValueError as exc:
+            category = ClosureCategory(str(closure_category).strip().lower())
+        except ValueError:
             return jdump(
                 {
-                    "error": (
-                        str(exc)
-                        if outcome
-                        else f"{closure_category!r} is not a closure category"
-                    ),
+                    "error": f"{closure_category!r} is not a closure category",
                     "categories": [member.value for member in ClosureCategory],
-                    "outcomes": [member.value for member in OUTCOMES],
                 }
             )
+        if outcome is not None:
+            try:
+                category = requested_category(category, str(outcome).strip().lower())
+            except ValueError as exc:
+                return jdump(
+                    {
+                        "error": str(exc),
+                        "outcomes": [member.value for member in OUTCOMES],
+                    }
+                )
 
         cause_arg: dict = {}
         if false_positive_cause is not None:
@@ -1861,19 +1861,14 @@ def close_case(
             if closure is None:
                 raise tool_registry.no_such_case(case_id)
 
-            payload = {
-                **CaseClosureInfoSchema.dump(closure),
-                **api_closure(closure.closure_category),
-            }
+            payload = api_closure(CaseClosureInfoSchema.dump(closure))
             # An outside caller's close is accepted; a person's conclusion stood.
             stood = (
                 standing_conclusion(session, case_id)
-                if category is not ClosureCategory.UNSPECIFIED
+                if category.value != "unspecified"
                 and not same_conclusion(category.value, closure.closure_category)
                 else None
             )
-            if stood:
-                stood = {**stood, **api_closure(stood["closure_category"])}
 
         # After the closure has committed, so a failure to note it cannot
         # leave a Case that closed and says nothing about it.

@@ -59,9 +59,7 @@ JIRA = register_descriptor(
                     f'";". Categories: {", ".join(CATEGORIES)}. A mapped resolution '
                     "puts the case in Needs you with that category filled in, for a "
                     "person to confirm; Jira never closes the case. An unmapped "
-                    "resolution, or one mapped to resolved, false_positive or "
-                    "unable_to_resolve (the words before the six outcomes), "
-                    "prepares no category, and the person picks one. "
+                    "resolution prepares no category, and the person picks one. "
                     "Empty: no category is prepared."
                 ),
                 server_checked=True,

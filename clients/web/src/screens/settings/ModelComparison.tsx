@@ -21,9 +21,9 @@ import { NotMeasured } from '../../shared/NotMeasured'
 import { Select, TextInput } from '../../shared/ui'
 import { RESIDENCY_LABEL, type ResidencyClass } from '../../shared/residency'
 import { utcDayClock } from '../../shared/utc'
-import { closureLabel } from '../cases/useCases'
 import { useAuth } from '../../contexts/AuthContext'
 import { readFailure, useWriteFailure } from './access'
+import { closureLabel } from '../cases/useCases'
 import { heldWord, outcomeOf, scenarioCost, took, written } from '../../shared/useCase'
 
 type Result = InvestigationReplayResponse

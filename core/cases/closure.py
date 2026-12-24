@@ -10,7 +10,7 @@ edited.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Literal, Mapping, Optional, Sequence, get_args
+from typing import Mapping, Optional, Sequence
 
 # No repo imports there, so no cycle back into memory.
 from core.memory.recall_contract import VerdictOutcome
@@ -27,7 +27,7 @@ class ClosureCategory(str, Enum):
     Verdict rather than a claim nobody made.
     """
 
-    # The six outcomes a close says it found (#7007).
+    # What a close found (#7007): the words a close is made in now.
     ATTACK_CONFIRMED = "attack_confirmed"
     ATTACK_BLOCKED = "attack_blocked"
     EXPECTED_ACTIVITY = "expected_activity"
@@ -36,16 +36,26 @@ class ClosureCategory(str, Enum):
     NOT_DETERMINED = "not_determined"
     DUPLICATE = "duplicate"
     UNSPECIFIED = "unspecified"
-    # The words before the six: stored rows keep them, and API callers still
-    # send and receive them until the next major (``api_category``).
+    # Older closes and API callers' words: still stored and accepted, never
+    # translated (D38).
     RESOLVED = "resolved"
     FALSE_POSITIVE = "false_positive"
     UNABLE_TO_RESOLVE = "unable_to_resolve"
 
 
-# The old word each outcome reads as to API callers (D37). Nothing stored is
-# ever translated (D38): an older close keeps its old word.
-_API_CATEGORY: Mapping[ClosureCategory, ClosureCategory] = {
+# The six outcomes a close says it found, in the order the console offers them.
+OUTCOMES: Sequence[ClosureCategory] = (
+    ClosureCategory.ATTACK_CONFIRMED,
+    ClosureCategory.ATTACK_BLOCKED,
+    ClosureCategory.EXPECTED_ACTIVITY,
+    ClosureCategory.FALSE_ALARM,
+    ClosureCategory.NO_ATTACK_FOUND,
+    ClosureCategory.NOT_DETERMINED,
+)
+# What a person or agent may close with: the six, plus Duplicate.
+CLOSE_CHOICES: Sequence[ClosureCategory] = (*OUTCOMES, ClosureCategory.DUPLICATE)
+# The word API callers still send and receive for each outcome (D37).
+_API_WORDS: Mapping[ClosureCategory, ClosureCategory] = {
     ClosureCategory.ATTACK_CONFIRMED: ClosureCategory.RESOLVED,
     ClosureCategory.ATTACK_BLOCKED: ClosureCategory.RESOLVED,
     ClosureCategory.EXPECTED_ACTIVITY: ClosureCategory.FALSE_POSITIVE,
@@ -53,92 +63,63 @@ _API_CATEGORY: Mapping[ClosureCategory, ClosureCategory] = {
     ClosureCategory.NO_ATTACK_FOUND: ClosureCategory.UNABLE_TO_RESOLVE,
     ClosureCategory.NOT_DETERMINED: ClosureCategory.UNABLE_TO_RESOLVE,
 }
-OUTCOMES: Sequence[ClosureCategory] = tuple(_API_CATEGORY)
-# The six as a request field's type, for the API schema.
-Outcome = Literal[
-    "attack_confirmed",
-    "attack_blocked",
-    "expected_activity",
-    "false_alarm",
-    "no_attack_found",
-    "not_determined",
-]
-assert get_args(Outcome) == tuple(c.value for c in OUTCOMES)
 
 
-def api_category(stored: str | None) -> str | None:
-    """The word an API caller receives for a stored category: an outcome's old
-    word, anything else as stored."""
+def api_category(value: str | None) -> str | None:
+    """The old word for a stored category: an outcome's, else the value as stored."""
     try:
-        return _API_CATEGORY.get(ClosureCategory(stored), ClosureCategory(stored)).value
+        return _API_WORDS.get(ClosureCategory(value), ClosureCategory(value)).value
     except ValueError:
-        return stored
+        return value
 
 
-def exact_outcome(stored: str | None) -> str | None:
-    """The exact outcome a stored category names, or None for any other word."""
+def exact_outcome(value: str | None) -> str | None:
+    """The stored outcome when it is one of the six; None for every older word."""
     try:
-        return stored if ClosureCategory(stored) in _API_CATEGORY else None
+        return value if ClosureCategory(value) in OUTCOMES else None
     except ValueError:
         return None
 
 
+def api_closure(payload: dict) -> dict:
+    """A serialized closure as API callers read it: the old word, plus the exact outcome."""
+    stored = payload.get("closure_category")
+    return {
+        **payload,
+        "closure_category": api_category(stored),
+        "outcome": exact_outcome(stored),
+    }
+
+
 def requested_category(
-    closure_category: str | None, outcome: str | None = None
+    category: ClosureCategory | str, outcome: ClosureCategory | str | None
 ) -> ClosureCategory:
-    """What a close request stores: the exact ``outcome`` when sent, else
-    ``closure_category`` as sent (an old word stays the old word). An outcome
-    beside a ``closure_category`` it does not read as is refused. Raises
-    ``ValueError`` saying why."""
+    """What a close request stores: the exact outcome when one is sent, else the
+    word sent (an old word stays the old word). ValueError when the two disagree."""
+    category = ClosureCategory(category)
     if outcome is None:
-        if closure_category is None:
-            raise ValueError("closure_category or outcome is required")
-        return ClosureCategory(closure_category)
-    exact = ClosureCategory(outcome)
-    if exact not in _API_CATEGORY:
+        return category
+    outcome = ClosureCategory(outcome)
+    if outcome not in OUTCOMES:
+        raise ValueError(f"{outcome.value!r} is not one of the six outcomes")
+    if category.value not in (outcome.value, api_category(outcome.value)):
         raise ValueError(
-            f"outcome {outcome!r} is not one of {', '.join(c.value for c in OUTCOMES)}"
+            f"outcome {outcome.value!r} is a {api_category(outcome.value)!r} close, "
+            f"not {category.value!r}"
         )
-    if closure_category not in (None, exact.value, _API_CATEGORY[exact].value):
-        raise ValueError(
-            f"outcome {outcome!r} reads as {_API_CATEGORY[exact].value!r}, "
-            f"not closure_category {closure_category!r}"
-        )
-    return exact
-
-
-def api_closure(stored: str | None) -> dict:
-    """A stored category as an API caller receives it: the old word, and the
-    exact outcome beside it (null for any other word)."""
-    return {"closure_category": api_category(stored), "outcome": exact_outcome(stored)}
+    return outcome
 
 
 def same_conclusion(a: str | None, b: str | None) -> bool:
-    """Whether two categories conclude the same: equal, or an old word and an
-    outcome that reads as it (an agent's attack confirmed agrees with a
-    person's older resolved)."""
-    if a == b:
-        return True
-    if exact_outcome(a) and exact_outcome(b):
-        return False
-    return api_category(a) == api_category(b)
+    """Whether an agent's close agrees with a standing conclusion: the same word
+    for API callers, so a run's ``expected_activity`` agrees with a person's older
+    ``false_positive`` exactly as its ``false_positive`` did before (#7007)."""
+    return a == b or (a is not None and api_category(a) == api_category(b))
 
 
-def takes_cause(category: str | None) -> bool:
-    """Whether a close in this category carries a false-positive cause: the old
-    word and false alarm. Expected activity is itself that cause (#7007)."""
-    return category in (
-        ClosureCategory.FALSE_POSITIVE.value,
-        ClosureCategory.FALSE_ALARM.value,
-    )
-
-
-def close_cause(category: str | None, cause: str | None) -> str | None:
-    """The false-positive cause a reader buckets a close by: an expected-activity
-    close is cause ``expected``, so detection accuracy reads it as before."""
-    if category == ClosureCategory.EXPECTED_ACTIVITY.value:
-        return FalsePositiveCause.EXPECTED.value
-    return cause
+def says_false(value: str | None) -> bool:
+    """A close that the activity was not real: false alarm, expected activity, or the old word."""
+    return closure_says_real(value) is False
 
 
 # The state of a case's standing reason (``CaseClosureInfo.standing_reason_state``).
@@ -150,14 +131,27 @@ REASON_GIVEN = "given"
 class FalsePositiveCause(str, Enum):
     """Which kind of fix a false-positive determination is.
 
-    It refines a ``false_positive`` close and a noise mark. Absence is a null
-    column, not a member: ``not_given`` is not stored.
+    It refines a ``false_alarm`` (or older ``false_positive``) close and a noise
+    mark. Absence is a null column, not a member: ``not_given`` is not stored.
+    An ``expected_activity`` close stores no cause: the outcome says it, and
+    readers that bucket by cause read it as ``expected`` (``false_cause``).
     """
 
     EXPECTED = "expected"
     TOO_BROAD = "too_broad"
     DATA = "data"
     OTHER = "other"
+
+
+def false_cause(category: str | None, cause: str | None) -> str | None:
+    """The cause a reader buckets a close under: an expected-activity close is ``expected``."""
+    if category == ClosureCategory.EXPECTED_ACTIVITY.value:
+        return FalsePositiveCause.EXPECTED.value
+    return cause
+
+
+# The categories a false-positive cause refines on a close.
+CAUSE_CATEGORIES = (ClosureCategory.FALSE_ALARM, ClosureCategory.FALSE_POSITIVE)
 
 
 def false_positive_cause_value(value: str | None) -> str | None:
@@ -204,15 +198,6 @@ CLOSURE_OUTCOMES: Mapping[ClosureCategory, VerdictOutcome] = {
     ClosureCategory.UNABLE_TO_RESOLVE: VerdictOutcome.INCONCLUSIVE,
     ClosureCategory.UNSPECIFIED: VerdictOutcome.INCONCLUSIVE,
 }
-
-
-def closure_words(real: bool | None) -> tuple[str, ...]:
-    """Every stored category ``closure_says_real`` reads as ``real``, for SQL
-    filters and literal comparisons."""
-    return tuple(
-        c.value for c in CLOSURE_OUTCOMES if closure_says_real(c.value) is real
-    )
-
 
 # ``close_channel`` values. Trust is derived; the client cannot send either.
 CHANNEL_COOKIE = "cookie"
@@ -364,6 +349,11 @@ def closure_says_real(category: str | None) -> bool | None:
     return None
 
 
+# The stored words that said the activity was real, and that it was not.
+REAL_CATEGORIES = tuple(c.value for c in ClosureCategory if closure_says_real(c.value))
+NOT_REAL_CATEGORIES = tuple(c.value for c in ClosureCategory if says_false(c.value))
+
+
 __all__: Sequence[str] = (
     "CHANNEL_AGENT",
     "CHANNEL_COOKIE",
@@ -372,21 +362,23 @@ __all__: Sequence[str] = (
     "ANSWER_KEEP",
     "ANSWER_NO_LONGER_HOLDS",
     "CHALLENGE_TOOL",
+    "CAUSE_CATEGORIES",
+    "CLOSE_CHOICES",
     "CLOSURE_OUTCOMES",
+    "NOT_REAL_CATEGORIES",
     "OUTCOMES",
-    "Outcome",
+    "REAL_CATEGORIES",
     "api_category",
     "api_closure",
-    "requested_category",
-    "close_cause",
-    "closure_words",
     "exact_outcome",
-    "same_conclusion",
-    "takes_cause",
+    "false_cause",
+    "says_false",
     "ChallengeOpen",
     "ChallengeRefused",
     "ClosedByKind",
     "ClosureCategory",
+    "requested_category",
+    "same_conclusion",
     "ConclusionStands",
     "FalsePositiveCause",
     "PERSON_CHANNELS",

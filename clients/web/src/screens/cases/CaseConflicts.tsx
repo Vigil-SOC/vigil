@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type { CaseRow } from '../../data/data'
 import type { Schema } from '../../services/apiTypes'
 import { utcDayClock } from '../../shared/utc'
-import { closureLabel, closureWord, type CaseClosureView } from './useCases'
+import { closureLabel, storedCategory, type CaseClosureView } from './useCases'
 
 export type CaseConflict = Schema<'CaseFieldConflict'>
 type ConflictField = CaseConflict['field']
@@ -38,7 +38,7 @@ function closedBy(closure: ShownClose | null): string {
 /** The whole Closed line, shared by the case page and a refused close: time, closer, category, closer kind. */
 export function closedLine(closure: ShownClose | null): string {
   const kind = closure?.closed_by_kind === 'agent' ? 'agent · awaiting your review' : closure?.closed_by_kind === 'jira' ? '' : closure?.closed_by_kind
-  return [closedBy(closure), closure && closureLabel(closureWord(closure)), kind]
+  return [closedBy(closure), closureLabel(storedCategory(closure)), kind]
     .filter(Boolean)
     .join(' · ')
 }

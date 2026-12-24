@@ -19,10 +19,10 @@ from core.agents.run_record import FIRST_TERMINAL
 from core.auth.permissions import case_read_clause
 from core.cases.closure import (
     CHANNEL_JIRA,
+    NOT_REAL_CATEGORIES,
     closed_by_agent,
     closed_by_person,
     closure_says_real,
-    closure_words,
 )
 from core.config import get_settings
 from core.llm.providers.registry import get_registry, infer_provider_type
@@ -148,7 +148,7 @@ def _case_period(
         .filter(
             *in_window,
             Case.status == "closed",
-            CaseClosureInfo.closure_category.in_(closure_words(False)),
+            CaseClosureInfo.closure_category.in_(NOT_REAL_CATEGORIES),
         ).scalar()
         or 0
     )
@@ -1083,7 +1083,7 @@ def _step_band(score: Any, disposition: str) -> Tuple[Optional[str], str]:
         close = CLOSES.get(disposition)
         if close is None:
             return None, "unscored"
-        step = close[1]
+        step = close[2]
     return step, _stored_band(score)
 
 

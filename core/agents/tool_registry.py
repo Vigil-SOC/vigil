@@ -48,14 +48,15 @@ from core.cases.case_status import (
 )
 from core.cases.closure import (
     CHALLENGE_TOOL,
-    OUTCOMES,
+    CLOSE_CHOICES,
     ChallengeOpen,
     ChallengeRefused,
     ClosedByKind,
     ClosureCategory,
     ConclusionStands,
     FalsePositiveCause,
-    api_closure,
+    api_category,
+    exact_outcome,
     false_positive_cause_value,
     same_conclusion,
 )
@@ -847,15 +848,15 @@ def conclusion_refusal(case_id: str, category: Optional[str] = None) -> Optional
 
     with service_session() as session:
         stands = standing_conclusion(session, case_id)
-    if (
-        not stands
-        or category == "unspecified"
-        or (category and same_conclusion(category, stands["closure_category"]))
-    ):
+    if not stands or category == "unspecified":
+        return None
+    if category is not None and same_conclusion(category, stands["closure_category"]):
         return None
     return conclusion_stands(
         ConclusionStands(
-            stands["closure_category"], stands["closed_by"], reopen=category is None
+            stands["outcome"] or stands["closure_category"],
+            stands["closed_by"],
+            reopen=category is None,
         )
     )
 
@@ -882,7 +883,8 @@ def conclusion_stands(exc: ConclusionStands) -> Args:
         "error": str(exc),
         "code": exc.code,
         "standing_conclusion": {
-            **api_closure(exc.category),
+            "closure_category": api_category(exc.category),
+            "outcome": exact_outcome(exc.category),
             "closed_by": exc.author,
         },
     }
@@ -1243,10 +1245,7 @@ def update_case(
         # An outside caller's reopen keeps a person's conclusion on the case.
         with service_session() as session:
             if standing := standing_conclusion(session, case_id):
-                result["standing_conclusion"] = {
-                    **standing,
-                    **api_closure(standing["closure_category"]),
-                }
+                result["standing_conclusion"] = standing
     # A status a person's edit held back is explained by refused_note.
     if reason and not change and "status" not in held:
         result["reason_note"] = (
@@ -1277,9 +1276,7 @@ def update_case(
 
 
 # Conclusions a challenge may name: the six outcomes and duplicate (#7007).
-CHALLENGE_CONCLUSIONS = tuple(c.value for c in OUTCOMES) + (
-    ClosureCategory.DUPLICATE.value,
-)
+CHALLENGE_CONCLUSIONS = tuple(c.value for c in CLOSE_CHOICES)
 
 
 # A live run disputes a person's conclusion (#7005), on any case it reads: the one

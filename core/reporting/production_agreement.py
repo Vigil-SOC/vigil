@@ -33,8 +33,7 @@ logger = logging.getLogger(__name__)
 
 _LEVELS = (*_CONFIDENCES, "unstated")
 _SKIPPED = (SAMPLE_DATA_SOURCE, "probe")
-# Closure categories, in the words the history section already uses. An
-# outcome counts under its old word (``api_category``).
+# Closure categories, in the words the history section already uses.
 _CLOSURE_LABEL = {
     "resolved": "true positive",
     "false_positive": "false positive",
@@ -339,9 +338,10 @@ def _since(session: Session, start: datetime, end: datetime) -> list[dict[str, A
     for data_source, category, count in rows:
         if not isinstance(data_source, str) or not data_source:
             continue
-        category = api_category(category)
+        # An outcome counts under its old word's label (#7007).
         label = _CLOSURE_LABEL.get(
-            category, category if isinstance(category, str) else "unspecified"
+            api_category(category),
+            category if isinstance(category, str) else "unspecified",
         )
         bucket = counts.setdefault(data_source, {})
         bucket[label] = bucket.get(label, 0) + int(count)
