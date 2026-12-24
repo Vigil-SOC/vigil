@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from core.auth import oauth_server
 from core.auth.auth_service import _is_service_account
+from core.auth.permissions import covered
 from core.auth.service_account import is_medic
 from core.integrations.mcp.surface import is_oauth_enabled
 from core.routing import Auth, RouterMeta
@@ -45,6 +46,7 @@ def _enabled() -> None:
 
 
 @router.get("/{request_id}")
+@covered
 async def read(request_id: str, current_user: User = Depends(get_current_active_user)):
     """The client asking, the host it returns to, and the resource it wants."""
     await run_in_threadpool(_enabled)
@@ -55,6 +57,7 @@ async def read(request_id: str, current_user: User = Depends(get_current_active_
 
 
 @router.post("/{request_id}")
+@covered
 def decide(
     request: Request,
     request_id: str,

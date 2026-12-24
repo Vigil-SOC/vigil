@@ -21,7 +21,7 @@ from core.auth import mcp_credential_service as tokens
 from core.auth import session_policy, step_up, token_notices, token_policy, trail_events
 from core.auth.auth_service import _is_service_account
 from core.auth.oauth_server import client_id_host
-from core.auth.permissions import deny_unless, missing_permission
+from core.auth.permissions import covered, deny_unless, missing_permission
 from core.auth.service_account import is_medic as _is_medic
 from core.routing import Auth, RouterMeta
 from core.storage.models import McpCredential, OAuthClient, Principal, User
@@ -224,6 +224,7 @@ def _date(value) -> str:
 
 
 @router.get("")
+@covered
 def list_own(current_user: User = Depends(get_current_active_user)):
     """Your own tokens, newest first, revoked and ended ones included, and the
     lifetime that applies to a token of yours."""
@@ -263,6 +264,7 @@ def list_all(
 
 
 @router.post("", status_code=201)
+@covered
 def mint(
     request: Request,
     body: MintRequest,
@@ -328,6 +330,7 @@ def mint(
 
 
 @router.post("/{credential_id}/rotate", status_code=201)
+@covered
 def rotate(
     request: Request,
     credential_id: str,
@@ -402,6 +405,7 @@ def rotate(
 
 
 @router.delete("/{credential_id}")
+@covered
 def revoke(credential_id: str, current_user: User = Depends(get_current_active_user)):
     """Withdraw a token: its holder's own, or anyone's for a ``users.write`` holder
     (the one act that does not need to cover the holder's role)."""

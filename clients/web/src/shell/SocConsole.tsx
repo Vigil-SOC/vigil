@@ -34,7 +34,7 @@ import { ToastProvider } from './toast'
 import SignInWatch from './SignInWatch'
 import { useDesktopNotifications } from './useDesktopNotifications'
 import { useNavPrefs, writeNavPrefs } from './navPrefs'
-import { SCREEN_ACCESS, SCREEN_PERMS, splitNav, useConsoleNav, type NavItem } from './consoleNav'
+import { SCREEN_ACCESS, SCREEN_PERMS, screenAllowed, splitNav, useConsoleNav, type NavItem } from './consoleNav'
 import type { ChatAgent, ChatSeed, ConsoleScreenGoOptions, ConsoleScreenProps, SeedDocument, SettingsSectionKey } from '../shared/types'
 import type { Schema } from '../services/apiTypes'
 import DashboardScreen from '../screens/dashboard/DashboardScreen'
@@ -145,11 +145,11 @@ function SocConsoleInner() {
   // flashing 404
   const valid = screen !== undefined && screen in screens
   const landing = landingScreen(hasPermission)
-  const landingLabel = landing === 'home' ? 'Home' : 'Overview'
+  const landingLabel = landing === 'home' ? 'Home' : landing === 'overview' ? 'Overview' : 'your account'
   const current: string = valid ? (screen as string) : landing
   const resolvingExtension = !valid && screen !== undefined && extLoading
   const currentPerm = valid ? screenPerms[current] : undefined
-  const allowed = !currentPerm || hasPermission(currentPerm)
+  const allowed = !valid || screenAllowed(current, currentPerm, hasPermission, can)
   // every chat entry point follows this: the dock, the command bar's ask, each page's ask buttons, the tour stop
   const canChat = can('post /api/claude/chat/stream')
 
@@ -852,7 +852,11 @@ function SocConsoleInner() {
                   <div className="access-denied">
                     <Icon name="lock" size={26} />
                     <h2>Access denied</h2>
-                    <p>You don’t have permission to view this page. It needs access to {SCREEN_ACCESS[current as ConsoleScreenKey] ?? 'something your account does not have'}. An administrator can grant it.</p>
+                    {!currentPerm || hasPermission(currentPerm) ? (
+                      <p>Your role hides identities, and this page doesn’t hide them yet.</p>
+                    ) : (
+                      <p>You don’t have permission to view this page. It needs access to {SCREEN_ACCESS[current as ConsoleScreenKey] ?? 'something your account does not have'}. An administrator can grant it.</p>
+                    )}
                     <button className="btn primary" onClick={() => go(landing)}>Back to {landingLabel}</button>
                   </div>
                 ) : (

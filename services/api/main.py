@@ -51,6 +51,7 @@ from core.auth.auth_cookies import warn_if_cookie_insecure_in_production
 from core.auth.bootstrap_code import announce_setup_code
 from core.auth.key_ring import adopt_when_ready
 from core.auth.medic_notices import register as register_medic_notices
+from core.auth.permissions import hidden_identity_gate
 from core.cases.indicator_notices import register as register_indicator_notices
 from core.cases.run_retry import register as register_budget_notice
 from core.kev import register as register_kev_notice
@@ -83,6 +84,8 @@ from services.api.middleware.security_headers import (
 # Endpoints that must stay public (auth, inbound webhooks, health) are left
 # off the dependency.
 AUTH_DEPENDENCY = [Depends(get_current_active_user)]
+# After it, the hidden-identity gate on the same caller (#6993).
+GATE_DEPENDENCY = [Depends(hidden_identity_gate(get_current_active_user))]
 
 
 # Initialize telemetry before creating the FastAPI app so instrumentation
@@ -300,6 +303,7 @@ mount_routers(
     app,
     context_path=_CONTEXT_PATH,
     auth_dependency=AUTH_DEPENDENCY,
+    gate_dependency=GATE_DEPENDENCY,
 )
 
 

@@ -5,7 +5,8 @@ import { overviewCache } from '../screens/overview/overviewCache';
 import { onMfaSetupRequired, onSignInEnded } from '../services/signInEnd';
 import { RELOAD_GUARD_KEY } from '../routing/lazyScreen';
 import type { paths } from '../services/generated/schema';
-import { ROUTE_PERMISSIONS } from '../services/generated/permissions.generated';
+import { ENTITIES_CLEAR } from '../shell/landing';
+import { HIDDEN_IDENTITY_ROUTES, ROUTE_PERMISSIONS } from '../services/generated/permissions.generated';
 
 type Method = 'get' | 'put' | 'post' | 'delete' | 'options' | 'head' | 'patch' | 'trace';
 /** `<method> <path>` for every operation in the spec, e.g. `post /api/parallel-run/{run_id}/tickets`. */
@@ -306,7 +307,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
   // Every gate the route declares must be met, each by any one of its permissions. A route
   // with no declared gate is not hidden: the server decides it (or checks it where this
   // table cannot see), so offering it is the safe answer.
+  // A role without entities.clear hides identities: the server refuses it every
+  // route not covered yet, so those are not offered either (#6993).
   const can = (route: RouteKey): boolean =>
+    (hasPermission(ENTITIES_CLEAR) || HIDDEN_IDENTITY_ROUTES.has(route)) &&
     (ROUTE_PERMISSIONS[route] ?? []).every((gate) => gate.some(hasPermission));
 
   const value: AuthContextType = {

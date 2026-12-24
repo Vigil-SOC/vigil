@@ -9,7 +9,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from core.auth.permissions import deny_unless
+from core.auth.permissions import deny_unless, hidden_identity_gate
 from core.integrations.extension import session_service as ext_session
 from core.routing import Auth, RouterMeta
 from core.storage.models import User
@@ -28,6 +28,7 @@ ROUTER_META = RouterMeta(
         "handler declares Depends(get_current_active_user) individually "
         "rather than inheriting a router-level dependency."
     ),
+    extra_dependencies=(Depends(hidden_identity_gate(get_current_active_user)),),
 )
 
 

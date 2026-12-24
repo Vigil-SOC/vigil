@@ -98,6 +98,7 @@ from core.auth.password_validator import (
     check_not_listed,
     validate_password_strength,
 )
+from core.auth.permissions import covered
 from core.config import get_settings
 from core.platform.email_service import mail_is_configured, send_email
 from core.platform.notices import SIGN_IN_LIMIT_KIND, notify
@@ -2374,6 +2375,7 @@ def sso_finish(
 
 
 @router.post("/logout")
+@covered
 @mfa_setup_route
 async def logout(
     request: Request,
@@ -2541,6 +2543,7 @@ class ConfirmedResponse(BaseModel):
 
 
 @router.post("/confirm", response_model=ConfirmedResponse)
+@covered
 @limiter.limit("10/minute", key_func=session_rate_key)
 def confirm_it_is_you(
     request: Request,
@@ -2616,6 +2619,7 @@ def _end_own(
 
 
 @router.get("/sign-ins", response_model=List[sign_ins.SignInEntry])
+@covered
 def list_my_sign_ins(
     request: Request,
     current_user: Annotated[User, Depends(get_current_active_user)],
@@ -2626,6 +2630,7 @@ def list_my_sign_ins(
 
 
 @router.post("/sign-ins/end-others", response_model=sign_ins.EndedSignIns)
+@covered
 @limiter.limit("5/minute", key_func=session_rate_key)
 def end_other_sign_ins(
     request: Request,
@@ -2646,6 +2651,7 @@ def end_other_sign_ins(
 
 
 @router.post("/sign-ins/end-all", response_model=sign_ins.EndedSignIns)
+@covered
 @limiter.limit("5/minute", key_func=session_rate_key)
 def end_all_my_sign_ins(
     request: Request,
@@ -2661,6 +2667,7 @@ def end_all_my_sign_ins(
 
 
 @router.post("/sign-ins/{sign_in_id}/end", response_model=sign_ins.EndedSignIns)
+@covered
 @limiter.limit("5/minute", key_func=session_rate_key)
 def end_my_sign_in(
     request: Request,
@@ -2681,6 +2688,7 @@ def end_my_sign_in(
 
 
 @router.post("/refresh", response_model=LoginResponse)
+@covered
 @limiter.limit("30/minute", key_func=refresh_rate_key)
 async def refresh_token(
     request: Request,
@@ -2820,6 +2828,7 @@ def _sign_in_timing(request: Request, user: User, session: Session) -> Optional[
 
 
 @router.get("/me")
+@covered
 @mfa_setup_route
 def get_current_user_info(
     request: Request,
@@ -2847,6 +2856,7 @@ class ConsoleTourSeenRequest(BaseModel):
 
 
 @router.post("/me/console-tour-seen", status_code=status.HTTP_204_NO_CONTENT)
+@covered
 def mark_console_tour_seen(
     current_user: Annotated[User, Depends(get_current_active_user)],
     session: UnitOfWorkSession,
@@ -2970,6 +2980,7 @@ def _apply_profile_update(
 
 
 @router.put("/me")
+@covered
 @limiter.limit("5/minute", key_func=session_rate_key)
 async def update_current_user(
     request: Request,
@@ -3035,6 +3046,7 @@ async def update_current_user(
 
 
 @router.post("/email-confirmation")
+@covered
 @limiter.limit("5/minute", key_func=session_rate_key)
 def resend_email_confirmation(
     request: Request,
@@ -3074,6 +3086,7 @@ _INVALID_CONFIRM = "This confirmation link isn't valid any more. Ask for a new o
 
 
 @router.post("/email-confirmation/confirm")
+@covered
 @limiter.limit("5/hour", key_func=confirm_email_rate_key)
 def confirm_email_address(
     request: Request,
@@ -3114,6 +3127,7 @@ def confirm_email_address(
 
 
 @router.post("/change-password")
+@covered
 @limiter.limit("5/minute", key_func=session_rate_key)
 async def change_password(
     request: Request,
@@ -3259,6 +3273,7 @@ def _record_mfa(session: Session, request: Request, user: User, action: str) -> 
 
 
 @router.post("/mfa/setup", response_model=MFASetupResponse)
+@covered
 @mfa_setup_route
 def setup_mfa(
     current_user: Annotated[User, Depends(get_current_active_user)],
@@ -3304,6 +3319,7 @@ def setup_mfa(
 
 
 @router.post("/mfa/verify", response_model=RecoveryCodesResponse)
+@covered
 @mfa_setup_route
 @limiter.limit("5/minute", key_func=session_rate_key)
 def verify_mfa(
@@ -3446,6 +3462,7 @@ def _strong_check(
 
 
 @router.get("/mfa-methods", response_model=List[mfa_methods.MfaMethod])
+@covered
 def list_my_mfa_methods(
     current_user: Annotated[User, Depends(get_current_active_user)],
     session: UnitOfWorkSession,
@@ -3455,6 +3472,7 @@ def list_my_mfa_methods(
 
 
 @router.post("/mfa/recovery-codes", response_model=RecoveryCodesResponse)
+@covered
 @limiter.limit("5/minute", key_func=session_rate_key)
 def regenerate_recovery_codes(
     request: Request,
@@ -3503,6 +3521,7 @@ def regenerate_recovery_codes(
 
 
 @router.delete("/mfa")
+@covered
 @limiter.limit("5/minute", key_func=session_rate_key)
 def disable_mfa(
     request: Request,
@@ -3668,6 +3687,7 @@ def _refuse_last_method(user: User, session: Session) -> None:
 
 
 @router.get("/mfa/keys", response_model=SecurityKeysResponse)
+@covered
 @mfa_setup_route
 def list_my_security_keys(
     current_user: Annotated[User, Depends(get_current_active_user)],
@@ -3685,6 +3705,7 @@ def list_my_security_keys(
 
 
 @router.post("/mfa/keys/options", response_model=WebAuthnOptions)
+@covered
 @mfa_setup_route
 @limiter.limit("10/minute", key_func=session_rate_key)
 def security_key_registration_options(
@@ -3701,6 +3722,7 @@ def security_key_registration_options(
 
 
 @router.post("/mfa/keys/assertion-options", response_model=WebAuthnOptions)
+@covered
 @limiter.limit("10/minute", key_func=session_rate_key)
 def security_key_assertion_options(
     request: Request,
@@ -3727,6 +3749,7 @@ def security_key_assertion_options(
 @router.post(
     "/mfa/keys", response_model=SecurityKeyAdded, status_code=status.HTTP_201_CREATED
 )
+@covered
 @mfa_setup_route
 @limiter.limit("5/minute", key_func=session_rate_key)
 def register_security_key(
@@ -3802,6 +3825,7 @@ def register_security_key(
 
 
 @router.delete("/mfa/keys/{key_id}")
+@covered
 @limiter.limit("5/minute", key_func=session_rate_key)
 def remove_security_key(
     request: Request,
