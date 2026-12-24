@@ -275,6 +275,18 @@
         "default": null,
         "title": "Lessons Learned"
       },
+      "reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reason"
+      },
       "recommendations": {
         "anyOf": [
           {
@@ -1023,6 +1035,18 @@
         ],
         "default": null,
         "title": "Priority"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reason"
       },
       "status": {
         "anyOf": [

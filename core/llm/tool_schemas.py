@@ -811,7 +811,11 @@ DEEPTEMPO_FINDING_TOOLS = [
     },
     {
         "name": "update_case",
-        "description": "Update an existing case's title, description, status, or priority.",
+        "description": (
+            "Update an existing case's title, description, status, or priority. "
+            "Closing or reopening it: say why in reason, which goes on the case's "
+            "Record. A reopen without a reason is refused."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -833,6 +837,13 @@ DEEPTEMPO_FINDING_TOOLS = [
                 "add_note": {
                     "type": "string",
                     "description": "Note appended to the case",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": (
+                        "Why you close or reopen the case; required to reopen. "
+                        "Only with a status change."
+                    ),
                 },
             },
             "required": ["case_id"],

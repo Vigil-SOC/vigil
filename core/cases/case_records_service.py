@@ -321,6 +321,38 @@ def list_case_audit(session: Session, case_id: str) -> List[CaseAuditLog]:
     )
 
 
+def _replaced_named(session: Session, entries: List[dict]) -> List[dict]:
+    """Each close that replaced another, with that closer's name read now (#7003).
+
+    The entry holds the principal id only, so erasing the name reaches it.
+    """
+    from core.storage.models import Principal
+
+    def replaced(e: dict) -> Optional[str]:
+        payload = e.get("payload") or {}
+        r = payload.get("replaces") if payload.get("action") == "case.close" else None
+        return r.get("closed_by") if isinstance(r, dict) else None
+
+    ids = {i for e in entries if (i := replaced(e))}
+    if not ids:
+        return entries
+    labels = dict(
+        session.execute(
+            select(Principal.principal_id, Principal.label).where(
+                Principal.principal_id.in_(ids)
+            )
+        ).all()
+    )
+    return [
+        (
+            {**e, "replaced_label": (labels.get(i) or "").strip() or None}
+            if (i := replaced(e))
+            else e
+        )
+        for e in entries
+    ]
+
+
 def list_case_trail(session: Optional[Session], case_id: str) -> List[dict]:
     """This case's audit trail entries, oldest first; none when it is not in use.
 
@@ -331,7 +363,9 @@ def list_case_trail(session: Optional[Session], case_id: str) -> List[dict]:
 
     if session is None or not trail.in_use(session):
         return []
-    entries = trail.read_all(session, trail.make_query(object_ref=case_id))
+    entries = _replaced_named(
+        session, trail.read_all(session, trail.make_query(object_ref=case_id))
+    )
     linked = {
         (e.get("payload") or {}).get("related_case_id")
         for e in entries

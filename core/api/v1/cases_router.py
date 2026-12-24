@@ -70,6 +70,7 @@ from core.cases.case_status import (
     CLOSED,
     CaseStatus,
     StatusChange,
+    record_created_closed,
     record_status_change,
     status_change,
 )
@@ -114,8 +115,8 @@ from core.storage.schemas.case_api import (
     CaseOwnersResponse,
     CaseRulesResponse,
     CaseSearchResponse,
-    CaseSuccessResponse,
     CaseSummaryResponse,
+    CaseUpdateResponse,
     ClosureDispositionsResponse,
 )
 from core.storage.service import (
@@ -387,6 +388,9 @@ class CaseUpdate(BaseModel):
     notes: Optional[str] = None
     assignee: Optional[str] = None
     expected: Optional[CaseExpected] = None
+    # Why a close or reopen was made; beside the hash on its Record entry (#7003).
+    # Only with a status change.
+    reason: Optional[str] = None
 
 
 class EvidenceAdd(BaseModel):
@@ -451,6 +455,9 @@ class ClosureInfo(BaseModel):
     # leaves a standing cause. Any other category drops a value in the set.
     false_positive_cause: Optional[FalsePositiveCause] = None
     closure_notes: Optional[str] = None
+    # Why, for the close's Record entry (#7003). Left out, the first stated of
+    # the false-positive reason, root cause, executive summary and notes.
+    reason: Optional[str] = None
     # Whether this person opened the evidence. Absent stores null. An agent
     # close stores null even when the field is sent.
     evidence_opened: Optional[bool] = None
@@ -897,6 +904,20 @@ def create_case(
 
     if not case:
         raise HTTPException(status_code=500, detail="Failed to create case")
+    if case_data.status == CLOSED and not data_service.is_demo_mode():
+        # Created closed: its close entry says it concluded nothing (#7003).
+        try:
+            with unit_of_work() as session:
+                record_created_closed(
+                    session, case["case_id"], closed_by=current_user.username
+                )
+        except Exception:
+            logger.exception(
+                "could not record the close of new case %s", case["case_id"]
+            )
+            data_service.delete_case(case["case_id"])
+            raise HTTPException(status_code=500, detail="Failed to create case")
+        case = data_service.get_case(case["case_id"]) or case
     return case
 
 
@@ -1069,7 +1090,7 @@ _STALE_RESPONSE = {
 @router.patch(
     "/{case_id}",
     dependencies=_CASES_WRITE,
-    response_model=CaseSuccessResponse,
+    response_model=CaseUpdateResponse,
     responses=_STALE_RESPONSE,
 )
 def update_case(
@@ -1093,6 +1114,13 @@ def update_case(
     Returns:
         Success status
     """
+    reason = (case_data.reason or "").strip() or None
+    if reason and case_data.status is None:
+        raise HTTPException(
+            status_code=422,
+            detail="A reason goes with a close or a reopen: send the status it "
+            "explains, or leave the reason out",
+        )
     # Every read the edit makes comes from this locked row, on the session that
     # writes: a read on a second connection would need a free one while this
     # lock has other edits of the case queued up holding theirs. On a closed
@@ -1185,6 +1213,7 @@ def update_case(
             change,
             closed_by=current_user.username,
             take_ownership="assignee" not in updates,
+            reason=reason,
         )
 
     # Fire upstream SIEM status sync when status changes
@@ -1197,7 +1226,21 @@ def update_case(
         )
 
     # An API token's edit of a closed case lands, and says so (#6967).
-    return {"success": True, "after_close": landed_after_close(session, case_id)}
+    result: dict = {
+        "success": True,
+        "after_close": landed_after_close(session, case_id),
+    }
+    if reason and not change:
+        result["reason_note"] = (
+            f"The case was already {case_data.status}; the rest was saved "
+            "and the reason was not recorded."
+            if case_data.status == case.get("status")
+            else "Only a close or a reopen keeps a reason; the rest was saved "
+            "and the reason was not recorded."
+        )
+    elif reason and data_service.is_demo_mode():
+        result["reason_note"] = "Demo mode keeps no record; the reason was not kept."
+    return result
 
 
 @router.post(
@@ -1648,6 +1691,7 @@ def close_case(
         closure_notes=data.closure_notes,
         evidence_opened=data.evidence_opened,
         take_ownership=data.take_ownership,
+        reason=data.reason,
         **(
             {
                 "false_positive_cause": (

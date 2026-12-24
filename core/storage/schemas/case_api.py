@@ -61,6 +61,12 @@ CLOSED_RESPONSE: dict = {
 }
 
 
+class CaseUpdateResponse(CaseSuccessResponse):
+    """A case edit. ``reason_note`` says a sent reason was not recorded, and why."""
+
+    reason_note: Optional[str] = None
+
+
 class CaseHeldImportsResponse(BaseModel):
     """Imported rows a Parallel Run's hold kept out of reads made for this case."""
 
@@ -174,9 +180,6 @@ class CaseQueueStrip(BaseModel):
     closed_today: int
     agent_closure_share: float
     needs_you: int
-    # Unowned cases with no assigned or executing run, plus cases whose live
-    # run is waiting on a person. Open cases only.
-    waiting: int
     # Open cases with an assigned or executing run that do not need you.
     working: int = 0
     # The other open cases that do not need you.
