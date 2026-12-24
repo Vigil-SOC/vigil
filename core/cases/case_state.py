@@ -151,6 +151,50 @@ def closure_view(closure: Optional[CaseClosureInfo]) -> Optional[dict]:
         "verdict_state": closure.standing_reason_state or REASON_NONE,
         # A person's conclusion, which stands through a reopen (#7004).
         "person_conclusion": session is not None and person_concluded(session, closure),
+        # An agent's challenge to it, open or answered (#7005, #7006).
+        "challenge": challenge_view(session, getattr(closure, "challenge", None)),
+    }
+
+
+def answer_view(session, answered: Optional[Mapping]) -> Optional[dict]:
+    """A person's answer to a challenge, the answerer named live (#7006)."""
+    if not isinstance(answered, Mapping):
+        return None
+    by = answered.get("by")
+    principal = session.get(Principal, by) if session is not None and by else None
+    return {
+        "answer": answered.get("answer"),
+        "at": answered.get("at"),
+        "reason": answered.get("reason") or "",
+        "by": (principal.label if principal else None) or "a person",
+        "replaced": answered.get("replaced"),
+        "category": answered.get("category"),
+    }
+
+
+def challenge_view(session, challenge: Optional[Mapping]) -> Optional[dict]:
+    """What the case page shows of a challenge: the agent's conclusion, its
+    evidence and runs, the conclusion it questions, and any answer."""
+    if not isinstance(challenge, Mapping):
+        return None
+    stood = challenge.get("stood")
+    return {
+        "conclusion": challenge.get("conclusion"),
+        "raised_at": challenge.get("raised_at"),
+        "stood_category": stood.get("category") if isinstance(stood, Mapping) else None,
+        "evidence": [
+            {
+                "text": one.get("text") or "",
+                "finding_ids": list(one.get("finding_ids") or []),
+                "run_id": one.get("run_id"),
+                "at": one.get("at"),
+            }
+            for one in challenge.get("evidence") or []
+            if isinstance(one, Mapping)
+        ],
+        "finding_ids": list(challenge.get("finding_ids") or []),
+        "runs": list(challenge.get("runs") or []),
+        "answered": answer_view(session, challenge.get("answered")),
     }
 
 

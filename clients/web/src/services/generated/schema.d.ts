@@ -2995,6 +2995,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cases/{case_id}/challenge/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Challenge
+         * @description A person answers an agent's challenge to the conclusion: Keep or Change (#7006).
+         *
+         *     Only the console cookie, or the dev-mode local account: a bearer session, an
+         *     API token, /mcp and every agent are refused with a 403. Keep re-closes an
+         *     open case with the conclusion that stands. Change closes with the new
+         *     conclusion, or with ``close`` false keeps the case open with it standing.
+         *     A merged source's challenge is answered on the source; the surviving case
+         *     is never touched.
+         */
+        post: operations["post_api_cases_case_id_challenge_answer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/claim": {
         parameters: {
             query?: never;
@@ -3033,6 +3060,27 @@ export interface paths {
          * @description Close case with closure metadata.
          */
         post: operations["post_api_cases_case_id_close"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cases/{case_id}/close-stops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Close Stops
+         * @description The runs a person's close of this case would stop now (#7006): the same
+         *     read ``close_stop.stop`` makes once the close commits.
+         */
+        get: operations["get_api_cases_case_id_close-stops"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -11660,6 +11708,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/challenge/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Challenge
+         * @description A person answers an agent's challenge to the conclusion: Keep or Change (#7006).
+         *
+         *     Only the console cookie, or the dev-mode local account: a bearer session, an
+         *     API token, /mcp and every agent are refused with a 403. Keep re-closes an
+         *     open case with the conclusion that stands. Change closes with the new
+         *     conclusion, or with ``close`` false keeps the case open with it standing.
+         *     A merged source's challenge is answered on the source; the surviving case
+         *     is never touched.
+         */
+        post: operations["post_api_v1_cases_case_id_challenge_answer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/claim": {
         parameters: {
             query?: never;
@@ -11698,6 +11773,27 @@ export interface paths {
          * @description Close case with closure metadata.
          */
         post: operations["post_api_v1_cases_case_id_close"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/close-stops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Close Stops
+         * @description The runs a person's close of this case would stop now (#7006): the same
+         *     read ``close_stop.stop`` makes once the close commits.
+         */
+        get: operations["get_api_v1_cases_case_id_close-stops"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -14001,6 +14097,23 @@ export interface components {
             title?: string | null;
         };
         /**
+         * CarriedChallenge
+         * @description An open challenge on a case merged into this one (#7006): answered on
+         *     the source, never on this case.
+         */
+        CarriedChallenge: {
+            /** Case Id */
+            case_id: string;
+            /** Conclusion */
+            conclusion?: string | null;
+            /** Raised At */
+            raised_at?: string | null;
+            /** Stood Category */
+            stood_category?: string | null;
+            /** Title */
+            title: string;
+        };
+        /**
          * CaseAlarmView
          * @description A confirmed attack's alarm on the case (#7019). Read only.
          *
@@ -14061,6 +14174,21 @@ export interface components {
             standing_conclusion?: components["schemas"]["StandingConclusion"] | null;
             /** Success */
             success: boolean;
+        };
+        /** CaseCloseStop */
+        CaseCloseStop: {
+            /** Label */
+            label: string;
+            /** Run Id */
+            run_id: string;
+        };
+        /**
+         * CaseCloseStopsResponse
+         * @description The runs a close of the case would stop now (#7006).
+         */
+        CaseCloseStopsResponse: {
+            /** Runs */
+            runs: components["schemas"]["CaseCloseStop"][];
         };
         /**
          * CaseClosedResponse
@@ -14138,6 +14266,7 @@ export interface components {
          * @description What the closed summary shows. ``verdict`` is the stated reason.
          */
         CaseClosureView: {
+            challenge?: components["schemas"]["ChallengeView"] | null;
             /** Closed At */
             closed_at?: string | null;
             /** Closed By */
@@ -14278,6 +14407,11 @@ export interface components {
             alerts_since_last_run: number;
             /** Assignee */
             assignee?: string | null;
+            /**
+             * Carried Challenges
+             * @default []
+             */
+            carried_challenges: components["schemas"]["CarriedChallenge"][];
             /** Case Id */
             case_id?: string | null;
             closure?: components["schemas"]["CaseClosureView"] | null;
@@ -15520,6 +15654,11 @@ export interface components {
          * @description Case update request.
          */
         CaseUpdate: {
+            /**
+             * Answers Challenge
+             * @description On a person's close: the ``raised_at`` of the open challenge it answers (#7006). Another, or one already answered, is a 409.
+             */
+            answers_challenge?: string | null;
             /** Assignee */
             assignee?: string | null;
             /**
@@ -15715,6 +15854,107 @@ export interface components {
             user?: string | null;
         };
         /**
+         * ChallengeAnswerRequest
+         * @description A person's answer to an agent's challenge (#7006). ``raised_at`` names the
+         *     challenge answered. Change states the new conclusion, and closes or (``close``
+         *     false) keeps working.
+         */
+        ChallengeAnswerRequest: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "keep" | "change";
+            /**
+             * Close
+             * @default true
+             */
+            close: boolean;
+            closure_category?: components["schemas"]["ClosureCategory"] | null;
+            /** Raised At */
+            raised_at: string;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** ChallengeAnswerResponse */
+        ChallengeAnswerResponse: {
+            answer: components["schemas"]["ChallengeAnswerView"];
+            /** Success */
+            success: boolean;
+        };
+        /**
+         * ChallengeAnswerView
+         * @description A person's answer to an agent's challenge (#7006). ``by`` is read live.
+         */
+        ChallengeAnswerView: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "keep" | "change" | "no_longer_holds";
+            /** At */
+            at?: string | null;
+            /** By */
+            by: string;
+            /** Category */
+            category?: string | null;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Replaced */
+            replaced?: string | null;
+        };
+        /**
+         * ChallengeEvidenceView
+         * @description One piece of an agent's evidence for its challenge.
+         */
+        ChallengeEvidenceView: {
+            /** At */
+            at?: string | null;
+            /**
+             * Finding Ids
+             * @default []
+             */
+            finding_ids: string[];
+            /** Run Id */
+            run_id?: string | null;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+        };
+        /**
+         * ChallengeView
+         * @description An agent's challenge to a person's conclusion (#7005), and any answer.
+         */
+        ChallengeView: {
+            answered?: components["schemas"]["ChallengeAnswerView"] | null;
+            /** Conclusion */
+            conclusion?: string | null;
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: components["schemas"]["ChallengeEvidenceView"][];
+            /**
+             * Finding Ids
+             * @default []
+             */
+            finding_ids: string[];
+            /** Raised At */
+            raised_at?: string | null;
+            /**
+             * Runs
+             * @default []
+             */
+            runs: string[];
+            /** Stood Category */
+            stood_category?: string | null;
+        };
+        /**
          * ChangePasswordRequest
          * @description Change password request.
          */
@@ -15848,6 +16088,8 @@ export interface components {
          *     would let any caller claim an analyst concluded.
          */
         ClosureInfo: {
+            /** Answers Challenge */
+            answers_challenge?: string | null;
             closure_category: components["schemas"]["ClosureCategory"];
             /** Closure Notes */
             closure_notes?: string | null;
@@ -30049,6 +30291,57 @@ export interface operations {
             };
         };
     };
+    post_api_cases_case_id_challenge_answer: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChallengeAnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeAnswerResponse"];
+                };
+            };
+            /** @description Not a person in the console: answer it there. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Answered already, or another challenge: `answer` is the one that stands. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_api_cases_case_id_claim: {
         parameters: {
             query?: never;
@@ -30115,6 +30408,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_cases_case_id_close-stops": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseCloseStopsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -45828,6 +46154,57 @@ export interface operations {
             };
         };
     };
+    post_api_v1_cases_case_id_challenge_answer: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChallengeAnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeAnswerResponse"];
+                };
+            };
+            /** @description Not a person in the console: answer it there. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Answered already, or another challenge: `answer` is the one that stands. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_api_v1_cases_case_id_claim: {
         parameters: {
             query?: never;
@@ -45894,6 +46271,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"] | components["schemas"]["CaseClosedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_cases_case_id_close-stops": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseCloseStopsResponse"];
                 };
             };
             /** @description Validation Error */

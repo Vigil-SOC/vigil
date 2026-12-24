@@ -89,7 +89,7 @@ from core.findings.source_evidence import stored_rule_guide
 from core.findings.source_link import resolve_source_link
 from core.memory.entity_keys import finding_entity_keys
 from core.reporting.recheck_review import case_recheck
-from core.response.approval_service import needs_you
+from core.response.approval_service import carried_challenges, needs_you
 from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
 from core.storage.case_repository import PAGE_LIMIT, CaseRepository, first_finding_id
 from core.storage.database_data_service import DatabaseDataService
@@ -104,6 +104,7 @@ from core.storage.schemas.case_api import (
     CLOSED_RESPONSE,
     CaseClosedResponse,
     CaseCloseResponse,
+    CaseCloseStopsResponse,
     CaseConflictResponse,
     CaseDetailResponse,
     CaseEvidenceListResponse,
@@ -120,6 +121,7 @@ from core.storage.schemas.case_api import (
     CaseSearchResponse,
     CaseSummaryResponse,
     CaseUpdateResponse,
+    ChallengeAnswerResponse,
     ClosureDispositionsResponse,
 )
 from core.storage.service import (
@@ -253,6 +255,11 @@ class CaseUpdate(BaseModel):
         "so it is cleared. Otherwise a person's conclusion stays on the reopened "
         "case. Not read from anyone but a person (#7004).",
     )
+    answers_challenge: Optional[str] = Field(
+        default=None,
+        description="On a person's close: the ``raised_at`` of the open challenge "
+        "it answers (#7006). Another, or one already answered, is a 409.",
+    )
 
 
 class EvidenceAdd(BaseModel):
@@ -327,6 +334,23 @@ class ClosureInfo(BaseModel):
     # False when the same save already named an owner: the close then leaves
     # it. Can only narrow (#4983).
     take_ownership: bool = True
+    # The raised_at of the open challenge a person's close answers (#7006).
+    answers_challenge: Optional[str] = None
+
+
+class ChallengeAnswerRequest(BaseModel):
+    """A person's answer to an agent's challenge (#7006). ``raised_at`` names the
+    challenge answered. Change states the new conclusion, and closes or (``close``
+    false) keeps working."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    raised_at: str = Field(min_length=1)
+    answer: Literal["keep", "change"]
+    # Required: refused with a message saying so when blank.
+    reason: Optional[str] = None
+    closure_category: Optional[ClosureCategory] = None
+    close: bool = True
 
 
 class MergeRequest(BaseModel):
@@ -719,6 +743,7 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
         case["alerts_since_last_run"] = case_records_service.alerts_since_last_run(
             session, case_id
         )
+        case["carried_challenges"] = carried_challenges(session, case_id)
     if data_service.is_demo_mode():
         from core.findings.demo_reads import linked_findings, load_demo
 
@@ -1100,6 +1125,7 @@ def update_case(
             take_ownership="assignee" not in updates,
             reason=reason,
             no_longer_holds=bool(case_data.conclusion_no_longer_holds),
+            answers=case_data.answers_challenge,
         )
     from core.cases.case_workflow_service import standing_conclusion
 
@@ -1600,6 +1626,7 @@ def close_case(
         evidence_opened=data.evidence_opened,
         take_ownership=data.take_ownership,
         reason=data.reason,
+        answers=data.answers_challenge,
         **(
             {
                 "false_positive_cause": (
@@ -1630,6 +1657,73 @@ def close_case(
             if stood
             else {}
         ),
+    }
+
+
+@router.post(
+    "/{case_id}/challenge/answer",
+    dependencies=_CASES_WRITE,
+    response_model=ChallengeAnswerResponse,
+    responses={
+        403: {"description": "Not a person in the console: answer it there."},
+        409: {
+            "description": "Answered already, or another challenge: `answer` is the one that stands."
+        },
+    },
+)
+def answer_challenge(
+    case_id: str,
+    data: ChallengeAnswerRequest,
+    session: UnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
+    """A person answers an agent's challenge to the conclusion: Keep or Change (#7006).
+
+    Only the console cookie, or the dev-mode local account: a bearer session, an
+    API token, /mcp and every agent are refused with a 403. Keep re-closes an
+    open case with the conclusion that stands. Change closes with the new
+    conclusion, or with ``close`` false keeps the case open with it standing.
+    A merged source's challenge is answered on the source; the surviving case
+    is never touched.
+    """
+    from core.cases.case_workflow_service import CaseWorkflowService
+
+    if data_service.is_demo_mode():
+        raise HTTPException(status_code=409, detail="Demo cases carry no challenge.")
+    if data.answer == "change" and data.closure_category is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Choose the conclusion that replaces the one that stands.",
+        )
+    answered = CaseWorkflowService().answer_challenge(
+        session,
+        case_id,
+        raised_at=data.raised_at,
+        answer=data.answer,
+        reason=data.reason,
+        answered_by=current_user.username,
+        category=data.closure_category,
+        close=data.close,
+    )
+    if answered is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    from core.cases.case_state import answer_view
+
+    return {"success": True, "answer": answer_view(session, answered)}
+
+
+@router.get("/{case_id}/close-stops", response_model=CaseCloseStopsResponse)
+def close_stops(case_id: str, session: UnitOfWorkSession):
+    """The runs a person's close of this case would stop now (#7006): the same
+    read ``close_stop.stop`` makes once the close commits."""
+    from core.auth import sign_in_runs
+
+    case = session.get(Case, case_id)
+    if case is None or not may_read_case(case):
+        raise HTTPException(status_code=404, detail="Case not found")
+    runs = sign_in_runs.case_runs(case_id)
+    return {
+        "runs": [{"run_id": run_id, "label": label} for run_id, label in runs.items()]
     }
 
 
