@@ -165,10 +165,41 @@ def generate_initial_context(
         )
         lines.append("")
 
+    if case_id and has_jira_link(case_id):
+        lines.extend(
+            [
+                "This case has a linked Jira issue; read_case_ticket answers whether "
+                "its resolution stands as a source.",
+                "",
+            ]
+        )
+
     lines.append("## Progress Notes")
     lines.append("")
 
     return "\n".join(lines)
+
+
+def has_jira_link(case_id: str) -> bool:
+    """Whether the case has a linked Jira issue; False when unreadable."""
+    try:
+        from core.cases.jira_readback import SYSTEM
+        from core.storage.models import CaseExternalLink
+        from core.storage.unit_of_work import unit_of_work
+
+        with unit_of_work() as session:
+            return (
+                session.query(CaseExternalLink.link_id)
+                .filter(
+                    CaseExternalLink.case_id == case_id,
+                    CaseExternalLink.system == SYSTEM,
+                )
+                .first()
+                is not None
+            )
+    except Exception:  # noqa: BLE001 — the brief goes without the line
+        logger.warning("Could not read the Jira links of case %s", case_id)
+        return False
 
 
 def case_finding_count(case_id: str) -> Optional[int]:
