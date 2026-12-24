@@ -102,7 +102,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
   // analyst-excluded IPs stay out of the queue unless asked for
   const [exView, setExView] = useState<ExclusionView>('hide')
   const [exclusionsKey, setExclusionsKey] = useState(0)
-  const { rows, total, phase, error, reload, staleAsOf } = useFindings(exView)
+  const { rows, total, phase, error, refused, reload, staleAsOf } = useFindings(exView)
   const partial = phase === 'ready' && total > rows.length
   const { kpis, phase: kpiPhase, reload: reloadKpis } = useDashboardKpis()
   // the case count is its own read: it loads, fails and shows its notice apart from the findings figures
@@ -272,7 +272,8 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
     refreshOpenCases()
   }
 
-  const kpi = (n: number | undefined) => (kpis ? String(n ?? 0) : NDASH)
+  const kpi = (n: number | undefined) => (n === undefined ? NDASH : String(n))
+  const fk = kpis?.findings ?? undefined
   // what the case card says under its number; nothing for someone who can't read cases
   const caseNote = cases.noAccess
     ? 'You don’t have access to cases.'
@@ -290,6 +291,12 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
 
   return (
     <>
+      {kpis?.findings === null && (
+        <div className="exclusions-banner" role="status">
+          <Icon name="lock" size={14} />
+          Findings totals not shown: your role can’t read them.
+        </div>
+      )}
       {notices.length > 0 && (
         <div className="exclusions-banner" role="status">
           <Icon name="refresh" size={14} />
@@ -299,8 +306,8 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
       <div className="grid grid-cols-4 border-b border-line">
         <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0">
           <span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Total Findings</span>
-          <div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{kpi(kpis?.findingsTotal)}</span></div>
-          <span className="text-xs text-tx-faint">{kpis ? `${kpis.findingsCritical} critical · ${kpis.findingsHigh} high` : ' '}</span>
+          <div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1]">{kpi(fk?.total)}</span></div>
+          <span className="text-xs text-tx-faint">{fk ? `${fk.critical} critical · ${fk.high} high` : ' '}</span>
         </div>
         <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0">
           <span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Open cases</span>
@@ -309,12 +316,12 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
         </div>
         <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0">
           <span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">Critical Alerts</span>
-          <div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1] text-crit">{kpi(kpis?.findingsCritical)}</span></div>
+          <div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1] text-crit">{kpi(fk?.critical)}</span></div>
           <span className="text-xs text-tx-faint">requires immediate attention</span>
         </div>
         <div className="relative flex flex-col gap-[3px] px-[22px] py-4 border-r border-line-soft last:border-r-0">
           <span className="text-[11px] font-semibold tracking-[0.07em] uppercase text-tx-3 truncate">High Priority</span>
-          <div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1] text-high">{kpi(kpis?.findingsHigh)}</span></div>
+          <div className="flex items-baseline gap-2.5"><span className="text-[30px] font-semibold tracking-[-0.02em] leading-[1.1] text-high">{kpi(fk?.high)}</span></div>
           <span className="text-xs text-tx-faint">review within 24h</span>
         </div>
       </div>
@@ -420,7 +427,7 @@ function FindingsTab({ openChat, goSettings }: Pick<ConsoleScreenProps, 'openCha
           sort={sort}
           onSort={toggleSort}
           onRowClick={(f) => setDetailId(f.id)}
-          onRetry={refresh}
+          onRetry={refused ? undefined : refresh}
           className="tbl findings-tbl"
           loadingMessage={<EmptyState loading table compact icon="search" title="Loading findings…" />}
           emptyMessage={
@@ -515,7 +522,7 @@ function AttackTab() {
   const [runDraft, setRunDraft] = useState('')
   const [runId, setRunId] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
-  const { data, phase, error, reload } = useAttack(conf, range, runId)
+  const { data, phase, error, refused, reload } = useAttack(conf, range, runId)
   const toggle = (id: string) => setExpanded((cur) => (cur === id ? null : id))
   const applyRun = () => {
     setExpanded(null)
@@ -536,6 +543,9 @@ function AttackTab() {
   const sevSegs = sevList.map((s) => ({ v: sevTotal ? s[1] / sevTotal : 0, color: s[2] }))
   const cols = coverage ? 6 : 9
   const excluded = coverage ? 0 : data?.excludedOccurrences ?? 0
+
+  // refused: no tile or chart, so nothing reads as zero
+  if (phase === 'error' && refused) return <EmptyState icon="lock" title="ATT&CK data not shown" body="Your role can’t read findings." />
 
   return (
     <>
@@ -864,7 +874,7 @@ function TimelineTab() {
   const downRef = useRef(false)
 
   const { dateStart, dateEnd, validDateRange, hasDateFilter } = dateBounds(range)
-  const { events: tlEvents, hasMore, phase: tlPhase, error: tlError, reload: reloadTimeline } = useTimeline(dateStart, dateEnd, validDateRange)
+  const { events: tlEvents, hasMore, phase: tlPhase, error: tlError, refused: tlRefused, reload: reloadTimeline } = useTimeline(dateStart, dateEnd, validDateRange)
   const events = useMemo(() => tlEvents.filter((e) => filter === 'all' || e.kind === 'finding'), [tlEvents, filter])
   const eventCountLabel = `${events.length} event${events.length === 1 ? '' : 's'}`
   const layout = useMemo(() => computeLayout(events, zoom, containerW), [events, zoom, containerW])
@@ -1008,7 +1018,7 @@ function TimelineTab() {
           <button className={filter === 'all' ? 'active' : ''} onClick={() => changeFilter('all')}>All</button>
           <button className={filter === 'finding' ? 'active' : ''} onClick={() => changeFilter('finding')}>finding</button>
         </div>
-        <span className="tl-count">{tlPhase === 'loading' ? 'Loading…' : tlPhase === 'error' ? 'Couldn’t load' : eventCountLabel}</span>
+        <span className="tl-count">{tlPhase === 'loading' ? 'Loading…' : tlPhase === 'error' ? (tlRefused ? 'Not shown' : 'Couldn’t load') : eventCountLabel}</span>
         <DateControls scope="Timeline" range={range} changeRange={changeRange} />
         <div className="grow" />
         <button className="tl-iconbtn" title="Zoom in" onClick={() => setZoomF(1.5)}><Icon name="zoomIn" /></button>
@@ -1033,7 +1043,8 @@ function TimelineTab() {
         {'days' in range && <>Through {new Date(range.asOf).toLocaleString()} · Select the range again to refresh · </>}
         Drag anywhere to scrub · click a bar to investigate · scroll to pan
       </div>
-      {tlPhase === 'error' && (
+      {tlPhase === 'error' && tlRefused && <EmptyState icon="lock" title="Timeline not shown" body="Your role can’t read findings." />}
+      {tlPhase === 'error' && !tlRefused && (
         <EmptyState error icon="alert" title="Couldn’t load the timeline" body={tlError} primary={{ label: 'Retry', onClick: () => { resetTimelineState(); reloadTimeline() }, icon: 'refresh' }} />
       )}
       {tlPhase === 'ready' && events.length === 0 && (

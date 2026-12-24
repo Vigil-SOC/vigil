@@ -12,6 +12,7 @@ import { httpAnnounce, noAnnounce, type Announce } from "./core/checkpoints.js";
 import { harnessFor, internalToken, type HarnessFactory } from "./harness.js";
 import { poolConfig, redisConfig } from "./core/db.js";
 import { setStepDownStore } from "./core/wire.js";
+import { setMaskingStore } from "./core/security.js";
 import { bindHost, healthPort, healthServer } from "./core/health.js";
 import { GatewayExhausted } from "./core/limiter.js";
 import { claimsOf, LIFE_MARGIN_MS, OUTLIVED, REFUSED, RunRefused } from "./core/principal.js";
@@ -842,6 +843,7 @@ export interface Running {
 export function startWorker(build: HarnessFactory = harnessFor): Running {
   const pool = new pg.Pool(poolConfig());
   setStepDownStore(pool, workerName());
+  setMaskingStore(pool);
   const ledger = new LedgerRepository(pool);
   const leases = new LeaseRepository(pool);
   const connection = redisConfig();

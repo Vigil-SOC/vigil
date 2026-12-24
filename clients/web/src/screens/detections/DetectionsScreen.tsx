@@ -3,6 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import type { ConsoleScreenProps } from '../../shared/types'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { detectionRulesApi } from '../../services/api'
 import { useAuth } from '../../contexts/AuthContext'
 import { Empty, Failure } from '../shared/x1'
@@ -25,6 +26,9 @@ import { RuleImportDialog } from './RuleLibraryDialogs'
 import { useToast } from '../../shell/toast'
 import { RulesLoading } from './DetectionsLoading'
 import './detections.css'
+
+// A refused listing read: said in words, with no rows left that read as current.
+const REFUSED_READ = 'Your role can’t read detection rules.'
 
 type RuleHealth =
   | 'fails_to_run'
@@ -318,8 +322,9 @@ export default function DetectionsScreen({ goSettings, openChat }: ConsoleScreen
   })
   const { notify } = useToast()
   const [importing, setImporting] = useState(false)
-  // Reading and importing a repo need detections.write, as Settings does.
-  const canImport = useAuth().hasPermission('detections.write')
+  // Import rules reads a repo, then imports it: both routes must be allowed.
+  const { can } = useAuth()
+  const canImport = can('post /api/detection-rules/libraries/read') && can('post /api/detection-rules/libraries/import')
   return (
     <div className="x1 de">
       <div className="de-top de-top-tabs">
@@ -435,7 +440,10 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
   const [error, setError] = useState<string | null>(null)
   // One row opens at a time: its raw error, or (a Vigil copy) its exceptions.
   const [open, setOpen] = useState<{ id: number; what: 'raw' | 'exceptions' | 'findings' | 'stages' | 'revert' | 'import' } | null>(null)
-  const canWrite = useAuth().hasPermission('detections.write')
+  const { can } = useAuth()
+  const mayRevert = can('post /api/detection-rules/rules/{rule_id}/revert')
+  const mayDeploy = can('post /api/detection-rules/overlay-only/deploy')
+  const mayExport = can('post /api/detection-rules/proof-card')
   // A finding opened from a rule's fire count.
   const [finding, setFinding] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
@@ -460,6 +468,15 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
     return () => window.clearTimeout(t)
   }, [typedField])
 
+  const failRead = (e: unknown, fallback: string) => {
+    if (refusalOf(e) !== 'permission') return setError(errorText(e, fallback))
+    setReport(null)
+    setRows([])
+    setError(REFUSED_READ)
+  }
+  // A background re-read stays quiet on an outage, but a refusal is said.
+  const failQuiet = (e: unknown) => { if (refusalOf(e) === 'permission') failRead(e, '') }
+
   const params = { health: view === 'all' ? undefined : view, tool: siem === 'all' ? undefined : siem, q: q || undefined, sort: sort === 'worst' ? undefined : sort, flag: flag ?? undefined, rules: picked || undefined, has_exceptions: excepted || undefined, stage: stage ?? undefined, evidence: evidence ?? undefined, overlaps: overlapping || undefined, reads: field || undefined }
 
   // Each view, SIEM and search asks the server: the listing is capped, so narrowing capped rows here would miss rules.
@@ -479,7 +496,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
         listRef.current?.scrollTo({ top: 0 })
         setError(null)
       })
-      .catch((e) => { if (live) setError(errorText(e, 'Rule health did not load.')) })
+      .catch((e) => { if (live) failRead(e, 'Rule health did not load.') })
       .finally(() => { if (live) setLoading(false) })
     return () => { live = false }
     // params follows view, siem, q, sort, flag, picked, excepted, stage, evidence, overlapping and field
@@ -518,11 +535,11 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
           return next
         })
       })
-      .catch(() => {})
+      .catch(failQuiet)
       .finally(() => {
         detectionRulesApi.rules(params)
           .then((res) => { const d = res.data as RulesReport; setReport((r) => ({ ...d, rules: r?.rules ?? d.rules })) })
-          .catch(() => {})
+          .catch(failQuiet)
       })
   }
   // The next page loads as the list's end nears, inside the list's own scroll.
@@ -532,18 +549,19 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
     setMore(true)
     detectionRulesApi.rules({ ...params, offset: inView })
       .then((res) => { if (asked === generation.current) setRows((prev) => [...prev, ...(res.data as RulesReport).rules]) })
-      .catch((e) => { if (asked === generation.current) setError(errorText(e, 'More rules did not load.')) })
+      .catch((e) => { if (asked === generation.current) failRead(e, 'More rules did not load.') })
       .finally(() => { if (asked === generation.current) setMore(false) })
     // params follow view, siem and q, which reset rows and generation
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasMore, more, last, rows.length])
 
+  if (error === REFUSED_READ) return <Empty title="Rule health not shown">{REFUSED_READ}</Empty>
   if (error && !report) return <Failure>{error}</Failure>
-  if (!report) return <RulesLoading rollout={<RolloutMetrics data={rollout.data} error={rollout.error} onRetry={rollout.retry} />} />
+  if (!report) return <RulesLoading rollout={<RolloutMetrics data={rollout.data} error={rollout.error} refused={rollout.refused} onRetry={rollout.retry} />} />
   if (report.total === 0) {
     return (
       <Empty title="The inventory is empty">
-        {onImport ? <button type="button" className="x1-link" onClick={onImport}>Import rules</button> : 'An admin can import rules'} from a repository, or enable the Elastic, Splunk or Wazuh integration. Vigil reads rules from those and tags them from what they declare.
+        {onImport ? <button type="button" className="x1-link" onClick={onImport}>Import rules</button> : 'Someone with access to import rule libraries can import rules'} from a repository, or enable the Elastic, Splunk or Wazuh integration. Vigil reads rules from those and tags them from what they declare.
       </Empty>
     )
   }
@@ -628,7 +646,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
         </div>
       </div>
 
-      <RolloutMetrics data={rollout.data} error={rollout.error} onRetry={rollout.retry} />
+      <RolloutMetrics data={rollout.data} error={rollout.error} refused={rollout.refused} onRetry={rollout.retry} />
 
       <div className="de-pair">
         <section className="x1-card de-card de-siems">
@@ -731,7 +749,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
             <select aria-label="Sort rules" className="de-sort" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
               {SORTS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
             </select>
-            <button type="button" className="btn ghost de-export" onClick={() => setExporting(true)}>Export proof card</button>
+            {mayExport && <button type="button" className="btn ghost de-export" onClick={() => setExporting(true)}>Export proof card</button>}
           </div>
         </div>
 
@@ -807,7 +825,7 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
             // A repo rule's import check (and Propose, for Sigma) opens under it.
             const hasImport = r.tool === 'repo' && (!!r.import_result || r.language === 'sigma')
             const line = stageLine(r)
-            const waiting = waitingNote(r, canWrite)
+            const waiting = waitingNote(r, mayRevert && mayDeploy)
             const siemOnly = r.fires === 0 && (r.siem_alerts ?? 0) > 0
             const split = falseSplitLine(r.false_split)
             // A stale Caught pass's day, beside its chip: the chip's tone stays as is.
@@ -875,12 +893,10 @@ function RulesTab({ goSettings, openChat, onImport }: Pick<ConsoleScreenProps, '
                     )}
                     {line && <span className={`de-st-line${line.amber ? ' amber' : ''}`} title={line.title || undefined}>· {line.text}</span>}
                     {split && <span className="de-split">· {split}</span>}
-                    {line?.live && canWrite && (
+                    {line?.live && mayRevert && (
                       <span>· <button type="button" className="de-link de-st-revert" onClick={() => setOpen({ id: r.rule_id, what: 'revert' })}>Revert</button></span>
                     )}
-                    {waiting?.again && canWrite && (
-                      <span>· <DeployAgain ruleId={r.rule_id} className="de-st-revert" onDone={() => refreshRule(r.rule_id)} /></span>
-                    )}
+                    {waiting?.again && <DeployAgain lead="· " ruleId={r.rule_id} className="de-st-revert" onDone={() => refreshRule(r.rule_id)} />}
                     {r.techniques.length > 0 && r.health !== 'disabled' && (
                       <span>· <Emulate goal={`Prove rule ${r.rule_id} "${r.name}" (${SIEM_NAME[r.tool] ?? r.tool}${r.version != null ? `, version ${r.version}` : ''}): emulate ${r.techniques.join(' or ')} on a listed host and read whether this version caught it.`} /></span>
                     )}

@@ -12,7 +12,11 @@ import { utcDayClock } from '../../shared/utc'
 import { inputCls } from '../cases/CaseSections'
 import AuditFeedCard from './AuditFeedCard'
 import type { SectionProps } from './types'
+import { refusalOf } from '../../shared/decisionOffer'
+import { readFailText, useFailText } from './refusals'
 import './audit.css'
+
+const TRAIL_REFUSED = 'The trail isn’t shown: your role can’t read it.'
 
 export const AUDIT_DESC =
   'Every recorded action on one hash-chained trail: who did it, for whom, and what came of it. Filter it, open an entry, verify a range, or export it.'
@@ -105,7 +109,10 @@ export default function AuditSection({ notify }: SectionProps) {
   const [open, setOpen] = useState<number | null>(null)
   const [reload, setReload] = useState(0)
   const [exporting, setExporting] = useState(false)
+  const [refused, setRefused] = useState(false)
   const ticket = useRef(0)
+  const { can, refreshUser } = useAuth()
+  const failText = useFailText()
 
   useEffect(() => {
     const t = setTimeout(() => setQuery(filter), 300)
@@ -124,15 +131,20 @@ export default function AuditSection({ notify }: SectionProps) {
       setTip(res.data.tip)
       if (res.data.feed) setFeed(res.data.feed)
       setMore(page.length >= AUDIT_PAGE)
+      setRefused(false)
       setPhase('ready')
     } catch (e) {
       if (mine !== ticket.current) return
+      // a refusal means the role changed: re-read who the person is, and say so, with no Retry
+      const denied = refusalOf(e) === 'permission'
+      if (denied) void refreshUser()
+      setRefused(denied)
       // a failed next page keeps the rows already shown
-      if (after != null) return setMoreError(detailOf(e, 'The next page could not be read.'))
-      setError(detailOf(e, 'The trail could not be read.'))
+      if (after != null) return setMoreError(readFailText(e, TRAIL_REFUSED, 'The next page could not be read.'))
+      setError(readFailText(e, TRAIL_REFUSED, 'The trail could not be read.'))
       setPhase('error')
     }
-  }, [query])
+  }, [query, refreshUser])
 
   useEffect(() => {
     setOpen(null)
@@ -149,7 +161,7 @@ export default function AuditSection({ notify }: SectionProps) {
     try {
       await auditApi.download(filter)
     } catch (e) {
-      notify('err', detailOf(e, 'Export failed'))
+      notify('err', failText(e, 'Export failed'))
     } finally {
       setExporting(false)
     }
@@ -182,13 +194,15 @@ export default function AuditSection({ notify }: SectionProps) {
               </label>
             </FilterButton>
             <button className="btn ghost icon" title="Refresh" aria-label="Refresh" onClick={() => setReload((k) => k + 1)}><Icon name="refresh" /></button>
-            <button className="btn ghost" onClick={exportTrail} disabled={exporting}><Icon name="download" /> Export</button>
+            {can('get /api/audit/export') && (
+              <button className="btn ghost" onClick={exportTrail} disabled={exporting}><Icon name="download" /> Export</button>
+            )}
           </>
         }
       />
 
       <div className="audit-top">
-        <VerifyCard tip={tip} />
+        {can('get /api/audit/verify') && <VerifyCard tip={tip} />}
         <RetentionCard notify={notify} />
         <FeedHealth feed={feed} />
       </div>
@@ -233,7 +247,7 @@ export default function AuditSection({ notify }: SectionProps) {
             {phase === 'loading' && <div className="ag-state"><EmptyState loading table compact icon="clock" title="Reading the trail…" /></div>}
             {phase === 'error' && (
               <div className="ag-state">
-                <EmptyState error table icon="alert" title="Couldn’t read the trail" body={error} primary={{ label: 'Retry', onClick: () => setReload((k) => k + 1), icon: 'refresh' }} />
+                <EmptyState error table icon="alert" title="Couldn’t read the trail" body={error} primary={refused ? undefined : { label: 'Retry', onClick: () => setReload((k) => k + 1), icon: 'refresh' }} />
               </div>
             )}
             {phase === 'ready' && entries.length === 0 && (
@@ -276,7 +290,7 @@ export default function AuditSection({ notify }: SectionProps) {
         <div className="audit-pager">
           <span>{entries.length} shown, oldest first{tip ? ` · trail tip ${tip.seq}` : ''}</span>
           {moreError && <span className="audit-status">{moreError}</span>}
-          {more && <button className="btn ghost" onClick={() => read(entries[entries.length - 1].seq)}>Show more</button>}
+          {more && !refused && <button className="btn ghost" onClick={() => read(entries[entries.length - 1].seq)}>Show more</button>}
         </div>
       )}
     </>
@@ -362,6 +376,7 @@ function hostDetail(entry: AuditEntry): [string, string][] {
 function EntryDetail({ entry }: { entry: AuditEntry }) {
   const p = entry.payload
   const [unknown, setUnknown] = useState<boolean | null>(null)
+  const [unchecked, setUnchecked] = useState('')
 
   // An intent is "outcome unknown" while no result entry names it.
   useEffect(() => {
@@ -370,7 +385,9 @@ function EntryDetail({ entry }: { entry: AuditEntry }) {
     auditApi
       .entries({ outcome: 'outcome unknown' }, entry.seq - 1, 1)
       .then((res) => { if (live) setUnknown(res.data.entries[0]?.seq === entry.seq) })
-      .catch(() => undefined)
+      .catch((e) => {
+        if (live) setUnchecked(readFailText(e, 'Whether its outcome is known isn’t shown: your role can’t read the trail.', 'Whether its outcome is known could not be checked.'))
+      })
     return () => { live = false }
   }, [entry.seq, p.awaiting])
 
@@ -393,7 +410,7 @@ function EntryDetail({ entry }: { entry: AuditEntry }) {
   return (
     <div className="ag-detail" role="row">
       <div role="cell" className="ag-detail-card">
-        {(entry.restricted || entry.late || unknown || p.attribution != null) && (
+        {(entry.restricted || entry.late || unknown || unchecked || p.attribution != null) && (
           <div className="ag-notes">
             {entry.restricted && (
               <p>
@@ -403,6 +420,7 @@ function EntryDetail({ entry }: { entry: AuditEntry }) {
             )}
             {entry.late && <p><b>Recorded late.</b> The trail could not take this entry when it happened; it was written afterwards with its original time.</p>}
             {unknown && <p><b>Outcome unknown.</b> This intent was recorded, and no result entry names it.</p>}
+            {unchecked && <p>{unchecked}</p>}
             {p.attribution != null && (
               <p>
                 <b>Copied history · {attributionWord(p.attribution)}.</b> This entry was copied from an older record. It is
@@ -432,11 +450,14 @@ const EMPTY_POLICY: AuditRetention = {
   effective_days: null, pending_days: null, pending_on: null, unconfirmed: false, erasure_unconfirmed: false, blocked: null, erasures: [],
 }
 
-/** Period and erasure, in the same card as verify. Mutations need audit.manage; the unconfirmed line does not. */
+/** Period and erasure, in the same card as verify. Each form shows only where its route is allowed. */
 function RetentionCard({ notify }: SectionProps) {
-  const canManage = useAuth().hasPermission('audit.manage')
+  const { can } = useAuth()
+  const canSave = can('put /api/audit/retention')
+  const canErase = can('post /api/audit/erasure')
+  const failText = useFailText()
   const [policy, setPolicy] = useState<AuditRetention>(EMPTY_POLICY)
-  const [loadFailed, setLoadFailed] = useState(false)
+  const [loadFailed, setLoadFailed] = useState('')
   const [days, setDays] = useState('365')
   const [principal, setPrincipal] = useState('')
   const [reason, setReason] = useState('')
@@ -454,8 +475,10 @@ function RetentionCard({ notify }: SectionProps) {
         const shown = res.data.pending_days ?? res.data.effective_days
         if (shown != null) setDays(String(shown))
       })
-      .catch(() => {
-        if (loadGen.current === mine) setLoadFailed(true)
+      .catch((e) => {
+        if (loadGen.current === mine) {
+          setLoadFailed(readFailText(e, 'The retention period isn’t shown: your role can’t read it.', 'Could not load the retention period.'))
+        }
       })
     return () => {
       loadGen.current += 1
@@ -465,7 +488,7 @@ function RetentionCard({ notify }: SectionProps) {
   const apply = (next: AuditRetention) => {
     loadGen.current += 1
     setPolicy(next)
-    setLoadFailed(false)
+    setLoadFailed('')
     setStatus('')
   }
 
@@ -480,7 +503,7 @@ function RetentionCard({ notify }: SectionProps) {
     try {
       apply((await auditApi.saveRetention(parsed)).data)
     } catch (e) {
-      setStatus(detailOf(e, 'Could not save the period'))
+      setStatus(failText(e, 'Could not save the period'))
     } finally {
       setBusy(false)
     }
@@ -495,7 +518,7 @@ function RetentionCard({ notify }: SectionProps) {
       setReason('')
       notify('ok', 'Erasure recorded')
     } catch (e) {
-      const text = detailOf(e, 'Could not erase those details')
+      const text = failText(e, 'Could not erase those details')
       setStatus(text)
       notify('err', text)
     } finally {
@@ -504,7 +527,7 @@ function RetentionCard({ notify }: SectionProps) {
   }
 
   const inForce = loadFailed
-    ? 'Could not load the retention period.'
+    ? loadFailed
     : policy.effective_days != null
       ? `The trail is kept for ${policy.effective_days} days.`
       : 'No retention period is in force yet.'
@@ -524,7 +547,7 @@ function RetentionCard({ notify }: SectionProps) {
       </div>
       <div className="audit-retain">
         <p className="audit-note">{inForce}</p>
-        {canManage && (
+        {canSave && (
           <form className="audit-verify" onSubmit={save}>
             <label>
               Keep the trail for
@@ -536,7 +559,7 @@ function RetentionCard({ notify }: SectionProps) {
         )}
         {waiting && <p className="audit-note">{waiting}</p>}
         {policy.unconfirmed && <p className="audit-unconfirmed" role="status">This announcement has not left the box.</p>}
-        {canManage && (
+        {canErase && (
           <form className="audit-verify" onSubmit={erase}>
             <label>
               Principal
@@ -560,6 +583,9 @@ function RetentionCard({ notify }: SectionProps) {
         {policy.erasure_unconfirmed && (
           <p className="audit-unconfirmed" role="status">This erasure announcement has not left the box.</p>
         )}
+        {!canSave && !canErase && (
+          <p className="audit-note">Changing the period or erasing someone’s details needs access to manage the audit trail.</p>
+        )}
         {status && <p className="audit-status" role="status">{status}</p>}
       </div>
     </section>
@@ -568,6 +594,7 @@ function RetentionCard({ notify }: SectionProps) {
 
 /** Range verify; the result reads like Verify chain on the case Record tab. */
 function VerifyCard({ tip }: { tip: AuditTip | null }) {
+  const failText = useFailText()
   const [first, setFirst] = useState('')
   const [last, setLast] = useState('')
   const [busy, setBusy] = useState(false)
@@ -586,7 +613,7 @@ function VerifyCard({ tip }: { tip: AuditTip | null }) {
       const res = await auditApi.verify(lo, hi)
       setStatus(verifyLine(res.data))
     } catch (e) {
-      setStatus({ level: 'poor', text: detailOf(e, 'Verify failed') })
+      setStatus({ level: 'poor', text: failText(e, 'Verify failed') })
     } finally {
       setBusy(false)
     }
@@ -660,9 +687,4 @@ function FeedHealth({ feed }: { feed: AuditFeedHealth | null }) {
       )}
     </section>
   )
-}
-
-function detailOf(e: unknown, fallback: string): string {
-  const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-  return typeof detail === 'string' && detail ? detail : fallback
 }

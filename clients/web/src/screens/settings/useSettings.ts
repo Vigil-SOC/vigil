@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useAuth } from '../../contexts/AuthContext'
 import api, {
   aiConfigApi,
   analyticsApi,
@@ -39,6 +40,7 @@ import type { Schema } from '../../services/apiTypes'
 import type { RecordedCall } from '../workflows/runRead'
 import { loadCustomIntegrations } from '../../config/integrations'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import type { LastTest } from './integrationHealth'
 import { notifyAgentModelsChanged } from './modelPrompt'
 import type { IntegrationMetadata } from '../../config/integrationSchema'
@@ -59,6 +61,8 @@ export function useGeneralSettings() {
   const [config, setConfig] = useState<GeneralConfig>(DEFAULT_GENERAL)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  // the read was refused for a missing permission: said as such, with no retry
+  const [refused, setRefused] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -66,6 +70,7 @@ export function useGeneralSettings() {
     let cancelled = false
     setPhase('loading')
     setError(null)
+    setRefused(false)
     configApi
       .getGeneral()
       .then((res) => {
@@ -79,7 +84,8 @@ export function useGeneralSettings() {
       })
       .catch((e) => {
         if (cancelled) return
-        setError((e as { message?: string })?.message || 'Failed to load general settings')
+        setRefused(refusalOf(e) === 'permission')
+        setError(errorText(e, 'Failed to load general settings'))
         setPhase('error')
       })
     return () => {
@@ -92,7 +98,7 @@ export function useGeneralSettings() {
     [],
   )
 
-  return { config, setConfig, phase, error, reload, save }
+  return { config, setConfig, phase, error, refused, reload, save }
 }
 
 export type ProxyType = 'none' | 'pgbouncer' | 'ssh_tunnel'
@@ -444,10 +450,12 @@ export interface UsersQuery {
   status: AccountFilter
   skip: number
   limit: number
+  /** false: the role can't read them, so nothing is asked and they read as refused */
+  enabled?: boolean
 }
 
 /** The accounts matching ``query``, one page, searched and filtered by the server. */
-export function useUsers({ search, status, skip, limit }: UsersQuery) {
+export function useUsers({ search, status, skip, limit, enabled = true }: UsersQuery) {
   const [users, setUsers] = useState<User[]>([])
   const [total, setTotal] = useState(0)
   // restricted cases with no active reader, install-wide: a count only
@@ -458,10 +466,14 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
   const [rolesMeta, setRolesMeta] = useState<RolesMeta>(EMPTY_ROLES_META)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  // a refused read: said as refused, never as an empty list (#7041)
+  const [refused, setRefused] = useState(false)
+  const { refreshUser } = useAuth()
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     // a new page or search keeps the table on screen while it loads
     setPhase((p) => (p === 'ready' ? p : 'loading'))
@@ -487,17 +499,22 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
           new_permissions_unheld: d.new_permissions_unheld ?? [],
           nobody_can_manage_roles: !!d.nobody_can_manage_roles,
         })
+        setRefused(false)
         setPhase('ready')
       })
       .catch((e) => {
         if (cancelled) return
+        if (refusalOf(e) === 'permission') {
+          setRefused(true)
+          void refreshUser()
+        }
         setError(e?.response?.data?.detail || e?.message || 'Failed to load users')
         setPhase('error')
       })
     return () => {
       cancelled = true
     }
-  }, [reloadKey, search, status, skip, limit])
+  }, [reloadKey, search, status, skip, limit, refreshUser, enabled])
 
   const updateUser = useCallback(
     (userId: string, patch: Partial<UserPayload>) => api.put(`/users/${userId}`, patch).then(() => reload()),
@@ -526,6 +543,8 @@ export function useUsers({ search, status, skip, limit }: UsersQuery) {
     rolesMeta,
     phase,
     error,
+    // a role given read access again is asked afresh: the effect re-runs as enabled turns true
+    refused: !enabled || (refused && phase === 'error'),
     reload,
     updateUser,
     createRole,
@@ -546,6 +565,7 @@ export interface OrchestratorConfig {
   stale_threshold: number
   storm_threshold: number
   case_review_threshold: number
+  unclaimed_alarm_minutes: number
   workdir_base: string
 }
 
@@ -579,12 +599,13 @@ export type OrchestratorBounds = Partial<Record<keyof OrchestratorConfig, Orches
  * They are not stored.
  */
 export function stripOrchestratorProfiles<T>(
-  data: T & { profiles?: unknown; defaults?: unknown; bounds?: unknown },
+  data: T & { profiles?: unknown; defaults?: unknown; bounds?: unknown; paging_on?: unknown },
 ): T {
   const rest = { ...data }
   delete rest.profiles
   delete rest.defaults
   delete rest.bounds
+  delete rest.paging_on
   return rest
 }
 
@@ -617,6 +638,7 @@ export const ORCHESTRATOR_DEFAULTS: OrchestratorConfig = {
   stale_threshold: 300,
   storm_threshold: 20,
   case_review_threshold: 50,
+  unclaimed_alarm_minutes: 30,
   workdir_base: 'data/investigations',
 }
 
@@ -626,6 +648,8 @@ export function useOrchestrator() {
   const [defaults, setDefaults] = useState<OrchestratorConfig | null>(null)
   const [bounds, setBounds] = useState<OrchestratorBounds>({})
   const [profiles, setProfiles] = useState<InvestigationProfiles>({})
+  // Whether an untaken confirmed attack pages PagerDuty (#7020); served, not stored
+  const [pagingOn, setPagingOn] = useState(true)
   const [phase, setPhase] = useState<Phase>('loading')
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
@@ -637,12 +661,14 @@ export function useOrchestrator() {
       .getOrchestrator()
       .then((cfgRes) => {
         if (cancelled) return
-        const { profiles: nextProfiles, defaults: nextDefaults, bounds: nextBounds, ...rest } =
+        const { profiles: nextProfiles, defaults: nextDefaults, bounds: nextBounds, paging_on, ...rest } =
           cfgRes.data as OrchestratorConfig & {
             profiles?: InvestigationProfiles
             defaults?: OrchestratorConfig
             bounds?: OrchestratorBounds
+            paging_on?: boolean
           }
+        setPagingOn(paging_on !== false)
         setProfiles(nextProfiles ?? {})
         setDefaults(nextDefaults ?? null)
         setBounds(nextBounds ?? {})
@@ -663,7 +689,7 @@ export function useOrchestrator() {
     [],
   )
 
-  return { config, setConfig, defaults, bounds, profiles, phase, reload, save, purgeAll }
+  return { config, setConfig, defaults, bounds, profiles, pagingOn, phase, reload, save, purgeAll }
 }
 
 export const AUTONOMY_CHANGED = 'vigil:autonomy-changed'
@@ -727,7 +753,16 @@ export function useCeiling() {
       await refresh()
     }
   }, [refresh])
-  const resume = useCallback(async () => apply((await autonomyApi.resume()).data), [apply])
+  // The answer carries which interrupted runs started again and which did not
+  const resume = useCallback(
+    async (restartInterrupted = false, caseIds?: string[]) => {
+      // case_ids: the cases the person was offered; one that no longer waits comes back with why
+      const { data } = await autonomyApi.resume({ restart_interrupted: restartInterrupted, case_ids: caseIds })
+      apply(data)
+      return data
+    },
+    [apply],
+  )
   const releaseHeld = useCallback(
     async (actionId: string) => {
       try {
@@ -1063,6 +1098,8 @@ export function useBudgets() {
 export interface ToggleResult {
   ok: boolean
   error?: string | null
+  /** refused for a missing permission */
+  refused?: boolean
 }
 
 /** What a server waits on before it can start, and the action that provides it. */
@@ -1082,12 +1119,17 @@ export function useMcpServers() {
   const [signsIn, setSignsIn] = useState<Record<string, boolean>>({})
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  // the read was refused for a missing permission: said as such, with no retry
+  const [refused, setRefused] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
   // silent refreshes keep the grid mounted
   const fetchAll = useCallback((initial: boolean) => {
-    if (initial) setPhase('loading')
+    if (initial) {
+      setPhase('loading')
+      setRefused(false)
+    }
     return Promise.all([mcpApi.listServers(), mcpApi.getStatuses()])
       .then(([s, st]) => {
         setServers(s.data.servers || [])
@@ -1131,6 +1173,7 @@ export function useMcpServers() {
       })
       .catch((e) => {
         if (initial) {
+          setRefused(refusalOf(e) === 'permission')
           setError((e as { message?: string })?.message || 'Failed to load MCP servers')
           setPhase('error')
         }
@@ -1168,13 +1211,13 @@ export function useMcpServers() {
         return { ok: true }
       } catch (e) {
         // the server's reason, e.g. the 409 naming the integrations/<id>.md that keeps it off
-        return { ok: false, error: errorText(e, 'request failed') }
+        return { ok: false, error: errorText(e, 'request failed'), refused: refusalOf(e) === 'permission' }
       }
     },
     [fetchAll],
   )
 
-  return { servers, statuses, enabled, errors, missingCredentials, setups, signsIn, phase, error, reload, setServerEnabled }
+  return { servers, statuses, enabled, errors, missingCredentials, setups, signsIn, phase, error, refused, reload, setServerEnabled }
 }
 
 export type CostTimeRange = '24h' | '7d' | '30d' | 'all'
@@ -1459,6 +1502,8 @@ export function useS3() {
   const [config, setConfig] = useState<S3Config>(S3_DEFAULTS)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  // the read was refused for a missing permission: said as such, with no retry
+  const [refused, setRefused] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -1466,6 +1511,7 @@ export function useS3() {
     let cancelled = false
     setPhase('loading')
     setError(null)
+    setRefused(false)
     configApi
       .getS3()
       .then((res) => {
@@ -1475,6 +1521,7 @@ export function useS3() {
       })
       .catch((e) => {
         if (cancelled) return
+        setRefused(refusalOf(e) === 'permission')
         setError((e as { message?: string })?.message || 'Failed to load S3 config')
         setPhase('error')
       })
@@ -1488,7 +1535,7 @@ export function useS3() {
     [],
   )
 
-  return { config, setConfig, phase, error, reload, save }
+  return { config, setConfig, phase, error, refused, reload, save }
 }
 
 export interface KafkaConfig {
@@ -1531,6 +1578,7 @@ export function useKafka() {
   const [stats, setStats] = useState<KafkaStats | null>(null)
   const [daemonReachable, setDaemonReachable] = useState(false)
   const [phase, setPhase] = useState<Phase>('loading')
+  const [refused, setRefused] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -1550,13 +1598,15 @@ export function useKafka() {
     setPhase('loading')
     // a failed config read is an error, not an empty config; a failed status read is only "daemon unreachable"
     let failed = false
+    setRefused(false)
     kafkaApi
       .getConfig()
       .then((res) => {
         if (!cancelled) setConfig((prev) => ({ ...prev, ...(res.data as Partial<KafkaConfig>) }))
       })
-      .catch(() => {
+      .catch((e) => {
         failed = true
+        if (!cancelled) setRefused(refusalOf(e) === 'permission')
       })
       .finally(() => {
         if (!cancelled) {
@@ -1582,7 +1632,7 @@ export function useKafka() {
     [loadStatus],
   )
 
-  return { config, setConfig, stats, daemonReachable, phase, reload, save }
+  return { config, setConfig, stats, daemonReachable, phase, refused, reload, save }
 }
 
 export interface DarktraceConfig {
@@ -1604,12 +1654,14 @@ const DARKTRACE_DEFAULTS: DarktraceConfig = {
 export function useDarktrace() {
   const [config, setConfig] = useState<DarktraceConfig>(DARKTRACE_DEFAULTS)
   const [phase, setPhase] = useState<Phase>('loading')
+  const [refused, setRefused] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
   useEffect(() => {
     let cancelled = false
     setPhase('loading')
+    setRefused(false)
     configApi
       .getDarktrace()
       .then((res) => {
@@ -1617,8 +1669,10 @@ export function useDarktrace() {
         setConfig((prev) => ({ ...prev, ...(res.data as Partial<DarktraceConfig>), webhook_secret: '' }))
         setPhase('ready')
       })
-      .catch(() => {
-        if (!cancelled) setPhase('error')
+      .catch((e) => {
+        if (cancelled) return
+        setRefused(refusalOf(e) === 'permission')
+        setPhase('error')
       })
     return () => {
       cancelled = true
@@ -1634,7 +1688,7 @@ export function useDarktrace() {
     return configApi.setDarktrace(payload).then(() => setConfig((prev) => ({ ...prev, webhook_secret: '', configured: prev.configured || Boolean(next.webhook_secret) })))
   }, [])
 
-  return { config, setConfig, phase, reload, save }
+  return { config, setConfig, phase, refused, reload, save }
 }
 
 export interface DetectionSource {
@@ -1682,6 +1736,7 @@ export function useDetectionRules() {
   const [stats, setStats] = useState<DetectionStats | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
+  const [refused, setRefused] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -1689,6 +1744,7 @@ export function useDetectionRules() {
     let cancelled = false
     setPhase('loading')
     setError(null)
+    setRefused(false)
     Promise.all([detectionRulesApi.listSources(), detectionRulesApi.getStats()])
       .then(([s, st]) => {
         if (cancelled) return
@@ -1698,6 +1754,7 @@ export function useDetectionRules() {
       })
       .catch((e) => {
         if (cancelled) return
+        setRefused(refusalOf(e) === 'permission')
         setError(e?.response?.data?.detail || e?.message || 'Failed to load detection rules')
         setPhase('error')
       })
@@ -1738,7 +1795,7 @@ export function useDetectionRules() {
     [reload],
   )
 
-  return { sources, stats, phase, error, reload, addSource, removeSource, removeLibrary, updateSource, updateAll, setDeployTarget }
+  return { sources, stats, phase, error, refused, reload, addSource, removeSource, removeLibrary, updateSource, updateAll, setDeployTarget }
 }
 
 const JOB_POLL_MS = 1000

@@ -284,6 +284,20 @@ def _refuse_grant(
         raise TeamRefused(GRANTS_ACCESS, 403)
 
 
+def invite_refusal(
+    session: Session, team: Team, actor: Optional[str], direct: bool
+) -> Optional[str]:
+    """Why check_invite_teams would refuse ``team`` from ``actor``: "archived",
+    "grant", or None. No case ids: the console offers only the teams it may name."""
+    if team.archived_at is not None:
+        return "archived"
+    try:
+        _refuse_grant(session, team.team_id, actor, direct)
+    except TeamRefused:
+        return "grant"
+    return None
+
+
 def join_default(session: Session, principal_id: str, *, actor: str) -> None:
     """Put a new person on the default team. A second call changes nothing."""
     _insert(session, default_team(session), principal_id, actor)

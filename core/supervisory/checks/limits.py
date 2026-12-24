@@ -60,7 +60,7 @@ from sqlalchemy import and_, exists, func, or_, select
 
 from core.cases.closure import PERSON_CHANNELS, closure_says_real
 from core.daemon_config import DaemonConfig
-from core.storage.models import Finding
+from core.storage.models import Case, Finding
 from core.storage.models.base import case_findings
 from core.storage.models.case_entities import CaseClosureInfo
 from core.storage.models.workflow import Investigation, WorkflowRun
@@ -289,6 +289,9 @@ def _stopped(start: datetime, end: datetime) -> list[dict[str, Any]]:
         .where(
             CaseClosureInfo.case_id == Investigation.case_id,
             CaseClosureInfo.close_channel.in_(PERSON_CHANNELS),
+            # A reopen may keep a person's category (#7004): closed cases only.
+            Case.case_id == CaseClosureInfo.case_id,
+            Case.status == "closed",
         )
         .correlate(Investigation)
         .scalar_subquery()

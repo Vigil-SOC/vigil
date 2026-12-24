@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { Popup } from '../../shared/ui'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
+import { useAuth } from '../../contexts/AuthContext'
 import { detectionRulesApi } from '../../services/api'
 
 /** The server takes at most this many rule copies in one export. */
@@ -43,6 +45,8 @@ export default function ProofCardExport({
   /** Every rule copy the view lists, loading the pages not yet shown. */
   viewIds: () => Promise<number[]>
 }) {
+  const { refreshUser } = useAuth()
+  const [refused, setRefused] = useState(false)
   const [scope, setScope] = useState<Scope>('coverage')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -60,7 +64,9 @@ export default function ProofCardExport({
       save(res.data, name)
       onClose()
     } catch (e) {
-      setError(errorText(e, 'The proof card did not export.'))
+      // A missing permission re-reads who the person is, and offers no second try.
+      if (refusalOf(e) === 'permission') { void refreshUser(); setRefused(true); setError('Your role can no longer export proof cards.') }
+      else setError(errorText(e, 'The proof card did not export.'))
     } finally {
       setBusy(false)
     }
@@ -106,7 +112,7 @@ export default function ProofCardExport({
         {error && <p className="de-pc-err" role="alert">{error}</p>}
         <div className="de-pc-actions">
           <button type="button" className="btn ghost" onClick={close} disabled={busy}>Cancel</button>
-          <button type="button" className="btn primary" onClick={download} disabled={busy}>{busy ? 'Exporting…' : 'Download proof card'}</button>
+          <button type="button" className="btn primary" onClick={download} disabled={busy || refused}>{busy ? 'Exporting…' : 'Download proof card'}</button>
         </div>
       </div>
     </Popup>

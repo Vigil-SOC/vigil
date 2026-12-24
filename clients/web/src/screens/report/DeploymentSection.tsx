@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { deploymentSurveyApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { errorText } from '../../shared/errorText'
+import { refusalOf } from '../../shared/decisionOffer'
 import { Icon } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
 import { reportStamp } from './stamp'
@@ -97,12 +98,15 @@ export function DeploymentSection({
   header,
   canUpload,
   onUploaded,
+  onRefused,
   notify,
 }: {
   checks: Check[]
   header: unknown
   canUpload: boolean
   onUploaded: () => Promise<void>
+  /** a refusal for a missing permission: re-read who this is, so Upload goes */
+  onRefused: () => void
   notify: (kind: 'ok' | 'err', text: string) => void
 }) {
   const h = (header && typeof header === 'object' ? header : null) as Header | null
@@ -118,7 +122,10 @@ export function DeploymentSection({
     try {
       await deploymentSurveyApi.upload(picked)
     } catch (e) {
-      setRefused(errorText(e, 'The survey was not kept.'))
+      if (refusalOf(e) === 'permission') {
+        onRefused()
+        setRefused('Your role can no longer upload a Deployment Survey.')
+      } else setRefused(errorText(e, 'The survey was not kept.'))
       setBusy(false)
       if (file.current) file.current.value = ''
       return
@@ -197,12 +204,13 @@ export function DeploymentSection({
           <button type="button" className="btn" disabled={busy} onClick={() => file.current?.click()}>
             <Icon name="upload" size={14} /> {busy ? 'Working…' : kept ? 'Upload a newer survey' : 'Upload a survey'}
           </button>
-          {refused && (
-            <p className="d1-withheld" role="alert">
-              {refused}
-            </p>
-          )}
         </div>
+      )}
+      {/* outside the actions, so a refusal stays once Upload goes */}
+      {refused && (
+        <p className="d1-withheld" role="alert">
+          {refused}
+        </p>
       )}
     </section>
   )

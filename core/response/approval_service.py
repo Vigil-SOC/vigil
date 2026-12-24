@@ -29,7 +29,9 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from core.cases import agent_closure, case_trail
 from core.cases.case_status import CLOSED
 from core.response.ceiling import (
+    CEILING_KEY,
     IRREVERSIBLE,
+    RESUMED,
     REVERSIBLE,
     STOPPED,
     environment_locks_act,
@@ -59,6 +61,7 @@ from core.storage.schemas.base import _iso_utc
 from core.storage.schemas.workflow import WorkflowRunSchema
 from core.telemetry import get_meter
 from core.time import utcnow
+from core.workflows.run_cancel import EMERGENCY_STOP_MARK
 from core.workflows.run_status import LIVE_RUN_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -2213,11 +2216,31 @@ _KIND_RANK = {
     "alarm_held_unknown": 1,
     "alarm_held_malicious": 2,
     "alarm_held_suspicious": 3,
+    # A proven hypothesis (#7022): first of the unsettled, behind an interrupted run.
+    "hypothesis_proven": 4.9,
     "not_settled": 5,
     "held_benign": 6,
     "held_blocked": 7,
     "held_close": 8,
 }
+# A not_settled run the emergency Stop interrupted, ahead of the rest of that group.
+_INTERRUPTED_RANK = 4
+# Set on a hunt's or adjudication's ending at delivery when its record proved a
+# hypothesis and handed none off (completion_notice._hypothesis_outcome, #7022). A
+# run delivered before that has none, so it is never listed.
+PROVEN_MARK = "hypothesis_proven"
+PROVEN_LEAD = "A hypothesis was proven"
+_HYPOTHESIS_KINDS = ("hunt", "adjudicate")
+# The kinds that tell the case's owner or team once (#7022). An upheld malicious
+# call is the confirmed attack's own alarm (case_alarm.confirm), not one of these.
+LESSER_KINDS = frozenset(
+    {
+        "alarm_upheld",
+        "alarm_held_malicious",
+        "alarm_held_suspicious",
+        "hypothesis_proven",
+    }
+)
 
 
 def _naive(value: Optional[datetime]) -> Optional[datetime]:
@@ -2498,9 +2521,24 @@ def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, An
             "kind": kind,
             "group": group,
             "reason": _sentence(lead, detail),
+            "lead": lead,
             "rank": _KIND_RANK[kind],
         }
 
+    if (
+        run.run_kind in _HYPOTHESIS_KINDS
+        and _ending_text(ending.get(PROVEN_MARK)) == "true"
+    ):
+        return pack("hypothesis_proven", "not_settled", PROVEN_LEAD, run.reason)
+    if _emergency_stop(run) and not asked:
+        # The emergency Stop interrupted it (#7021): it waits to be started again,
+        # ahead of the case's other unsettled runs, which it was meant to settle.
+        who = _ending_text(ending.get("stopped_by")) or "someone"
+        at = run.finished_at.strftime("%Y-%m-%d %H:%M UTC") if run.finished_at else ""
+        # Short: Home clamps the reason to two lines, and who and when must show.
+        said = pack("not_settled", "not_settled", f"Emergency Stop by {who}", at)
+        said["interrupted"], said["rank"] = True, _INTERRUPTED_RANK
+        return said
     if investigate and asked:
         if asked == "malicious":
             return pack(
@@ -2584,10 +2622,106 @@ def _classify_run(run: "_GroupedRun", people: set[str]) -> Optional[Dict[str, An
     return None
 
 
+def lesser_need(run_id: str) -> Optional[tuple[str, str]]:
+    """``(kind, lead)`` when this ended run puts its case in Needs you as a lesser
+    alarm, by ``_classify_run``'s own rule; else None."""
+    with get_db_manager().session_scope() as session:
+        row = session.get(WorkflowRun, run_id)
+        if row is None:
+            return None
+        ctx = row.trigger_context if isinstance(row.trigger_context, dict) else {}
+        run = _GroupedRun(
+            run_id=row.run_id,
+            case_id=_text_id(ctx.get("case_id")) or "",
+            title="",
+            status=row.status,
+            outcome=row.outcome,
+            reason=row.reason or "",
+            run_kind=ctx.get("run_kind") or "",
+            ending=row.ending,
+            step_score=row.step_score,
+            started_at=_naive(row.started_at),
+            finished_at=_naive(row.finished_at),
+            closed_at=None,
+        )
+    said = _classify_run(run, _person_names([run]))
+    if said is None or said["kind"] not in LESSER_KINDS:
+        return None
+    ending = run.ending if isinstance(run.ending, dict) else {}
+    if (
+        said["kind"] == "alarm_upheld"
+        and _ending_text(ending.get("disposition")).lower() == "malicious"
+    ):
+        return None
+    return said["kind"], said["lead"]
+
+
+def _proven_caseless() -> List[Dict[str, Any]]:
+    """Hunts and adjudications with no case whose record proved a hypothesis (#7022):
+    one line each, built like ``_parked_runs``'s, and no case is opened."""
+    case_key = WorkflowRun.trigger_context["case_id"].astext
+    with get_db_manager().session_scope() as session:
+        rows = session.execute(
+            select(
+                WorkflowRun.run_id,
+                WorkflowRun.workflow_name,
+                WorkflowRun.finished_at,
+            )
+            .where(WorkflowRun.deleted_at.is_(None))
+            .where(WorkflowRun.status == "completed")
+            .where(or_(case_key.is_(None), case_key == ""))
+            .where(WorkflowRun.ending[PROVEN_MARK].astext == "true")
+            .where(
+                WorkflowRun.trigger_context["run_kind"].astext.in_(_HYPOTHESIS_KINDS)
+            )
+            .where(
+                or_(WorkflowRun.delivery.is_(None), WorkflowRun.delivery != "pending")
+            )
+        ).all()
+    found = []
+    for run_id, name, finished in rows:
+        created = _iso_utc(finished) if finished else ""
+        found.append(
+            {
+                "kind": "open_case",
+                "group": "not_settled",
+                "source_id": run_id,
+                "title": name or "Hunt",
+                "reason": PROVEN_LEAD,
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": None,
+                "case_ids": [],
+                "finding_id": None,
+                "run_id": run_id,
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "_ord": (_KIND_RANK["hypothesis_proven"], created or "\uffff", run_id),
+            }
+        )
+    return found
+
+
+def _emergency_stop(run: Any) -> bool:
+    """The emergency Stop ended the run, as its ending records (#7021)."""
+    ending = run.ending if isinstance(run.ending, dict) else {}
+    return _ending_text(ending.get(EMERGENCY_STOP_MARK)) == "true"
+
+
 def _person_stop(run: "_GroupedRun", people: set[str]) -> bool:
+    """A person stopped this one run. A run the emergency Stop ended is not that."""
     ending = run.ending if isinstance(run.ending, dict) else {}
     stopped_by = _ending_text(ending.get("stopped_by"))
+    if _emergency_stop(run):
+        return False
     return bool(stopped_by and stopped_by != _SYSTEM_STOP and stopped_by in people)
+
+
+def _listed_alarm(state: Optional[str]) -> bool:
+    from core.cases import case_alarm
+
+    return case_alarm.listed(state)
 
 
 def _clears_case(run: "_GroupedRun", people: set[str]) -> bool:
@@ -2625,6 +2759,7 @@ class _GroupedRun:
     finished_at: Optional[datetime]
     closed_at: Optional[datetime]
     assignee: Optional[str] = None
+    investigation_id: Optional[str] = None
     # Set when a merge moved the run's wait onto ``case_id``: the case it ran
     # on, whether that case is gone, the merges it followed as
     # (case, entered, left, assignee), and the dates of the first and last.
@@ -2716,6 +2851,9 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
             WorkflowRun.finished_at,
             case_key.label("case_id"),
             kind_key.label("run_kind"),
+            WorkflowRun.trigger_context["investigation_id"].astext.label(
+                "investigation_id"
+            ),
             Case.title,
             Case.status.label("case_status"),
             Case.assignee,
@@ -2808,6 +2946,7 @@ def _case_runs(wanted: Optional[str]) -> List[_GroupedRun]:
                 finished_at=_naive(row.finished_at),
                 closed_at=_naive(closed_at),
                 assignee=(assignee or "").strip() or None,
+                investigation_id=row.investigation_id or None,
                 **extra,
             )
         )
@@ -2867,6 +3006,66 @@ def _person_names(runs: List[_GroupedRun]) -> set[str]:
         return {name for (name,) in session.query(User.username)}
 
 
+def _alarms(wanted: Optional[str]) -> Dict[str, Dict[str, Any]]:
+    """Open cases with a live stored alarm (#7019): its record, state and title."""
+    from core.cases import case_alarm
+
+    with get_db_manager().session_scope() as session:
+        query = session.query(Case).filter(
+            Case.alarm.isnot(None), Case.status != CLOSED
+        )
+        if wanted:
+            query = query.filter(Case.case_id == wanted)
+        found = {}
+        for case in query:
+            alarm = case_alarm.live(case.alarm)
+            if alarm is None:
+                continue
+            found[case.case_id] = {
+                "alarm": alarm,
+                "state": case_alarm.alarm_state(
+                    session, alarm, case.assignee, case.status, case.team_id
+                ),
+                "title": case.title or case.case_id,
+                "owner": (case.assignee or "").strip() or None,
+            }
+    return found
+
+
+def _alarm_opened(alarm: Dict[str, Any]) -> Optional[datetime]:
+    try:
+        return _naive(datetime.fromisoformat(str(alarm.get("opened_at"))))
+    except ValueError:
+        return None
+
+
+def _clears_alarm(run: "_GroupedRun", alarm: Dict[str, Any], people: set[str]) -> bool:
+    """A run started after the alarm opened, not one it rests on, that clears the case."""
+    opened = _alarm_opened(alarm)
+    return (
+        run.run_id not in (alarm.get("runs") or [])
+        and opened is not None
+        and run.started_at is not None
+        and run.started_at > opened
+        and _clears_case(run, people)
+    )
+
+
+def cleared_by(case_id: str, run_id: str, alarm: Dict[str, Any]) -> bool:
+    """Whether ``run_id`` on ``case_id`` is a later investigation that clears its alarm."""
+    runs = [run for run in _case_runs(case_id) if run.run_id == run_id]
+    return bool(runs) and _clears_alarm(runs[0], alarm, _person_names(runs))
+
+
+def _alarm_reason(record: Dict[str, Any]) -> str:
+    alarm, state = record["alarm"], record["state"]
+    lead = f"Confirmed attack. {alarm.get('conclusion') or 'An attack was confirmed'}"
+    owes = alarm.get("owes")
+    if state == "owed" and owes == record["owner"]:
+        return f"{lead}. Waiting for {owes} to acknowledge it"
+    return f"{lead}. Nobody has claimed it"
+
+
 def _group_entries(
     outstanding: set[str], wanted: Optional[str], blocked: Iterable[str] = ()
 ) -> tuple[List[Dict[str, Any]], set[str]]:
@@ -2881,18 +3080,58 @@ def _group_entries(
     end.
     """
     blocked = set(blocked)
-    runs = [run for run in _case_runs(wanted) if run.run_id not in blocked]
-    if not runs:
+    alarms = _alarms(wanted)
+    # Runs a stored alarm rests on make no derived entry of their own (#7019).
+    resting = {one for record in alarms.values() for one in record["alarm"]["runs"]}
+    every = _case_runs(wanted)
+    runs = [
+        run for run in every if run.run_id not in blocked and run.run_id not in resting
+    ]
+    if not runs and not alarms:
         return [], set()
     by_case: Dict[str, List[_GroupedRun]] = {}
     for run in runs:
         by_case.setdefault(run.case_id, []).append(run)
-    people = _person_names(runs)
-    seen = set(by_case) | {c for run in runs for c, *_ in run.hops}
+    people = _person_names(every)
+    seen = set(by_case) | {c for run in runs for c, *_ in run.hops} | set(alarms)
     took, closed = _trail_dates(seen)
     hidden, _readers = _restricted_cases(seen)
     items: List[Dict[str, Any]] = []
     unreadable: set[str] = set()
+    for case_id, record in alarms.items():
+        # A confirmed attack stays listed while a run works or an action waits,
+        # until a current person has it or a later investigation clears it.
+        if not _listed_alarm(record["state"]) or any(
+            _clears_alarm(run, record["alarm"], people)
+            for run in every
+            if run.case_id == case_id
+        ):
+            continue
+        by_case.pop(case_id, None)
+        if case_id in hidden:
+            unreadable.add(case_id)
+            continue
+        opened = _alarm_opened(record["alarm"])
+        created = _iso_utc(opened) if opened else ""
+        items.append(
+            {
+                "kind": "open_case",
+                "group": "alarm",
+                "source_id": case_id,
+                "title": record["title"],
+                "reason": _alarm_reason(record),
+                "created_at": created,
+                "reversibility": REVERSIBLE,
+                "case_id": case_id,
+                "case_ids": [case_id],
+                "finding_id": None,
+                "run_id": (record["alarm"].get("runs") or [None])[-1],
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+                "_ord": (_KIND_RANK["alarm_upheld"], created or "\uffff", case_id),
+            }
+        )
     for case_id, group in by_case.items():
         # A run live on a merged-away case doesn't hide this one.
         if any(run.status in LIVE_RUN_STATUSES and not run.origin for run in group):
@@ -2967,6 +3206,18 @@ def _group_entries(
                 said = _classify_run(run, people)
                 if said is None:
                     continue
+                # Run again since: no longer offered to start again, nor put first.
+                if said.get("interrupted") and any(
+                    one.started_at
+                    and run.started_at
+                    and one.started_at > run.started_at
+                    for one in group
+                ):
+                    said = {
+                        **said,
+                        "interrupted": False,
+                        "rank": _KIND_RANK["not_settled"],
+                    }
                 # Ended after the merge with nothing stored: the close was the
                 # only thing left to decide, and the case is already closed.
                 if (
@@ -2993,10 +3244,13 @@ def _group_entries(
             continue
         created = _iso_utc(when) if when != datetime.max else ""
         reason, run_id = said["reason"], run.run_id
+        interrupted = bool(said.get("interrupted"))
+        investigation_id = run.investigation_id if interrupted else None
         if run.origin and run.origin != case_id:
             # Nobody gains the run's words from a case they can't read.
             if run.origin_gone or run.origin in hidden:
                 reason, run_id = f"From merged case {run.origin}", None
+                investigation_id = None
             else:
                 reason = f"From merged case {run.origin}. {reason}"
         items.append(
@@ -3015,10 +3269,84 @@ def _group_entries(
                 "checkpoint_id": None,
                 "checkpoint_class": None,
                 "hypotheses": [],
+                "interrupted": interrupted,
+                "investigation_id": investigation_id,
                 "_ord": (said["rank"], created or "\uffff", case_id),
             }
         )
     return items, unreadable
+
+
+# A challenge to a person's conclusion (#7005): after a confirmed attack's alarm,
+# ahead of the asks.
+_CHALLENGE_RANK = 3.5
+CHALLENGE_GROUP = "challenge"
+
+
+def _challenge_entries(
+    wanted: Optional[str],
+) -> tuple[List[Dict[str, Any]], set[str]]:
+    """One open_case item per case with an open challenge, whatever runs or asks
+    it holds, and the ids of those the caller can't read: each of those gives
+    the placeholder line instead. Nothing ends one yet: answering is #7006's."""
+    from core.cases.closure import conclusion_author, open_challenge
+    from core.storage.models import CaseClosureInfo
+
+    with get_db_manager().session_scope() as session:
+        query = session.query(CaseClosureInfo, Case.title).join(
+            Case, Case.case_id == CaseClosureInfo.case_id
+        )
+        query = query.filter(CaseClosureInfo.challenge.isnot(None))
+        if wanted:
+            query = query.filter(CaseClosureInfo.case_id == wanted)
+        found = {
+            closure.case_id: (challenge, title, conclusion_author(closure))
+            for closure, title in query
+            if (challenge := open_challenge(closure)) is not None
+        }
+    hidden, _readers = _restricted_cases(set(found))
+    items: List[Dict[str, Any]] = []
+    for case_id, (challenge, title, author) in found.items():
+        created = str(challenge.get("raised_at") or "")
+        item: Dict[str, Any] = {
+            "kind": "open_case",
+            "group": CHALLENGE_GROUP,
+            "source_id": case_id,
+            "title": title or case_id,
+            "reason": "",
+            "created_at": created,
+            "reversibility": REVERSIBLE,
+            "case_id": case_id,
+            "case_ids": [case_id],
+            "finding_id": None,
+            "run_id": challenge.get("run_id"),
+            "checkpoint_id": None,
+            "checkpoint_class": None,
+            "hypotheses": [],
+            "_ord": (_CHALLENGE_RANK, created or "\uffff", case_id),
+        }
+        if case_id in hidden:
+            # The line a hidden ask gets: no case, run, group or words.
+            item.update(
+                group=None,
+                source_id=f"restricted-challenge-{len(items)}",
+                title=RESTRICTED_TITLE,
+                case_id=None,
+                case_ids=[],
+                run_id=None,
+                restricted=True,
+            )
+            items.append(item)
+            continue
+        stood = challenge.get("stood") or {}
+        was = str(stood.get("category") or "conclusion").replace("_", " ")
+        # The closer's name read live, so an erasure or rename reaches it.
+        who = author
+        would = str(challenge.get("conclusion") or "").replace("_", " ")
+        # Short enough for a Home card's two lines; the evidence is on the case.
+        item["reason"] = f"Challenged: {who}'s {was}. An agent would conclude {would}"
+        items.append(item)
+    return items, set(found) & hidden
 
 
 def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:
@@ -3176,16 +3504,103 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
         items.append(parked)
     entries, hidden_entries = _group_entries(outstanding, wanted, blocked)
     items.extend(entries)
+    # Open challenges, even while a run works the case (#7005).
+    challenged, hidden_challenges = _challenge_entries(wanted)
+    hidden_entries |= hidden_challenges
+    if wanted is None:
+        items.extend(_proven_caseless())
+        items.extend(challenged)
     if wanted is None:
         unreadable.update(hidden_entries)
     elif wanted in hidden_entries:
         return {"count": 0, "items": []}
+    else:
+        items.extend(challenged)
     items.sort(key=lambda item: item["_ord"])
     for item in items:
         item.pop("_ord", None)
     if wanted is not None:
         return {"count": 1 if items else 0, "items": items}
     return {"count": _case_count(items, unreadable), "items": items}
+
+
+def stop_interrupted() -> Dict[str, Any]:
+    """What starting the emergency Stop's runs again covers (#7021).
+
+    ``cases``: the open cases Needs you lists as interrupted by the Stop, by the
+    same rule, so a case closed, taken or run again since is not among them.
+    ``caseless``: the Stop's interrupted runs with no case, by name, ended since
+    the last resume. They are named, never started again.
+    """
+    cases = [
+        {
+            "case_id": item["case_id"],
+            "title": item["title"],
+            "run_id": item.get("run_id"),
+            "investigation_id": item.get("investigation_id"),
+        }
+        for item in needs_you()["items"]
+        if item.get("kind") == "open_case" and item.get("interrupted")
+    ]
+    with get_db_manager().session_scope() as session:
+        since = session.execute(
+            text(
+                "SELECT max(occurred_at) FROM public.audit_trail"
+                " WHERE payload->>'action' = 'config.change'"
+                " AND payload->>'config_key' = :key"
+                " AND payload->>'change_reason' = :resumed"
+            ),
+            {"key": CEILING_KEY, "resumed": RESUMED},
+        ).scalar()
+        stmt = (
+            select(
+                WorkflowRun.run_id,
+                WorkflowRun.workflow_name,
+                WorkflowRun.workflow_id,
+                WorkflowRun.finished_at,
+            )
+            .where(WorkflowRun.deleted_at.is_(None))
+            .where(WorkflowRun.ending[EMERGENCY_STOP_MARK].astext == "true")
+            .where(WorkflowRun.trigger_context["case_id"].astext.is_(None))
+            .order_by(WorkflowRun.finished_at)
+        )
+        if since is not None:
+            stmt = stmt.where(WorkflowRun.finished_at > _naive(since))
+        caseless = [
+            {
+                "run_id": row.run_id,
+                "name": row.workflow_name or row.workflow_id,
+                "finished_at": _iso_utc(row.finished_at) if row.finished_at else None,
+            }
+            for row in session.execute(stmt)
+        ]
+    return {"cases": cases, "caseless": caseless}
+
+
+def left_offer(case_ids: Iterable[str]) -> List[Dict[str, Any]]:
+    """Cases offered to start again that no longer wait on the Stop, each with why:
+    closed or parked since, or moved on (run again, taken)."""
+    ids = [one for one in dict.fromkeys(case_ids) if one]
+    if not ids:
+        return []
+    with get_db_manager().session_scope() as session:
+        found = {
+            row.case_id: (row.title, row.status)
+            for row in session.query(Case.case_id, Case.title, Case.status).filter(
+                Case.case_id.in_(ids)
+            )
+        }
+    left = []
+    for case_id in ids:
+        title, status = found.get(case_id, (None, None))
+        if status is None:
+            why = "The case is gone"
+        elif status in ("closed", "parked"):
+            why = f"The case is {status}"
+        else:
+            why = "It no longer waits on the Stop: run again or taken since"
+        left.append({"case_id": case_id, "title": title or case_id, "reason": why})
+    return left
 
 
 def add_decision_answers(

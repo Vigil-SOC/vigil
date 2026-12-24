@@ -34,7 +34,6 @@ from core.auth import (
 from core.auth.auth_cookies import context_path_prefix
 from core.auth.password_reset import default_base_url
 from core.auth.permissions import (
-    deny_unless,
     require_permission,
     require_person_permission,
 )
@@ -359,7 +358,10 @@ def put_sso_settings(
     return _out(stored, session, request)
 
 
-_SYNC_PERMS = ("roles.manage", "users.write", "teams.manage")
+# Sync and its mapping also need users.write and teams.manage: gates after
+# _PERSON_MANAGE, so roles.manage is still the first refusal and the table reads all three.
+_SYNC_USERS = require_permission("users.write")
+_SYNC_TEAMS = require_permission("teams.manage")
 
 
 class SyncIn(BaseModel):
@@ -402,11 +404,6 @@ def _stamp(value) -> Optional[str]:
     if getattr(value, "tzinfo", None) is None:
         return text + "Z"
     return text
-
-
-def _sync_caller(user: User, session) -> None:
-    for permission in _SYNC_PERMS:
-        deny_unless(user.user_id, permission, session)
 
 
 def _sync_out(session, token: Optional[str] = None) -> SyncOut:
@@ -453,13 +450,14 @@ def post_sync(
     body: SyncIn,
     session: UnitOfWorkSession,
     user: User = Depends(_PERSON_MANAGE),
+    _users: User = Depends(_SYNC_USERS),
+    _teams: User = Depends(_SYNC_TEAMS),
 ):
     """Turn directory sync on, or change its claim, and optionally mint a new token.
 
     Turning it on mints the token once. Minting again revokes the previous one.
     Needs roles.manage, users.write and teams.manage, and one step-up.
     """
-    _sync_caller(user, session)
     try:
         current = sso_settings.read_row(session)[0].settings
         claims = getattr(request.state, "access_claims", None)
@@ -558,6 +556,8 @@ def post_mapping(
     body: MappingIn,
     session: UnitOfWorkSession,
     user: User = Depends(_PERSON_MANAGE),
+    _users: User = Depends(_SYNC_USERS),
+    _teams: User = Depends(_SYNC_TEAMS),
     if_match: Optional[str] = Header(None),
     dry_run: bool = False,
 ):
@@ -567,7 +567,6 @@ def post_mapping(
     ``mapping_author`` and applies roles and team membership. Needs
     roles.manage, users.write and teams.manage, and one step-up.
     """
-    _sync_caller(user, session)
     expected = _version_of(if_match)
     old, found = sso_settings.read_row(session, lock=not dry_run)
     if not found or not old.settings.sync_enabled:

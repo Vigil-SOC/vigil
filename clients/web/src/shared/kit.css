@@ -381,6 +381,9 @@
   transform: rotate(45deg);
 }
 
+/* An agent's challenge to a person's conclusion: the plain square. */
+.ny-group.challenge .ny-mark { border-radius: 1px; }
+
 .tab-strip {
   display: flex;
   flex-wrap: wrap;

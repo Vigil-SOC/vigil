@@ -5,7 +5,7 @@ import { SKILL_TOOL, type AgentKinds, type StopSource } from "../../../core/agen
 import { GatewayExhausted } from "../../../core/limiter.js";
 import type { Harness } from "../../../core/loop.js";
 import { stopCauseOf } from "../../../core/provider.js";
-import { redactCredentials } from "../../../core/security.js";
+import { personalDataMasking, redactCredentials } from "../../../core/security.js";
 import type { RunSpec } from "../../../core/spec.js";
 import { toolsFrom } from "../../../tools/remote.js";
 import { loadPlugin } from "../../index.js";
@@ -144,7 +144,7 @@ async function drive(
   }
 
   // The source's own tool, through the agent's dispatch: bounded, attributed and masked like any other call.
-  const invoke: Invoke = async (args) => redactCredentials(await harness.dispatch.invoke(bound.tool, args, signal)).value;
+  const invoke: Invoke = async (args) => redactCredentials(await harness.dispatch.invoke(bound.tool, args, signal), await personalDataMasking()).value;
   const turns = new KernelTurns(harness as unknown as Harness<AgentKinds>, {
     run_id, run_kind: "root_cause", spec, plugin: withAddedSkills(loadPlugin("rootcause").manifest, spec.sections[ADDED_SKILLS]), tools, signal,
     ...(options.started_by === undefined ? {} : { started_by: options.started_by }),

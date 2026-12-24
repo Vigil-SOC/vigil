@@ -16,7 +16,13 @@ from core.storage.connection import (
 )
 from core.storage.schemas import CaseSchema, FindingSchema
 from core.storage.score import optional_float
-from core.storage.service import IP_FACET_KEYS, DatabaseService
+from core.storage.service import (
+    CLOSE_ACTIVITIES,
+    EDIT,
+    IP_FACET_KEYS,
+    DatabaseService,
+    seal_demo_case,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -548,12 +554,16 @@ class DatabaseDataService:
             return session.info["case_demo"]
         return self._demo_mode
 
-    def update_case(self, case_id: str, *, session=None, **updates) -> bool:
+    def update_case(self, case_id: str, *, session=None, write=EDIT, **updates) -> bool:
         if self._demo_in(session) and self._demo_service:
+            if case := self._demo_service.get_case(case_id):
+                seal_demo_case(case, write)
             return self._demo_service.update_case(case_id, **updates)
         if self._db_available:
             try:
-                return self._db_service.update_case(case_id, session=session, **updates)
+                return self._db_service.update_case(
+                    case_id, session=session, write=write, **updates
+                )
             except case_trail_hook.RAISED:
                 raise
             except Exception as e:
@@ -569,6 +579,7 @@ class DatabaseDataService:
         session=None,
         wait=False,
         once=False,
+        write=EDIT,
         **updates,
     ) -> Optional[bool]:
         """Add one entry to each list in ``entries`` (column -> entry) under the
@@ -578,6 +589,19 @@ class DatabaseDataService:
             case = self._demo_service.get_case(case_id)
             if not case:
                 return None
+            # Sealed and marked as a database case is (#6967); demo keeps no trail.
+            seal_demo_case(case, write)
+            activity = entries.get("activities")
+            if (
+                case.get("status") == "closed"
+                and "status" not in updates
+                and isinstance(activity, dict)
+                and activity.get("activity_type") not in CLOSE_ACTIVITIES
+            ):
+                entries = {
+                    **entries,
+                    "activities": {**activity, "after_close": case.get("closed_at")},
+                }
             lists = {k: [*(case.get(k) or []), e] for k, e in entries.items()}
             if "timeline" in lists:
                 lists["timeline"].sort(key=lambda e: e.get("timestamp") or "")
@@ -585,7 +609,13 @@ class DatabaseDataService:
         if self._db_available:
             try:
                 return self._db_service.append_to_case(
-                    case_id, entries, session=session, wait=wait, once=once, **updates
+                    case_id,
+                    entries,
+                    session=session,
+                    wait=wait,
+                    once=once,
+                    write=write,
+                    **updates,
                 )
             except case_trail_hook.RAISED:
                 raise
@@ -601,6 +631,7 @@ class DatabaseDataService:
             case = self._demo_service.get_case(case_id)
             if not case:
                 return None
+            seal_demo_case(case)
             before = set(case.get("mitre_techniques") or [])
             combined = sorted(before | set(technique_ids))
             if not self._demo_service.update_case(case_id, mitre_techniques=combined):

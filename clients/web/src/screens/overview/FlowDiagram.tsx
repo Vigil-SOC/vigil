@@ -10,6 +10,9 @@ import { falseCloseText } from '../../shared/autonomy'
 import { rangeWhen, withRange } from '../../shared/countRange'
 import { analyticsApi, type AgreementTally, type CountRange, type OverviewOutcome, type OverviewPayload } from '../../services/api'
 import './overview.css'
+import { refusalOf } from '../../shared/decisionOffer'
+import { useAuth } from '../../contexts/AuthContext'
+import { useOpensScreen } from '../../shell/consoleNav'
 import { layoutOutcomes } from './outcomeLayout'
 
 const CONNECT_DATA = '/settings?section=data'
@@ -156,14 +159,21 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
   // Fleet false-close rate for the automatic-resolution node. Not part of the overview payload:
   // undefined until the 30-day read settles, null when that read fails.
   const [fleetClose, setFleetClose] = useState<AgreementTally | null | undefined>(undefined)
+  // A refused read reads as not shown, never as not measured.
+  const { can } = useAuth()
+  const mayReadFleet = can('get /api/analytics/agreement')
+  const opens = useOpensScreen()
+  const [fleetRefused, setFleetRefused] = useState(false)
   useEffect(() => {
+    if (!mayReadFleet) return
     let live = true
     analyticsApi.getAgreement('30d').then(
-      (block) => { if (live) setFleetClose(block.overall ?? null) },
-      () => { if (live) setFleetClose(null) },
+      (block) => { if (live) { setFleetClose(block.overall ?? null); setFleetRefused(false) } },
+      (e) => { if (live) { setFleetClose(null); setFleetRefused(refusalOf(e) === 'permission') } },
     )
     return () => { live = false }
-  }, [])
+  }, [mayReadFleet])
+  const fleetHidden = !mayReadFleet || fleetRefused
   const empty = data.empty
   // The diagram fills the height Overview leaves it, never below the floor; the engine scales with it.
   // 490 leaves the taller automatic-resolution row its slot when the canvas is at its shortest.
@@ -197,7 +207,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
         icon: b.icon as IconName,
         logo: b.logo,
         count: a.count,
-        href: withRange(`/triage?source=${encodeURIComponent(a.data_source || UNKNOWN_SOURCE)}`, range),
+        href: opens('/triage') ? withRange(`/triage?source=${encodeURIComponent(a.data_source || UNKNOWN_SOURCE)}`, range) : null,
       }
     }
     if (sorted.length <= MAX_SOURCES) return sorted.map(one)
@@ -466,7 +476,8 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                   </div>
                 ))
             : bands.map((b) => {
-                const link = b.o.count > 0 || (b.o.case_count ?? 0) > 0 ? OUTCOME_LINK[b.o.state] : undefined
+                const outcome = OUTCOME_LINK[b.o.state]
+                const link = (b.o.count > 0 || (b.o.case_count ?? 0) > 0) && outcome && opens(outcome[0]) ? outcome : undefined
                 const rated = b.o.state === 'resolved_auto'
                 const close = rated && fleetClose !== undefined ? falseCloseText(fleetClose) : null
                 const sub =
@@ -508,7 +519,8 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                         {b.o.info && <InfoTip label={b.o.info} text={b.o.info} />}
                       </span>
                     )}
-                    {rated && fleetClose !== undefined && (
+                    {rated && fleetHidden && <span className="ov-out-fc">30-day false close not shown</span>}
+                    {rated && !fleetHidden && fleetClose !== undefined && (
                       <span className="ov-out-fc">{close ?? <NotMeasured label="30-day false close" />}</span>
                     )}
                   </div>

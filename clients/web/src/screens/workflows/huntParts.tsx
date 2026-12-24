@@ -4,8 +4,10 @@ import { useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { TextInput } from '../../shared/ui'
 import { workflowApi } from '../../services/api'
+import { useAuth } from '../../contexts/AuthContext'
+import { useFailText } from './refused'
 import { explanationColor, explanationWord, wordDisplay } from '../cases/caseFold'
-import { errMsg, grantsFor, type Grant, type HuntEvidence, type HuntGap, type HuntView } from './runRead'
+import { grantsFor, type Grant, type HuntEvidence, type HuntGap, type HuntView } from './runRead'
 
 /** A gap the projection reports live. query_intent belongs to the dispatch, which
  *  the finalized report joins in and a live read cannot, so the summary carries it. */
@@ -83,6 +85,9 @@ export function OpenCheckpoint({ hunt }: { hunt: HuntView }) {
   // Which question was answered: the projection reports it until the run journals a resolution.
   const [answered, setAnswered] = useState<{ checkpoint_id: string; kind: string } | null>(null)
   const [why, setWhy] = useState('')
+  // the answer is a directive to the run
+  const may = useAuth().can('post /api/agent-runs/{run_id}/directives')
+  const failText = useFailText()
   if (!open) return null
 
   const answer = (kind: 'approve' | 'reject') => {
@@ -91,7 +96,7 @@ export function OpenCheckpoint({ hunt }: { hunt: HuntView }) {
     workflowApi
       .steer(hunt.run_id ?? '', kind, why.trim(), { checkpoint_id: open.checkpoint_id })
       .then(() => { setAnswered({ checkpoint_id: open.checkpoint_id, kind }); setWhy('') })
-      .catch((e) => setFailed(errMsg(e)))
+      .catch((e) => setFailed(failText(e, 'answer a run')))
       .finally(() => setBusy(null))
   }
 
@@ -120,7 +125,9 @@ export function OpenCheckpoint({ hunt }: { hunt: HuntView }) {
         {words.why}
         {unbound.length > 0 && ` No tool here answers ${unbound.join(', ')}.`}
       </span>
-      <div className="flex gap-2 items-center flex-wrap">
+      {!may && why.trim() && <span className="text-[12px] break-words text-[var(--tx1)]" style={{ whiteSpace: 'pre-wrap' }}>{why}</span>}
+      {!may && !failed && <span className="text-[12px] text-[var(--tx2)]">Answering it needs a role that can start agent runs.</span>}
+      {may && <div className="flex gap-2 items-center flex-wrap">
         <button
           type="button" disabled={busy !== null} onClick={() => answer('approve')}
           className={button} style={{ background: 'var(--ac)', color: 'var(--ac-tx)', borderColor: 'var(--ac)' }}
@@ -139,7 +146,7 @@ export function OpenCheckpoint({ hunt }: { hunt: HuntView }) {
           value={why}
           onChange={(e) => setWhy(e.target.value)}
         />
-      </div>
+      </div>}
       {failed && <span className="text-[11.5px]" style={{ color: 'var(--poor)' }}>{failed}</span>}
     </div>
   )

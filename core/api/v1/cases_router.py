@@ -17,9 +17,16 @@ contract); the console router does not use them.
 import logging
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Union
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+)
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -28,12 +35,16 @@ from sqlalchemy.orm import Session
 from core.audit import outside, trail
 from core.auth.current_user import get_current_user
 from core.auth.permissions import (
+    HIDE_SCOPE_KEY,
+    KNOWN_SCOPE_KEY,
+    SEARCH_HIDDEN,
     covered,
     deny_unless,
     may_read_case,
     permission_gate,
 )
 from core.cases import (
+    case_alarm,
     case_journal_service,
     case_readers,
     case_records_service,
@@ -48,6 +59,7 @@ from core.cases.assignee import (
     with_handoff,
     with_owner_state,
 )
+from core.cases.case_brief import linked_values
 from core.cases.case_evidence_service import CaseEvidenceService
 from core.cases.case_handoff import (
     acknowledge_case,
@@ -70,6 +82,7 @@ from core.cases.case_status import (
     CLOSED,
     CaseStatus,
     StatusChange,
+    record_created_closed,
     record_status_change,
     status_change,
 )
@@ -97,6 +110,8 @@ from core.storage.schemas import (
     CaseSchema,
 )
 from core.storage.schemas.case_api import (
+    CLOSED_RESPONSE,
+    CaseClosedResponse,
     CaseCloseResponse,
     CaseConflictResponse,
     CaseDetailResponse,
@@ -112,11 +127,17 @@ from core.storage.schemas.case_api import (
     CaseOwnersResponse,
     CaseRulesResponse,
     CaseSearchResponse,
-    CaseSuccessResponse,
     CaseSummaryResponse,
+    CaseUpdateResponse,
     ClosureDispositionsResponse,
 )
-from core.storage.service import case_for_write
+from core.storage.service import (
+    DECISION,
+    EDIT,
+    OPEN,
+    case_for_write,
+    landed_after_close,
+)
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 from core.workflows.workflows_service import WorkflowsService
@@ -379,6 +400,15 @@ class CaseUpdate(BaseModel):
     notes: Optional[str] = None
     assignee: Optional[str] = None
     expected: Optional[CaseExpected] = None
+    # Why a close or reopen was made; beside the hash on its Record entry (#7003).
+    # Only with a status change.
+    reason: Optional[str] = None
+    conclusion_no_longer_holds: Optional[bool] = Field(
+        default=None,
+        description="On a reopen by a person: their conclusion no longer holds, "
+        "so it is cleared. Otherwise a person's conclusion stays on the reopened "
+        "case. Not read from anyone but a person (#7004).",
+    )
 
 
 class EvidenceAdd(BaseModel):
@@ -443,6 +473,9 @@ class ClosureInfo(BaseModel):
     # leaves a standing cause. Any other category drops a value in the set.
     false_positive_cause: Optional[FalsePositiveCause] = None
     closure_notes: Optional[str] = None
+    # Why, for the close's Record entry (#7003). Left out, the first stated of
+    # the false-positive reason, root cause, executive summary and notes.
+    reason: Optional[str] = None
     # Whether this person opened the evidence. Absent stores null. An agent
     # close stores null even when the field is sent.
     evidence_opened: Optional[bool] = None
@@ -541,8 +574,21 @@ def _empty_queue(limit: int, offset: int) -> dict:
     }
 
 
+def _know_cases(request: Request, case_ids: List[str]) -> None:
+    """A hidden reader's page of cases: its alerts' values are known values for
+    the reply edge, as a ``/{case_id}`` route's are (#6997)."""
+    if request.scope.get(HIDE_SCOPE_KEY):
+        request.scope[KNOWN_SCOPE_KEY] = linked_values(case_ids)
+
+
+# Case routes a hidden-identity reader reaches are @covered(hides=True): the reply
+# edge hides their bodies, writes' echoes included (#6997). Close, merge, restrict,
+# the IOC export and unlinking an alert (its values would no longer be known, so
+# the case's prose would show them) stay uncovered.
 @router.get("", response_model=CaseListResponse)
+@covered(hides=True)
 def get_cases(
+    request: Request,
     state: Optional[str] = None,
     workflow: Optional[str] = None,
     priority: Optional[str] = None,
@@ -696,6 +742,7 @@ def get_cases(
         # owner_state and owner_on_team, from one membership lookup.
         with_owner_state(session, cases)
         with_handoff(session, cases, now)
+    _know_cases(request, [c["case_id"] for c in cases])
     return {
         "cases": cases,
         "total": total,
@@ -708,6 +755,7 @@ def get_cases(
 
 
 @router.get("/owners", response_model=CaseOwnersResponse)
+@covered(hides=True)
 def get_case_owners():
     """The Cases list's owner filter values.
 
@@ -781,6 +829,7 @@ def _load_case(case_id: str) -> Optional[dict]:
 
 
 @router.get("/{case_id}", response_model=CaseDetailResponse)
+@covered(hides=True)
 def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     """
     Get a specific case by ID.
@@ -821,6 +870,7 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     )
     with_owner_state(session, [case])
     with_handoff(session, [case], utcnow())
+    case["alarm"] = case_alarm.view(session, case)
     if session is not None:
         case["alerts_since_last_run"] = case_records_service.alerts_since_last_run(
             session, case_id
@@ -844,6 +894,7 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
 
 
 @router.post("", dependencies=_CASES_WRITE, response_model=CaseSchema)
+@covered(hides=True)
 def create_case(
     case_data: CaseCreate,
     current_user: User = Depends(get_current_user),
@@ -889,6 +940,20 @@ def create_case(
 
     if not case:
         raise HTTPException(status_code=500, detail="Failed to create case")
+    if case_data.status == CLOSED and not data_service.is_demo_mode():
+        # Created closed: its close entry says it concluded nothing (#7003).
+        try:
+            with unit_of_work() as session:
+                record_created_closed(
+                    session, case["case_id"], closed_by=current_user.username
+                )
+        except Exception:
+            logger.exception(
+                "could not record the close of new case %s", case["case_id"]
+            )
+            data_service.delete_case(case["case_id"])
+            raise HTTPException(status_code=500, detail="Failed to create case")
+        case = data_service.get_case(case["case_id"]) or case
     return case
 
 
@@ -923,7 +988,8 @@ def restrict_case(
     named only by itself, when it is the one restricting.
     """
     _refuse_demo_restrict()
-    if (case := case_for_write(session, case_id)) is None:
+    # Who may read a case is never sealed (#6967).
+    if (case := case_for_write(session, case_id, write=OPEN)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case_readers.restrict(
         session,
@@ -953,7 +1019,8 @@ def change_case_readers(
     acting directly (a person must do this). The list may not end empty.
     """
     _refuse_demo_restrict()
-    if (case := case_for_write(session, case_id)) is None:
+    # Who may read a case is never sealed (#6967).
+    if (case := case_for_write(session, case_id, write=OPEN)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case_readers.change_readers(
         session,
@@ -980,7 +1047,8 @@ def lift_case_restriction(
 ):
     """Open a restricted case to everyone again: a person's own act. Beta."""
     _refuse_demo_restrict()
-    if (case := case_for_write(session, case_id)) is None:
+    # Who may read a case is never sealed (#6967).
+    if (case := case_for_write(session, case_id, write=OPEN)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case_readers.lift(
         session, case, case_readers.http_restricter(session, current_user)
@@ -1048,8 +1116,9 @@ def _conflict_response(conflicts: List[CaseFieldConflict]) -> JSONResponse:
 
 _STALE_RESPONSE = {
     409: {
-        "model": CaseConflictResponse,
-        "description": "A field in `expected` no longer holds that value.",
+        "model": Union[CaseConflictResponse, CaseClosedResponse],
+        "description": "A field in `expected` no longer holds that value, or "
+        "the case is closed (`CASE_CLOSED`): reopen it to change it.",
     }
 }
 
@@ -1057,9 +1126,10 @@ _STALE_RESPONSE = {
 @router.patch(
     "/{case_id}",
     dependencies=_CASES_WRITE,
-    response_model=CaseSuccessResponse,
+    response_model=CaseUpdateResponse,
     responses=_STALE_RESPONSE,
 )
+@covered(hides=True)
 def update_case(
     case_id: str,
     case_data: CaseUpdate,
@@ -1081,10 +1151,19 @@ def update_case(
     Returns:
         Success status
     """
+    reason = (case_data.reason or "").strip() or None
+    if reason and case_data.status is None:
+        raise HTTPException(
+            status_code=422,
+            detail="A reason goes with a close or a reopen: send the status it "
+            "explains, or leave the reason out",
+        )
     # Every read the edit makes comes from this locked row, on the session that
     # writes: a read on a second connection would need a free one while this
-    # lock has other edits of the case queued up holding theirs.
-    if (case := case_for_write(session, case_id)) is None:
+    # lock has other edits of the case queued up holding theirs. On a closed
+    # case only a reopen, with whatever edits it carries, gets past the seal.
+    write = OPEN if case_data.status not in (None, CLOSED) else EDIT
+    if (case := case_for_write(session, case_id, write=write)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case = case if isinstance(case, dict) else CaseSchema.dump(case)
     if case_data.expected and (
@@ -1150,7 +1229,9 @@ def update_case(
 
     # The write and a close share this session: a refused trail append raises
     # (500, nothing written); Paused is a 503.
-    if not data_service.append_to_case(case_id, entries, session=session, **updates):
+    if not data_service.append_to_case(
+        case_id, entries, session=session, write=write, **updates
+    ):
         raise HTTPException(status_code=500, detail="Failed to update case")
 
     if "assignee" in updates:
@@ -1161,6 +1242,11 @@ def update_case(
             new=updates["assignee"],
         )
         note_hand_back(session, case_id, handed_back)
+        if not data_service.is_demo_mode() and change is not StatusChange.CLOSE:
+            # A hand back or a reassignment reopens a live alarm (#7019).
+            case_alarm.on_owner_change(
+                session, case_id, case.get("assignee"), updates["assignee"]
+            )
 
     if change:
         record_status_change(
@@ -1169,7 +1255,18 @@ def update_case(
             change,
             closed_by=current_user.username,
             take_ownership="assignee" not in updates,
+            reason=reason,
+            no_longer_holds=bool(case_data.conclusion_no_longer_holds),
         )
+    from core.cases.case_workflow_service import standing_conclusion
+
+    # A person's conclusion this reopen kept on the case (#7004).
+    standing = (
+        standing_conclusion(session, case_id)
+        if change is StatusChange.REOPEN and not data_service.is_demo_mode()
+        else None
+    )
+    kept = {"standing_conclusion": standing} if standing else {}
 
     # Fire upstream SIEM status sync when status changes
     if case_data.status is not None:
@@ -1180,7 +1277,23 @@ def update_case(
             _sync_actor(session, current_user.username),
         )
 
-    return {"success": True}
+    # An API token's edit of a closed case lands, and says so (#6967).
+    result: dict = {
+        "success": True,
+        "after_close": landed_after_close(session, case_id),
+        **kept,
+    }
+    if reason and not change:
+        result["reason_note"] = (
+            f"The case was already {case_data.status}; the rest was saved "
+            "and the reason was not recorded."
+            if case_data.status == case.get("status")
+            else "Only a close or a reopen keeps a reason; the rest was saved "
+            "and the reason was not recorded."
+        )
+    elif reason and data_service.is_demo_mode():
+        result["reason_note"] = "Demo mode keeps no record; the reason was not kept."
+    return result
 
 
 @router.post(
@@ -1189,6 +1302,7 @@ def update_case(
     response_model=CaseSchema,
     openapi_extra=_BETA["openapi_extra"],
 )
+@covered(hides=True)
 def move_case(
     case_id: str,
     body: CaseMove,
@@ -1220,6 +1334,7 @@ def move_case(
     response_model=CaseSchema,
     openapi_extra=_BETA["openapi_extra"],
 )
+@covered(hides=True)
 def claim_case_route(
     case_id: str,
     session: UnitOfWorkSession,
@@ -1227,8 +1342,9 @@ def claim_case_route(
 ):
     """Assign to me. Beta, and left out of the frozen snapshot.
 
-    A current member of the case's team takes it when it is unowned or the
-    stored owner is not a current account.
+    A current member of the case's team takes it when it is unowned, the stored
+    owner is not a current account, or (with cases.assign) the owner has not
+    acknowledged its confirmed attack. That claim ends the case's alarm.
     """
     case = claim_case(session, case_id, current_user)
     return CaseSchema.dump(case)
@@ -1240,6 +1356,7 @@ def claim_case_route(
     response_model=CaseSchema,
     openapi_extra=_BETA["openapi_extra"],
 )
+@covered(hides=True)
 def acknowledge_case_route(
     case_id: str,
     session: UnitOfWorkSession,
@@ -1247,8 +1364,8 @@ def acknowledge_case_route(
 ):
     """Acknowledge a case handed to you. Beta, and left out of the frozen snapshot.
 
-    Only the owner may, while the handoff that gave it to them is waiting; a
-    case with nothing waiting is a 409.
+    Only the owner may, while the handoff that gave it to them, or a confirmed
+    attack, waits on them; a case with nothing waiting is a 409.
     """
     case = acknowledge_case(session, case_id, current_user.username)
     return CaseSchema.dump(case)
@@ -1332,6 +1449,7 @@ def _missing_case(case_id: str) -> None:
 @router.post(
     "/{case_id}/evidence", dependencies=_CASES_WRITE, response_model=CaseEvidenceSchema
 )
+@covered(hides=True)
 def add_evidence(
     case_id: str,
     data: EvidenceAdd,
@@ -1360,6 +1478,7 @@ def add_evidence(
 
 
 @router.get("/{case_id}/rules", response_model=CaseRulesResponse)
+@covered(hides=True)
 def get_case_rules(case_id: str, session: UnitOfWorkSession):
     """The proof card of each rule version that raised the case's alerts.
 
@@ -1387,6 +1506,7 @@ def get_case_rules(case_id: str, session: UnitOfWorkSession):
 
 
 @router.get("/{case_id}/evidence", response_model=CaseEvidenceListResponse)
+@covered(hides=True)
 def get_evidence(case_id: str, evidence_type: Optional[str] = None):
     """Get all evidence for case."""
     evidence_service = CaseEvidenceService()
@@ -1395,6 +1515,7 @@ def get_evidence(case_id: str, evidence_type: Optional[str] = None):
 
 
 @router.post("/{case_id}/iocs", dependencies=_CASES_WRITE, response_model=CaseIOCSchema)
+@covered(hides=True)
 def add_ioc(
     case_id: str,
     data: IOCAdd,
@@ -1424,6 +1545,7 @@ def add_ioc(
     dependencies=_CASES_WRITE,
     response_model=CaseIOCListResponse,
 )
+@covered(hides=True)
 def mark_ioc_false_positive(
     case_id: str,
     data: IOCMark,
@@ -1458,6 +1580,7 @@ def mark_ioc_false_positive(
     response_model=CaseIndicatorConfirmationsResponse,
     openapi_extra=_BETA["openapi_extra"],
 )
+@covered(hides=True)
 def get_indicator_confirmations(case_id: str, session: UnitOfWorkSession):
     """The OpenCTI indicators this case's findings matched, each with whether it
     was confirmed as really seen here and, if so, the figures Vigil holds."""
@@ -1490,6 +1613,7 @@ def _indicator_write(
     response_model=CaseIndicatorConfirmationsResponse,
     openapi_extra=_BETA["openapi_extra"],
 )
+@covered(hides=True)
 def confirm_indicator(
     case_id: str,
     stix_id: str,
@@ -1510,6 +1634,7 @@ def confirm_indicator(
     response_model=CaseIndicatorConfirmationsResponse,
     openapi_extra=_BETA["openapi_extra"],
 )
+@covered(hides=True)
 def withdraw_indicator(
     case_id: str,
     stix_id: str,
@@ -1521,6 +1646,7 @@ def withdraw_indicator(
 
 
 @router.get("/{case_id}/iocs", response_model=CaseIOCListResponse)
+@covered(hides=True)
 def get_iocs(case_id: str, session: UnitOfWorkSession, ioc_type: Optional[str] = None):
     """Get all IOCs for case: the ones recorded, then those its linked alerts name.
 
@@ -1534,6 +1660,7 @@ def get_iocs(case_id: str, session: UnitOfWorkSession, ioc_type: Optional[str] =
     dependencies=_CASES_WRITE,
     response_model=CaseIOCBulkResponse,
 )
+@covered(hides=True)
 def bulk_add_iocs(
     case_id: str,
     data: IOCBulkAdd,
@@ -1607,11 +1734,15 @@ def close_case(
 ):
     """Close case with closure metadata."""
 
-    from core.cases.case_workflow_service import CaseWorkflowService
+    from core.cases.case_workflow_service import (
+        CaseWorkflowService,
+        standing_conclusion,
+    )
 
     # Always through the read check: without it, omitting expected would close
-    # a restricted case the caller may not read (#6602).
-    if (case := case_for_write(session, case_id)) is None:
+    # a restricted case the caller may not read (#6602). A person may Agree or
+    # close again without reopening; Vigil's agents may not (#6967).
+    if (case := case_for_write(session, case_id, write=DECISION)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case = case if isinstance(case, dict) else CaseSchema.dump(case)
     if data.expected and (conflicts := _stale_fields(session, case, data.expected)):
@@ -1630,6 +1761,7 @@ def close_case(
         closure_notes=data.closure_notes,
         evidence_opened=data.evidence_opened,
         take_ownership=data.take_ownership,
+        reason=data.reason,
         **(
             {
                 "false_positive_cause": (
@@ -1655,11 +1787,27 @@ def close_case(
         "closed",
         _sync_actor(session, current_user.username),
     )
-    return {"success": True, "closure": CaseClosureInfoSchema.dump(closure)}
+    # A person's conclusion stood over this one's (#7004).
+    stood = data.closure_category not in (
+        ClosureCategory.UNSPECIFIED,
+        closure.closure_category,
+    )
+    return {
+        "success": True,
+        "closure": CaseClosureInfoSchema.dump(closure),
+        **(
+            {"standing_conclusion": standing_conclusion(session, case_id)}
+            if stood
+            else {}
+        ),
+    }
 
 
 @router.post(
-    "/{case_id}/merge", dependencies=_CASES_CLOSE, response_model=CaseMergeResponse
+    "/{case_id}/merge",
+    dependencies=_CASES_CLOSE,
+    response_model=CaseMergeResponse,
+    responses=CLOSED_RESPONSE,
 )
 def merge_cases(
     case_id: str,
@@ -1694,9 +1842,14 @@ def merge_cases(
 
 
 @router.post("/search", response_model=CaseSearchResponse)
-def search_cases(data: SearchRequest):
+@covered(hides=True)
+def search_cases(data: SearchRequest, request: Request):
     """Advanced case search."""
     from core.cases.case_search_service import CaseSearchService
+
+    # A hidden reader's free text is refused, as the list's `query` is (#6997).
+    if request.scope.get(HIDE_SCOPE_KEY) and (data.query_text or "").strip():
+        raise HTTPException(status_code=403, detail=SEARCH_HIDDEN)
 
     search_service = CaseSearchService()
 
@@ -1713,4 +1866,5 @@ def search_cases(data: SearchRequest):
         limit=data.limit,
         offset=data.offset,
     )
+    _know_cases(request, [c.get("case_id") for c in results.get("results") or []])
     return results

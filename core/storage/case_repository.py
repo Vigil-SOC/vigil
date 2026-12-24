@@ -46,7 +46,6 @@ from core.storage.models import (
 from core.storage.models.workflow import (
     LIVE_CASE_STATES,
     LIVE_INVESTIGATION_STATUSES,
-    PARKED_INVESTIGATION_STATUSES,
     WORKING_INVESTIGATION_STATUSES,
 )
 from core.time import utcnow
@@ -83,22 +82,6 @@ def _as_list(value: Filterable) -> List[str]:
     if isinstance(value, str):
         return [value]
     return list(value)
-
-
-def _waiting(live):
-    """Open cases waiting on a person.
-
-    Unowned, with no assigned or executing live run, plus any case whose live
-    run is ``waiting_approval`` or ``paused``. The caller excludes closed
-    cases. The live status is the newest live run.
-    """
-    unowned = or_(Case.assignee.is_(None), Case.assignee == "")
-    not_working = or_(
-        live.c.live_status.is_(None),
-        live.c.live_status.notin_(_AGENT_WORKING),
-    )
-    parked = live.c.live_status.in_(PARKED_INVESTIGATION_STATUSES)
-    return or_(and_(unowned, not_working), parked)
 
 
 def _working(live, needs_you_ids: Optional[set[str]]):
@@ -515,7 +498,6 @@ class CaseQueueStrip:
     closed_today: int
     agent_closure_share: float
     needs_you: int = 0
-    waiting: int = 0
     working: int = 0
     idle: int = 0
 
@@ -1081,8 +1063,6 @@ class CaseRepository:
         """Open cases by combined state, SLA at risk, closures today.
 
         ``needs_you`` counts the open (not closed) cases in ``needs_you_ids``.
-        ``waiting`` counts unowned open cases with no assigned or executing
-        live run, plus open cases whose live run is waiting on a person.
         ``working`` and ``idle`` count what those queue filters keep.
         ``alerts_span``, ``counted_span`` and ``team_ids``, when set, narrow every count here;
         ``None`` counts every case. The other queue filters are ignored.
@@ -1132,13 +1112,6 @@ class CaseRepository:
                 )
             ).scalar_one()
 
-        waiting = self.session.execute(
-            select(func.count())
-            .select_from(Case)
-            .outerjoin(live, live.c.live_case_id == Case.case_id)
-            .where(Case.status != "closed", _waiting(live), *narrowed)
-        ).scalar_one()
-
         working = self.session.execute(
             select(func.count())
             .select_from(Case)
@@ -1178,7 +1151,6 @@ class CaseRepository:
             closed_today=closed_today,
             agent_closure_share=share,
             needs_you=int(needs),
-            waiting=int(waiting),
             working=int(working),
             idle=int(idle),
         )

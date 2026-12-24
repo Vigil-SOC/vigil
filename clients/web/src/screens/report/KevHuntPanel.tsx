@@ -6,6 +6,7 @@ import { errorText } from "../../shared/errorText";
 import { spanText } from "../../shared/duration";
 import { NumberInput } from "../../shared/ui";
 import { stepUpDetailOf } from "../../services/stepUp";
+import { refusalOf } from "../../shared/decisionOffer";
 import { reportStamp } from "./stamp";
 
 type Panel = Schema<"KevHuntsPanel">;
@@ -100,8 +101,8 @@ function Due({ pairs, waiting }: { pairs: Pairs; waiting?: string | null }) {
 
 /** The KEV hunts per day setting and what bears on it, beside the KEV card's list. */
 export function KevHuntPanel() {
-  const { hasPermission } = useAuth();
-  const canWrite = hasPermission("platform.write");
+  const { can, refreshUser } = useAuth();
+  const canWrite = can("put /api/kev-hunts/per-day");
   const [panel, setPanel] = useState<Panel | null>(null);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
@@ -113,15 +114,12 @@ export function KevHuntPanel() {
         setPanel(data);
         setDraft(data.per_day_text);
       },
-      (error: unknown) => {
-        // A reader without platform.read sees the report, not the panel.
-        const status = (error as { response?: { status?: number } }).response
-          ?.status;
-        if (status !== 403)
-          setProblem(
-            errorText(error, "The KEV hunts setting could not be read."),
-          );
-      },
+      (error: unknown) =>
+        setProblem(
+          refusalOf(error) === "permission"
+            ? "The KEV hunts setting is not shown: your role can’t read it."
+            : errorText(error, "The KEV hunts setting could not be read."),
+        ),
     );
 
   useEffect(() => {
@@ -144,7 +142,11 @@ export function KevHuntPanel() {
       await kevHuntsApi.setPerDay(Number(draft.trim()));
       await load();
     } catch (error) {
-      if (!stepUpDetailOf(error))
+      // a refusal keeps the typed number and re-reads who this is, so the form goes
+      if (refusalOf(error) === "permission") {
+        void refreshUser();
+        setProblem("Your role can no longer change KEV hunts per day.");
+      } else if (!stepUpDetailOf(error))
         setProblem(errorText(error, "The KEV hunts setting was not saved."));
     } finally {
       setSaving(false);
@@ -199,7 +201,8 @@ export function KevHuntPanel() {
             {editable && why && !unchanged
               ? why
               : "A whole number, 0 or more, with no maximum."}
-            {!canWrite && " Changing it needs platform.write."}
+            {!canWrite &&
+              " Changing it needs access to change platform settings."}
             {canWrite &&
               !editable &&
               ` The console saves up to ${MAX_SAFE}; this value is set through the API.`}

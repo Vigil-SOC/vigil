@@ -32,6 +32,7 @@ from core.cases.case_handoff import (
     OwnerOffTeam,
     assignee_needs_assign,
     newly_set_owner,
+    note_owner,
     require_case_owner_on_team,
     require_owner_can_write,
     require_owner_on_team,
@@ -46,7 +47,12 @@ from core.cases.case_status import (
     status_change,
 )
 from core.cases.closure import (
+    CHALLENGE_TOOL,
+    ChallengeOpen,
+    ChallengeRefused,
     ClosedByKind,
+    ClosureCategory,
+    ConclusionStands,
     FalsePositiveCause,
     false_positive_cause_value,
 )
@@ -111,6 +117,9 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "create_case": "cases.write",
     "add_finding_to_case": "cases.write",
     "update_case": "cases.write",
+    # Any run that can read the case may challenge it (#7005): not a case write,
+    # so not held to its own case; tools_router still holds it to the Stop.
+    CHALLENGE_TOOL: "cases.read",
     "restrict_case": "cases.restrict",
     "change_case_readers": "cases.restrict",
     "add_resolution_step": "cases.write",
@@ -134,6 +143,10 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     FIND_INTEGRATION_TOOLS: "integrations.read",
 }
 
+
+# Own tools that take only a read permission and still write (#7005): every check
+# of "is this a write" holds them as writes (the Stop, a try, the write marks).
+READ_PERMISSION_WRITES = frozenset({CHALLENGE_TOOL})
 
 # Permissions that write to a case: a run may name only its own case (#6686).
 CASE_WRITES = frozenset({"cases.write", "cases.restrict"})
@@ -820,6 +833,54 @@ def held_close(
     return {"error": message}
 
 
+def conclusion_refusal(case_id: str, category: Optional[str] = None) -> Optional[Args]:
+    """Vigil's own agent refused where a person's conclusion stands (#7004): a
+    reopen (no ``category``), or a close naming another conclusion. Read before
+    anything is written; ``close_case``/``reopen_case`` check again under the lock.
+    """
+    if current_claims() is None or not _data().is_using_database():
+        return None
+    from core.cases.case_workflow_service import standing_conclusion
+
+    with service_session() as session:
+        stands = standing_conclusion(session, case_id)
+    if not stands or category in ("unspecified", stands["closure_category"]):
+        return None
+    return conclusion_stands(
+        ConclusionStands(
+            stands["closure_category"], stands["closed_by"], reopen=category is None
+        )
+    )
+
+
+# Vigil's own agent's close refused while a challenge is open (#7005). Read
+# before anything is written; close_case checks again under the lock.
+def challenge_refusal(case_id: str) -> Optional[Args]:
+    if current_claims() is None or not _data().is_using_database():
+        return None
+    from core.cases.closure import conclusion_author, open_challenge
+    from core.storage.models import CaseClosureInfo
+
+    with service_session() as session:
+        closure = session.get(CaseClosureInfo, case_id)
+        if open_challenge(closure) is None:
+            return None
+        exc = ChallengeOpen(closure.closure_category, conclusion_author(closure))
+    return conclusion_stands(exc)
+
+
+def conclusion_stands(exc: ConclusionStands) -> Args:
+    """The refusal as a tool answers it."""
+    return {
+        "error": str(exc),
+        "code": exc.code,
+        "standing_conclusion": {
+            "closure_category": exc.category,
+            "closed_by": exc.author,
+        },
+    }
+
+
 def _resolve_assignee(
     raw: str, current: Optional[str] = None
 ) -> Tuple[Optional[str], Optional[Args]]:
@@ -955,12 +1016,24 @@ def create_case(
             data.delete_case(case["case_id"])
             return {"error": "Failed to create case"}
         case = data.get_case(case["case_id"]) or case
+    # The new owner is told, whoever created it (#7018). The case is committed.
+    if assignee and data.is_using_database():
+        try:
+            with service_session() as session:
+                note_owner(
+                    session, case_id=case["case_id"], previous=None, new=assignee
+                )
+        except Exception:  # noqa: BLE001 — the case stands without the notice
+            logger.exception("owner of new case %s not told", case["case_id"])
     # Tags are an edit after the case exists. The owner is on the creation entry.
     edits: Args = {}
     if tags:
         edits["tags"] = tags
     if edits:
-        data.update_case(case["case_id"], **edits)
+        from core.storage.service import OPEN
+
+        # Part of opening it, so not sealed by the close just made (#6967).
+        data.update_case(case["case_id"], write=OPEN, **edits)
         case = data.get_case(case["case_id"]) or case
     return {
         "success": True,
@@ -980,12 +1053,19 @@ def update_case(
     priority: Optional[str] = None,
     assignee: Optional[str] = None,
     add_note: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> Args:
     if refusal := permission_refusal("cases.write"):
         return refusal
     status = status or None  # blank is no change
     if status is not None:
         _check_status(status)
+    reason = (reason or "").strip() or None
+    if reason and status is None:
+        return {
+            "error": "A reason goes with a close or a reopen: send the status "
+            "it explains, or leave the reason out"
+        }
     from core.time import utcnow
 
     data = _reached()
@@ -996,6 +1076,19 @@ def update_case(
     # A close needs cases.close; a reopen stays on cases.write (#6996).
     if change is StatusChange.CLOSE and (refusal := permission_refusal("cases.close")):
         return refusal
+    # Only a person reopens over a person's conclusion (#7004).
+    if change is StatusChange.REOPEN and (refusal := conclusion_refusal(case_id)):
+        return refusal
+    # No agent closes while a challenge is open (#7005).
+    if change is StatusChange.CLOSE and (refusal := challenge_refusal(case_id)):
+        return refusal
+    # Vigil's own agent (a run's or console chat's signed claims) says why it
+    # reopens; an outside /mcp client may leave it out (#7003).
+    if change is StatusChange.REOPEN and not reason and current_claims() is not None:
+        return {
+            "error": "Say why you are reopening the case: send a reason with the "
+            "status. Nothing was changed."
+        }
     # Before anything is written, so a held close leaves the case as it was.
     if change is StatusChange.CLOSE and (
         refusal := held_close(
@@ -1087,42 +1180,72 @@ def update_case(
         else None
     )
     held: Args = {}
+    from core.exceptions import CaseClosed
+    from core.storage.service import EDIT, OPEN
+
+    # A new owner is told in the write's transaction (#7018).
+    handing = data.is_using_database() and bool(
+        newly_set_owner(case.get("assignee"), updates.get("assignee"))
+    )
+    # What lets this model close, read before the write takes the case's lock.
+    # Read for any close asked: the locked row below may turn it into one.
+    authority = None
+    if status == "closed":
+        from core.cases.case_workflow_service import close_authority_now
+
+        authority = close_authority_now()
+    # A closed case is sealed (#6967): Vigil's agents reopen it first, and the
+    # reopen may carry the other edits. An outside /mcp client's write lands
+    # marked, and the answer says so, from the write's own session.
+    write = OPEN if status not in (None, CLOSED) else EDIT
+    sealed = case.get("status") == CLOSED
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
-    with service_session() if change or guarded else nullcontext() as session:
-        if guarded and updates:
-            from core.storage.models import Case
-            from core.storage.service import case_for_write
-
-            # Read under the lock the write below takes again in this session.
-            row = case_for_write(session, case_id)
-            if isinstance(row, Case):
-                held = person_edits.refused(session, row, guarded, updates)
-            for field in held:
-                updates.pop(field)
-            # From the locked row: the case may have moved since the read above.
-            if isinstance(row, Case):
-                change = status_change(row.status, updates.get("status"))
-            if held and not (updates or entries or run_title):
-                return {
-                    "error": person_edits.refusal_text(held),
-                    "code": "edited_by_person",
-                    "refused": held,
-                }
-        if (updates or entries) and not data.append_to_case(
-            case_id, entries, session=session, **updates
-        ):
-            return {"error": "Failed to update case"}
-        if change:
-            record_status_change(
-                session,
-                case_id,
-                change,
-                closed_by=actor(),
-                by_model=change is StatusChange.CLOSE,
-                take_ownership=assignee is None,
-            )
+    try:
+        written = _write_case_update(
+            data,
+            case_id,
+            updates,
+            entries,
+            held,
+            change=change,
+            guarded=guarded,
+            run_title=run_title,
+            assignee=assignee,
+            write=write,
+            own_session=bool(change or guarded or sealed or handing),
+            previous_owner=case.get("assignee") if handing else None,
+            handing=handing,
+            reason=reason,
+            authority=authority,
+        )
+    except CaseClosed as exc:
+        return closed_refusal(exc)
+    except ConclusionStands as exc:
+        # The reopen's lock found a person's conclusion: nothing was written.
+        return conclusion_stands(exc)
+    if "error" in written:
+        return written
+    change = written.get("change")
     result: Args = {"success": True, "case_id": case_id}
+    if after_close := written.get("after_close"):
+        result["after_close"] = after_close
+    if change is StatusChange.REOPEN and data.is_using_database():
+        from core.cases.case_workflow_service import standing_conclusion
+
+        # An outside caller's reopen keeps a person's conclusion on the case.
+        with service_session() as session:
+            if standing := standing_conclusion(session, case_id):
+                result["standing_conclusion"] = standing
+    # A status a person's edit held back is explained by refused_note.
+    if reason and not change and "status" not in held:
+        result["reason_note"] = (
+            f"the case was already {status}; the rest was saved and the reason "
+            "was not recorded"
+            if status == case.get("status")
+            else "only a close or a reopen keeps a reason; the rest was saved "
+            "and the reason was not recorded"
+        )
     if held:
         result["refused"] = held
         result["refused_note"] = person_edits.refusal_text(held)
@@ -1141,6 +1264,182 @@ def update_case(
             else f"the title was not applied: {why}"
         )
     return result
+
+
+# Conclusions a challenge may name: unspecified concludes nothing.
+CHALLENGE_CONCLUSIONS = tuple(
+    c.value for c in ClosureCategory if c is not ClosureCategory.UNSPECIFIED
+)
+
+
+# A live run disputes a person's conclusion (#7005), on any case it reads: the one
+# write not held to its own case. An open challenge takes its evidence instead.
+def challenge_conclusion(
+    *,
+    case_id: str,
+    conclusion: str = "",
+    evidence: str = "",
+    finding_ids: Optional[list] = None,
+) -> Args:
+    claims = current_claims()
+    if (
+        claims is None
+        or not claims.run_id
+        or claims.agent_id == agent_principal_id(CHAT_PLUGIN_ID)
+    ):
+        return {
+            "error": "Only a live run challenges a person's conclusion; a person "
+            "disputes one in the console. Nothing was changed."
+        }
+    conclusion = str(conclusion or "").strip().lower()
+    evidence = str(evidence or "").strip()
+    missing = [
+        n for n, v in (("conclusion", conclusion), ("evidence", evidence)) if not v
+    ]
+    if missing:
+        return {
+            "error": f"Missing {' and '.join(missing)}: a challenge says the "
+            "conclusion you would reach and the evidence it rests on. Nothing was "
+            "changed.",
+            "code": "challenge_incomplete",
+            "missing": missing,
+        }
+    if conclusion not in CHALLENGE_CONCLUSIONS:
+        return {
+            "error": f"conclusion must be one of {', '.join(CHALLENGE_CONCLUSIONS)}, "
+            f"got {conclusion!r}. Nothing was changed.",
+            "code": "challenge_incomplete",
+        }
+    if not _reached().is_using_database():
+        return {"error": "Demo cases can't be challenged"}
+    # The case-read check: a case the run can't read is not there.
+    if _no_case(case_id):
+        raise no_such_case(case_id)
+    # Bounded: model text, stored on the case and its entry.
+    evidence = evidence[:4000]
+    ids = list(
+        dict.fromkeys(str(i).strip()[:100] for i in finding_ids or [] if str(i).strip())
+    )[:50]
+    from core.cases.case_workflow_service import CaseWorkflowService
+
+    try:
+        with service_session() as session:
+            done = CaseWorkflowService().challenge(
+                session,
+                case_id,
+                conclusion=ClosureCategory(conclusion),
+                evidence=evidence,
+                finding_ids=ids,
+                run_id=claims.run_id,
+            )
+    except ChallengeRefused as exc:
+        return {"error": exc.message, "code": exc.code}
+    if done is None:
+        raise no_such_case(case_id)
+    stood = done["challenge"].get("stood") or {}
+    said = (
+        "Raised a challenge"
+        if done["raised"]
+        else "Added your evidence to the challenge already open"
+    ) + (", and reopened the case" if done["reopened"] else "")
+    return {
+        "success": True,
+        "case_id": case_id,
+        "raised": done["raised"],
+        "reopened": done["reopened"],
+        "message": f"{said}. The person's conclusion stands "
+        f"({stood.get('category')}, by {done['author']}) until a "
+        "person answers it; no agent may close the case meanwhile.",
+    }
+
+
+def closed_refusal(exc: Any) -> Args:
+    """A tool's answer to the seal's refusal (#6967): who closed the case and
+    when, and that it must be reopened first. Final: nothing retries it."""
+    body = exc.body
+    return {
+        "error": exc.message,
+        "code": "case_closed",
+        "closed_by": body.get("closed_by"),
+        "closed_at": body.get("closed_at"),
+        "reopen": "Reopen the case first (status open); the reopen may carry "
+        "the other edits.",
+    }
+
+
+def _write_case_update(
+    data: Any,
+    case_id: str,
+    updates: Args,
+    entries: Args,
+    held: Args,
+    *,
+    change: Any,
+    guarded: Optional[str],
+    run_title: Optional[str],
+    assignee: Optional[str],
+    write: str,
+    own_session: bool,
+    reason: Optional[str],
+    authority: Optional[dict],
+    previous_owner: Optional[str] = None,
+    handing: bool = False,
+) -> Args:
+    """``update_case``'s write: ``{"change": ...}``, with ``after_close`` when
+    it landed on a closed case, or an ``error``; ``held`` receives the fields a
+    person's edit kept."""
+    from core.storage.service import EDIT, landed_after_close
+
+    with service_session() if own_session else nullcontext() as session:
+        if guarded and updates:
+            from core.storage.models import Case
+            from core.storage.service import case_for_write
+
+            # Read under the lock the write below takes again in this session.
+            row = case_for_write(session, case_id, write=write)
+            if isinstance(row, Case):
+                held.update(person_edits.refused(session, row, guarded, updates))
+            for field in list(held):
+                updates.pop(field)
+            # A reopen a person's edit held is no reopen: the rest is sealed.
+            if "status" not in updates:
+                write = EDIT
+            # From the locked row: the case may have moved since the read above.
+            if isinstance(row, Case):
+                change = status_change(row.status, updates.get("status"))
+            if held and not (updates or entries or run_title):
+                return {
+                    "error": person_edits.refusal_text(held),
+                    "code": "edited_by_person",
+                    "refused": held,
+                }
+        if (updates or entries) and not data.append_to_case(
+            case_id, entries, session=session, write=write, **updates
+        ):
+            return {"error": "Failed to update case"}
+        if handing and "assignee" in updates:  # a person's later edit may hold it
+            note_owner(
+                session,
+                case_id=case_id,
+                previous=previous_owner,
+                new=updates["assignee"],
+            )
+        if change:
+            record_status_change(
+                session,
+                case_id,
+                change,
+                closed_by=actor(),
+                by_model=change is StatusChange.CLOSE,
+                take_ownership=assignee is None,
+                reason=reason,
+                authority=authority,
+            )
+        landed = landed_after_close(session, case_id) if session else None
+    written: Args = {"change": change}
+    if landed:
+        written["after_close"] = landed
+    return written
 
 
 # Restricting a case and removing readers (#4358). Both narrow, so any caller
@@ -1191,13 +1490,14 @@ def _named(session: Any, names: Optional[list]) -> Optional[list]:
 def _change_readers(case_id: str, change: Callable[[Any, Any, Any], Any]) -> Args:
     from core.cases.case_readers import ReadersRefused
     from core.storage.models import Case
-    from core.storage.service import case_for_write
+    from core.storage.service import OPEN, case_for_write
 
     if not _data().is_using_database():
         return {"error": "Demo cases can't be restricted"}
     try:
         with service_session() as session:
-            case = case_for_write(session, case_id)
+            # Who may read a case is never sealed (#6967).
+            case = case_for_write(session, case_id, write=OPEN)
             if not isinstance(case, Case):
                 raise no_such_case(case_id)
             readers = change(session, case, _restricter(session))
@@ -1850,6 +2150,7 @@ _OWNED = frozenset(
         "create_case",
         "add_finding_to_case",
         "update_case",
+        CHALLENGE_TOOL,
         "add_resolution_step",
         "restrict_case",
         "change_case_readers",

@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import { InfoTip } from '../../shared/InfoTip'
 import { utcDayClock } from '../../shared/utc'
 import type { FixLevel, FixLevelName } from './medicTypes'
@@ -32,7 +34,10 @@ const failure = (e: unknown) => {
 const when = (iso: string) => utcDayClock(iso) ?? safeText(iso)
 const n = (v: number) => v.toLocaleString()
 
-function Card({ f, admin, onChanged }: { f: FixLevel; admin: boolean; onChanged: (next: FixLevel) => void }) {
+function Card({ f, may, onChanged }: { f: FixLevel; may: boolean; onChanged: (next: FixLevel) => void }) {
+  const { refreshUser } = useAuth()
+  // refused for a missing permission: the form and its typed reason stay, the buttons go off
+  const [lost, setLost] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ good: boolean; text: string } | null>(null)
@@ -49,7 +54,8 @@ function Card({ f, admin, onChanged }: { f: FixLevel; admin: boolean; onChanged:
       onChanged(next)
       setNote({ good: true, text: `Now ${next.level}.` })
     } catch (e) {
-      setNote({ good: false, text: failure(e) })
+      if (refusalOf(e) === 'permission') { void refreshUser(); setLost(true); setNote({ good: false, text: 'Your role can no longer change fix levels. The level stays.' }) }
+      else setNote({ good: false, text: failure(e) })
     } finally { setBusy(false) }
   }
 
@@ -60,7 +66,7 @@ function Card({ f, admin, onChanged }: { f: FixLevel; admin: boolean; onChanged:
         <dt>Level</dt>
         <dd>
           <strong>{f.level}</strong> · {LEVEL_WORD[f.level]}
-          {f.unreadable && <span className="mdc-expiry poor"> · Its settings can no longer be read, so it is L0 until an admin raises it</span>}
+          {f.unreadable && <span className="mdc-expiry poor"> · Its settings can no longer be read, so it is L0 until someone with Medic admin access raises it</span>}
         </dd>
         {f.level === 'L2' && f.raised_on && (<><dt>Raised on</dt><dd>{when(f.raised_on.at)} · rule revision {f.raised_on.revision} · pack <span className="mdc-mono">{safeText(f.raised_on.pack_id)}</span></dd></>)}
       </dl>
@@ -84,7 +90,8 @@ function Card({ f, admin, onChanged }: { f: FixLevel; admin: boolean; onChanged:
         </dl>
       )}
 
-      {admin && (
+      {!may && !lost && <p className="mdc-quiet">Changing a fix level needs Medic admin access.</p>}
+      {(may || lost) && (
         <div className="mdc-level">
           {up && (
             <>
@@ -98,8 +105,8 @@ function Card({ f, admin, onChanged }: { f: FixLevel; admin: boolean; onChanged:
             </>
           )}
           <div className="mdc-actions">
-            {up && <button type="button" className="btn primary" disabled={busy || !reason.trim()} onClick={() => change(up, reason.trim())}>Raise to {up}</button>}
-            {lower.map((l) => <button key={l} type="button" className="btn" disabled={busy} onClick={() => change(l)}>Lower to {l}</button>)}
+            {up && <button type="button" className="btn primary" disabled={busy || lost || !reason.trim()} onClick={() => change(up, reason.trim())}>Raise to {up}</button>}
+            {lower.map((l) => <button key={l} type="button" className="btn" disabled={busy || lost} onClick={() => change(l)}>Lower to {l}</button>)}
           </div>
         </div>
       )}
@@ -108,10 +115,10 @@ function Card({ f, admin, onChanged }: { f: FixLevel; admin: boolean; onChanged:
   )
 }
 
-/** Each fix type's level and track record, with the admin's raise (one step, with a reason) and lower (no reason). */
-export function FixTypes({ types, admin, onChanged }: { types: FixLevel[] | undefined; admin: boolean; onChanged: (next: FixLevel) => void }) {
+/** Each fix type's level and track record, with the raise (one step, with a reason) and lower (no reason). */
+export function FixTypes({ types, may, onChanged }: { types: FixLevel[] | undefined; may: boolean; onChanged: (next: FixLevel) => void }) {
   if (!types || types.length === 0) {
     return <section className="mdc-card" aria-label="Fix types"><h3>Fix types</h3><p className="mdc-quiet">No fix types to show. Levels are only available when Vigil runs on Compose.</p></section>
   }
-  return <>{types.map((f) => <Card key={f.fix_type} f={f} admin={admin} onChanged={onChanged} />)}</>
+  return <>{types.map((f) => <Card key={f.fix_type} f={f} may={may} onChanged={onChanged} />)}</>
 }

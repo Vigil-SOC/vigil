@@ -24,9 +24,10 @@
 # be called in its file only from functions that do. A notice (CaseNotification)
 # is a person's bell, not a record of the case, so it is not held to the gate.
 #
-# Writers that stay outside the gate for now are named in OUTSIDE, each with why.
-# Later children of #6955 (#6967) shrink it; a new entry needs a reason, and the
-# list may only shrink.
+# The gate also holds the seal on a closed case (#6967), so a writer outside it
+# would write a closed case unrefused. OUTSIDE names the files that write a case
+# around the gate, each with why, and each writes nothing the seal refuses. A new
+# entry needs a reason that says so, and the list may only shrink.
 
 from __future__ import annotations
 
@@ -46,24 +47,29 @@ RECORDS_MODULE = ROOT / "core" / "cases" / "case_records_service.py"
 SKIPPED = (GATE_MODULE, ROOT / "core" / "upgrade" / "versions")
 LIST_CHANGES = {"append", "extend", "insert", "remove", "pop", "clear", "sort"}
 
-# Files that write a case outside the gate today, and why each may.
+# Files that write a case outside the gate, why each may, and why the seal on a
+# closed case (#6967) has nothing there to refuse.
 OUTSIDE = {
     "core/storage/models/case.py": (
         "the Case ORM listeners clear `handoff` inside the write that set the owner "
-        "or status, on whatever row that write holds"
+        "or status, on whatever row that write holds; that write was sealed at the gate"
     ),
     "core/cases/case_handoff.py": (
-        "keeps its own row lock; the expiry sweep relies on skip_locked, which the "
-        "gate does not offer"
+        "the overdue-handoff sweep keeps its own skip_locked row lock, which the gate "
+        "does not offer, and writes only an open case's handoff; its other writers "
+        "take the case through the gate"
     ),
     "core/auth/recover_admin.py": (
-        "must still reach a restricted case nobody may read, which the gate refuses"
+        "must still reach a restricted case nobody may read, which the gate refuses; "
+        "it writes only who may read a case, which the seal never refuses"
     ),
     "core/storage/shared_ioc_repository.py": (
-        "bulk updates of the indicator-sync timestamps only, which no person edits"
+        "bulk updates of the indicator-sync timestamps only, which no person edits "
+        "and the seal does not cover"
     ),
     "core/storage/indicator_catchup.py": (
-        "bulk updates of the indicator-sync timestamps only, which no person edits"
+        "bulk updates of the indicator-sync timestamps only, which no person edits "
+        "and the seal does not cover"
     ),
 }
 

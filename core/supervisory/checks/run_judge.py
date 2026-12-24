@@ -180,7 +180,7 @@ def _vigil_writes() -> list[str]:
 
     Read once per process: the set is fixed at import, and building Vigil's tool
     server the first time takes seconds."""
-    from core.agents.tool_registry import TOOL_PERMISSIONS
+    from core.agents.tool_registry import READ_PERMISSION_WRITES, TOOL_PERMISSIONS
     from core.integrations.mcp import in_process
 
     names = {tool["name"] for tool in in_process.list_tools()} | set(TOOL_PERMISSIONS)
@@ -191,7 +191,10 @@ def _vigil_writes() -> list[str]:
         or (
             hint is None
             and name in TOOL_PERMISSIONS
-            and not TOOL_PERMISSIONS[name].endswith(".read")
+            and (
+                not TOOL_PERMISSIONS[name].endswith(".read")
+                or name in READ_PERMISSION_WRITES
+            )
         )
     )
 

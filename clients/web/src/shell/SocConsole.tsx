@@ -26,7 +26,7 @@ import DevModeWarning from './DevModeWarning'
 import UserMenu from './UserMenu'
 import ConfirmItHost from './ConfirmItDialog'
 import RuleHealthBell from './RuleHealthBell'
-import { landingScreen } from './landing'
+import { HOME_PERM } from './landing'
 import ConsoleTour, { type TourStopId } from './ConsoleTour'
 import { markConsoleTourSeen, readConsoleTourSeen } from './consoleTourSeen'
 import ErrorBoundary from './ErrorBoundary'
@@ -34,7 +34,7 @@ import { ToastProvider } from './toast'
 import SignInWatch from './SignInWatch'
 import { useDesktopNotifications } from './useDesktopNotifications'
 import { useNavPrefs, writeNavPrefs } from './navPrefs'
-import { SCREEN_ACCESS, SCREEN_PERMS, screenAllowed, splitNav, useConsoleNav, type NavItem } from './consoleNav'
+import { SCREEN_ACCESS, landingOf, screenAllowed, splitNav, useConsoleNav, type NavItem } from './consoleNav'
 import type { ChatAgent, ChatSeed, ConsoleScreenGoOptions, ConsoleScreenProps, SeedDocument, SettingsSectionKey } from '../shared/types'
 import type { Schema } from '../services/apiTypes'
 import DashboardScreen from '../screens/dashboard/DashboardScreen'
@@ -145,7 +145,7 @@ function SocConsoleInner() {
   // while manifests load, a deep-linked extension tab shows loading rather than
   // flashing 404
   const valid = screen !== undefined && screen in screens
-  const landing = landingScreen(hasPermission)
+  const landing = landingOf(hasPermission, can)
   const landingLabel = landing === 'home' ? 'Home' : landing === 'overview' ? 'Overview' : 'your account'
   const current: string = valid ? (screen as string) : landing
   const resolvingExtension = !valid && screen !== undefined && extLoading
@@ -228,8 +228,8 @@ function SocConsoleInner() {
     if (root && overlayHost.parentNode !== root) root.appendChild(overlayHost)
   }, [overlayHost])
   const [wallMode, setWallMode] = useState(false)
-  const homePerm = SCREEN_PERMS.home
-  const canTourHome = !homePerm || hasPermission(homePerm)
+  // the attention stop is Home's Needs your attention, shown when its read is allowed
+  const canTourHome = hasPermission(HOME_PERM) && can('get /api/approvals/needs-you')
   const tourStops = useMemo<readonly TourStopId[]>(
     () => [...(canTourHome ? ['nav', 'attention'] : ['nav']), ...(canChat ? ['ask'] : [])] as TourStopId[],
     [canTourHome, canChat],

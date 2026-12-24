@@ -365,6 +365,19 @@ async def _denials_async(current_user: User, attempted: str):
         raise
 
 
+def _gate(permission: str, attempted: str):
+    """A route's unconditional permission check, declared where the console's
+    permission table is built from. A 403 goes on the trail as _denials puts it.
+    List it after _step_up, which lets a caller without the permission through."""
+
+    def _check(user: User = Depends(get_current_user)) -> None:
+        with _denials(user, attempted):
+            deny_unless(user.user_id, permission)
+
+    _check.permission = permission
+    return Depends(_check)
+
+
 def _not_deleted(query):
     """Accounts whose principal is not deleted. A deleted one keeps its row
     for the record but is not managed through this API again."""
@@ -566,7 +579,7 @@ def _dump_accounts(session: Session, users: list[User]) -> list[dict]:
     return dumped
 
 
-@router.get("/")
+@router.get("/", dependencies=[_gate("users.read", "user.list")])
 def list_users(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
@@ -596,10 +609,6 @@ def list_users(
     Returns:
         List of users
     """
-    # Check permission
-    with _denials(current_user, "user.list"):
-        deny_unless(current_user.user_id, "users.read")
-
     try:
         query = _filter_status(
             session.query(User).join(
@@ -924,14 +933,16 @@ def _issue_invite(
     )
 
 
-@router.get("/invites", response_model=InviteList)
+@router.get(
+    "/invites",
+    response_model=InviteList,
+    dependencies=[_gate("users.write", "invite.list")],
+)
 def list_invites(
     current_user: Annotated[User, Depends(get_current_user)],
     session: UnitOfWorkSession,
 ):
     """Invites not yet accepted or revoked, expired ones too (users.write)."""
-    with _denials(current_user, "invite.list"):
-        deny_unless(current_user.user_id, "users.write")
     rows = invites.pending(session)
     for row in rows:
         invites.note_expired(session, row)
@@ -945,7 +956,7 @@ def list_invites(
     "/invites",
     response_model=InviteIssued,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[_step_up("users.write")],
+    dependencies=[_step_up("users.write"), _gate("users.write", "invite.create")],
 )
 def create_invite(
     request: InviteRequest,
@@ -954,7 +965,6 @@ def create_invite(
 ):
     """Invite an address, replacing its pending invite if it has one."""
     with _denials(current_user, "invite.create"):
-        deny_unless(current_user.user_id, "users.write")
         _refuse_invite_actor(current_user, session)
         if any((team_id or "").strip() for team_id in (request.team_ids or [])):
             deny_unless(current_user.user_id, "teams.manage")
@@ -971,7 +981,7 @@ def create_invite(
 @router.post(
     "/invites/{link_id}/resend",
     response_model=InviteIssued,
-    dependencies=[_step_up("users.write")],
+    dependencies=[_step_up("users.write"), _gate("users.write", "invite.resend")],
 )
 def resend_invite(
     link_id: str,
@@ -981,7 +991,6 @@ def resend_invite(
 ):
     """A new link for a pending invite; the earlier one stops working."""
     with _denials(current_user, "invite.resend"):
-        deny_unless(current_user.user_id, "users.write")
         _refuse_invite_actor(current_user, session)
         row = invites.get(session, link_id)
         if row is None:
@@ -998,7 +1007,10 @@ def resend_invite(
         )
 
 
-@router.delete("/invites/{link_id}", dependencies=[_step_up("users.write")])
+@router.delete(
+    "/invites/{link_id}",
+    dependencies=[_step_up("users.write"), _gate("users.write", "invite.revoke")],
+)
 def revoke_invite(
     link_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -1006,7 +1018,6 @@ def revoke_invite(
 ):
     """Cancel a pending invite; its link stops working."""
     with _denials(current_user, "invite.revoke"):
-        deny_unless(current_user.user_id, "users.write")
         _refuse_invite_actor(current_user, session)
     row = invites.get(session, link_id, lock=True)
     if row is None:
@@ -1024,6 +1035,10 @@ class TeamOut(BaseModel):
     archived: bool
     # Derived from the directory mapping. No column.
     synced: bool = False
+    # On the list only: whether the caller's invite may name this team, by the
+    # rules create_invite applies, and if not, why (#7041).
+    can_invite: Optional[bool] = None
+    invite_blocked: Optional[Literal["permission", "archived", "grant"]] = None
 
 
 class TeamMemberOut(BaseModel):
@@ -1073,42 +1088,62 @@ def _team_detail(session: Session, team, synced: set[str]) -> TeamDetail:
     )
 
 
-@router.get("/teams", response_model=list[TeamOut])
+@router.get(
+    "/teams",
+    response_model=list[TeamOut],
+    dependencies=[_gate("users.read", "team.list")],
+)
 def list_teams(
     current_user: Annotated[User, Depends(get_current_user)],
     session: UnitOfWorkSession,
 ):
     """Every team, archived included (users.read)."""
-    with _denials(current_user, "team.list"):
-        deny_unless(current_user.user_id, "users.read")
     synced = teams.mapped_team_ids(session)
-    return [_team_out(team, synced) for team in teams.list_teams(session)]
+    # The same check create_invite's deny_unless makes before it judges the teams.
+    manage = missing_permission(current_user.user_id, "teams.manage", session) is None
+    direct = manage and _person_direct(session, current_user)
+    out = []
+    for team in teams.list_teams(session):
+        entry = _team_out(team, synced)
+        entry.invite_blocked = (
+            teams.invite_refusal(session, team, current_user.principal_id, direct)
+            if manage
+            else "permission"
+        )
+        entry.can_invite = entry.invite_blocked is None
+        out.append(entry)
+    return out
 
 
-@router.post("/teams", response_model=TeamOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/teams",
+    response_model=TeamOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_gate("teams.manage", "team.create")],
+)
 def create_team(
     body: TeamName,
     current_user: Annotated[User, Depends(get_current_user)],
     session: UnitOfWorkSession,
 ):
     """Create a team (teams.manage)."""
-    with _denials(current_user, "team.create"):
-        deny_unless(current_user.user_id, "teams.manage")
     return _team_out(
         teams.create_team(session, body.name, actor=current_user.principal_id),
         teams.mapped_team_ids(session),
     )
 
 
-@router.get("/teams/{team_id}", response_model=TeamDetail)
+@router.get(
+    "/teams/{team_id}",
+    response_model=TeamDetail,
+    dependencies=[_gate("users.read", "team.read")],
+)
 def get_team(
     team_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
     session: UnitOfWorkSession,
 ):
     """One team and its members (users.read)."""
-    with _denials(current_user, "team.read"):
-        deny_unless(current_user.user_id, "users.read")
     team = session.get(Team, team_id)
     if team is None:
         raise HTTPException(
@@ -1117,7 +1152,11 @@ def get_team(
     return _team_detail(session, team, teams.mapped_team_ids(session))
 
 
-@router.post("/teams/{team_id}/rename", response_model=TeamOut)
+@router.post(
+    "/teams/{team_id}/rename",
+    response_model=TeamOut,
+    dependencies=[_gate("teams.manage", "team.rename")],
+)
 def rename_team(
     team_id: str,
     body: TeamName,
@@ -1125,38 +1164,40 @@ def rename_team(
     session: UnitOfWorkSession,
 ):
     """Rename a team, archived names included in the uniqueness check (teams.manage)."""
-    with _denials(current_user, "team.rename"):
-        deny_unless(current_user.user_id, "teams.manage")
     return _team_out(
         teams.rename_team(session, team_id, body.name, actor=current_user.principal_id),
         teams.mapped_team_ids(session),
     )
 
 
-@router.post("/teams/{team_id}/archive", response_model=TeamOut)
+@router.post(
+    "/teams/{team_id}/archive",
+    response_model=TeamOut,
+    dependencies=[_gate("teams.manage", "team.archive")],
+)
 def archive_team(
     team_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
     session: UnitOfWorkSession,
 ):
     """Archive a team once every case on it is closed. The default team cannot be."""
-    with _denials(current_user, "team.archive"):
-        deny_unless(current_user.user_id, "teams.manage")
     return _team_out(
         teams.archive_team(session, team_id, actor=current_user.principal_id),
         teams.mapped_team_ids(session),
     )
 
 
-@router.post("/teams/{team_id}/unarchive", response_model=TeamOut)
+@router.post(
+    "/teams/{team_id}/unarchive",
+    response_model=TeamOut,
+    dependencies=[_gate("teams.manage", "team.unarchive")],
+)
 def unarchive_team(
     team_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
     session: UnitOfWorkSession,
 ):
     """Bring an archived team back (teams.manage)."""
-    with _denials(current_user, "team.unarchive"):
-        deny_unless(current_user.user_id, "teams.manage")
     return _team_out(
         teams.unarchive_team(session, team_id, actor=current_user.principal_id),
         teams.mapped_team_ids(session),
@@ -1167,6 +1208,7 @@ def unarchive_team(
     "/teams/{team_id}/members",
     response_model=TeamDetail,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[_gate("teams.manage", "team.member_add")],
 )
 def add_team_member(
     team_id: str,
@@ -1175,8 +1217,6 @@ def add_team_member(
     session: UnitOfWorkSession,
 ):
     """Add a person to a team. An archived team accepts no one (teams.manage)."""
-    with _denials(current_user, "team.member_add"):
-        deny_unless(current_user.user_id, "teams.manage")
     teams.add_member(
         session,
         team_id,
@@ -1189,7 +1229,11 @@ def add_team_member(
     )
 
 
-@router.delete("/teams/{team_id}/members/{user_id}", response_model=TeamMemberRemoved)
+@router.delete(
+    "/teams/{team_id}/members/{user_id}",
+    response_model=TeamMemberRemoved,
+    dependencies=[_gate("teams.manage", "team.member_remove")],
+)
 def remove_team_member(
     team_id: str,
     user_id: str,
@@ -1197,8 +1241,6 @@ def remove_team_member(
     session: UnitOfWorkSession,
 ):
     """Remove a person from a team (teams.manage)."""
-    with _denials(current_user, "team.member_remove"):
-        deny_unless(current_user.user_id, "teams.manage")
     warning = teams.remove_member(
         session, team_id, user_id, actor=current_user.principal_id
     )
@@ -1259,14 +1301,16 @@ def _naive_utc(value: datetime) -> datetime:
     return value
 
 
-@router.get("/sync/pending", response_model=PendingPushes)
+@router.get(
+    "/sync/pending",
+    response_model=PendingPushes,
+    dependencies=[_gate("users.read", "directory.pending_list")],
+)
 def list_pending_pushes(
     current_user: Annotated[User, Depends(get_current_user)],
     session: UnitOfWorkSession,
 ):
     """Pushes refused because their username or email is in use, oldest first."""
-    with _denials(current_user, "directory.pending_list"):
-        deny_unless(current_user.user_id, "users.read")
     rows = session.query(DirectoryPending).order_by(DirectoryPending.received_at).all()
     out = []
     for row in rows:
@@ -1308,7 +1352,10 @@ def _refuse(detail: str, code: int = status.HTTP_409_CONFLICT) -> None:
     raise HTTPException(status_code=code, detail=detail)
 
 
-@router.post("/sync/pending/{pending_id}/link", dependencies=[_step_up("users.write")])
+@router.post(
+    "/sync/pending/{pending_id}/link",
+    dependencies=[_step_up("users.write"), _gate("users.write", "directory.link")],
+)
 def link_pending_push(
     pending_id: str,
     body: LinkRequest,
@@ -1318,7 +1365,6 @@ def link_pending_push(
     """Attach one waiting push to one existing person account. The provider's
     next retry matches the link and takes the account over. The password stays."""
     with _denials(current_user, "directory.link"):
-        deny_unless(current_user.user_id, "users.write")
         pending = session.get(DirectoryPending, pending_id)
         if pending is None:
             _refuse("That push is no longer waiting", status.HTTP_404_NOT_FOUND)
@@ -1422,7 +1468,11 @@ def _sync_window(
     return back, skipped
 
 
-@router.get("/sync/window", response_model=SyncWindowCount)
+@router.get(
+    "/sync/window",
+    response_model=SyncWindowCount,
+    dependencies=[_gate("users.write", "directory.window_count")],
+)
 def count_sync_window(
     current_user: Annotated[User, Depends(get_current_user)],
     session: UnitOfWorkSession,
@@ -1430,8 +1480,6 @@ def count_sync_window(
     until: datetime = Query(...),
 ):
     """How many accounts a window reactivation would bring back. Changes nothing."""
-    with _denials(current_user, "directory.window_count"):
-        deny_unless(current_user.user_id, "users.write")
     back, skipped = _sync_window(
         session, current_user, SyncWindow(since=since, until=until), write=False
     )
@@ -1441,7 +1489,10 @@ def count_sync_window(
 @router.post(
     "/sync/window",
     response_model=SyncWindowResult,
-    dependencies=[_step_up("users.write")],
+    dependencies=[
+        _step_up("users.write"),
+        _gate("users.write", "directory.window_reactivate"),
+    ],
 )
 def reactivate_sync_window(
     body: SyncWindow,
@@ -1450,8 +1501,6 @@ def reactivate_sync_window(
 ):
     """Reactivate every account directory sync deactivated in the window. Other
     routes stay deactivated, tokens stay revoked, nobody is sent a notice."""
-    with _denials(current_user, "directory.window_reactivate"):
-        deny_unless(current_user.user_id, "users.write")
     back, skipped = _sync_window(session, current_user, body, write=True)
     if back:
         # Imported here: group_mapping imports this module.
@@ -1524,10 +1573,9 @@ class EndSignInsRequest(BaseModel):
 def _managed_sign_ins(
     current_user: User, session: Session, user_id: str, action: str
 ) -> User:
-    """The person, for a holder of users.write who covers their role. Anyone
-    else gets a 403, so the screen shows them nothing."""
+    """The person, for a caller who covers their role; the route's gate checks
+    users.write. Anyone else gets a 403, so the screen shows them nothing."""
     with _denials(current_user, f"user.sign_ins.{action}"):
-        deny_unless(current_user.user_id, "users.write")
         user = _live_user(session, user_id)
         if action == "end" and user.user_id == current_user.user_id:
             # Your own need the fresh password or code check, on /api/auth/sign-ins.
@@ -1607,7 +1655,11 @@ def _tell(current_user: User, principal_id: str, count: int, everyone=False) -> 
     )
 
 
-@router.get("/{user_id}/sign-ins", response_model=list[sign_ins.SignInEntry])
+@router.get(
+    "/{user_id}/sign-ins",
+    response_model=list[sign_ins.SignInEntry],
+    dependencies=[_gate("users.write", "user.sign_ins.read")],
+)
 def list_user_sign_ins(
     user_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -1619,7 +1671,11 @@ def list_user_sign_ins(
     return sign_ins.listing(session, user.principal_id)
 
 
-@router.get("/{user_id}/mfa-methods", response_model=list[mfa_methods.MfaMethod])
+@router.get(
+    "/{user_id}/mfa-methods",
+    response_model=list[mfa_methods.MfaMethod],
+    dependencies=[_gate("users.write", "user.mfa_methods.read")],
+)
 def list_user_mfa_methods(
     user_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -1629,7 +1685,6 @@ def list_user_mfa_methods(
     recovery codes left, never a secret or a code. users.write over the account,
     and a role the caller covers."""
     with _denials(current_user, "user.mfa_methods.read"):
-        deny_unless(current_user.user_id, "users.write")
         user = _live_user(session, user_id)
         _require_privileges_cover_target(
             current_user, user, session, action="see the sign-in methods of"
@@ -1663,7 +1718,11 @@ def _can_end_all_sign_ins(current_user: User, session: Session) -> bool:
     )
 
 
-@router.post("/sign-ins/end-all", response_model=sign_ins.EndedSignIns)
+@router.post(
+    "/sign-ins/end-all",
+    response_model=sign_ins.EndedSignIns,
+    dependencies=[_gate("users.write", "user.sign_ins.end_all")],
+)
 def end_everyones_sign_ins(
     request: Request,
     response: Response,
@@ -1674,7 +1733,6 @@ def end_everyones_sign_ins(
     """Sign the whole install out, the caller too. A person's own act: users.write,
     and every role an active account holds covered, with a typed reason."""
     with _denials(current_user, "user.sign_ins.end_all"):
-        deny_unless(current_user.user_id, "users.write")
         if not _acts_as_person(current_user, session):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1717,7 +1775,11 @@ def end_everyones_sign_ins(
     return sign_ins.EndedSignIns(ended=len(ended), signed_out=here)
 
 
-@router.post("/{user_id}/sign-ins/end", response_model=sign_ins.EndedSignIns)
+@router.post(
+    "/{user_id}/sign-ins/end",
+    response_model=sign_ins.EndedSignIns,
+    dependencies=[_gate("users.write", "user.sign_ins.end")],
+)
 def end_user_sign_ins(
     user_id: str,
     request: Request,
@@ -1741,7 +1803,9 @@ def end_user_sign_ins(
 
 
 @router.post(
-    "/{user_id}/sign-ins/{sign_in_id}/end", response_model=sign_ins.EndedSignIns
+    "/{user_id}/sign-ins/{sign_in_id}/end",
+    response_model=sign_ins.EndedSignIns,
+    dependencies=[_gate("users.write", "user.sign_ins.end")],
 )
 def end_user_sign_in(
     user_id: str,
@@ -1831,8 +1895,8 @@ def _recovery_target(
     current_user: User, session: Session, user_id: str, action: str
 ) -> User:
     """The account a recovery act is for: users.write over it, a role the caller
-    covers, a person's own act and never on themselves or a service account."""
-    deny_unless(current_user.user_id, "users.write")
+    covers, a person's own act and never on themselves or a service account.
+    The route's gate checks users.write."""
     user = _live_user(session, user_id)
     if user.user_id == current_user.user_id or _account_is_locked(current_user):
         raise HTTPException(
@@ -1922,7 +1986,7 @@ def _reset_entry(session: Session, row: AuthLink) -> ResetLinkEntry:
     )
 
 
-@router.post("/{user_id}/unlock")
+@router.post("/{user_id}/unlock", dependencies=[_gate("users.write", "user.unlock")])
 def unlock_user(
     user_id: str,
     request: Request,
@@ -1936,7 +2000,6 @@ def unlock_user(
     session may not unlock anyone, itself included.
     """
     with _denials(current_user, "user.unlock"):
-        deny_unless(current_user.user_id, "users.write")
         user = _live_user(session, user_id)
         if user.user_id == current_user.user_id or _account_is_locked(current_user):
             raise HTTPException(
@@ -1994,7 +2057,11 @@ def unlock_user(
     return _dump_accounts(session, [user])[0]
 
 
-@router.get("/{user_id}/reset-link", response_model=ResetLinkState)
+@router.get(
+    "/{user_id}/reset-link",
+    response_model=ResetLinkState,
+    dependencies=[_gate("users.write", "user.reset_link.read")],
+)
 def get_reset_link(
     user_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -2002,7 +2069,6 @@ def get_reset_link(
 ):
     """The person's open reset link, never its value. users.write over the account."""
     with _denials(current_user, "user.reset_link.read"):
-        deny_unless(current_user.user_id, "users.write")
         user = _live_user(session, user_id)
         _require_privileges_cover_target(
             current_user, user, session, action="see the reset link of"
@@ -2020,7 +2086,7 @@ def get_reset_link(
     "/{user_id}/reset-link",
     response_model=ResetLinkIssued,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[_step_up("users.write")],
+    dependencies=[_step_up("users.write"), _gate("users.write", "user.reset_link")],
 )
 def issue_reset_link(
     user_id: str,
@@ -2133,7 +2199,13 @@ def issue_reset_link(
     )
 
 
-@router.delete("/{user_id}/reset-link", dependencies=[_step_up("users.write")])
+@router.delete(
+    "/{user_id}/reset-link",
+    dependencies=[
+        _step_up("users.write"),
+        _gate("users.write", "user.reset_link.revoke"),
+    ],
+)
 def revoke_reset_link(
     user_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -2156,7 +2228,7 @@ def revoke_reset_link(
 @router.post(
     "/{user_id}/mfa/reset",
     response_model=MfaResetResult,
-    dependencies=[_step_up("users.write")],
+    dependencies=[_step_up("users.write"), _gate("users.write", "user.mfa_reset")],
 )
 def reset_user_mfa(
     user_id: str,
@@ -2239,7 +2311,10 @@ def reset_user_mfa(
 @router.post(
     "/service-accounts",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[_step_up("users.write")],
+    dependencies=[
+        _step_up("users.write"),
+        _gate("users.write", "user.create_service_account"),
+    ],
 )
 def create_service_account(
     request: CreateServiceAccountRequest,
@@ -2250,7 +2325,6 @@ def create_service_account(
     users.write, a person's own act, and a role the caller covers; a role holding
     audit.read needs audit.forward too. Tokens are minted on /api/tokens."""
     with _denials(current_user, "user.create_service_account"):
-        deny_unless(current_user.user_id, "users.write")
         if not _acts_as_person(current_user, session):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -2340,7 +2414,10 @@ def _accountable_person(session: Session, user_id: str) -> User:
 
 @router.put(
     "/service-accounts/{user_id}/accountable",
-    dependencies=[_step_up("users.write")],
+    dependencies=[
+        _step_up("users.write"),
+        _gate("users.write", "user.reassign_service_account"),
+    ],
 )
 def reassign_service_account(
     user_id: str,
@@ -2351,7 +2428,6 @@ def reassign_service_account(
     """Name another person accountable for a service account. users.write over the
     account, and a person's own act; recorded in the trail."""
     with _denials(current_user, "user.reassign_service_account"):
-        deny_unless(current_user.user_id, "users.write")
         if not _acts_as_person(current_user, session):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -2443,8 +2519,6 @@ def _apply_user_update(
 ) -> tuple[User, Optional[str], dict]:
     """Sync half of update_user. Returns the user, what made its existing
     tokens stale (an email or role change, else None), and the payload."""
-    deny_unless(current_user.user_id, "users.write")
-
     user = _live_user(session, user_id)
     _require_privileges_cover_target(current_user, user, session, action="update")
 
@@ -2568,7 +2642,10 @@ def _apply_user_update(
     return user, stale_reason, UserSchema.dump(user)
 
 
-@router.put("/{user_id}", dependencies=[_step_up("users.write")])
+@router.put(
+    "/{user_id}",
+    dependencies=[_step_up("users.write"), _gate("users.write", "user.update")],
+)
 async def update_user(
     user_id: str,
     request: UpdateUserRequest,
@@ -2594,7 +2671,6 @@ async def update_user(
     """
     try:
         async with _denials_async(current_user, "user.update"):
-            await asyncio.to_thread(deny_unless, current_user.user_id, "users.write")
             user, stale_reason, payload = await asyncio.to_thread(
                 _apply_user_update, session, current_user, user_id, request
             )
@@ -2635,7 +2711,10 @@ def _tell_person(session: Session, user: User, kind: str, title: str, message: s
     )
 
 
-@router.post("/{user_id}/deactivate", dependencies=[_step_up("users.write")])
+@router.post(
+    "/{user_id}/deactivate",
+    dependencies=[_step_up("users.write"), _gate("users.write", "user.deactivate")],
+)
 def deactivate_user(
     user_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -2644,7 +2723,6 @@ def deactivate_user(
     """End the account's sign-ins and revoke every credential it holds.
     users.write over the account; a service account or playbook may, as containment."""
     with _denials(current_user, "user.deactivate"):
-        deny_unless(current_user.user_id, "users.write")
         user = _live_user(session, user_id)
         _require_privileges_cover_target(
             current_user, user, session, action="deactivate"
@@ -2688,7 +2766,10 @@ def deactivate_user(
     return _dump_accounts(session, [user])[0]
 
 
-@router.post("/{user_id}/reactivate", dependencies=[_step_up("users.write")])
+@router.post(
+    "/{user_id}/reactivate",
+    dependencies=[_step_up("users.write"), _gate("users.write", "user.reactivate")],
+)
 def reactivate_user(
     user_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -2697,7 +2778,6 @@ def reactivate_user(
     """Let a deactivated account sign in again with its password and MFA. Its
     tokens stay revoked. Restores the whole role, so a person's own act."""
     with _denials(current_user, "user.reactivate"):
-        deny_unless(current_user.user_id, "users.write")
         user = _live_user(session, user_id)
         _require_privileges_cover_target(
             current_user, user, session, action="reactivate"
@@ -2748,7 +2828,10 @@ def reactivate_user(
     return entry
 
 
-@router.post("/{user_id}/restore", dependencies=[_step_up("users.delete")])
+@router.post(
+    "/{user_id}/restore",
+    dependencies=[_step_up("users.delete"), _gate("users.delete", "user.restore")],
+)
 def restore_user(
     user_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -2757,7 +2840,6 @@ def restore_user(
     """Bring a deleted account back, Deactivated: password and MFA kept, tokens
     revoked. users.delete, and a person's own act."""
     with _denials(current_user, "user.restore"):
-        deny_unless(current_user.user_id, "users.delete")
         if not _acts_as_person(current_user, session):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -2838,7 +2920,13 @@ def _unused_sync(session: Session, users: list[User]) -> set[str]:
     return {u.user_id for u in found if u.username not in named}
 
 
-@router.post("/{user_id}/remove-unused", dependencies=[_step_up("users.delete")])
+@router.post(
+    "/{user_id}/remove-unused",
+    dependencies=[
+        _step_up("users.delete"),
+        _gate("users.delete", "user.remove_unused"),
+    ],
+)
 def remove_unused_sync_account(
     user_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -2848,7 +2936,6 @@ def remove_unused_sync_account(
     email are freed, its link and pushed groups go, and it is deactivated. The
     principal stays. The provider's next push creates a new account."""
     with _denials(current_user, "user.remove_unused"):
-        deny_unless(current_user.user_id, "users.delete")
         if not _acts_as_person(current_user, session):
             _refuse(
                 "Removing an account needs a person's own sign-in",
@@ -2956,7 +3043,10 @@ def _delete_user(session: Session, current_user: User, user_id: str) -> User:
     return user
 
 
-@router.delete("/{user_id}", dependencies=[_step_up("users.delete")])
+@router.delete(
+    "/{user_id}",
+    dependencies=[_step_up("users.delete"), _gate("users.delete", "user.delete")],
+)
 async def delete_user(
     user_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -2977,14 +3067,12 @@ async def delete_user(
         Success message
     """
     async with _denials_async(current_user, "user.delete"):
-        await asyncio.to_thread(deny_unless, current_user.user_id, "users.delete")
-
         user = await asyncio.to_thread(_delete_user, session, current_user, user_id)
     logger.info(f"User deleted by {current_user.username}: {user.username}")
     return {"message": "User deleted successfully"}
 
 
-@router.get("/roles/list")
+@router.get("/roles/list", dependencies=[_gate("users.read", "role.list")])
 def list_roles(
     current_user: Annotated[User, Depends(get_current_user)],
     session: UnitOfWorkSession,
@@ -2999,8 +3087,6 @@ def list_roles(
     Returns:
         List of roles
     """
-    with _denials(current_user, "role.list"):
-        deny_unless(current_user.user_id, "users.read")
     try:
         holders = dict(
             session.query(User.role_id, func.count()).group_by(User.role_id).all()
@@ -3055,10 +3141,6 @@ def _role_entry(role: Role, holders: int) -> dict:
     entry["unrecognised"] = sorted(set(role.permissions or {}) - KNOWN_PERMISSIONS)
     entry["holders"] = holders
     return entry
-
-
-def _require_permission(current_user: User, permission: str, session) -> None:
-    deny_unless(current_user.user_id, permission, session)
 
 
 def _known(permissions: dict) -> dict:
@@ -3133,7 +3215,7 @@ def _record_role(
 @router.post(
     "/roles",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[_step_up("roles.manage")],
+    dependencies=[_step_up("roles.manage"), _gate("roles.manage", "role.create")],
 )
 def create_role(
     request: CreateRoleRequest,
@@ -3142,7 +3224,6 @@ def create_role(
 ):
     """Create a custom role, from scratch or as a copy of a preset or role."""
     with _denials(current_user, "role.create"):
-        _require_permission(current_user, ROLES_MANAGE, session)
         permissions = request.permissions
         if request.copy_from:
             preset = PRESETS.get(request.copy_from)
@@ -3176,7 +3257,10 @@ def create_role(
     return _role_entry(role, 0)
 
 
-@router.put("/roles/{role_id}", dependencies=[_step_up("roles.manage")])
+@router.put(
+    "/roles/{role_id}",
+    dependencies=[_step_up("roles.manage"), _gate("roles.manage", "role.update")],
+)
 def update_role(
     role_id: str,
     request: UpdateRoleRequest,
@@ -3185,7 +3269,6 @@ def update_role(
 ):
     """Edit a custom role. The editor holds everything it grants, before and after."""
     with _denials(current_user, "role.update"):
-        _require_permission(current_user, ROLES_MANAGE, session)
         role = _editable_role(session, role_id)
         before = dict(role.permissions or {})
         after = (
@@ -3214,7 +3297,10 @@ def update_role(
     return _role_entry(role, holders)
 
 
-@router.delete("/roles/{role_id}", dependencies=[_step_up("roles.manage")])
+@router.delete(
+    "/roles/{role_id}",
+    dependencies=[_step_up("roles.manage"), _gate("roles.manage", "role.delete")],
+)
 def delete_role(
     role_id: str,
     current_user: Annotated[User, Depends(get_current_user)],
@@ -3222,7 +3308,6 @@ def delete_role(
 ):
     """Delete a custom role nobody holds."""
     with _denials(current_user, "role.delete"):
-        _require_permission(current_user, ROLES_MANAGE, session)
         role = _editable_role(session, role_id)
         _refuse_uncovered(
             current_user, role.permissions, session, "Cannot delete this role"

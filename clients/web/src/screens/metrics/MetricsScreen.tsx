@@ -50,10 +50,10 @@ function successRate(resolved: number, assigned: number): number {
  *  findings (GET /analytics takes findings.read). A link to a tab this person
  *  can't open lands on Cases and loses the param. */
 export default function MetricsScreen() {
-  const { hasPermission } = useAuth()
+  const { can } = useAuth()
   const [params, setParams] = useSearchParams()
   const tabs: { id: MetricsTab; label: string }[] = [{ id: 'cases', label: 'Cases' }]
-  if (hasPermission('findings.read')) tabs.push({ id: 'findings', label: 'Findings' })
+  if (can('get /api/analytics')) tabs.push({ id: 'findings', label: 'Findings' })
 
   const asked = params.get('tab')
   const active: MetricsTab = tabs.some((t) => t.id === asked) ? (asked as MetricsTab) : 'cases'
@@ -87,7 +87,7 @@ export default function MetricsScreen() {
 
 function CaseMetricsPanel() {
   const [days, setDays] = useState(30)
-  const { data, phase, error, reload } = useCaseMetrics(days)
+  const { data, phase, error, refused, reload } = useCaseMetrics(days)
 
   return (
     <>
@@ -105,7 +105,8 @@ function CaseMetricsPanel() {
       </div>
 
       {phase === 'loading' && <EmptyState loading icon="bars" title="Loading case metrics…" />}
-      {phase === 'error' && <EmptyState error icon="alert" title="Couldn’t load case metrics" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />}
+      {phase === 'error' && refused && <EmptyState icon="lock" title="Case metrics not shown" body="Your role can’t read cases." />}
+      {phase === 'error' && !refused && <EmptyState error icon="alert" title="Couldn’t load case metrics" body={error} primary={{ label: 'Retry', onClick: reload, icon: 'refresh' }} />}
       {phase === 'ready' && data && (data.totalCases > 0 || data.hidden > 0 ? (
         <MetricsBody data={data} />
       ) : (

@@ -5,6 +5,7 @@ import { UtcTime } from '../../shared/UtcTime'
 import { useAuth } from '../../contexts/AuthContext'
 import { SectionCard, useResource } from './CaseSections'
 import { errorDetail } from './caseFormat'
+import { ClosedRefusal, refusedBy, type Refused } from './ClosedRefusal'
 
 type Listing = Schema<'CaseIndicatorConfirmationsResponse'>
 type Item = Listing['indicators'][number]
@@ -47,6 +48,7 @@ export function FeedIndicators({ caseId, variant, onWritten, refresh = 0 }: {
   }, [refresh, reload])
   const [busy, setBusy] = useState<string | null>(null)
   const [writeError, setWriteError] = useState<string | null>(null)
+  const [refused, setRefused] = useState<Refused | null>(null)
   const canWrite = useAuth().hasPermission('cases.write')
   const items = data?.indicators || []
   if (!items.length) return null
@@ -54,10 +56,13 @@ export function FeedIndicators({ caseId, variant, onWritten, refresh = 0 }: {
   const toggle = async (item: Item, seen: boolean) => {
     setBusy(item.stix_id)
     setWriteError(null)
+    setRefused(null)
     try {
       await (seen ? casesApi.confirmIndicator : casesApi.withdrawIndicator)(caseId, item.stix_id)
     } catch (e) {
-      setWriteError(errorDetail(e, 'Couldn’t save the confirmation'))
+      const shut = refusedBy(e, () => void toggle(item, seen))
+      if (shut) setRefused(shut)
+      else setWriteError(errorDetail(e, 'Couldn’t save the confirmation'))
       return
     } finally {
       setBusy(null)
@@ -72,6 +77,7 @@ export function FeedIndicators({ caseId, variant, onWritten, refresh = 0 }: {
         Tick one only if the evidence shows that indicator was really seen. Closing the case confirms nothing.
       </p>
       {data?.restricted && <p className="muted feed-ind-note">This case is restricted, so its confirmations are not counted.</p>}
+      {refused && <ClosedRefusal refused={refused} onDismiss={() => setRefused(null)} />}
       {writeError && <p role="alert" className="text-crit">{writeError}</p>}
       <ul className="side-rows">
         {items.map((i) => (

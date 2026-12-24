@@ -909,6 +909,11 @@
   "nullable": false,
   "type": "character varying(50)"
  },
+ "column case_closure_info.challenge": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
  "column case_closure_info.close_channel": {
   "default": "'agent'::character varying",
   "nullable": false,
@@ -1875,6 +1880,11 @@
   "type": "character varying(100)"
  },
  "column cases.activities": {
+  "default": null,
+  "nullable": true,
+  "type": "jsonb"
+ },
+ "column cases.alarm": {
   "default": null,
   "nullable": true,
   "type": "jsonb"

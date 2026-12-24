@@ -7,26 +7,33 @@ import { notificationService } from '../../services/notifications'
 import { useAuth } from '../../contexts/AuthContext'
 import { useGeneralSettings } from './useSettings'
 import { notifyCasesChanged } from '../cases/useCases'
+import { AccessNote, CHANGES_PLATFORM, useWriteFailure } from './access'
 import type { SectionProps } from './types'
 
 type ClearAction = 'findings' | 'investigations' | 'cases' | 'workspace'
 
 export default function GeneralSection({ notify }: SectionProps) {
-  const { config, setConfig, phase, error, reload, save } = useGeneralSettings()
-  const { hasPermission } = useAuth()
-  const can = (...perms: string[]) => perms.every((p) => hasPermission(p))
-  // Each button matches the gates on the request it sends.
-  const canClearFindings = can('findings.read', 'findings.delete')
-  const canClearInvestigations = can('platform.write', 'automation.read')
-  const canClearCases = can('cases.read', 'cases.write', 'cases.delete')
+  const { config, setConfig, phase, error, refused, reload, save } = useGeneralSettings()
+  const { can } = useAuth()
+  const writeFailure = useWriteFailure()
+  const canSave = can('post /api/config/general')
+  // Each button matches the route it calls; Clear Workspace Data calls all three.
+  const canClearFindings = can('delete /api/findings/all')
+  const canClearInvestigations = can('post /api/orchestrator/investigations/purge')
+  const canClearCases = can('delete /api/cases/all')
   const canClearWorkspace = canClearFindings && canClearInvestigations && canClearCases
 
   const [saving, setSaving] = useState(false)
+  // a save refused for a missing permission: the switches read as values, and say they weren't saved
+  const [lost, setLost] = useState(false)
   const [clearAction, setClearAction] = useState<ClearAction | null>(null)
   const [clearing, setClearing] = useState(false)
 
   if (phase === 'loading') {
     return <div className="text-sm text-tx-3 py-16 text-center">Loading general settings…</div>
+  }
+  if (phase === 'error' && refused) {
+    return <div className="text-sm text-tx-3 py-16 text-center">General settings not shown: your role can’t read them.</div>
   }
   if (phase === 'error') {
     return (
@@ -43,7 +50,11 @@ export default function GeneralSection({ notify }: SectionProps) {
       await save(config)
       notify('ok', 'General settings saved.')
     } catch (e) {
-      if (!stepUpDetailOf(e)) notify('err', (e as { message?: string })?.message || 'Failed to save general settings.')
+      // a missing permission re-reads the person, so Save goes and the switches show as set
+      if (stepUpDetailOf(e)) return
+      const failure = writeFailure(e, 'Your role can no longer change general settings. Your changes were not saved.', 'Failed to save general settings.')
+      if (failure.refused) setLost(true)
+      notify('err', failure.text)
     } finally {
       setSaving(false)
     }
@@ -101,9 +112,10 @@ export default function GeneralSection({ notify }: SectionProps) {
             cleared.push(label)
             // the cases are gone even if a later step fails
             if (label === 'cases') notifyCasesChanged()
-          } catch {
+          } catch (e) {
             // Stop here: a refused or cancelled investigations step must not
-            // go on to delete cases and findings.
+            // go on to delete cases and findings. A missing permission re-reads the person.
+            writeFailure(e, '', '')
             notify('err', workspaceClearFailed(cleared, steps.slice(i).map(([name]) => name)))
             setClearAction(null)
             return
@@ -113,7 +125,9 @@ export default function GeneralSection({ notify }: SectionProps) {
       }
       setClearAction(null)
     } catch (e) {
-      notify('err', (e as { message?: string })?.message || 'Failed to clear data.')
+      const failure = writeFailure(e, 'Your role can no longer clear this data.', 'Failed to clear data.')
+      notify('err', failure.text)
+      if (failure.refused) setClearAction(null)
     } finally {
       setClearing(false)
     }
@@ -125,23 +139,35 @@ export default function GeneralSection({ notify }: SectionProps) {
         title="General"
         desc="Notification and secret storage preferences."
         actions={
-          <button className="btn primary" onClick={handleSave} disabled={saving}>
-            <Icon name="check2" /> {saving ? 'Saving…' : 'Save'}
-          </button>
+          canSave && (
+            <button className="btn primary" onClick={handleSave} disabled={saving}>
+              <Icon name="check2" /> {saving ? 'Saving…' : 'Save'}
+            </button>
+          )
         }
       >
-        <ToggleRow
-          label="Desktop notifications"
-          hint="Browser notifications for new findings and case updates."
-          checked={config.show_notifications}
-          onChange={handleNotificationToggle}
-        />
-        <ToggleRow
-          label="Use OS Keyring"
-          hint="Store secrets in the operating system keyring when available."
-          checked={config.enable_keyring}
-          onChange={(v) => setConfig({ ...config, enable_keyring: v })}
-        />
+        {canSave ? (
+          <>
+            <ToggleRow
+              label="Desktop notifications"
+              hint="Browser notifications for new findings and case updates."
+              checked={config.show_notifications}
+              onChange={handleNotificationToggle}
+            />
+            <ToggleRow
+              label="Use OS Keyring"
+              hint="Store secrets in the operating system keyring when available."
+              checked={config.enable_keyring}
+              onChange={(v) => setConfig({ ...config, enable_keyring: v })}
+            />
+          </>
+        ) : (
+          <>
+            <ValueRow label="Desktop notifications" hint="Browser notifications for new findings and case updates." on={config.show_notifications} />
+            <ValueRow label="Use OS Keyring" hint="Store secrets in the operating system keyring when available." on={config.enable_keyring} />
+            <AccessNote>{lost ? `These are the values you chose; they were not saved. ${CHANGES_PLATFORM}` : CHANGES_PLATFORM}</AccessNote>
+          </>
+        )}
       </SettingsCard>
 
       <SettingsCard
@@ -171,7 +197,7 @@ export default function GeneralSection({ notify }: SectionProps) {
           )}
           {!canClearFindings && !canClearInvestigations && !canClearCases && (
             <span className="text-sm text-tx-3">
-              You do not have permission to clear workspace data.
+              Clearing data takes access to delete findings or cases, or to change platform settings.
             </span>
           )}
         </div>
@@ -187,6 +213,19 @@ export default function GeneralSection({ notify }: SectionProps) {
         onClose={() => setClearAction(null)}
       />
     </>
+  )
+}
+
+/** A switch shown as its value, for a reader who can't change it. */
+function ValueRow({ label, hint, on }: { label: string; hint: string; on: boolean }) {
+  return (
+    <div className="toggle-row">
+      <div className="toggle-row-text">
+        <span className="toggle-row-label">{label}</span>
+        <span className="toggle-row-hint">{hint}</span>
+      </div>
+      <span className="text-sm text-tx-2">{on ? 'On' : 'Off'}</span>
+    </div>
   )
 }
 

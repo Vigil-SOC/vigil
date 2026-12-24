@@ -20,7 +20,7 @@ from core.cases.case_records_service import case_to_read, case_to_write
 from core.storage.connection import get_db_manager
 from core.storage.database_data_service import DatabaseDataService
 from core.storage.models import Case, CaseSLA, SLAPolicy, case_findings
-from core.storage.service import case_for_write
+from core.storage.service import OPEN, case_for_write
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
 
@@ -560,8 +560,8 @@ class CaseSLAService:
             True if successful
         """
         with unit_of_work(session) as session:
-            # The close calling this holds the case already.
-            case_to_write(session, case_id, wait=True)
+            # The close calling this holds the case already: its own write.
+            case_to_write(session, case_id, wait=True, write=OPEN)
             case_sla = session.query(CaseSLA).filter(CaseSLA.case_id == case_id).first()
 
             if not case_sla:

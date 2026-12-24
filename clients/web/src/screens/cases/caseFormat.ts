@@ -36,6 +36,21 @@ export function caseConflicts(error: unknown): Schema<'CaseFieldConflict'>[] | n
   return response?.status === 409 && response.data?.conflicts ? response.data.conflicts : null
 }
 
+export type CaseClosed = Schema<'CaseClosedResponse'>
+
+/** The refusal of a write because the case is closed (#6967), or null for any other failure. */
+export function caseClosed(error: unknown): CaseClosed | null {
+  const response = (error as { response?: { status?: number; data?: Partial<CaseClosed> } })?.response
+  return response?.status === 409 && response.data?.code === 'CASE_CLOSED' ? (response.data as CaseClosed) : null
+}
+
+/** "Closed by <who> at <time> UTC"; only the time when the closer isn't known (demo mode). */
+export function closedByLine(refusal: CaseClosed): string {
+  const at = refusal.closed_at ? `${utcDayClock(refusal.closed_at) ?? refusal.closed_at} UTC` : ''
+  if (refusal.closed_by) return `Closed by ${refusal.closed_by}${at ? ` at ${at}` : ''}`
+  return at ? `Closed at ${at}` : 'This case is closed'
+}
+
 /** The one label for a stored owner that is not a current account (#4266). */
 export const STALE_OWNER_NOTE = NOT_CURRENT
 

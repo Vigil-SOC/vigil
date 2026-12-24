@@ -5,20 +5,15 @@ import api from '../../services/api'
 import { stepUpDetailOf } from '../../services/stepUp'
 import { useAuth } from '../../contexts/AuthContext'
 import { ENTITIES_CLEAR } from '../../shell/landing'
+import { refusalOf } from '../../shared/decisionOffer'
 import AccountActDialog, { type AccountAct } from './AccountActDialog'
 import RowMenu, { type RowItem } from './RowMenu'
 import TokensCard from './TokensCard'
 import type { Role, User } from './useSettings'
 import type { SectionProps } from './types'
+import { AUDIT_TO_MACHINE, ROLES_LEFT_OUT, readFailText, useFailText } from './refusals'
 
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/
-
-function errText(e: unknown, fallback: string): string {
-  const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-  if (typeof detail === 'string') return detail
-  if (Array.isArray(detail)) return detail.map((d) => (d as { msg?: string })?.msg || JSON.stringify(d)).join(', ')
-  return fallback
-}
 
 const roleLabel = (r: Role) => (r.kind === 'legacy' ? `${r.name} (legacy)` : r.name)
 
@@ -31,18 +26,24 @@ const EMPTY = { name: '', purpose: '', role_id: '', accountable: '' }
  */
 export default function ServiceAccountsCard({
   notify,
-  canWrite,
-  canDelete,
   stamp,
   onChanged,
-}: SectionProps & { canWrite: boolean; canDelete: boolean; stamp: number; onChanged: () => void }) {
-  const { hasPermission } = useAuth()
+}: SectionProps & { stamp: number; onChanged: () => void }) {
+  const { hasPermission, can, refreshUser } = useAuth()
+  const failText = useFailText()
+  const may = {
+    create: can('post /api/users/service-accounts'),
+    reassign: can('put /api/users/service-accounts/{user_id}/accountable'),
+    deactivate: can('post /api/users/{user_id}/deactivate'),
+    reactivate: can('post /api/users/{user_id}/reactivate'),
+    remove: can('delete /api/users/{user_id}'),
+  }
   const [accounts, setAccounts] = useState<User[] | null>(null)
   const [people, setPeople] = useState<User[]>([])
   const [roles, setRoles] = useState<Role[]>([])
   const [known, setKnown] = useState<Set<string>>(new Set())
   const [act, setAct] = useState<{ user: User; act: AccountAct } | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<{ text: string; refused: boolean } | null>(null)
   const [form, setForm] = useState(EMPTY)
   const [creating, setCreating] = useState(false)
   const [reassign, setReassign] = useState<User | null>(null)
@@ -62,10 +63,19 @@ export default function ServiceAccountsCard({
         setPeople(p.data.users)
         setRoles(r.data.roles)
         setKnown(new Set(r.data.permissions ?? []))
-        setFailed(false)
+        setFailed(null)
       })
-      .catch(() => setFailed(true))
-  }, [])
+      .catch((e) => {
+        const refused = refusalOf(e) === 'permission'
+        // shown only to a role that may read accounts: a refusal means the role changed
+        if (refused) void refreshUser()
+        setAccounts(null)
+        setFailed({
+          text: readFailText(e, 'Service accounts aren’t shown: your role can’t read accounts.', 'Couldn’t load service accounts'),
+          refused,
+        })
+      })
+  }, [refreshUser])
   // also reloads when an act here or in the accounts table changes an account
   useEffect(load, [load, stamp])
 
@@ -83,7 +93,15 @@ export default function ServiceAccountsCard({
     const r = roles.find((x) => x.role_id === roleId)
     return !r || Object.keys(r.permissions).every((k) => !r.permissions[k] || !known.has(k) || hasPermission(k))
   }
-  const assignable = roles.filter((r) => !r.reserved)
+  // the server gives a service account only a role the caller covers, and audit.read only with audit.forward
+  const auditBlocked = (r: Role) => !!r.permissions['audit.read'] && !hasPermission('audit.forward')
+  const assignable = roles.filter((r) => !r.reserved && covers(r.role_id) && !auditBlocked(r))
+  const leftOutLine = [
+    roles.some((r) => !r.reserved && !covers(r.role_id)) && ROLES_LEFT_OUT,
+    roles.some((r) => !r.reserved && covers(r.role_id) && auditBlocked(r)) && AUDIT_TO_MACHINE,
+  ]
+    .filter(Boolean)
+    .join(' ')
   const roleOptions = assignable.map((r) => ({ value: r.role_id, label: roleLabel(r) }))
   const personOptions = people.map((p) => ({
     value: p.user_id,
@@ -110,7 +128,7 @@ export default function ServiceAccountsCard({
       setCreating(false)
       onChanged()
     } catch (e) {
-      if (!stepUpDetailOf(e)) setError(errText(e, 'Could not create the service account'))
+      if (!stepUpDetailOf(e)) setError(failText(e, 'Could not create the service account'))
     } finally {
       setSaving(false)
     }
@@ -126,7 +144,7 @@ export default function ServiceAccountsCard({
       setReassign(null)
       onChanged()
     } catch (e) {
-      if (!stepUpDetailOf(e)) setError(errText(e, 'Could not reassign'))
+      if (!stepUpDetailOf(e)) setError(failText(e, 'Could not reassign'))
     } finally {
       setSaving(false)
     }
@@ -144,22 +162,25 @@ export default function ServiceAccountsCard({
             <button className="btn ghost" onClick={load}>
               <Icon name="refresh" /> Refresh
             </button>
-            {canWrite && (
-              <button className="btn primary" disabled={!roles.length} onClick={openCreate}>
+            {may.create && assignable.length > 0 && (
+              <button className="btn primary" onClick={openCreate}>
                 <Icon name="plus" /> Add service account
               </button>
             )}
           </>
         }
       >
+        {may.create && roles.length > 0 && assignable.length === 0 && (
+          <p className="text-xs text-tx-3 mb-3">No role can be given here. {leftOutLine}</p>
+        )}
         {accounts === null ? (
           failed ? (
             <EmptyState
               compact
               error
               icon="alert"
-              title="Couldn’t load service accounts"
-              primary={{ label: 'Retry', onClick: load, icon: 'refresh' }}
+              title={failed.text}
+              primary={failed.refused ? undefined : { label: 'Retry', onClick: load, icon: 'refresh' }}
             />
           ) : (
             <EmptyState compact loading icon="link" title="Loading service accounts…" />
@@ -222,10 +243,11 @@ export default function ServiceAccountsCard({
                       {(() => {
                         if (a.managed_by_medic) return null
                         // Tokens stays on the row; the rest share one ⋯ menu, as in the accounts table, so the table fits its card
-                        const active = canWrite && a.status === 'active'
+                        // the server refuses an act on an account whose role grants what the caller lacks
                         const ok = covers(a.role_id)
+                        const active = ok && a.status === 'active'
                         const items: RowItem[] = []
-                        if (active) {
+                        if (active && may.reassign) {
                           items.push({
                             label: 'Reassign',
                             icon: 'edit',
@@ -236,18 +258,19 @@ export default function ServiceAccountsCard({
                             },
                           })
                         }
-                        if (canWrite && ok && (a.status === 'active' || a.status === 'locked')) {
+                        if (may.deactivate && ok && (a.status === 'active' || a.status === 'locked')) {
                           items.push({ label: 'Deactivate', icon: 'pause', onSelect: () => setAct({ user: a, act: 'deactivate' }) })
                         }
-                        if (canWrite && ok && a.status === 'deactivated') {
+                        if (may.reactivate && ok && a.status === 'deactivated') {
                           items.push({ label: 'Reactivate', icon: 'play', onSelect: () => setAct({ user: a, act: 'reactivate' }) })
                         }
-                        if (canDelete && ok && ['active', 'locked', 'deactivated'].includes(a.status)) {
+                        if (may.remove && ok && ['active', 'locked', 'deactivated'].includes(a.status)) {
                           items.push({ label: 'Delete', icon: 'trash', onSelect: () => setAct({ user: a, act: 'delete' }) })
                         }
                         return (
                           <div className="inline-flex gap-1.5">
-                            {active && (
+                            {/* /api/tokens checks this inline, for another's account: the person's own holding */}
+                            {active && hasPermission('users.write') && (
                               <button className="btn ghost" onClick={() => setTokensOf(tokensOf?.user_id === a.user_id ? null : a)}>
                                 <Icon name="link" size={14} /> Tokens
                               </button>
@@ -282,7 +305,7 @@ export default function ServiceAccountsCard({
                 onChange={(e) => setForm({ ...form, purpose: e.target.value })}
               />
             </Field>
-            <Field label="Role" hint="A role holding audit.read needs you to hold audit.forward.">
+            <Field label="Role" hint={leftOutLine || undefined}>
               <Select
                 value={form.role_id}
                 options={roleOptions}

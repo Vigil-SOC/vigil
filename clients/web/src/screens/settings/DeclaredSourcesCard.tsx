@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import { useAuth } from '../../contexts/AuthContext'
 import { configApi, type DeclaredSource, type DeclaredSources, type IntegrationHealthSource } from '../../services/api'
 import { errorText } from '../../shared/errorText'
+import { AccessNote, needs, readFailure, useWriteFailure } from './access'
 import { LevelBadge } from '../../shared/LevelBadge'
 import { ConfirmDialog, PasswordInput, SettingsCard } from '../../shared/ui'
 import ConsoleSourceForm from './ConsoleSourceForm'
@@ -73,13 +74,16 @@ function Connection({ row, failed }: { row?: IntegrationHealthSource; failed: bo
 function Credentials({ source, canWrite, saving, onSave, note = MOVE_NOTE }: {
   source: DeclaredSource
   note?: string
-  /** integrations.write: POST /api/config/integrations answers 403 without it */
+  /** can('post /api/config/integrations'): the save's route */
   canWrite: boolean
   saving: boolean
-  onSave: (values: Record<string, string>) => Promise<boolean>
+  /** true when saved; a string when refused for a missing permission */
+  onSave: (values: Record<string, string>) => Promise<boolean | string>
 }) {
   const [values, setValues] = useState<Record<string, string>>({})
-  const editable = canWrite && source.status === 'accepted' ? source.credentials.filter((c) => c.from !== 'environment') : []
+  // a save refused for a missing permission keeps the form, without its Save, so nothing typed vanishes
+  const [refused, setRefused] = useState<string | null>(null)
+  const editable = (canWrite || refused) && source.status === 'accepted' ? source.credentials.filter((c) => c.from !== 'environment') : []
   const entered = Object.fromEntries(Object.entries(values).filter(([, v]) => v))
   if (!source.credentials.length) return <div className="src-meta">No credentials declared.</div>
   return (
@@ -103,7 +107,10 @@ function Credentials({ source, canWrite, saving, onSave, note = MOVE_NOTE }: {
           className="flex flex-col gap-2"
           onSubmit={(e) => {
             e.preventDefault()
-            void onSave(entered).then((ok) => ok && setValues({}))
+            void onSave(entered).then((ok) => {
+              if (ok === true) setValues({})
+              else if (ok) setRefused(ok)
+            })
           }}
         >
           <div className="src-fields">
@@ -120,10 +127,16 @@ function Credentials({ source, canWrite, saving, onSave, note = MOVE_NOTE }: {
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <button className="btn" type="submit" disabled={saving || !Object.keys(entered).length}>
-              {saving ? 'Saving…' : 'Save credentials'}
-            </button>
-            {note && <span className="src-meta">{note}</span>}
+            {refused ? (
+              <span className="src-meta" role="alert">{refused}</span>
+            ) : (
+              <>
+                <button className="btn" type="submit" disabled={saving || !Object.keys(entered).length}>
+                  {saving ? 'Saving…' : 'Save credentials'}
+                </button>
+                {note && <span className="src-meta">{note}</span>}
+              </>
+            )}
           </div>
         </form>
       )}
@@ -151,7 +164,7 @@ export default function DeclaredSourcesCard({
   oauthOutcome?: OAuthOutcome | null
 }) {
   const [view, setView] = useState<DeclaredSources | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -159,9 +172,14 @@ export default function DeclaredSourcesCard({
   // console sources: the open form (a name, or '' for a new one) and the one asked to remove
   const [editingName, setEditing] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
-  const { hasPermission } = useAuth()
-  const canAccept = hasPermission('integrations.install')
-  const canWrite = hasPermission('integrations.write')
+  const { can, hasPermission } = useAuth()
+  const writeFailure = useWriteFailure()
+  // Accept and a console source's add or edit check integrations.install in the route's body, where the table can't see it.
+  const install = hasPermission('integrations.install')
+  const canAccept = can('post /api/config/sources/accept') && install
+  const canPut = can('put /api/config/sources/{name}') && install
+  const canSaveCreds = can('post /api/config/integrations')
+  const canRemove = can('delete /api/config/sources/{name}')
 
   useEffect(() => {
     let cancelled = false
@@ -170,9 +188,9 @@ export default function DeclaredSourcesCard({
       .then((res) => {
         if (cancelled) return
         setView(res.data)
-        setFailed(false)
+        setFailed(null)
       })
-      .catch(() => !cancelled && setFailed(true))
+      .catch((e) => !cancelled && setFailed(readFailure(e, 'Declared sources are not shown: your role can’t read them.', 'Could not load declared sources.').text))
     return () => {
       cancelled = true
     }
@@ -184,7 +202,7 @@ export default function DeclaredSourcesCard({
   if (failed || !view) {
     return (
       <SettingsCard title={title} desc={desc} wide>
-        <p className="text-sm text-tx-2">{failed ? 'Could not load declared sources.' : 'Loading declared sources…'}</p>
+        <p className="text-sm text-tx-2">{failed ?? 'Loading declared sources…'}</p>
       </SettingsCard>
     )
   }
@@ -206,7 +224,7 @@ export default function DeclaredSourcesCard({
         const moved = (e as { response?: { status?: number } })?.response?.status === 409
         notify('err', moved
           ? `Nothing was accepted: ${errorText(e, 'the declared sources changed')}. The card now shows the current revision.`
-          : errorText(e, 'The pending sources were not accepted.'))
+          : writeFailure(e, 'Your role can no longer accept sources.', 'The pending sources were not accepted.').text)
         // re-read, never retry: the person reviews what is there now
         if (moved) setReloadKey((k) => k + 1)
       })
@@ -231,8 +249,9 @@ export default function DeclaredSourcesCard({
       notify('ok', `${source.name}: credentials saved. It connects on its next attempt.`)
       return true
     } catch (e) {
-      notify('err', errorText(e, `${source.name}: credentials were not saved.`))
-      return false
+      const { text, refused } = writeFailure(e, `Your role can no longer enter credentials; ${source.name}’s were not saved.`, `${source.name}: credentials were not saved.`)
+      notify('err', text)
+      return refused ? text : false
     } finally {
       setSaving(null)
     }
@@ -248,7 +267,7 @@ export default function DeclaredSourcesCard({
         notify('ok', `${removing}: removed, with its tool classes and stored credentials.`)
         onChanged()
       })
-      .catch((e) => notify('err', errorText(e, `${removing} was not removed.`)))
+      .catch((e) => notify('err', writeFailure(e, 'Your role can no longer remove sources.', `${removing} was not removed.`).text))
       .finally(() => {
         setBusy(false)
         setRemoving(null)
@@ -281,7 +300,7 @@ export default function DeclaredSourcesCard({
         desc={CONSOLE_DESC}
         wide
         actions={
-          canAccept && editing === null && (
+          canPut && editing === null && (
             <button className="btn" onClick={() => setEditing('')}>
               Add source
             </button>
@@ -298,12 +317,12 @@ export default function DeclaredSourcesCard({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="mono text-tx">{s.name}</span>
                   <span className="grow" />
-                  {canAccept && editing === null && (
+                  {canPut && editing === null && (
                     <button className="btn ghost" onClick={() => setEditing(s.name)}>
                       Edit
                     </button>
                   )}
-                  {canWrite && (
+                  {canRemove && (
                     <button className="btn ghost" onClick={() => setRemoving(s.name)}>
                       Remove
                     </button>
@@ -326,7 +345,7 @@ export default function DeclaredSourcesCard({
                   )}
                   <dt>Credentials</dt>
                   <dd>
-                    <Credentials source={s} canWrite={canWrite} saving={saving === s.name} onSave={(v) => save(s, v)} note="" />
+                    <Credentials source={s} canWrite={canSaveCreds} saving={saving === s.name} onSave={(v) => save(s, v)} note="" />
                   </dd>
                   {signIn(s)}
                 </dl>
@@ -336,6 +355,14 @@ export default function DeclaredSourcesCard({
         </div>
         {view.sources.length === 0 && editing === null && (
           <p className="text-sm text-tx-3">No remote MCP source is added yet.</p>
+        )}
+        {(!canPut || !canSaveCreds || !canRemove) && (
+          <AccessNote>
+            {needs([
+              !canPut && 'Adding or editing a source takes access to install integrations',
+              (!canSaveCreds || !canRemove) && 'entering credentials or removing a source takes access to change integrations',
+            ])}
+          </AccessNote>
         )}
         <ConfirmDialog
           open={removing !== null}
@@ -434,7 +461,7 @@ export default function DeclaredSourcesCard({
                 )}
                 <dt>Credentials</dt>
                 <dd>
-                  <Credentials source={s} canWrite={canWrite} saving={saving === s.name} onSave={(v) => save(s, v)} />
+                  <Credentials source={s} canWrite={canSaveCreds} saving={saving === s.name} onSave={(v) => save(s, v)} />
                 </dd>
                 {signIn(s)}
               </dl>
@@ -442,6 +469,14 @@ export default function DeclaredSourcesCard({
             </div>
           ))}
         </div>
+      )}
+      {(!canAccept || !canSaveCreds) && view.sources.length > 0 && (
+        <AccessNote>
+          {needs([
+            !canAccept && 'Accepting a source takes access to install integrations',
+            !canSaveCreds && 'entering its credentials takes access to change integrations',
+          ])}
+        </AccessNote>
       )}
       <ConfirmDialog
         open={asking}

@@ -2195,6 +2195,9 @@ select.vg-side-input {
   background: transparent; border-color: var(--ln1); color: var(--tx0); caret-color: var(--tx0); outline: none;
 }
 .vg-ab-instr-input:focus { border-color: var(--ac); }
+/* read only: the mirror is the text, with no box to type in */
+.vg-ab-instr.ro .vg-ab-instr-mirror { min-height: 0; color: var(--tx0); border-color: var(--ln1); }
+.vg-ab-instr.ro .vg-ab-instr-mirror mark { color: inherit; }
 .vg-ab-para {
   margin: 0; padding: 8px 10px; border-left: 2px solid var(--ac); border-radius: 0 10px 10px 0;
   background: var(--bg2); color: var(--tx1); font-size: 12px; line-height: 1.5;
