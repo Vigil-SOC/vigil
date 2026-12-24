@@ -22,7 +22,7 @@ from core.cases.agent_closure import (
     run_agent,
 )
 from core.exceptions import CaseBusy, CaseClosed, NotFoundError
-from core.storage import case_trail_hook
+from core.storage import case_seal_hook, case_trail_hook
 from core.storage.case_trail_hook import TrailWriteError  # noqa: F401 - its home
 
 COMMENT = "case.comment"
@@ -401,4 +401,20 @@ def append_approval(
 
 
 # The case row's writes (core/storage/service.py) append through this module.
+def seal_caller() -> str:
+    """Who is asking, for the seal on a closed case (#6967)."""
+    from core.cases.agent_closure import seal_caller as caller
+
+    return caller()
+
+
+def standing_close(session, case_id: str) -> dict[str, Any]:
+    """The close that stands on ``case_id``, as the closure banner names it."""
+    from core.cases.case_state import closure_view
+    from core.storage.models import CaseClosureInfo
+
+    return closure_view(session.get(CaseClosureInfo, case_id)) or {}
+
+
 case_trail_hook.install(sys.modules[__name__])
+case_seal_hook.install(sys.modules[__name__])

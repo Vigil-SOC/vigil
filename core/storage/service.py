@@ -40,7 +40,7 @@ from sqlalchemy.orm import lazyload, noload, selectinload
 
 from core.config import is_demo_mode
 from core.exceptions import CaseBusy, CaseClosed, TeamRefused, default_on_error
-from core.storage import case_read_hook, case_trail_hook
+from core.storage import case_read_hook, case_seal_hook, case_trail_hook
 from core.storage.call_bodies import clear_finding_bodies
 from core.storage.case_insert import insert_case
 from core.storage.case_repository import CASE_FINDING_IDS_ONLY, CaseRepository
@@ -635,7 +635,13 @@ def case_for_write(session, case_id: str, *, wait: bool = False, write: str = ED
         )
     if not case or not case_read_hook.may_read(case):
         return None
-    _seal(session, case_id, case.status, write, lambda: _standing_close(session, case))
+    _seal(
+        session,
+        case_id,
+        case.status,
+        write,
+        lambda: case_seal_hook.standing_close(session, case_id),
+    )
     return case
 
 
@@ -657,16 +663,14 @@ def _seal(session, case_id: str, status, write: str, standing) -> None:
     # Closed when first taken and still: a reopen earlier in it unseals it.
     if first != "closed" or status != "closed" or write == OPEN:
         return
-    from core.cases.agent_closure import SEAL_OUTSIDE, SEAL_PERSON, seal_caller
-
-    caller = seal_caller()
+    caller = case_seal_hook.seal_caller()
     # API tokens and outside /mcp clients until the next major version (D14).
-    if caller == SEAL_OUTSIDE:
+    if caller == "outside":
         if write != DECISION and session is not None:
             mark = after_close_mark(_parsed(standing().get("closed_at")))
             session.info.setdefault(LANDED_AFTER_CLOSE, {})[case_id] = mark
         return
-    if caller == SEAL_PERSON and write in (COMMENT, DECISION):
+    if caller == "person" and write in (COMMENT, DECISION):
         return
     close = standing()
     raise CaseClosed(
@@ -680,12 +684,6 @@ def _seal(session, case_id: str, status, write: str, standing) -> None:
 def seal_demo_case(case: Dict[str, Any], write: str = EDIT) -> None:
     """The seal on an in-memory demo case a write reaches without the gate."""
     _seal(None, case.get("case_id") or "", case.get("status"), write, lambda: case)
-
-
-def _standing_close(session, case: Case) -> Dict[str, Any]:
-    from core.cases.case_state import closure_view
-
-    return closure_view(session.get(CaseClosureInfo, case.case_id)) or {}
 
 
 def _parsed(at: Any) -> Optional[datetime]:
