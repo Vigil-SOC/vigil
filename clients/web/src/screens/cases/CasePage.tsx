@@ -102,7 +102,7 @@ import {
   integrationsHref,
 } from './caseFold'
 import './cases.css'
-import { type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
+import { CLOSURE_CATEGORIES, type CaseClosureView, type CaseInvestigationRef, type CaseLinkedFinding, type Phase } from './useCases'
 import { caseLabel } from '../../shared/caseLabel'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 
@@ -1503,6 +1503,8 @@ export function CasePage({
   // Reopen asks why first (#7003): null until Reopen is pressed; the refusal shows at the field.
   const [reopenWhy, setReopenWhy] = useState<string | null>(null)
   const [reopenWhyErr, setReopenWhyErr] = useState('')
+  // A person's conclusion stays on the reopened case unless the reopener says it no longer holds (#7004).
+  const [noLongerHolds, setNoLongerHolds] = useState(false)
   // Agree or Reopen refused because the case moved since it was shown; `again` resends without the comparison.
   const [moved, setMoved] = useState<{ lead: string; conflicts: CaseConflict[]; again: () => void } | null>(null)
   const [needsItems, setNeedsItems] = useState<NeedsYouItem[]>([])
@@ -1592,6 +1594,7 @@ export function CasePage({
     setReopenStale('')
     setReopenWhy(null)
     setReopenWhyErr('')
+    setNoLongerHolds(false)
     setMoved(null)
     setChip('all')
     setRunFilter(openRun ?? null)
@@ -2037,6 +2040,7 @@ export function CasePage({
     setAssessed(null)
     setReopenOwner(null)
     setReopenWhy(null)
+    setNoLongerHolds(false)
     onChanged()
   }
   // "Reopen and save" after a refused change (#6968): this Reopen; the refused write is sent again after it.
@@ -2065,6 +2069,7 @@ export function CasePage({
     const sent: Schema<'CaseUpdate'> = body ?? {
       status: 'open',
       reason: why,
+      ...(noLongerHolds && closure?.person_conclusion ? { conclusion_no_longer_holds: true } : {}),
       ...(owner !== storedOwner ? { assignee: owner } : {}),
       expected: seenClose,
     }
@@ -2448,9 +2453,16 @@ export function CasePage({
                           error={reopenWhyErr}
                           busy={busy}
                           label="Reopen"
-                          onCancel={() => { setReopenWhy(null); setReopenWhyErr('') }}
+                          onCancel={() => { setReopenWhy(null); setReopenWhyErr(''); setNoLongerHolds(false) }}
                           onSubmit={() => void reopen()}
-                        />
+                        >
+                          {closure?.person_conclusion && (
+                            <label className="case-reopen-holds">
+                              <input type="checkbox" checked={noLongerHolds} onChange={(e) => setNoLongerHolds(e.target.checked)} disabled={busy} />
+                              <span>The conclusion no longer holds: clear {CLOSURE_CATEGORIES.find((item) => item.value === closure.closure_category)?.label ?? closure.closure_category}, by {closure.closed_by}. Unticked, it stays on the reopened case.</span>
+                            </label>
+                          )}
+                        </ReopenPanel>
                       )}
                       {reopenStale && <OwnerFix owner={reopenStale} canChange={canAssign} onAssignToMe={member ? onClaim : undefined} />}
                     </div>
@@ -2466,6 +2478,14 @@ export function CasePage({
               <>
                 {needsBlock}
                 {containBlock}
+                {closure?.person_conclusion && (
+                  // Kept through a reopen (#7004): a person's conclusion stands on the open case.
+                  <section className="case-closed" aria-label="Conclusion that stands">
+                    <span className="case-closed-line">Conclusion that stands · {closedLine(closure)}</span>
+                    <p className="case-closed-verdict">{closure.verdict || 'No reason given'}</p>
+                    {closure.verdict && reasonSource(closure) && <span className="case-closed-line">{reasonSource(closure)}</span>}
+                  </section>
+                )}
                 {verdict && <VerdictBlock verdict={verdict} card />}
                 {startedCard}
                 {running && <NowCard fold={fold} phase={foldPhase} watch={watch} />}

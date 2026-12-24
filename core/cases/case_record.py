@@ -642,6 +642,15 @@ def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
         else:
             who = "a person" if closed_by_person(was.get("channel")) else "an agent"
             replaced = f"Replaced {who}'s {category}"
+    # #7004: a person's conclusion kept through a close or a reopen.
+    stood = payload.get("stood")
+    if isinstance(stood, Mapping):
+        category = str(stood.get("category") or "conclusion").replace("_", " ")
+        replaced = f"Did not stand: a person's {category} stands"
+    if payload.get("conclusion_kept") is True:
+        replaced = "A person's conclusion was kept"
+    elif payload.get("conclusion_kept") is False:
+        replaced = "A person's conclusion no longer holds"
     return _join(text, reason, _authority(payload), replaced)
 
 

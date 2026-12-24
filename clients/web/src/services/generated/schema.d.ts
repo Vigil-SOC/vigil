@@ -14038,6 +14038,7 @@ export interface components {
         /** CaseCloseResponse */
         CaseCloseResponse: {
             closure: components["schemas"]["CaseClosureInfoSchema"];
+            standing_conclusion?: components["schemas"]["StandingConclusion"] | null;
             /** Success */
             success: boolean;
         };
@@ -14127,6 +14128,11 @@ export interface components {
             closure_category: string;
             /** False Positive Cause */
             false_positive_cause?: string | null;
+            /**
+             * Person Conclusion
+             * @default false
+             */
+            person_conclusion: boolean;
             /**
              * Verdict
              * @default
@@ -15484,6 +15490,11 @@ export interface components {
         CaseUpdate: {
             /** Assignee */
             assignee?: string | null;
+            /**
+             * Conclusion No Longer Holds
+             * @description On a reopen by a person: their conclusion no longer holds, so it is cleared. Otherwise a person's conclusion stays on the reopened case. Not read from anyone but a person (#7004).
+             */
+            conclusion_no_longer_holds?: boolean | null;
             /** Description */
             description?: string | null;
             expected?: components["schemas"]["CaseExpected"] | null;
@@ -15501,12 +15512,14 @@ export interface components {
         /**
          * CaseUpdateResponse
          * @description A case edit. ``reason_note`` says a sent reason was not recorded, and why.
+         *     ``standing_conclusion`` is a person's conclusion this reopen kept (#7004).
          */
         CaseUpdateResponse: {
             /** After Close */
             after_close?: string | null;
             /** Reason Note */
             reason_note?: string | null;
+            standing_conclusion?: components["schemas"]["StandingConclusion"] | null;
             /** Success */
             success: boolean;
         };
@@ -23416,6 +23429,16 @@ export interface components {
             current: components["schemas"]["PolicyOut"];
             /** Detail */
             detail: string;
+        };
+        /**
+         * StandingConclusion
+         * @description A person's conclusion that stands on the case in place of the caller's (#7004).
+         */
+        StandingConclusion: {
+            /** Closed By */
+            closed_by: string;
+            /** Closure Category */
+            closure_category: string;
         };
         /** StartBody */
         StartBody: {

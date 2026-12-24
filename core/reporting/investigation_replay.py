@@ -671,9 +671,15 @@ def compare_results(db: Session, result_ids: list[int]) -> dict[str, Any]:
     categories = (
         dict(
             db.execute(
-                select(CaseClosureInfo.case_id, CaseClosureInfo.closure_category)
-                .join(Case, Case.case_id == CaseClosureInfo.case_id)
-                .where(CaseClosureInfo.case_id.in_(named), case_read_clause())
+                select(CaseClosureInfo.case_id, CaseClosureInfo.closure_category).join(
+                    Case, Case.case_id == CaseClosureInfo.case_id
+                )
+                # A reopen may keep a person's category (#7004): closed only.
+                .where(
+                    CaseClosureInfo.case_id.in_(named),
+                    Case.status == "closed",
+                    case_read_clause(),
+                )
             ).all()
         )
         if named

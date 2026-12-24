@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { casesApi } from '../../services/api'
 import { REOPEN_REASON_REQUIRED } from '../../shared/demoMode'
 import { ReopenReasonField } from '../../shared/reopenReason'
@@ -25,7 +25,7 @@ export function refusedBy(error: unknown, again?: () => void): Refused | null {
 }
 
 /** The one Reopen dialog: why, then Cancel or the reopen (#7003). */
-export function ReopenPanel({ value, onChange, error, busy, label, onCancel, onSubmit }: {
+export function ReopenPanel({ value, onChange, error, busy, label, onCancel, onSubmit, children }: {
   value: string
   onChange: (value: string) => void
   error?: string
@@ -33,10 +33,13 @@ export function ReopenPanel({ value, onChange, error, busy, label, onCancel, onS
   label: string
   onCancel: () => void
   onSubmit: () => void
+  /** Shown between the reason and the buttons. */
+  children?: ReactNode
 }) {
   return (
     <div className="case-reopen-why">
       <ReopenReasonField value={value} onChange={onChange} error={error} autoFocus />
+      {children}
       <div className="case-actions">
         <button type="button" className="btn ghost" onClick={onCancel} disabled={busy}>Cancel</button>
         <button type="button" className="btn" onClick={onSubmit} disabled={busy}>{label}</button>

@@ -112,6 +112,31 @@ def close_channel() -> str:
     return CHANNEL_AGENT
 
 
+def closer_is_person() -> bool:
+    """A person is behind this close or reopen: the console cookie, or the
+    dev-mode bypass (stored as ``agent``; see ``person_concluded``) (#7004)."""
+    if close_channel() == CHANNEL_COOKIE:
+        return True
+    if _bound_channel.get() is not None or current_caller():
+        return False
+    from core.auth.tool_principal import current_claims
+    from core.config import get_settings
+
+    if current_claims() is not None or not get_settings().dev_mode:
+        return False
+    from core.auth.current_user import dev_principal
+
+    return dev_principal.get() is not None
+
+
+def own_agent(run_id: Optional[str] = None) -> bool:
+    """Vigil's own agent: a run's or console chat's signed claims, or a run's
+    own close after it ended (``run_id``). An /mcp client or API token is not."""
+    from core.auth.tool_principal import current_claims
+
+    return run_id is not None or current_claims() is not None
+
+
 # Who the closed-case seal holds for (#6967, epic D11, D29).
 SEAL_OUTSIDE = "outside"
 SEAL_PERSON = "person"
@@ -318,6 +343,7 @@ def record_close(
     channel: Optional[str] = None,
     reason: Optional[str] = None,
     replaces: Optional[dict] = None,
+    stood: Optional[dict] = None,
     run_id: Optional[str] = None,
     no_conclusion: bool = False,
     authority: Optional[dict] = None,
@@ -338,7 +364,9 @@ def record_close(
     time), never a name. A model close records its ``authority``: the workflow
     and its tier or the fleet setting, with the run (``close_authority``).
     ``run_id`` is a run's own close; otherwise the bound run's.
-    ``no_conclusion`` marks a case created closed.
+    ``no_conclusion`` marks a case created closed. ``stood`` is a person's
+    conclusion that stood over this close's ``category`` (#7004), in the shape
+    of ``replaces``.
     """
     from core.cases import case_alarm
 
@@ -374,6 +402,8 @@ def record_close(
     payload["reason_given"] = reason is not None
     if replaces:
         payload["replaces"] = replaces
+    if stood:
+        payload["stood"] = stood
     if no_conclusion:
         payload["no_conclusion"] = True
     if by_model and authority:

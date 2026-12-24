@@ -86,7 +86,7 @@ from sqlalchemy.orm import Session
 
 from core.cases.closure import PERSON_CHANNELS, ClosureCategory, closure_says_real
 from core.shared_facts import RUN_OUTCOMES, STOP_CAUSE_PROPS, STOP_CAUSES
-from core.storage.models import Finding
+from core.storage.models import Case, Finding
 from core.storage.models.base import case_findings
 from core.storage.models.case_entities import CaseClosureInfo
 from core.storage.models.workflow import Investigation, WorkflowRun
@@ -366,6 +366,9 @@ def _closed_real(case_id, after):
         CaseClosureInfo.close_channel.in_(PERSON_CHANNELS),
         CaseClosureInfo.closure_category.in_(_REAL),
         CaseClosureInfo.closed_at >= after,
+        # A reopen may keep a person's category (#7004): closed cases only.
+        Case.case_id == CaseClosureInfo.case_id,
+        Case.status == "closed",
     )
 
 

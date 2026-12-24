@@ -61,10 +61,20 @@ CLOSED_RESPONSE: dict = {
 }
 
 
+class StandingConclusion(BaseModel):
+    """A person's conclusion that stands on the case in place of the caller's (#7004)."""
+
+    closure_category: str
+    # Who made it, as the case page names them.
+    closed_by: str
+
+
 class CaseUpdateResponse(CaseSuccessResponse):
-    """A case edit. ``reason_note`` says a sent reason was not recorded, and why."""
+    """A case edit. ``reason_note`` says a sent reason was not recorded, and why.
+    ``standing_conclusion`` is a person's conclusion this reopen kept (#7004)."""
 
     reason_note: Optional[str] = None
+    standing_conclusion: Optional[StandingConclusion] = None
 
 
 class CaseHeldImportsResponse(BaseModel):
@@ -85,6 +95,9 @@ class CaseClosureView(BaseModel):
     # Who gave it, and ``given``, ``none`` or ``before`` (may be from an earlier close).
     verdict_by: str = ""
     verdict_state: str = "none"
+    # A person's conclusion: it stands through a reopen until a person says it
+    # no longer holds, so an open case may carry it (#7004).
+    person_conclusion: bool = False
 
 
 class CaseFieldConflict(BaseModel):
@@ -486,6 +499,8 @@ class ClosureDispositionsResponse(BaseModel):
 class CaseCloseResponse(BaseModel):
     success: bool
     closure: CaseClosureInfoSchema
+    # Set when this close's conclusion did not stand: a person's stands (#7004).
+    standing_conclusion: Optional[StandingConclusion] = None
 
 
 class CaseEscalationsResponse(BaseModel):

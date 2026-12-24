@@ -1662,6 +1662,11 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
     if said := _status_held(case_id, run_id):
         _left_open_by_person(case_id, run_id, disposition, said, None)
         return
+    # A person's conclusion stands and this one differs (#7004): no agent is
+    # left to read a refusal, so the case stays open and says why.
+    if stands := _conclusion_held(case_id, category):
+        _left_open_by_conclusion(case_id, run_id, disposition, stands, None)
+        return
     # Scored whatever the tier (#5275); the workflow's bar reads it last (#5276).
     step_score = safe_score(step, case_id, update.standing())
     quoted = quote(step_score)
@@ -1796,6 +1801,49 @@ def _status_held(case_id: str, run_id: str) -> Optional[Dict[str, Any]]:
     return held.get("status")
 
 
+def _conclusion_held(
+    case_id: str, category: ClosureCategory
+) -> Optional[Dict[str, Any]]:
+    """A person's conclusion standing on the case that this close's differs
+    from; None when none, or unread: the close checks again under the lock."""
+    from core.cases.agent_closure import service_session
+    from core.cases.case_workflow_service import standing_conclusion
+
+    try:
+        with service_session() as session:
+            stands = standing_conclusion(session, case_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("could not read the conclusion of case %s", case_id)
+        return None
+    if stands and stands["closure_category"] != category.value:
+        return stands
+    return None
+
+
+def _left_open_by_conclusion(
+    case_id: str,
+    run_id: str,
+    disposition: str,
+    stands: Dict[str, Any],
+    quoted: Optional[Dict[str, Any]],
+) -> None:
+    standing = stands["closure_category"].replace("_", " ")
+    _add_activity(
+        case_id,
+        "agent_run_left_open",
+        f"Left open for a person: the investigation concluded {disposition}, "
+        f"and a person's conclusion stands: {standing}, by {stands['closed_by']}",
+        {
+            "run_id": run_id,
+            "disposition": disposition,
+            "closure_category": CLOSES[disposition][0].value,
+            "reason": "a person's conclusion stands",
+            "standing_conclusion": stands,
+            "step_score": quoted,
+        },
+    )
+
+
 def _left_open_by_person(
     case_id: str,
     run_id: str,
@@ -1834,10 +1882,12 @@ def _close_by_run(
     from core.cases import person_edits
     from core.cases.agent_closure import service_session
     from core.cases.case_workflow_service import CaseWorkflowService
+    from core.cases.closure import ConclusionStands
     from core.storage.models import Case
     from core.storage.service import OPEN, case_for_write
 
     category, cause, _, _ = CLOSES[disposition]
+    stood: Optional[Dict[str, Any]] = None
     with service_session() as session:
         # A closed case is left as it stands, below: not refused, not retried.
         case = case_for_write(session, case_id, write=OPEN)
@@ -1847,33 +1897,41 @@ def _close_by_run(
         # A person set the status since the run began: theirs stands (#6966).
         held = person_edits.refused(session, case, run_id, {"status": "closed"})
         if not held:
-            # A cause only where the disposition names one; omitted, it stores null.
-            CaseWorkflowService().close_case(
-                session,
-                case_id,
-                closure_category=category,
-                closed_by=run_id,
-                closure_notes=notes,
-                by_model=True,
-                run_id=run_id,
-                step_score=quoted,
-                **({"false_positive_cause": cause.value} if cause else {}),
-            )
-            # In the close's own transaction: an entry of the close, not after it.
-            _add_activity(
-                case_id,
-                "agent_run_closed",
-                closed_text,
-                {
-                    "run_id": run_id,
-                    "disposition": disposition,
-                    "closure_category": category.value,
-                    "false_positive_cause": cause.value if cause else None,
-                    "step_score": quoted,
-                    **details,
-                },
-                session=session,
-            )
+            try:
+                # A cause only where the disposition names one; omitted, it stores null.
+                CaseWorkflowService().close_case(
+                    session,
+                    case_id,
+                    closure_category=category,
+                    closed_by=run_id,
+                    closure_notes=notes,
+                    by_model=True,
+                    run_id=run_id,
+                    step_score=quoted,
+                    **({"false_positive_cause": cause.value} if cause else {}),
+                )
+            except ConclusionStands as exc:
+                # A person's differing conclusion stands (#7004): nothing written.
+                stood = {"closure_category": exc.category, "closed_by": exc.author}
+            else:
+                # In the close's own transaction: an entry of the close, not after it.
+                _add_activity(
+                    case_id,
+                    "agent_run_closed",
+                    closed_text,
+                    {
+                        "run_id": run_id,
+                        "disposition": disposition,
+                        "closure_category": category.value,
+                        "false_positive_cause": cause.value if cause else None,
+                        "step_score": quoted,
+                        **details,
+                    },
+                    session=session,
+                )
+    if stood:
+        _left_open_by_conclusion(case_id, run_id, disposition, stood, quoted)
+        return False
     if held:
         _left_open_by_person(case_id, run_id, disposition, held["status"], quoted)
         return False
