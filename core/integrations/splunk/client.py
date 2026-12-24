@@ -320,6 +320,7 @@ class SplunkService:
         password: str,
         verify_ssl: bool = True,
         ca_cert_path: Optional[str] = None,
+        integration_id: str = "splunk",
     ):
         """
         Initialize Splunk service.
@@ -331,12 +332,14 @@ class SplunkService:
             verify_ssl: Whether to verify SSL certificates (default: True)
             ca_cert_path: PEM trusted for this client only, instead of the
                 default store (ignored when verify_ssl is False)
+            integration_id: whose saved proxy to use (an instance's, #5353)
         """
         self.server_url = server_url.rstrip("/")
         self.username = username
         self.password = password
         self.verify_ssl = verify_ssl
         self.ca_cert_path = ca_cert_path or None
+        self.integration_id = integration_id
         self._session: Optional[httpx.Client] = None
         self.session_key: Optional[str] = None
 
@@ -348,7 +351,7 @@ class SplunkService:
         if self._session is None:
             self._session = httpx.Client(
                 verify=tls_verify(self.verify_ssl, self.ca_cert_path),
-                proxy=integration_proxy("splunk"),
+                proxy=integration_proxy(self.integration_id),
                 timeout=DEFAULT_TIMEOUT,
                 follow_redirects=_FOLLOW_REDIRECTS,
                 # Checked on every hop, so a redirect cannot reach a refused address.
