@@ -256,6 +256,19 @@ def _sla_assign(p: Mapping[str, Any]) -> str:
     return f"Assigned SLA policy {policy}" if policy else "Assigned an SLA policy"
 
 
+def _settle(p: Mapping[str, Any]) -> str:
+    kind = (
+        p.get("kind") if p.get("kind") in ("recommendation", "approval") else "action"
+    )
+    # An ask that found its case already closed (#6965), not one the close settled.
+    if p.get("arrived_after_close"):
+        article = "an" if kind[0] in "aeiou" else "a"
+        return f"Marked {article} {kind} not taken: it arrived after " + (
+            f"{p['case_id']} closed" if p.get("case_id") else "the case closed"
+        )
+    return f"Marked an unanswered {kind} not taken when the case closed"
+
+
 def _noise_mark(p: Mapping[str, Any]) -> str:
     return f"Marked {p.get('finding_id') or 'an alert'} as noise"
 
@@ -730,9 +743,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "approval.reject": lambda p: "Rejected an action"
     + (" through chat" if p.get("via") == "chat" else ""),
     "approval.release": "Released an action the stop was holding",
-    "approval.settle": lambda p: "Marked an unanswered "
-    + (p.get("kind") if p.get("kind") in ("recommendation", "approval") else "action")
-    + " not taken when the case closed",
+    "approval.settle": _settle,
     "approval.not_taken": "Marked an unanswered action not taken",
     "approval.request": lambda p: "Asked for approval"
     + (f" of {_word(p['action_type'])}" if p.get("action_type") else ""),
