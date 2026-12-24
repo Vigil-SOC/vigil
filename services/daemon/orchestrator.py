@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from core.agents import live_runs
 from core.agents.builtins import ORCHESTRATOR_ACTOR
@@ -710,9 +710,13 @@ class Lead:
 
 
 def _lead_readers(kind: str = "insider") -> tuple[List[str], List[str]]:
-    """The kind's readers and teams still there. No actor is re-checked: nobody acts."""
+    """The kind's readers and teams still there. No actor is re-checked: nobody acts.
+
+    Empty when no live person (named, or on a listed team) could read the case.
+    """
     from core.auth import principals
-    from core.storage.models import Principal, Team
+    from core.cases.case_readers import live_person
+    from core.storage.models import Principal, Team, TeamMembership
     from core.workflows.insider_lead import configured_readers
 
     names, team_ids = configured_readers(kind)
@@ -735,6 +739,24 @@ def _lead_readers(kind: str = "insider") -> tuple[List[str], List[str]]:
                 )
             )
         )
+        # The no_active_reader() test: a restricted case needs one live person.
+        can_read = session.scalars(
+            select(Principal.principal_id)
+            .where(
+                live_person(),
+                or_(
+                    Principal.principal_id.in_(names),
+                    Principal.principal_id.in_(
+                        select(TeamMembership.principal_id).where(
+                            TeamMembership.team_id.in_(teams)
+                        )
+                    ),
+                ),
+            )
+            .limit(1)
+        ).first()
+    if not can_read:
+        return [], []
     return [n for n in names if n in live], [t for t in team_ids if t in teams]
 
 
