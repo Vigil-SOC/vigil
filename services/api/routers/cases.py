@@ -281,6 +281,11 @@ _SLA_REFUSALS = {
         409,
         "No active default SLA policy exists for this case's priority.",
     ),
+    SlaOutcome.CASE_CLOSED: (
+        409,
+        "Case {case_id} is closed, so it takes no new SLA. "
+        "Reopen the case to assign one.",
+    ),
 }
 
 
