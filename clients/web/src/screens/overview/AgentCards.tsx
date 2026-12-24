@@ -5,6 +5,7 @@ import { LevelBadge } from '../../shared/LevelBadge'
 import { stopCauseOf } from '../../shared/stopCause'
 import type { ConsoleScreenProps } from '../../shared/types'
 import type { OverviewAgent, OverviewPayload } from '../../services/api'
+import { useOpensScreen } from '../../shell/consoleNav'
 
 const CONNECT_DATA = '/settings?section=data'
 
@@ -92,6 +93,7 @@ function AgentCard({ agent }: { agent: OverviewAgent }) {
 export default function AgentCards({ data, go, autoOpsOff }: { data: OverviewPayload; autoOpsOff: boolean | null } & Pick<ConsoleScreenProps, 'go'>) {
   const agents = [...data.agents].sort((a, b) => b.running - a.running || a.name.localeCompare(b.name))
   const idle = agents.every((a) => a.running === 0 && a.sample_size === 0 && a.platform_faults.length === 0)
+  const opens = useOpensScreen()
   return (
     <section className="ov-agents">
       <div className="ov-agents-h">
@@ -110,9 +112,11 @@ export default function AgentCards({ data, go, autoOpsOff }: { data: OverviewPay
             {pct(data.fair_at)}%. Platform faults are left out; runs stopped short count against it.
           </p>
         </div>
-        <button type="button" className="ov-agents-link" onClick={() => go('workflows')}>
-          Agents &amp; workflows →
-        </button>
+        {opens('/workflows') && (
+          <button type="button" className="ov-agents-link" onClick={() => go('workflows')}>
+            Agents &amp; workflows →
+          </button>
+        )}
       </div>
       {idle ? (
         <div className="ov-agents-empty">

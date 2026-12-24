@@ -7,6 +7,7 @@ import { stateWord } from '../../shared/findingState'
 import { useSourceBadge } from '../../shared/useSourceBadge'
 import type { CountRange, OverviewFeedItem, OverviewPayload } from '../../services/api'
 import { rangeWhen, withRange } from '../../shared/countRange'
+import { useOpensScreen } from '../../shell/consoleNav'
 
 const CONNECT_DATA = '/settings?section=data'
 
@@ -123,6 +124,7 @@ interface Props {
 /** "Incoming alerts": the live feed, newest first, as a right rail. */
 export default function AlertRail({ data, range, paused, onTogglePause, onOpen, openCase }: Props) {
   const [tab, setTab] = useState<(typeof TABS)[number]['key']>('all')
+  const opens = useOpensScreen()
   const rows = tab === 'all' ? data.feed : data.feed.filter((r) => sevKey(r.severity) === tab)
   const arrived = data.arrivals.reduce((n, a) => n + a.count, 0)
   const empty = data.empty && data.feed.length === 0 // rows win over the empty panel
@@ -186,7 +188,7 @@ export default function AlertRail({ data, range, paused, onTogglePause, onOpen, 
       {!empty && (
         <div className="ov-rail-f">
           <span>Click an alert to send it to triage or open its case</span>
-          <Link to={withRange('/triage', range)}>Triage queue →</Link>
+          {opens('/triage') && <Link to={withRange('/triage', range)}>Triage queue →</Link>}
         </div>
       )}
     </aside>
