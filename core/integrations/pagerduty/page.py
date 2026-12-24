@@ -1,5 +1,5 @@
-"""Page PagerDuty when an AutoOps investigation proposes containment, or when
-nobody takes a confirmed attack in time (#7020)."""
+"""Page PagerDuty when an AutoOps investigation proposes containment, and when
+a confirmed attack goes untaken past its timer (#7020)."""
 
 import logging
 from typing import Optional, Sequence, Tuple
@@ -84,61 +84,85 @@ def page_proposed_containment(
         logger.error("PagerDuty page for case %s failed: %s", case_id, e)
 
 
-PAGE_SENT, PAGE_OFF, PAGE_FAILED = "sent", "off", "failed"
+def _routing_key() -> str:
+    """The Events API key when paging is on, the integration enabled and keyed; else ''."""
+    if not get_settings().daemon_pagerduty_enabled:
+        return ""
+    if not is_integration_enabled("pagerduty"):
+        return ""
+    return resolve(PAGERDUTY).get("integration_key") or ""
 
 
-def paging_on() -> bool:
-    """Whether an attack page would go: the switch, the integration and its key."""
+def paging_ready() -> bool:
+    """Whether an attack page would go now. Never raises."""
     try:
-        return bool(
-            get_settings().daemon_pagerduty_enabled
-            and is_integration_enabled("pagerduty")
-            and resolve(PAGERDUTY).get("integration_key")
-        )
-    except Exception:  # noqa: BLE001 - unreadable reads as off
+        return bool(_routing_key())
+    except Exception:  # noqa: BLE001
         logger.warning("could not read the PagerDuty switch", exc_info=True)
         return False
 
 
-def page_unclaimed_attack(
-    case_id: str, dedup_key: str, *, resolve_it: bool = False, summary: str = ""
-) -> Tuple[str, Optional[str]]:
-    """Trigger, or resolve, the page for a confirmed attack nobody took (#7020).
+def _event(body: dict, *, switched: bool = True) -> Optional[str]:
+    """Send one Events API event: None when PagerDuty took it, else why not.
+    ``switched=False`` needs only the key: a resolve still goes once paging is off."""
+    routing_key = (
+        _routing_key() if switched else resolve(PAGERDUTY).get("integration_key")
+    )
+    if not routing_key:
+        return "paging is off"
+    response = httpx.post(
+        EVENTS_URL,
+        json={"routing_key": routing_key, **body},
+        timeout=TIMEOUT_S,
+        follow_redirects=True,
+    )
+    try:
+        said = response.json()
+    except ValueError:
+        said = {}
+    if said.get("status") == "success":
+        return None
+    reason = said.get("message") or said.get("status") or response.text[:120]
+    return f"PagerDuty answered {response.status_code}: {reason}"
 
-    Returns ``(outcome, error)``. Never raises. ``dedup_key`` is the follow-up's
-    own key. A restricted case's page names no case. Acknowledging the incident
-    in PagerDuty claims nothing: Vigil never reads it back.
+
+def page_unclaimed_attack(case_id: str, dedup_key: str, priority: str) -> Optional[str]:
+    """Open the incident for a confirmed attack nobody took in time (#7020).
+
+    One per follow-up, under ``dedup_key``. A restricted case's names no case.
+    Acknowledging it in PagerDuty claims nothing in Vigil. Returns None when
+    PagerDuty took it, else the failure; never raises.
     """
     try:
-        # A resolve needs only the key: an incident opened before paging was
-        # turned off is still resolved.
-        key = resolve(PAGERDUTY).get("integration_key")
-        if not key or not (resolve_it or paging_on()):
-            return PAGE_OFF, None
-        body: dict = {
-            "routing_key": key,
-            "event_action": "resolve" if resolve_it else "trigger",
-            "dedup_key": dedup_key,
-        }
-        if not resolve_it:
-            restricted = _restricted(case_id)
-            body["payload"] = {
-                "summary": (
-                    "Confirmed attack on a restricted case nobody has taken; "
-                    "open Vigil to claim it"
-                    if restricted
-                    else f"Confirmed attack on case {case_id} nobody has taken: {summary}"
-                ),
-                "source": "vigil",
-                "severity": "critical",
-                "custom_details": {} if restricted else {"case_id": case_id},
+        if _restricted(case_id):
+            summary = "Confirmed attack on a restricted case, not yet taken; open Vigil"
+            details: dict = {}
+        else:
+            summary = f"Confirmed attack on case {case_id} has not been taken"
+            details = {"case_id": case_id, "severity": priority or None}
+        return _event(
+            {
+                "event_action": "trigger",
+                "dedup_key": dedup_key,
+                "payload": {
+                    "summary": summary,
+                    "source": "vigil",
+                    "severity": "critical",
+                    "custom_details": details,
+                },
             }
-        response = httpx.post(
-            EVENTS_URL, json=body, timeout=TIMEOUT_S, follow_redirects=True
         )
-        if response.status_code < 300:
-            return PAGE_SENT, None
-        return PAGE_FAILED, f"HTTP {response.status_code}"
     except Exception as e:  # noqa: BLE001
         logger.error("PagerDuty attack page for case %s failed: %s", case_id, e)
-        return PAGE_FAILED, type(e).__name__
+        return type(e).__name__
+
+
+def resolve_attack_page(dedup_key: str) -> Optional[str]:
+    """Resolve an attack incident. None when PagerDuty took it; never raises."""
+    try:
+        return _event(
+            {"event_action": "resolve", "dedup_key": dedup_key}, switched=False
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.error("PagerDuty resolve %s failed: %s", dedup_key, e)
+        return type(e).__name__

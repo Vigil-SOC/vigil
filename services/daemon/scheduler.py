@@ -664,8 +664,8 @@ class TaskScheduler:
 
     async def _run_handoff_overdue(self):
         """Tell each hander, once, of a handoff not acknowledged in time (#6750),
-        and post each new handoff's one chat message, without the title (#7018);
-        then follow up confirmed attacks nobody took (#7020)."""
+        post each new handoff's one chat message, without the title (#7018), and
+        follow up confirmed attacks nobody took (#7020)."""
         from core.cases.case_handoff import (
             claim_handoff_chats,
             escalate_overdue_handoffs,
@@ -673,6 +673,10 @@ class TaskScheduler:
         )
         from services.daemon.orchestrator import send_chat
 
+        try:
+            await self._run_alarm_followup()
+        except Exception:  # noqa: BLE001 - the handoffs still run
+            logger.exception("alarm follow-up not run this tick")
         try:
             told = await asyncio.to_thread(escalate_overdue_handoffs)
             if told:
@@ -689,48 +693,45 @@ class TaskScheduler:
                 Exception
             ):  # noqa: BLE001 - the message went or did not; the tick goes on
                 logger.exception("handoff chat on case %s not recorded", case_id)
-        await self._run_alarm_follow_up()
 
-    async def _run_alarm_follow_up(self):
-        """Follow up each confirmed attack nobody took in time, then send its owed
-        pages, resolves and chat posts outside any case lock (#7020)."""
-        from core.cases.case_alarm import (
-            claim_alarm_sends,
-            follow_up_alarms,
-            record_alarm_send,
+    async def _run_alarm_followup(self):
+        """Follow up each confirmed attack nobody took in time, once per timer, then
+        send what the alarms owe: chat posts, pages and resolves (#7020)."""
+        from core.cases import case_alarm
+        from core.integrations.pagerduty.page import (
+            page_unclaimed_attack,
+            resolve_attack_page,
         )
-        from core.integrations.pagerduty.page import page_unclaimed_attack
         from services.daemon.orchestrator import send_chat
 
         try:
-            done = await asyncio.to_thread(follow_up_alarms, HANDOFF_OVERDUE_INTERVAL)
-            if done:
-                logger.info("Followed up %d confirmed attack(s)", done)
-        except Exception:  # noqa: BLE001 - owed sends still go
-            logger.exception("alarm follow-ups not read this tick")
-        for item in await asyncio.to_thread(claim_alarm_sends):
-            error = None
-            if item["kind"] == "chat":
-                outcome = await send_chat(
+            followed = await asyncio.to_thread(
+                case_alarm.tick, HANDOFF_OVERDUE_INTERVAL
+            )
+            if followed:
+                logger.info("Followed up %d unclaimed attack(s)", followed)
+        except Exception:  # noqa: BLE001 - what is owed still goes
+            logger.exception("alarm timers not kept this tick")
+        for job in await asyncio.to_thread(case_alarm.claim_outbox):
+            if job["kind"] == "chat":
+                said = await send_chat(
                     None,
                     "Confirmed attack",
-                    item["message"],
-                    case_id=item["case_id"],
+                    job["text"],
+                    case_id=job["case_id"],
                     with_title=False,
                 )
-            else:
-                outcome, error = await asyncio.to_thread(
-                    page_unclaimed_attack,
-                    item["case_id"],
-                    item["key"],
-                    resolve_it=item["kind"] == "resolve",
-                    summary=item.get("summary", ""),
+            elif job["kind"] == "page":
+                said = await asyncio.to_thread(
+                    page_unclaimed_attack, job["case_id"], job["key"], job["priority"]
                 )
+            else:
+                said = await asyncio.to_thread(resolve_attack_page, job["key"])
             try:
-                await asyncio.to_thread(record_alarm_send, item, outcome, error)
-            except Exception:  # noqa: BLE001 - the tick goes on
+                await asyncio.to_thread(case_alarm.record_outbox, job, said)
+            except Exception:  # noqa: BLE001 - it went or did not; the tick goes on
                 logger.exception(
-                    "alarm %s on %s not recorded", item["kind"], item["case_id"]
+                    "alarm %s on case %s not recorded", job["kind"], job["case_id"]
                 )
 
     async def _run_fix_confirm(self):

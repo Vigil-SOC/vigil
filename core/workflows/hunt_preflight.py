@@ -16,6 +16,7 @@ from core.response.ceiling import asks_first, gated_tools
 from core.workflows.playbook_resolver import (
     CAPABILITY_NAMES,
     HUNT_CAPABILITIES,
+    HUNT_ONLY_CAPABILITIES,
     OPTIONAL_CAPABILITIES,
     UnknownPlaybook,
     hunt_setting_warning,
@@ -125,7 +126,7 @@ def _helper(phase: Dict[str, Any], tools: List[str]) -> Dict[str, Any]:
 # nor reports them.
 def _hunt_needs(kind: str) -> Tuple[str, ...]:
     if kind == HUNT_RUN_KIND:
-        return HUNT_CAPABILITIES
+        return HUNT_CAPABILITIES + HUNT_ONLY_CAPABILITIES
     return tuple(c for c in HUNT_CAPABILITIES if c not in OPTIONAL_CAPABILITIES)
 
 

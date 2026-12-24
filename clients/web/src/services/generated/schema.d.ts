@@ -14010,37 +14010,36 @@ export interface components {
         CaseAlarmView: {
             /** Conclusion */
             conclusion?: string | null;
+            /** Due At */
+            due_at?: string | null;
             /** Ended By */
             ended_by?: string | null;
             /** Ended How */
             ended_how?: ("claimed" | "acknowledged" | "closed" | "cleared") | null;
-            /** Follow Up Due At */
-            follow_up_due_at?: string | null;
             /** Followed Up At */
             followed_up_at?: string | null;
-            /** Holder */
-            holder?: string | null;
             /**
-             * Late
+             * Followed Up Late
              * @default false
              */
-            late: boolean;
+            followed_up_late: boolean;
+            /** Holder */
+            holder?: string | null;
             /** Opened At */
             opened_at?: string | null;
             /** Owes */
             owes?: string | null;
+            /** Page */
+            page?: ("owed" | "sent" | "failed" | "off") | null;
+            /** Page Error */
+            page_error?: string | null;
             /**
-             * Page Failed
+             * Paging On
              * @default false
              */
-            page_failed: boolean;
-            /** Page State */
-            page_state?: ("owed" | "sending" | "sent" | "failed" | "off") | null;
-            /**
-             * Paging
-             * @default false
-             */
-            paging: boolean;
+            paging_on: boolean;
+            /** Resolve Error */
+            resolve_error?: string | null;
             /**
              * State
              * @enum {string}
@@ -14854,7 +14853,7 @@ export interface components {
              */
             needs_you: boolean;
             /** Needs You Group */
-            needs_you_group?: ("alarm" | "not_settled" | "held_dismissal") | null;
+            needs_you_group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge") | null;
             /** Needs You Reason */
             needs_you_reason?: string | null;
             /** Owner Cannot Read */
@@ -15397,6 +15396,18 @@ export interface components {
             by_status: {
                 [key: string]: number;
             };
+            /**
+             * Demo Mode
+             * @default false
+             */
+            demo_mode: boolean;
+            /**
+             * Limited To Teams
+             * @default false
+             */
+            limited_to_teams: boolean;
+            /** Open Cases */
+            open_cases?: number | null;
             /**
              * Restricted Not Counted
              * @default 0
@@ -19791,9 +19802,9 @@ export interface components {
             finding_id?: string | null;
             /**
              * Group
-             * @description Which wait an open_case run ending is: an alarm, a run that did not settle, or a held dismissal. Absent on an ask and on a demo case.
+             * @description Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, or an agent's open challenge to a person's conclusion. Absent on an ask, a demo case and a restricted placeholder.
              */
-            group?: ("alarm" | "not_settled" | "held_dismissal") | null;
+            group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge") | null;
             /**
              * Hypotheses
              * @description A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.
@@ -20020,10 +20031,10 @@ export interface components {
              */
             max_total_hourly_cost: number;
             /**
-             * Paging
+             * Paging On
              * @default false
              */
-            paging: boolean;
+            paging_on: boolean;
             profiles: components["schemas"]["InvestigationProfiles"];
             /**
              * Stale Threshold

@@ -7,7 +7,6 @@ import { DurationPicker } from '../../shared/DurationPicker'
 import { factReadText } from '../../shared/factRead'
 import { formatDuration } from '../../shared/duration'
 import { Icon } from '../../shared/icons'
-import { PAGING_OFF } from '../../shared/paging'
 import { ScrubField } from '../../shared/ScrubField'
 import { ConfirmDialog, Field, NumberInput, Select, SettingsCard, TextInput, Toggle } from '../../shared/ui'
 import { NotMeasured } from '../../shared/NotMeasured'
@@ -798,8 +797,11 @@ const FLEET_ROWS: LimitRow[] = [
   { field: 'max_total_hourly_cost', title: 'Spend per hour, whole fleet', hint: 'Intake pauses when the last hour reaches this', label: 'Hourly cap', prefix: '$', unit: 'per hour' },
   { field: 'storm_threshold', title: 'Alerts per detection each hour before a storm case', hint: 'Past this, the rest of that hour’s alerts from one detection share one case. 0 turns storms off', label: 'Storm', unit: 'per hour' },
   { field: 'case_review_threshold', title: 'Alerts since the last run before a Case is looked at again', hint: 'An open Case gets another run once this many alerts have joined since its last run and it has at least doubled since then. 0 turns it off', label: 'Look again', unit: 'alerts' },
-  { field: 'unclaimed_alarm_minutes', title: 'Minutes to take a handover or a confirmed attack', hint: 'Unacknowledged this long, a handover tells whoever assigned it, or the team when that wasn’t a current person. A confirmed attack nobody has taken this long is followed up once with its owner, team and SOC leads, and pages PagerDuty. Applies to what is already waiting. 0 turns both off', label: 'Alarm', unit: 'minutes' },
+  { field: 'unclaimed_alarm_minutes', title: 'Minutes to take a handover or a confirmed attack', hint: 'Unacknowledged this long, a handover tells whoever assigned it, or the team when that wasn’t a current person. A confirmed attack nobody has taken this long is followed up once with its owner, its team and the SOC lead, and paged. Applies to timers already running. 0 turns both off', label: 'Alarm', unit: 'minutes' },
 ]
+
+// Beside the alarm row while an untaken attack would page nobody (#7020)
+const PAGING_OFF = 'PagerDuty paging is off, so nothing is paged: connect PagerDuty in Integrations and set DAEMON_PAGERDUTY_ENABLED, which also turns on containment pages'
 
 /** Stop, for a role that may stop autonomy but not read it: nothing here shows its limits or state. */
 function StopOnly({ notify }: SectionProps) {
@@ -852,7 +854,7 @@ export default function AutoInvestigateSection(props: SectionProps) {
 }
 
 function AutoInvestigateFull({ notify, openChat }: SectionProps) {
-  const { config, setConfig, defaults, bounds, profiles, paging, phase, reload, save } = useOrchestrator()
+  const { config, setConfig, defaults, bounds, profiles, pagingOn, phase, reload, save } = useOrchestrator()
   const ceiling = useCeiling()
   const investigate = useInvestigateWorkflows()
   // The investigation model's newest succeeded replay, shown per workflow apart from live
@@ -2052,9 +2054,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
               readOnly={!canRaise}
             />,
           )}
-        {FLEET_ROWS.map((r) =>
-          row(r.title, r.field === 'unclaimed_alarm_minutes' && paging === false ? `${r.hint}. ${PAGING_OFF}` : r.hint, r.field, scrub(r)),
-        )}
+        {FLEET_ROWS.map((r) => row(r.title, r.field === 'unclaimed_alarm_minutes' && !pagingOn ? `${r.hint}. ${PAGING_OFF}` : r.hint, r.field, scrub(r)))}
       </SettingsCard>
 
       <RolloutLimitsCard notify={notify} canWrite={canRaise} />

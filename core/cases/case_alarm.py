@@ -11,21 +11,22 @@ the transaction that confirms, claims, acknowledges, reassigns or closes:
 - ``ended``: ``{how, by, at}`` of the last ending. ``closed`` and ``cleared``
   are final: a later confirmation opens a fresh alarm.
 
-The follow-up, its page and chat (#7020), beside these:
+The follow-up (#7020), beside these:
 
-- ``timer_at``: when the running timer started, else None. It falls due
-  ``unclaimed_alarm_minutes`` later, read at each use. No timer while held;
-  none after a follow-up until something calls for one (new evidence, a new
-  owner who owes it, a lost holder), so nothing repeats while nothing changes;
-- ``timer_off``: the setting was 0, so turning it back on starts a full timer;
-- ``lost``: the holder whose loss (deactivated, off the team) already started one;
-- ``followups``, ``followed_up_at``, ``late``: how many, the last, and whether
-  the tick sent it over one tick past due;
-- ``page``: ``{key, state, error}`` of the last follow-up's PagerDuty incident,
-  ``state`` one of owed, sending, sent, failed, off;
-- ``resolves``: the incidents owed a resolve, ``{key, state, error}``, sent and
-  retried by the tick, never inside a claim's transaction;
-- ``chat``: the open, follow-up and end messages owed a post, ``{event, state}``.
+- ``timer_at``: when the running timer started, else None. Due at it plus
+  ``unclaimed_alarm_minutes``, read at each use; 0 cancels running timers.
+  Starts when an alarm opens or someone new owes it, on new evidence when none
+  runs, and on losing a holder (a reassign here, or found not current by the
+  tick). None while held.
+- ``waiting``: followed up, waiting for a trigger: no second follow-up until
+  new evidence, a new owner or an ending. Distinct from "no timer yet".
+- ``followups``; ``followed``: ``{at, late}`` of the last one.
+- ``page``: the open PagerDuty incident, ``{key, state, error, tries, at}``;
+  ``resolves``: the earlier incidents still owed a resolve.
+- ``chat``: ``{open|followup|end: {state, text}}``, each posted once by the tick.
+
+The daemon's handoff tick runs the follow-up (``tick``), then sends what is owed
+(``claim_outbox``/``record_outbox``): no HTTP call is made under the case lock.
 
 Only a current owner counts, judged at read (``alarm_state``): a holder who is
 deactivated or leaves the team leaves the alarm unheld with no write.
@@ -34,10 +35,10 @@ deactivated or leaves the team leaves the alarm unheld with no write.
 from __future__ import annotations
 
 import logging
-import uuid
 from datetime import datetime, timedelta
 from typing import Callable, Iterable, Optional
 from urllib.parse import quote
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -131,14 +132,10 @@ def _append(session: Session, case_id: str, event: str, text=None, **fields) -> 
     trail.append(session, payload, operator_text=text)
 
 
-def _recipients(
-    session: Session, case: Case, owner: Optional[str], everyone: bool = False
-) -> tuple[list[str], str]:
-    """``(principal ids, who)``: the current owner; else the team's active members
-    who could claim it; else every teams.manage holder who reads it.
-
-    ``everyone`` (the follow-up) is all three at once, each person once; ``who``
-    is ``follow_up``, or ``follow_up_no_lead`` when no SOC lead reads it."""
+def _people(session: Session, case: Case, owner: Optional[str]):
+    """``(owner, team, leads)`` principal ids, each a reader of the case: the
+    current owner, the team's active members who could claim it, and every
+    teams.manage holder."""
     from core.auth.permissions import holders, missing_permission
     from core.cases.assignee import CURRENT, owner_states, principal_reads_case
     from core.teams import members_of
@@ -150,8 +147,6 @@ def _recipients(
     if owner and _current_member(session, owner, case.team_id):
         user = session.scalar(select(User).where(User.username == owner))
         if user is not None and reads(user.principal_id):
-            if not everyone:
-                return [user.principal_id], "owner"
             mine = [user.principal_id]
     people = [u for u in members_of(session, case.team_id) if not u.service_account]
     states = owner_states(session, [u.username for u in people])
@@ -162,13 +157,30 @@ def _recipients(
         and missing_permission(u.user_id, "cases.write", session) is None
         and reads(u.principal_id)
     ]
-    leads = [p for p in holders("teams.manage") if reads(p)]
-    if everyone:
-        people = list(dict.fromkeys([*mine, *team, *leads]))
-        return people, "follow_up" if leads else "follow_up_no_lead"
+    return mine, team, lambda: [p for p in holders("teams.manage") if reads(p)]
+
+
+def _recipients(
+    session: Session, case: Case, owner: Optional[str]
+) -> tuple[list[str], str]:
+    """``(principal ids, who)``: the current owner; else the team's active members
+    who could claim it; else every teams.manage holder who reads it."""
+    mine, team, leads = _people(session, case, owner)
+    if mine:
+        return mine, "owner"
     if team:
         return team, "team"
-    return (leads, "leads") if leads else ([], "nobody")
+    found = leads()
+    return (found, "leads") if found else ([], "nobody")
+
+
+def _followup_recipients(
+    session: Session, case: Case, owner: Optional[str]
+) -> tuple[list[str], bool]:
+    """Owner, team and SOC lead together, once each; and whether any lead reads it."""
+    mine, team, leads = _people(session, case, owner)
+    found = leads()
+    return list(dict.fromkeys([*mine, *team, *found])), bool(found)
 
 
 _NEED = {
@@ -185,31 +197,34 @@ def _send(
     owner: Optional[str],
     run_id,
     fresh,
-    follow_up: Optional[int] = None,
-    **fields,
+    *,
+    followup: Optional[dict] = None,
 ) -> list[int]:
     """Write one bell notice per recipient in this transaction. Never the title or
-    alert text. Returns the ids to mail after commit. ``follow_up`` is the timer's
-    minutes, for the follow-up to owner, team and SOC lead at once."""
+    alert text. Returns the ids to mail after commit. ``followup`` (its
+    ``minutes`` and ``late``) tells owner, team and SOC lead at once instead."""
     from core.platform.notices import notify
 
-    principals, who = _recipients(session, case, owner, follow_up is not None)
-    if follow_up is not None and who == "follow_up_no_lead":
-        _append(session, case.case_id, "no_lead")
+    severity = f"Severity: {(case.priority or 'unknown').lower()}."
+    if followup is not None:
+        principals, lead = _followup_recipients(session, case, owner)
+        who = "followup"
+        if not lead:
+            _append(session, case.case_id, "no_lead")
+        message = (
+            f"Nobody has taken this confirmed attack within {followup['minutes']} "
+            f"minutes. {alarm.get('conclusion') or INVESTIGATED}. {severity} "
+            "Claim the case, or assign someone who will."
+        )
+    else:
+        principals, who = _recipients(session, case, owner)
+        lead = "" if fresh else "New evidence. "
+        message = (
+            f"{lead}{alarm.get('conclusion') or INVESTIGATED}. {severity} {_NEED[who]}"
+        )
     if not principals:
-        _append(session, case.case_id, "no_recipient", **fields)
+        _append(session, case.case_id, "no_recipient", **(followup or {}))
         return []
-    lead = "" if fresh else "New evidence. "
-    need = (
-        f"Nobody has taken it in {follow_up} minute{'' if follow_up == 1 else 's'}: "
-        "claim it, or assign someone."
-        if follow_up is not None
-        else _NEED[who]
-    )
-    message = (
-        f"{lead}{alarm.get('conclusion') or INVESTIGATED}. "
-        f"Severity: {(case.priority or 'unknown').lower()}. {need}"
-    )
     sent: list[int] = []
     told: list[str] = []
     for principal in principals:
@@ -246,51 +261,43 @@ def _send(
             select(User.principal_id, User.username).where(User.principal_id.in_(told))
         ).all()
     )
+    event = "followed_up" if followup is not None else "notified"
     _append(
         session,
         case.case_id,
-        (
-            ("followed_up" if follow_up is not None else "notified")
-            if told
-            else "no_recipient"
-        ),
+        event if told else "no_recipient",
         ", ".join(names.get(p, p) for p in told) or None,
         who=who,
         principals=told,
         run_id=run_id,
-        **fields,
+        **(followup or {}),
     )
     alarm["notices"] = list(alarm.get("notices") or []) + sent
     return sent
 
 
-def _start(alarm: dict) -> None:
-    """A full timer from now."""
-    alarm.update(timer_at=utcnow().isoformat(), timer_off=False)
+def _start_timer(session: Session, alarm: dict) -> None:
+    """A full timer from now; none while the setting is 0."""
+    from core.orchestrator_settings import unclaimed_alarm_minutes
+
+    on = unclaimed_alarm_minutes(session) > 0
+    alarm["timer_at"], alarm["waiting"] = (utcnow().isoformat() if on else None), False
 
 
-def _owe_resolve(alarm: dict) -> None:
-    """The last follow-up's incident is owed a resolve, unless it never went."""
-    page = alarm.get("page")
-    refused = page and str(page.get("error") or "").startswith("HTTP 4")
-    if page and page.get("state") not in ("owed", "off") and not refused:
-        resolves = list(alarm.get("resolves") or [])
-        resolves.append({"key": page["key"], "state": "owed"})
-        alarm["resolves"] = resolves
+def _owe_chat(alarm: dict, slot: str, text: str) -> None:
+    alarm["chat"] = {**(alarm.get("chat") or {}), slot: {"state": "owed", "text": text}}
+
+
+def _retire_page(alarm: dict) -> None:
+    """The open incident, if PagerDuty may have it, is owed a resolve."""
+    page = alarm.get("page") or {}
+    # A failed trigger may still have landed (a timeout): resolve it too.
+    if page.get("key") and page.get("state") in ("sent", "sending", "failed"):
+        alarm["resolves"] = [
+            *(alarm.get("resolves") or []),
+            {"key": page["key"], "state": "owed", "tries": 0},
+        ]
     alarm["page"] = None
-
-
-def _when_iso(value) -> Optional[datetime]:
-    try:
-        return datetime.fromisoformat(value) if value else None
-    except (TypeError, ValueError):
-        return None
-
-
-def due_at(alarm: dict, minutes: int) -> Optional[datetime]:
-    """When the running timer falls due at ``minutes``; None with none, or at 0."""
-    started = _when_iso(alarm.get("timer_at"))
-    return started + timedelta(minutes=minutes) if started and minutes > 0 else None
 
 
 def _findings(session: Session, case_id: str) -> set[str]:
@@ -342,7 +349,6 @@ def _confirm(session, case_id, run_id, key, conclusion, evidence) -> list[int]:
         return []
     if alarm is None:
         current = owner is not None and _current_member(session, owner, case.team_id)
-        earlier = case.alarm if isinstance(case.alarm, dict) else {}
         alarm = {
             "opened_at": now,
             "runs": [run_id],
@@ -354,16 +360,23 @@ def _confirm(session, case_id, run_id, key, conclusion, evidence) -> list[int]:
             "owes": owner if current else None,
             "notices": [],
             "ended": None,
-            "timer_at": now,
-            "chat": [
-                *(earlier.get("chat") or []),
-                {"event": "opened", "state": "owed"},
-            ],
         }
-        # The earlier alarm's owed resolves and chat still go.
-        carried = {"page": earlier.get("page"), "resolves": earlier.get("resolves")}
-        _owe_resolve(carried)
-        alarm["resolves"] = list(carried.get("resolves") or [])
+        # What the last alarm still owes outside Vigil goes on being sent.
+        prior = case.alarm if isinstance(case.alarm, dict) else {}
+        alarm["resolves"] = list(prior.get("resolves") or [])
+        alarm["chat"] = dict(prior.get("chat") or {})
+        _start_timer(session, alarm)
+        _owe_chat(
+            alarm,
+            "open",
+            f"Confirmed attack: {conclusion}. "
+            f"Severity: {(case.priority or 'unknown').lower()}. "
+            + (
+                f"Waiting for {owner} to acknowledge it."
+                if alarm["owes"]
+                else "Nobody has it yet: claim the case in Vigil."
+            ),
+        )
         _append(session, case_id, "opened", run_id=run_id, conclusion=conclusion)
         sent = _send(session, case, alarm, owner, run_id, fresh=True)
     else:
@@ -387,7 +400,7 @@ def _confirm(session, case_id, run_id, key, conclusion, evidence) -> list[int]:
             # Whoever has it is told, and owes an acknowledgement of the new evidence.
             alarm["owes"], alarm["notices"] = owner, []
         if not alarm.get("timer_at"):
-            _start(alarm)  # a running timer carries on
+            _start_timer(session, alarm)  # a running timer carries on
         _append(session, case_id, "evidence", run_id=run_id, new=len(new))
         sent = _send(session, case, alarm, owner, run_id, fresh=False)
     case.alarm = alarm
@@ -407,12 +420,12 @@ def _end(session: Session, case: Case, how: str, by: Optional[str], **fields) ->
     if how in ("claimed", "acknowledged"):
         alarm["holder"], alarm["owes"] = by, None
     alarm["ended"] = {"how": how, "by": by, "at": utcnow().isoformat()}
+    # No timer while held. The resolve and the chat go from the tick, never here.
+    alarm["timer_at"], alarm["waiting"] = None, False
+    _retire_page(alarm)
+    _owe_chat(alarm, "end", _ENDED_LINE[how].format(by=by or "someone"))
     end_notices(session, alarm.get("notices") or [], _ENDED_LINE[how].format(by=by))
     alarm["notices"] = []
-    alarm.update(timer_at=None, timer_off=False, lost=None)
-    _owe_resolve(alarm)  # the tick sends it: no outside call under the lock
-    ending = {"event": how, "state": "owed", "by": by}
-    alarm["chat"] = [*(alarm.get("chat") or []), ending]
     case.alarm = alarm
     session.flush()
     _append(session, case.case_id, "ended", by, how=how, **fields)
@@ -478,7 +491,7 @@ def on_owner_change(
     if new is None and holder is None and alarm.get("owes") is None:
         return  # nobody had it: nothing changes for anyone
     alarm = {**alarm, "holder": None, "owes": new, "ended": None}
-    _start(alarm)  # a lost holder, or a new owner who owes it
+    _start_timer(session, alarm)
     _append(
         session,
         case_id,
@@ -489,285 +502,6 @@ def on_owner_change(
     case.alarm = alarm
     session.flush()
     when_committed(session, lambda: send_notices(sent))
-
-
-def _live_cases(session: Session) -> list[str]:
-    rows = session.execute(
-        select(Case.case_id, Case.alarm).where(
-            Case.alarm.is_not(None), Case.status != "closed"
-        )
-    )
-    return [case_id for case_id, alarm in rows if live(alarm) is not None]
-
-
-def _skip_locked(session: Session, case_id: str) -> bool:
-    """Lock the case unless another tick or write holds it now. Once locked, the
-    gate takes it at once."""
-    got = session.scalar(
-        select(Case.case_id)
-        .where(Case.case_id == case_id)
-        .with_for_update(skip_locked=True)
-    )
-    return got is not None
-
-
-def _tick_case(session: Session, case_id: str, tick_seconds: int) -> list[int]:
-    """Apply the timer rules to one case's alarm and follow it up when due.
-    Returns notice ids to mail after commit."""
-    from core.orchestrator_settings import unclaimed_alarm_minutes
-
-    if not _skip_locked(session, case_id):
-        return []
-    case = case_for_write(session, case_id, wait=True, write=OPEN)
-    alarm = live(case.alarm) if isinstance(case, Case) else None
-    if alarm is None:
-        return []
-    state = alarm_state(session, alarm, case.assignee, case.status, case.team_id)
-    if state is None:
-        return []
-    alarm, before = dict(alarm), dict(alarm)
-    minutes = unclaimed_alarm_minutes(session)
-    holder = alarm.get("holder")
-    sent: list[int] = []
-    if state == HELD:
-        alarm.update(timer_at=None, lost=None)  # no timer while held
-    elif minutes <= 0:
-        if not alarm.get("timer_off"):
-            if alarm.get("timer_at"):
-                _append(session, case_id, "timer_cancelled")
-            alarm.update(timer_at=None, timer_off=True, lost=holder)
-    elif alarm.get("timer_off"):
-        _start(alarm)
-        _append(session, case_id, "timer_restarted", minutes=minutes)
-    elif (
-        holder
-        and alarm.get("lost") != holder
-        and not (
-            holder == _blank(case.assignee)
-            and _current_member(session, holder, case.team_id)
-        )
-    ):
-        # The holder is no longer current: nothing wrote that, so start here.
-        _start(alarm)
-        alarm["lost"] = holder
-        _append(session, case_id, "holder_lost", holder)
-    elif "timer_at" not in alarm:
-        _start(alarm)  # an alarm opened before its timer existed (#7019)
-    elif (due := due_at(alarm, minutes)) is not None and utcnow() >= due:
-        now = utcnow()
-        late = (now - due).total_seconds() > tick_seconds
-        owner = _blank(case.assignee)
-        sent = _send(
-            session,
-            case,
-            alarm,
-            owner if state == OWED else None,
-            None,
-            fresh=True,
-            follow_up=minutes,
-            sent_late=late or None,
-        )
-        _owe_resolve(alarm)  # each follow-up opens a new incident
-        alarm.update(
-            timer_at=None,
-            followups=int(alarm.get("followups") or 0) + 1,
-            followed_up_at=now.isoformat(),
-            late=late,
-            page={"key": f"vigil-alarm-{uuid.uuid4().hex}", "state": "owed"},
-            chat=[
-                *(alarm.get("chat") or []),
-                {"event": "followed_up", "state": "owed"},
-            ],
-        )
-    if alarm != before:
-        case.alarm = alarm
-        session.flush()
-    return sent
-
-
-def follow_up_alarms(tick_seconds: int) -> int:
-    """One daemon tick: each live alarm in its own transaction. Returns how many
-    were followed up."""
-    from core.auth.permissions import builtin_reader
-    from core.platform.notices import send_notices
-    from core.storage.unit_of_work import unit_of_work
-
-    with builtin_reader():
-        with unit_of_work() as session:
-            cases = _live_cases(session)
-        done = 0
-        for case_id in cases:
-            try:
-                with unit_of_work() as session:
-                    sent = _tick_case(session, case_id, tick_seconds)
-            except Exception:  # noqa: BLE001 - one case never stops the rest
-                logger.exception("alarm on case %s not followed up", case_id)
-                continue
-            done += bool(sent)
-            send_notices(sent)
-    return done
-
-
-_CHAT = {
-    "opened": "Confirmed attack on this case. Claim it in Vigil, or acknowledge it "
-    "if it is yours.",
-    "followed_up": "Nobody has taken this confirmed attack in time. "
-    "Its owner, team and SOC leads have been told.",
-    **_ENDED_LINE,
-}
-
-
-STALE_CLAIM = timedelta(minutes=5)  # a tick that died mid-send
-
-
-def _claimable(one: Optional[dict], retry=("owed", "failed")) -> bool:
-    """Owed, failed, or claimed by a tick that never recorded it."""
-    if not one:
-        return False
-    if one.get("state") in retry:
-        return True
-    since = _when_iso(one.get("since"))
-    return one.get("state") in ("sending", "posting") and (
-        since is None or utcnow() - since > STALE_CLAIM
-    )
-
-
-def _owes_send(alarm) -> bool:
-    if not isinstance(alarm, dict):
-        return False
-    return (
-        _claimable(alarm.get("page"))
-        or any(_claimable(r) for r in alarm.get("resolves") or [])
-        or any(_claimable(c, ("owed",)) for c in alarm.get("chat") or [])
-    )
-
-
-def claim_alarm_sends() -> list[dict]:
-    """Each owed page, resolve and chat post, marked as sending in this
-    transaction so no other tick sends it. Failed pages and resolves are owed
-    again. ``{case_id, kind, key|event, ...}``."""
-    from core.auth.permissions import builtin_reader
-    from core.storage.unit_of_work import unit_of_work
-
-    out: list[dict] = []
-    with builtin_reader(), unit_of_work() as session:
-        rows = session.execute(
-            select(Case.case_id, Case.alarm).where(Case.alarm.is_not(None))
-        )
-        owing = [case_id for case_id, alarm in rows if _owes_send(alarm)]
-        for case_id in owing:
-            if not _skip_locked(session, case_id):
-                continue
-            # OPEN: a closed case is still owed its resolve and its ending's chat.
-            case = case_for_write(session, case_id, wait=True, write=OPEN)
-            if not isinstance(case, Case) or not isinstance(case.alarm, dict):
-                continue
-            alarm = dict(case.alarm)
-            since = utcnow().isoformat()
-            page = alarm.get("page")
-            if _claimable(page):
-                was = page.get("was") if page["state"] == "sending" else page["state"]
-                alarm["page"] = {**page, "state": "sending", "was": was, "since": since}
-                out.append(
-                    {
-                        "case_id": case_id,
-                        "kind": "page",
-                        "key": page["key"],
-                        "summary": alarm.get("conclusion") or INVESTIGATED,
-                    }
-                )
-            resolves = []
-            for one in alarm.get("resolves") or []:
-                if _claimable(one):
-                    out.append(
-                        {"case_id": case_id, "kind": "resolve", "key": one["key"]}
-                    )
-                    was = one.get("was") if one["state"] == "sending" else one["state"]
-                    one = {**one, "state": "sending", "was": was, "since": since}
-                resolves.append(one)
-            if resolves:
-                alarm["resolves"] = resolves
-            chats = []
-            for one in alarm.get("chat") or []:
-                if _claimable(one, ("owed",)):
-                    out.append(
-                        {
-                            "case_id": case_id,
-                            "kind": "chat",
-                            "event": one["event"],
-                            "message": _CHAT.get(one["event"], "").format(
-                                by=one.get("by") or "someone"
-                            ),
-                        }
-                    )
-                    one = {**one, "state": "posting", "since": since}
-                chats.append(one)
-            if chats:
-                alarm["chat"] = chats
-            if alarm != case.alarm:
-                case.alarm = alarm
-                session.flush()
-    return out
-
-
-def record_alarm_send(item: dict, outcome: str, error: Optional[str] = None) -> None:
-    """Keep what a page, resolve or chat post did, and say so on the trail. A
-    repeat failure of a retry adds no second entry."""
-    from core.auth.permissions import builtin_reader
-    from core.storage.unit_of_work import unit_of_work
-
-    case_id, kind = item["case_id"], item["kind"]
-    with builtin_reader(), unit_of_work() as session:
-        case = case_for_write(session, case_id, wait=True, write=OPEN)
-        if not isinstance(case, Case) or not isinstance(case.alarm, dict):
-            return
-        alarm = dict(case.alarm)
-        if kind == "chat":
-            chats = list(alarm.get("chat") or [])
-            for i, one in enumerate(chats):
-                if one.get("event") == item["event"] and one.get("state") == "posting":
-                    del chats[i]
-                    break
-            alarm["chat"] = chats
-            _append(session, case_id, "chat", about=item["event"], outcome=outcome)
-        else:
-            failed = outcome == "failed"
-            if kind == "page":
-                page = alarm.get("page")
-                if page and page.get("key") == item["key"]:
-                    first = page.get("was") != "failed"
-                    alarm["page"] = {
-                        "key": page["key"],
-                        "state": outcome,
-                        "error": error,
-                    }
-                else:
-                    first = (
-                        True  # ended or followed up while it went: its resolve is owed
-                    )
-            else:
-                resolves = []
-                first = True
-                for one in alarm.get("resolves") or []:
-                    if one.get("key") == item["key"]:
-                        first = one.get("was") != "failed"
-                        if failed:
-                            resolves.append(
-                                {"key": one["key"], "state": "failed", "error": error}
-                            )
-                        continue  # sent, or paging off: nothing left to resolve
-                    resolves.append(one)
-                alarm["resolves"] = resolves
-            if first or not failed:
-                _append(
-                    session,
-                    case_id,
-                    f"{kind}_{outcome}",
-                    error,
-                    key=item["key"],
-                )
-        case.alarm = alarm
-        session.flush()
 
 
 def clear_if_cleared(case_id: str, run_id: str, clears: Callable[[dict], bool]) -> None:
@@ -784,12 +518,297 @@ def clear_if_cleared(case_id: str, run_id: str, clears: Callable[[dict], bool]) 
         _end(session, case, "cleared", None, run_id=run_id)
 
 
-def view(session: Optional[Session], row: dict) -> Optional[dict]:
-    """The read field for a case: its live or last alarm, where it stands, its
-    follow-up and its page."""
-    from core.cases.assignee import _when
-    from core.integrations.pagerduty.page import paging_on
+# The follow-up (#7020) -------------------------------------------------------
+
+PAGE_STUCK = timedelta(minutes=5)  # a send the daemon died in is tried again
+_last_tick: Optional[datetime] = None  # this daemon's previous tick
+
+
+def _when(value) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def due_at(alarm: dict, minutes: int) -> Optional[datetime]:
+    """When the running timer falls due, at the current setting; None at 0."""
+    start = _when(alarm.get("timer_at"))
+    return start + timedelta(minutes=minutes) if start and minutes > 0 else None
+
+
+def _free(session: Session, case_id: str) -> bool:
+    """Lock the case unless another write holds it: the tick skips it then."""
+    return (
+        session.scalar(
+            select(Case.case_id)
+            .where(Case.case_id == case_id)
+            .with_for_update(skip_locked=True)
+        )
+        is not None
+    )
+
+
+def _tick_case(
+    session: Session,
+    case_id: str,
+    interval: int,
+    paging: bool,
+    previous: Optional[datetime],
+) -> Optional[list[int]]:
+    """Keep one case's timer and, when due, follow up once: then the notice ids
+    to mail, else None."""
     from core.orchestrator_settings import unclaimed_alarm_minutes
+
+    if not _free(session, case_id):
+        return None
+    # Only alarm fields are written; OPEN as this is no edit of a closed case.
+    case = case_for_write(session, case_id, wait=True, write=OPEN)
+    if not isinstance(case, Case) or case.status == "closed":
+        return None
+    stored = live(case.alarm)
+    if stored is None:
+        return None
+    alarm, minutes = dict(stored), unclaimed_alarm_minutes(session)
+    state = alarm_state(session, alarm, case.assignee, case.status, case.team_id)
+    if state == HELD and (alarm.get("waiting") or alarm.get("page")):
+        # Its holder is current again: the follow-up's wait and page are over.
+        alarm["timer_at"], alarm["waiting"] = None, False
+        _retire_page(alarm)
+        case.alarm = alarm
+        return None
+    if minutes <= 0 or not listed(state):
+        # At 0 every timer is cancelled, a follow-up's wait too, so turning it
+        # back on starts a full one. Held: no timer.
+        if alarm.get("timer_at") or (minutes <= 0 and alarm.get("waiting")):
+            if alarm.get("timer_at") and minutes <= 0:
+                _append(session, case_id, "timer_cancelled")
+            alarm["timer_at"], alarm["waiting"] = None, False
+            case.alarm = alarm
+        return None
+    due = due_at(alarm, minutes)
+    if due is None:
+        if alarm.get("waiting"):
+            return None  # followed up: nothing new has happened since
+        # A holder who stopped being current, or the setting back from 0.
+        _start_timer(session, alarm)
+        _append(session, case_id, "timer_started")
+        case.alarm = alarm
+        return None
+    now = utcnow()
+    if now < due:
+        return None
+    # Late: no tick of this daemon ran after it fell due (it was down), not a
+    # due time a lowered setting moved into the past.
+    late = (now - due).total_seconds() > interval and (
+        previous is None or previous < due
+    )
+    sent = _send(
+        session,
+        case,
+        alarm,
+        _blank(case.assignee),
+        None,
+        False,
+        # "late" itself is a reserved trail key.
+        followup={"minutes": minutes, "sent_late": late or None},
+    )
+    alarm["timer_at"], alarm["waiting"] = None, True
+    alarm["followups"] = int(alarm.get("followups") or 0) + 1
+    alarm["followed"] = {"at": now.isoformat(), "late": late}
+    _retire_page(alarm)
+    if paging:
+        alarm["page"] = {"key": f"vigil-alarm-{uuid4().hex}", "state": "owed"}
+    else:
+        alarm["page"] = {"state": "off"}
+        _append(session, case_id, "not_paged")
+    _owe_chat(
+        alarm,
+        "followup",
+        f"Nobody has taken this confirmed attack within {minutes} minutes. "
+        "Vigil followed up with its owner, its team and the SOC lead"
+        + (", and paged PagerDuty." if paging else "."),
+    )
+    case.alarm = alarm
+    session.flush()
+    return sent
+
+
+def tick(interval: int) -> int:
+    """One daemon tick: each open alarm's timer, in its own transaction. Returns
+    how many were followed up."""
+    from core.auth.permissions import builtin_reader
+    from core.integrations.pagerduty.page import paging_ready
+    from core.platform.notices import send_notices
+    from core.storage.unit_of_work import unit_of_work
+
+    global _last_tick
+    previous, _last_tick = _last_tick, utcnow()
+    paging = paging_ready()  # outside any case lock: it may read a secret
+    with builtin_reader(), unit_of_work() as session:
+        ids = session.scalars(
+            select(Case.case_id).where(Case.alarm.is_not(None), Case.status != "closed")
+        ).all()
+    followed = 0
+    for case_id in ids:
+        try:
+            with builtin_reader(), unit_of_work() as session:
+                sent = _tick_case(session, case_id, interval, paging, previous)
+        except Exception:  # noqa: BLE001 - one case never stops the rest
+            logger.exception("alarm timer on case %s not kept", case_id)
+            continue
+        if sent is not None:
+            followed += 1
+            send_notices(sent)
+    return followed
+
+
+def _sendable(item: Optional[dict], now: datetime) -> bool:
+    """Owed, a failure whose wait is over, or a send the daemon died in."""
+    if not isinstance(item, dict) or not item.get("key"):
+        return False
+    state = item.get("state")
+    if state == "owed":
+        return True
+    if state == "failed":
+        return (_when(item.get("next_at")) or now) <= now
+    if state == "sending":
+        return (_when(item.get("at")) or now) + PAGE_STUCK <= now
+    return False
+
+
+def _owing(alarm: object, now: datetime) -> bool:
+    if not isinstance(alarm, dict):
+        return False
+    chats = (alarm.get("chat") or {}).values()
+    return (
+        any(c.get("state") == "owed" for c in chats if isinstance(c, dict))
+        or _sendable(alarm.get("page"), now)
+        or any(_sendable(r, now) for r in alarm.get("resolves") or [])
+    )
+
+
+def _claim(session: Session, case_id: str) -> list[dict]:
+    if not _free(session, case_id):
+        return []
+    case = case_for_write(session, case_id, wait=True, write=OPEN)
+    if not isinstance(case, Case) or not isinstance(case.alarm, dict):
+        return []
+    now = utcnow()
+    alarm, jobs = dict(case.alarm), []
+    chat = dict(alarm.get("chat") or {})
+    for slot in ("open", "followup", "end"):
+        if (chat.get(slot) or {}).get("state") == "owed":
+            chat[slot] = {**chat[slot], "state": "posting"}
+            jobs.append({"kind": "chat", "slot": slot, "text": chat[slot]["text"]})
+    alarm["chat"] = chat
+    page = alarm.get("page")
+    if _sendable(page, now):
+        alarm["page"] = {**page, "state": "sending", "at": now.isoformat()}
+        jobs.append(
+            {"kind": "page", "key": page["key"], "priority": case.priority or ""}
+        )
+    resolves = []
+    for one in alarm.get("resolves") or []:
+        if _sendable(one, now):
+            one = {**one, "state": "sending", "at": now.isoformat()}
+            jobs.append({"kind": "resolve", "key": one["key"]})
+        resolves.append(one)
+    alarm["resolves"] = resolves
+    if jobs:
+        case.alarm = alarm
+    return [{**job, "case_id": case_id} for job in jobs]
+
+
+def claim_outbox() -> list[dict]:
+    """What the alarms owe outside Vigil (chat posts, pages, resolves), each
+    marked as sending in its case's transaction so no other tick sends it."""
+    from core.auth.permissions import builtin_reader
+    from core.storage.unit_of_work import unit_of_work
+
+    now = utcnow()
+    with builtin_reader(), unit_of_work() as session:
+        rows = session.execute(
+            select(Case.case_id, Case.alarm).where(Case.alarm.is_not(None))
+        ).all()
+    jobs: list[dict] = []
+    for case_id, alarm in rows:
+        if not _owing(alarm, now):
+            continue
+        try:
+            with builtin_reader(), unit_of_work() as session:
+                jobs += _claim(session, case_id)
+        except Exception:  # noqa: BLE001 - one case never stops the rest
+            logger.exception("alarm sends on case %s not claimed", case_id)
+    return jobs
+
+
+def _failed(item: dict, error: str) -> dict:
+    tries = int(item.get("tries") or 0) + 1
+    wait = timedelta(minutes=min(2 ** (tries - 1), 60))
+    return {
+        **item,
+        "state": "failed",
+        "tries": tries,
+        "error": error[:200],
+        "next_at": (utcnow() + wait).isoformat(),
+    }
+
+
+def record_outbox(job: dict, error: Optional[str]) -> None:
+    """Keep what one send did: a chat's outcome (``error`` holds it), or a page or
+    resolve's failure (None when PagerDuty took it). Retried failures go on the
+    record once, then again when they finally land."""
+    from core.auth.permissions import builtin_reader
+    from core.storage.unit_of_work import unit_of_work
+
+    case_id, kind = job["case_id"], job["kind"]
+    with builtin_reader(), unit_of_work() as session:
+        case = case_for_write(session, case_id, wait=True, write=OPEN)
+        if not isinstance(case, Case) or not isinstance(case.alarm, dict):
+            return
+        alarm = dict(case.alarm)
+        if kind == "chat":
+            chat = dict(alarm.get("chat") or {})
+            slot = job["slot"]
+            if (chat.get(slot) or {}).get("state") != "posting":
+                return
+            chat[slot] = {**chat[slot], "state": error}
+            alarm["chat"] = chat
+            _append(session, case_id, "chat", slot=slot, outcome=error)
+        elif kind == "page":
+            page = alarm.get("page") or {}
+            if page.get("key") != job["key"] or page.get("state") != "sending":
+                return  # retired while sending: its resolve is already owed
+            tries = int(page.get("tries") or 0)
+            if error is None:
+                alarm["page"] = {**page, "state": "sent", "error": None}
+                _append(session, case_id, "paged", tries=tries + 1 if tries else None)
+            else:
+                alarm["page"] = _failed(page, error)
+                if not tries:
+                    _append(session, case_id, "page_failed", error=error[:200])
+        else:
+            resolves, kept = alarm.get("resolves") or [], []
+            for one in resolves:
+                if one.get("key") != job["key"] or one.get("state") != "sending":
+                    kept.append(one)
+                elif error is None:
+                    tries = int(one.get("tries") or 0)
+                    _append(
+                        session, case_id, "resolved", tries=tries + 1 if tries else None
+                    )
+                else:
+                    if not one.get("tries"):
+                        _append(session, case_id, "resolve_failed", error=error[:200])
+                    kept.append(_failed(one, error))
+            alarm["resolves"] = kept
+        case.alarm = alarm
+
+
+def view(session: Optional[Session], row: dict) -> Optional[dict]:
+    """The read field for a case: its live or last alarm and where it stands."""
+    from core.cases.assignee import _when
 
     if session is None:
         return None
@@ -797,9 +816,23 @@ def view(session: Optional[Session], row: dict) -> Optional[dict]:
     alarm = case.alarm if case is not None else None
     if not isinstance(alarm, dict):
         return None
+    from core.integrations.pagerduty.page import paging_ready
+    from core.orchestrator_settings import unclaimed_alarm_minutes
+
     state = alarm_state(session, alarm, case.assignee, case.status, case.team_id)
     ended = alarm.get("ended") if not listed(state) else None
+    followed = alarm.get("followed") or {}
+    page = alarm.get("page") or {}
+    stuck = [r for r in alarm.get("resolves") or [] if r.get("state") == "failed"]
+    due = due_at(alarm, unclaimed_alarm_minutes(session)) if listed(state) else None
     return {
+        "due_at": due,
+        "followed_up_at": _when(followed.get("at")) if listed(state) else None,
+        "followed_up_late": bool(followed.get("late")) if listed(state) else False,
+        "page": {"sending": "owed"}.get(page.get("state"), page.get("state")),
+        "page_error": page.get("error") if page.get("state") == "failed" else None,
+        "resolve_error": stuck[-1].get("error") if stuck else None,
+        "paging_on": paging_ready(),
         "state": state or "ended",
         "opened_at": _when(alarm.get("opened_at")),
         "conclusion": alarm.get("conclusion"),
@@ -807,29 +840,151 @@ def view(session: Optional[Session], row: dict) -> Optional[dict]:
         "holder": alarm.get("holder") if state == HELD else None,
         "ended_how": (ended or {}).get("how"),
         "ended_by": (ended or {}).get("by"),
-        "follow_up_due_at": (
-            due_at(alarm, unclaimed_alarm_minutes(session)) if listed(state) else None
-        ),
-        "followed_up_at": _when(alarm.get("followed_up_at")),
-        "late": bool(alarm.get("late")),
-        "page_state": (alarm.get("page") or {}).get("state"),
-        "page_failed": any(
-            r.get("state") == "failed" or r.get("was") == "failed"
-            for r in [alarm.get("page") or {}, *(alarm.get("resolves") or [])]
-        ),
-        "paging": paging_on(),
     }
 
 
+def _told_of_run(run_id: str):
+    """A notice that told someone about this run: the alarm's by its ``run_id``, a
+    lesser one by its ``runs``, which a join adds to."""
+    from sqlalchemy import and_, or_
+
+    from core.storage.models import CaseNotification
+
+    meta = CaseNotification.notification_metadata
+    return or_(
+        and_(
+            CaseNotification.notification_type == KIND,
+            meta["run_id"].astext == run_id,
+        ),
+        and_(
+            CaseNotification.notification_type == NEED_KIND,
+            meta["runs"].contains([run_id]),
+        ),
+    )
+
+
 def suppressed_for_run(session: Session, run_id: str) -> set[str]:
-    """Principals who got this run's alarm notice: the run-completed notice skips them."""
+    """Principals who got this run's alarm or lesser notice: the run-completed notice
+    skips them."""
     from core.storage.models import CaseNotification
 
     return set(
-        session.scalars(
-            select(CaseNotification.user_id).where(
-                CaseNotification.notification_type == KIND,
-                CaseNotification.notification_metadata["run_id"].astext == run_id,
-            )
-        )
+        session.scalars(select(CaseNotification.user_id).where(_told_of_run(run_id)))
     )
+
+
+# A lesser alarm (#7022): an upheld suspicious call, a held malicious or suspicious
+# one, a proven hypothesis. Told once, never followed up, and never on ``cases.alarm``.
+NEED_ACTION = "case.need"
+NEED_KIND = "case_need"
+# What each lesser kind (approval_service._classify_run's) asks of whoever has the case.
+_NEED_ASK = {
+    "alarm_upheld": "decide whether the suspicious activity is an attack",
+    "alarm_held_malicious": "review the malicious call the reviewer held",
+    "alarm_held_suspicious": "review the suspicious call the reviewer held",
+    "hypothesis_proven": "read the proven hypothesis and decide what follows",
+}
+_NEED_WHO = {
+    "owner": "You own this case: {ask}.",
+    "team": "Nobody owns it yet: claim the case, then {ask}.",
+    "leads": "Nobody on its team can claim it: assign someone, or move it to a team.",
+}
+
+
+def _need_entry(session: Session, case_id: str, event: str, text=None, **fields):
+    if not trail.in_use(session):
+        return
+    payload = {trail.ACTION: NEED_ACTION, trail.ACTOR: trail.SYSTEM, "case_id": case_id}
+    payload.update(
+        {"event": event, **{k: v for k, v in fields.items() if v is not None}}
+    )
+    trail.append(session, payload, operator_text=text)
+
+
+def tell(case_id: str, run_id: str, kind: str, lead: str) -> None:
+    """Tell the case's owner, else its team, else the leads, once about this run's
+    lesser alarm, then mail what is new. ``lead`` is Needs you's own sentence."""
+    from core.auth.permissions import builtin_reader
+    from core.platform.notices import send_notices
+    from core.storage.unit_of_work import unit_of_work
+
+    with builtin_reader(), unit_of_work() as session:
+        sent = _tell(session, case_id, run_id, kind, lead)
+    send_notices(sent)
+
+
+def _tell(session: Session, case_id: str, run_id: str, kind: str, lead: str):
+    from core.platform.notices import join_unread, notify
+    from core.storage.models import CaseNotification
+
+    # Under the case's lock, so a second delivery of this run, or another run's,
+    # waits for this one and then sees what it wrote.
+    case = case_for_write(session, case_id, wait=True)
+    if not isinstance(case, Case) or case.status == "closed" or live(case.alarm):
+        return []  # a confirmed attack already told whoever has this case
+    if session.scalar(
+        select(CaseNotification.notification_id).where(_told_of_run(run_id)).limit(1)
+    ):
+        return []
+    principals, who = _recipients(session, case, _blank(case.assignee))
+    if not principals:
+        _need_entry(session, case_id, "no_recipient", run_id=run_id, kind=kind)
+        return []
+    severity = (case.priority or "unknown").lower()
+    message = f"{lead}. Severity: {severity}. " + _NEED_WHO[who].format(
+        ask=_NEED_ASK.get(kind, "open it")
+    )
+    sent: list[int] = []
+    told: list[str] = []
+    joined: list[str] = []
+    for principal in principals:
+        try:
+            with session.begin_nested():
+                if join_unread(
+                    session, principal, NEED_KIND, case_id, f"Also: {lead}.", run_id
+                ):
+                    joined.append(principal)
+                    continue
+                notice_id = notify(
+                    principal,
+                    NEED_KIND,
+                    f"Case {case_id} needs you",
+                    message,
+                    link=_link(case_id),
+                    priority="high",
+                    metadata={"case_id": case_id, "run_id": run_id, "runs": [run_id]},
+                    session=session,
+                    about_case=case_id,
+                )
+        except Exception as exc:  # noqa: BLE001 - one failed send blocks nothing
+            logger.exception("lesser notice on %s not written", case_id)
+            _need_entry(
+                session,
+                case_id,
+                "send_failed",
+                principal=principal,
+                error=type(exc).__name__,
+            )
+            continue
+        if notice_id is not None:
+            sent.append(notice_id)
+            told.append(principal)
+    names = dict(
+        session.execute(
+            select(User.principal_id, User.username).where(
+                User.principal_id.in_(told + joined)
+            )
+        ).all()
+    )
+    _need_entry(
+        session,
+        case_id,
+        "notified" if told or joined else "no_recipient",
+        ", ".join(names.get(p, p) for p in told + joined) or None,
+        who=who,
+        kind=kind,
+        principals=told or None,
+        joined=joined or None,
+        run_id=run_id,
+    )
+    return sent

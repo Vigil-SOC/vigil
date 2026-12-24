@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { peopleApi } from '../services/api'
 import type { Schema } from '../services/apiTypes'
@@ -35,11 +35,17 @@ function loadPeople(): Promise<Person[]> {
   return cached
 }
 
-/** The list, read only when ``enabled``: a read-only picker never asks for it. */
-export function usePeople(enabled = true): { people: Person[]; failed: boolean; loaded: boolean } {
+/** The list, read only when ``enabled``: a read-only picker never asks for it.
+ *  ``reload`` drops the minute's cache and reads it again (Cases' Refresh). */
+export function usePeople(enabled = true): { people: Person[]; failed: boolean; loaded: boolean; reload: () => void } {
   const [people, setPeople] = useState<Person[]>([])
   const [failed, setFailed] = useState(false)
   const [loaded, setLoaded] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
+  const reload = useCallback(() => {
+    cached = null
+    setReloadKey((k) => k + 1)
+  }, [])
   useEffect(() => {
     if (!enabled) return
     let live = true
@@ -47,6 +53,7 @@ export function usePeople(enabled = true): { people: Person[]; failed: boolean; 
       (list) => {
         if (!live) return
         setPeople(list)
+        setFailed(false)
         setLoaded(true)
       },
       () => {
@@ -58,8 +65,8 @@ export function usePeople(enabled = true): { people: Person[]; failed: boolean; 
     return () => {
       live = false
     }
-  }, [enabled])
-  return { people, failed, loaded }
+  }, [enabled, reloadKey])
+  return { people, failed, loaded, reload }
 }
 
 export function onTeam(person: Person, teamId: string): boolean {

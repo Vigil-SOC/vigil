@@ -850,6 +850,46 @@ DEEPTEMPO_FINDING_TOOLS = [
         },
     },
     {
+        "name": "challenge_conclusion",
+        "description": (
+            "Challenge a person's standing conclusion on any case you can read, "
+            "when your evidence says it is wrong. Reopens a closed case with the "
+            "challenge beside their conclusion, for a person to answer; a second "
+            "call adds evidence to the open one. Only a person changes the "
+            "conclusion, and no agent closes the case while the challenge is open."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "case_id": {"type": "string", "description": "The case to challenge"},
+                "conclusion": {
+                    "type": "string",
+                    "enum": [
+                        "resolved",
+                        "false_positive",
+                        "duplicate",
+                        "unable_to_resolve",
+                    ],
+                    "description": (
+                        "What you would conclude: resolved means the activity was "
+                        "real and handled"
+                    ),
+                },
+                "evidence": {
+                    "type": "string",
+                    "description": "What you found that contradicts the conclusion",
+                },
+                "finding_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Ids of the alerts (findings) the evidence rests on",
+                },
+            },
+            # Checked by the handler, so a call missing either is told which.
+            "required": ["case_id"],
+        },
+    },
+    {
         "name": "restrict_case",
         "description": (
             "Restrict an open case so only its readers can open it. Readers are "
@@ -1473,6 +1513,10 @@ ALL_TOOLS = (
     + SKILL_TOOLS
     + SITE_TOOLS
 )
+
+# Tools a run holds and chat does not declare: a person disputes a conclusion in
+# the console, so chat has no challenge to raise (#7005).
+RUN_ONLY_TOOLS = frozenset({"challenge_conclusion"})
 
 # Chat's door to the connected MCP integrations (#1959). Declared in place of
 # every integration's own schemas, which outgrew what a provider will take, and

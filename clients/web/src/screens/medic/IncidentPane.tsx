@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
+import { refusalOf } from '../../shared/decisionOffer'
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
 import { EmptyState } from '../../shared/ui'
@@ -54,8 +55,10 @@ export function IncidentPane({ id, status, onBack, onOpen }: {
   onBack: () => void
   onOpen: (id: string) => void
 }) {
-  const { detail, records, phase, code, reload } = useIncidentDetail(id, status.state === 'running')
-  const { user, hasPermission } = useAuth()
+  const { detail, records, phase, code, refused, reload } = useIncidentDetail(id, status.state === 'running')
+  const { user, can, refreshUser } = useAuth()
+  const mayRate = can('post /api/medic/incidents/{incident_id}/feedback')
+  const mayFix = can('post /api/medic/incidents/{incident_id}/fix')
   // the rating being chosen (null = keep "your rating"), its comment, and the save in flight
   const [pick, setPick] = useState<string | null>(null)
   const [lane, setLane] = useState<number | null>(null)
@@ -65,10 +68,13 @@ export function IncidentPane({ id, status, onBack, onOpen }: {
   const [stored, setStored] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
   const [fixNote, setFixNote] = useState('')
+  // a rating or fix refused for a missing permission: the form stays with what was typed, its buttons off
+  const [lostRate, setLostRate] = useState(false)
+  const [lostFix, setLostFix] = useState(false)
   // the incident on screen; a restart still in flight must not write into the next one
   const shown = useRef(id)
   shown.current = id
-  useEffect(() => { setPick(null); setLane(null); setComment(''); setFailed(''); setStored(null); setFixNote(''); setRunning(false) }, [id])
+  useEffect(() => { setPick(null); setLane(null); setComment(''); setFailed(''); setStored(null); setFixNote(''); setRunning(false); setLostRate(false); setLostFix(false) }, [id])
 
   const view = useMemo(() => {
     if (!detail) return null
@@ -103,7 +109,8 @@ export function IncidentPane({ id, status, onBack, onOpen }: {
       setComment('')
       reload()
     } catch (e) {
-      setFailed(SAVE_FAILED[problemCode(e)] ?? "Couldn't save the rating. Nothing was saved.")
+      if (refusalOf(e) === 'permission') { void refreshUser(); setLostRate(true); setFailed('Your role can no longer rate Medic incidents. Nothing was saved.') }
+      else setFailed(SAVE_FAILED[problemCode(e)] ?? "Couldn't save the rating. Nothing was saved.")
     } finally {
       setSaving(false)
     }
@@ -119,6 +126,7 @@ export function IncidentPane({ id, status, onBack, onOpen }: {
       await reload()
     } catch (e) {
       if (shown.current !== target) return
+      if (refusalOf(e) === 'permission') { void refreshUser(); setLostFix(true); setFixNote('Your role can no longer run Medic fixes. Nothing ran.'); return }
       setFixNote(fixClickError(problemCode(e), problemReason(e)))
       await reload()
     } finally {
@@ -136,6 +144,8 @@ export function IncidentPane({ id, status, onBack, onOpen }: {
         <div className="mdc-crumb">{back}</div>
         {status.state !== 'running' ? (
           <EmptyState error icon="alert" title={status.state === 'down' ? 'Medic is down' : "Vigil can't tell if Medic is running"} body="This incident can be read again once Medic answers." />
+        ) : refused ? (
+          <EmptyState icon="info" title="This incident is not shown" body="Your role can't read Medic." secondary={{ label: 'Back to incidents', onClick: onBack }} />
         ) : phase === 'error' ? (
           <EmptyState error icon="alert" title={code === 'not_found' ? 'This incident is gone' : "Couldn't load this incident"}
             body={code === 'not_found' ? 'Medic no longer holds it, or the link is wrong.' : undefined}
@@ -154,10 +164,12 @@ export function IncidentPane({ id, status, onBack, onOpen }: {
   // identity as the backend labels it; the latest of my ratings is "your rating"
   const mine = s.ratings.filter((r) => r.admin === `user:${user?.user_id}`).sort((a, b) => b.seq - a.seq)[0]
   const offered = VALUES.filter((v) => s.allowed_feedback.includes(v) && (v !== 'disagree' || s.has_fix))
-  const canRate = hasPermission('medic.admin') && s.rateable && offered.length > 0
+  const rateable = s.rateable && offered.length > 0
+  const canRate = (mayRate && rateable) || lostRate
   const chosen = pick ?? mine?.value ?? null
   const chosenLane = chosen === 'wrong_lane' ? lane ?? mine?.suggested_lane ?? null : null
-  const canRun = hasPermission('medic.admin') && view.runbook && (s.state === 'firing' || s.state === 'resolving')
+  const runnable = view.runbook && (s.state === 'firing' || s.state === 'resolving')
+  const canRun = (mayFix && runnable) || lostFix
   const runLabel = running ? 'Restarting soc-daemon…' : view.failures > 0 ? `Run fix · ${view.failures} failed` : 'Run fix'
 
   return (
@@ -210,13 +222,15 @@ export function IncidentPane({ id, status, onBack, onOpen }: {
 
       {canRun && (
         <section className="mdc-card mdc-run-card" aria-label="Run fix">
-          <button type="button" className="mdc-run" disabled={running} aria-busy={running} onClick={runFix}>
+          <button type="button" className="mdc-run" disabled={running || lostFix} aria-busy={running} onClick={runFix}>
             <span className="mdc-run-name">{runLabel}</span>
             <span className="mdc-run-cost">Restart soc-daemon. Ingestion stops, and findings accepted but not yet stored are dropped. Polled and webhook sources do not resend them. Kafka is re-read.</span>
           </button>
           {fixNote && <p className="mdc-save-failed" role="alert">{fixNote}</p>}
         </section>
       )}
+
+      {runnable && !canRun && <p className="mdc-note">Running a fix needs Medic admin access.</p>}
 
       {advice && (
         <section className="mdc-card" aria-label="Pack advice">
@@ -283,7 +297,7 @@ export function IncidentPane({ id, status, onBack, onOpen }: {
             <div className="mdc-comment-row">
               <textarea id="mdc-comment" className="field-input" rows={2} maxLength={MAX_COMMENT} value={comment}
                 onChange={(e) => setComment(e.target.value.slice(0, MAX_COMMENT))} />
-              <button type="button" className="btn primary" disabled={!chosen || saving} onClick={() => chosen && save(chosen, chosenLane)}>
+              <button type="button" className="btn primary" disabled={!chosen || saving || lostRate} onClick={() => chosen && save(chosen, chosenLane)}>
                 {saving ? 'Saving…' : 'Save'}
               </button>
             </div>
@@ -297,6 +311,7 @@ export function IncidentPane({ id, status, onBack, onOpen }: {
           )}
         </section>
       )}
+      {rateable && !canRate && <p className="mdc-note">Rating this incident needs Medic admin access.</p>}
     </div>
   )
 }

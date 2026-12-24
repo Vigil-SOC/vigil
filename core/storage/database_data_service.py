@@ -466,7 +466,11 @@ class DatabaseDataService:
         """
         if self._demo_mode and self._demo_service:
             cases = self._demo_service.get_cases(10000)
+            # Sample cases belong to no team: Cases opens on all of them, so no limit.
             return {
+                "open_cases": sum(1 for c in cases if c.get("status") != "closed"),
+                "limited_to_teams": False,
+                "demo_mode": True,
                 "total": len(cases),
                 "by_status": _tally(cases, "status"),
                 "by_priority": _tally(cases, "priority"),

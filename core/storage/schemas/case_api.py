@@ -154,16 +154,17 @@ class CaseAlarmView(BaseModel):
     holder: Optional[str] = None
     ended_how: Optional[Literal["claimed", "acknowledged", "closed", "cleared"]] = None
     ended_by: Optional[str] = None
-    # The follow-up (#7020): when the running timer falls due, else None; the
-    # last follow-up and whether it went late (Vigil was down past due).
-    follow_up_due_at: OptDateTime = None
+    # The follow-up (#7020): when the running timer falls due, the last
+    # follow-up while it still waits (``late`` when sent past a tick after due),
+    # its PagerDuty page, a page or resolve that keeps failing, and whether
+    # paging is on at all.
+    due_at: OptDateTime = None
     followed_up_at: OptDateTime = None
-    late: bool = False
-    page_state: Optional[Literal["owed", "sending", "sent", "failed", "off"]] = None
-    # A page or a resolve failed and is retried each tick.
-    page_failed: bool = False
-    # Whether PagerDuty would be paged: connected, keyed and DAEMON_PAGERDUTY_ENABLED.
-    paging: bool = False
+    followed_up_late: bool = False
+    page: Optional[Literal["owed", "sent", "failed", "off"]] = None
+    page_error: Optional[str] = None
+    resolve_error: Optional[str] = None
+    paging_on: bool = False
 
 
 class CaseQueueItem(BaseModel):
@@ -193,7 +194,9 @@ class CaseQueueItem(BaseModel):
     # The most urgent Needs you item on this case, from the same read as needs_you.
     # group is absent when that item is an ask.
     needs_you_reason: Optional[str] = None
-    needs_you_group: Optional[Literal["alarm", "not_settled", "held_dismissal"]] = None
+    needs_you_group: Optional[
+        Literal["alarm", "not_settled", "held_dismissal", "challenge"]
+    ] = None
     description: Optional[str] = None
     sla_paused: bool = False
     owner_state: OwnerStateField
@@ -414,6 +417,13 @@ class CaseSummaryResponse(BaseModel):
     by_priority: dict[str, int]
     # Restricted cases the caller may not read, left out of every count above.
     restricted_not_counted: int = 0
+    # Open cases in the list Cases opens on for the caller: their teams' open cases,
+    # or every readable open case on no team and in demo mode. Null: not readable.
+    open_cases: Optional[int] = None
+    # Whether that count is limited to the caller's teams.
+    limited_to_teams: bool = False
+    # Sample data: Cases opens on every case, whatever the caller's teams.
+    demo_mode: bool = False
 
 
 class CaseCommentsResponse(BaseModel):

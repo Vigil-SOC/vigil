@@ -234,22 +234,15 @@ _ALARM_TOLD = {
     "leads": "the people who manage teams",
 }
 _ALARM_CHAT = {
-    "delivered": "Posted {} to chat",
-    "not_delivered": "Could not post {} to chat",
-    "restricted": "Posted {} nowhere: a restricted case gets no chat",
-    "off": "Posted {} nowhere: chat is off",
+    "open": "the alarm's opening",
+    "followup": "the follow-up",
+    "end": "the alarm's ending",
 }
-_ALARM_SENT = {
-    "page_sent": "Paged PagerDuty: nobody took the attack in time",
-    "page_failed": "Could not page PagerDuty; Vigil retries each minute",
-    "page_off": "Paged nobody: paging is off",
-    "resolve_sent": "Resolved the PagerDuty incident",
-    "resolve_failed": "Could not resolve the PagerDuty incident; Vigil retries each minute",
-    "resolve_off": "Left the PagerDuty incident: paging is off",
-    "timer_cancelled": "Stopped the alarm's timer: the timer is set to 0",
-    "timer_restarted": "Started the alarm's timer again: the timer was turned back on",
-    "holder_lost": "Started the alarm's timer again: whoever had the attack no longer can",
-    "no_lead": "Could tell no SOC lead: nobody who manages teams reads the case",
+_ALARM_CHAT_OUTCOME = {
+    "delivered": "Posted to chat",
+    "not_delivered": "Could not post to chat",
+    "off": "Posted nothing, as chat is off",
+    "restricted": "Posted nothing to chat, as the case is restricted",
 }
 _ALARM_ENDED = {
     "claimed": "the case was claimed",
@@ -266,21 +259,6 @@ def _alarm(p: Mapping[str, Any]) -> str:
         return "Opened an alarm for a confirmed attack"
     if event == "evidence":
         return "Confirmed the attack again on new evidence"
-    if event == "followed_up":
-        late = (
-            " late, Vigil having been down when it fell due"
-            if p.get("sent_late")
-            else ""
-        )
-        return f"Followed up{late}: told its owner, team and SOC leads nobody took it"
-    if event == "chat":
-        about = {"opened": "the alarm", "followed_up": "the follow-up"}.get(
-            str(p.get("about")), "the alarm's ending"
-        )
-        said = _ALARM_CHAT.get(str(p.get("outcome")), "Tried to post {} to chat")
-        return said.format(about)
-    if event in _ALARM_SENT:
-        return _ALARM_SENT[str(event)]
     if event == "notified":
         told = _ALARM_TOLD.get(str(p.get("who")), "people")
         return f"Told {told} about the alarm"
@@ -299,7 +277,72 @@ def _alarm(p: Mapping[str, Any]) -> str:
         return "Reopened the alarm: whoever had the attack no longer does"
     if event == "reassigned":
         return "Gave the alarm to the case's new owner, or its team"
+    # The follow-up (#7020).
+    if event == "followed_up":
+        late = (
+            " late, as Vigil was not running when it fell due"
+            if p.get("sent_late")
+            else ""
+        )
+        return (
+            f"Followed up{late}: nobody took the attack within "
+            f"{p.get('minutes')} minutes, so its owner, team and SOC lead were told"
+        )
+    if event == "no_lead":
+        return "Found no SOC lead to tell: nobody who manages teams reads the case"
+    if event == "timer_started":
+        return "Started the alarm's timer again: nobody current has the attack"
+    if event == "timer_cancelled":
+        return "Cancelled the alarm's timer: the timer was set to 0"
+    if event == "not_paged":
+        return "Paged nobody: PagerDuty paging is off"
+    if event == "paged":
+        again = f" after {p.get('tries')} tries" if p.get("tries") else ""
+        return f"Paged PagerDuty about the attack{again}"
+    if event == "page_failed":
+        return "Could not page PagerDuty; Vigil keeps trying"
+    if event == "resolved":
+        again = f" after {p.get('tries')} tries" if p.get("tries") else ""
+        return f"Resolved the earlier PagerDuty page{again}"
+    if event == "resolve_failed":
+        return "Could not resolve a PagerDuty page; Vigil keeps trying"
+    if event == "chat":
+        what = _ALARM_CHAT.get(str(p.get("slot")), "a message")
+        said = _ALARM_CHAT_OUTCOME.get(str(p.get("outcome")), "Could not post to chat")
+        return f"{said}: {what}"
     return "Updated the alarm"
+
+
+def _need(p: Mapping[str, Any]) -> str:
+    """A lesser alarm's notice (#7022). Who, by name, is beside the hash."""
+    event = p.get("event")
+    if event == "notified":
+        told = _ALARM_TOLD.get(str(p.get("who")), "people")
+        return f"Told {told} the case needs them"
+    if event == "no_recipient":
+        return "Could tell nobody the case needs them"
+    if event in ("send_failed", "email_failed"):
+        how = "by email " if event == "email_failed" else ""
+        return f"Could not tell a person {how}the case needs them"
+    return "Noted the case needs someone"
+
+
+def _challenge(p: Mapping[str, Any]) -> str:
+    """An agent's challenge to a person's conclusion (#7005); its evidence is beside the hash."""
+    would = _word(str(p.get("conclusion") or "")) or "otherwise"
+    if p.get("event") == "evidence":
+        return f"Added evidence to the challenge: it would conclude {would}" + (
+            ", and reopened the case" if p.get("reopened") else ""
+        )
+    stood = p.get("stood")
+    was = (
+        f" {_word(str(stood.get('category')))}"
+        if isinstance(stood, Mapping) and stood.get("category")
+        else ""
+    )
+    return f"Challenged a person's{was or ' conclusion'}: it would conclude {would}" + (
+        ", and reopened the case" if p.get("reopened") else ""
+    )
 
 
 def _findings(verb: str, key: str) -> Callable[[Mapping[str, Any]], str]:
@@ -797,7 +840,9 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
         else ": the person who handed it over could not be told"
     ),
     "case.alarm": _alarm,
+    "case.need": _need,
     "case.reopen": _reopen_team,
+    "case.challenge": _challenge,
     "case.edit": lambda p: "Edited the case" + _fields(p.get("changed")),
     "case.findings.link": _findings("Linked", "linked"),
     "case.findings.unlink": _findings("Unlinked", "unlinked"),
