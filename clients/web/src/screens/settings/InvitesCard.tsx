@@ -8,7 +8,7 @@ import { invitesApi, teamsApi } from '../../services/api'
 import { stepUpDetailOf } from '../../services/stepUp'
 import type { Schema } from '../../services/apiTypes'
 import type { SectionProps } from './types'
-import { ROLES_LEFT_OUT, readFailText, useFailText } from './refusals'
+import { NO_LONGER, ROLES_LEFT_OUT, readFailText, useFailText } from './refusals'
 
 type Entry = Schema<'InviteEntry'>
 type Channel = Entry['channel']
@@ -82,6 +82,9 @@ export default function InvitesCard({
   const canResend = can('post /api/users/invites/{link_id}/resend')
   const canRevoke = can('delete /api/users/invites/{link_id}')
   const canReadTeams = can('get /api/users/teams')
+  const canRead = can('get /api/users/invites')
+  // refused once: the form stays, with what was typed, but is not sent again until reopened
+  const [refused, setRefused] = useState(false)
   const [teams, setTeams] = useState<Team[] | null>(null)
   const [teamsError, setTeamsError] = useState('')
   const [picked, setPicked] = useState<string[]>([])
@@ -102,6 +105,7 @@ export default function InvitesCard({
   const [resending, setResending] = useState<string | null>(null)
 
   const reload = useCallback(() => {
+    if (!canRead) return
     invitesApi
       .list()
       .then(({ data }) => {
@@ -111,7 +115,7 @@ export default function InvitesCard({
       })
       .catch((e) => setLoadError(readFailText(e, 'Invites aren’t shown: your role can’t read them.', 'Failed to load invites')))
       .finally(() => setLoaded(true))
-  }, [])
+  }, [canRead])
   useEffect(reload, [reload])
 
   const loadTeams = useCallback(() => {
@@ -140,6 +144,7 @@ export default function InvitesCard({
     setChannel('copy')
     setPicked([])
     setError('')
+    setRefused(false)
     loadTeams()
     setOpen(true)
   }
@@ -175,7 +180,10 @@ export default function InvitesCard({
       setOpen(false)
       issued(data)
     } catch (e) {
-      if (!stepUpDetailOf(e)) setError(failText(e, 'Failed to invite'))
+      if (stepUpDetailOf(e)) return
+      const text = failText(e, 'Failed to invite')
+      setError(text)
+      setRefused(text === NO_LONGER)
     } finally {
       setBusy(false)
     }
@@ -220,6 +228,8 @@ export default function InvitesCard({
       notify('err', 'Could not copy. Select the link and copy it by hand.')
     }
   }
+
+  if (!canRead && !open) return null
 
   return (
     <SettingsCard
@@ -419,7 +429,7 @@ export default function InvitesCard({
             <button className="btn ghost" onClick={() => setOpen(false)} disabled={busy}>
               Cancel
             </button>
-            <button className="btn primary" onClick={handleInvite} disabled={busy}>
+            <button className="btn primary" onClick={handleInvite} disabled={busy || refused}>
               {busy ? 'Working…' : channel === 'email' ? 'Send invite' : 'Create link'}
             </button>
           </div>

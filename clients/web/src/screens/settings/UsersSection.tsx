@@ -99,7 +99,7 @@ export default function UsersSection({ notify }: SectionProps) {
   const changed = () => setStamp((n) => n + 1)
   return (
     <>
-      {can('get /api/auth/sso/settings') && <SsoCard notify={notify} />}
+      <SsoCard notify={notify} />
       <PeopleAndRoles notify={notify} stamp={stamp} onChanged={changed} />
       {can('get /api/users/') && can('get /api/users/roles/list') && (
         <ServiceAccountsCard notify={notify} stamp={stamp} onChanged={changed} />
@@ -710,16 +710,15 @@ function PeopleAndRoles({ notify, stamp, onChanged }: SectionProps & { stamp: nu
 
       {can('get /api/users/teams') && <TeamsCard notify={notify} />}
 
-      {can('get /api/users/invites') && (
-        <InvitesCard
-          notify={notify}
-          // only roles the caller may hand out; the server checks the same rule
-          roleOptions={roleOptions.filter((o) => covers(o.value))}
-          rolesLeftOut={roleOptions.some((o) => !covers(o.value))}
-          roleName={roleName}
-          defaultRoleId={defaultRoleId}
-        />
-      )}
+      {/* gated inside, so an open invite keeps what was typed when access goes */}
+      <InvitesCard
+        notify={notify}
+        // only roles the caller may hand out; the server checks the same rule
+        roleOptions={roleOptions.filter((o) => covers(o.value))}
+        rolesLeftOut={roleOptions.some((o) => !covers(o.value))}
+        roleName={roleName}
+        defaultRoleId={defaultRoleId}
+      />
 
       <RolesCard
         roles={roles}

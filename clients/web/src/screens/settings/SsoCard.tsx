@@ -66,6 +66,7 @@ export default function SsoCard({ notify }: SectionProps) {
   const { can, refreshUser } = useAuth()
   const failText = useFailText()
   const canSync = can('post /api/auth/sso/sync')
+  const canRead = can('get /api/auth/sso/settings')
   const canReadRoles = can('get /api/users/roles/list')
   const [sync, setSync] = useState<DirectorySync | null>(null)
   // a refused or failed read of the sync status or the role names, said as such, never as empty
@@ -93,6 +94,7 @@ export default function SsoCard({ notify }: SectionProps) {
   }, [])
 
   const load = useCallback(() => {
+    if (!canRead) return
     setFailed(null)
     ssoApi.get()
       .then((res) => { setSaved(res.data); setForm(toForm(res.data)); setReplacing(false); setProblem(null) })
@@ -106,7 +108,7 @@ export default function SsoCard({ notify }: SectionProps) {
         })
       })
     loadSync()
-  }, [loadSync, refreshUser])
+  }, [loadSync, refreshUser, canRead])
   useEffect(load, [load])
   // Every role, custom ones too; without it the selects show only the ids saved, and say why.
   // Apart from the settings read, so a role change mid-edit keeps what was typed.
@@ -124,6 +126,8 @@ export default function SsoCard({ notify }: SectionProps) {
       })
   }, [canReadRoles])
 
+  // Gated here, not by the section: a save refused mid-edit keeps the form, its text and the reason.
+  if (!canRead && !problem) return null
   if (failed) {
     return (
       <SettingsCard wide title="Single sign-on">
@@ -697,9 +701,11 @@ export default function SsoCard({ notify }: SectionProps) {
               Discard
             </button>
           )}
-          <button className="btn primary" disabled={busy || !dirty || !valid} onClick={save}>
-            {busy ? 'Checking…' : reached ? 'Save changes' : 'Save and check'}
-          </button>
+          {canRead && (
+            <button className="btn primary" disabled={busy || !dirty || !valid} onClick={save}>
+              {busy ? 'Checking…' : reached ? 'Save changes' : 'Save and check'}
+            </button>
+          )}
         </div>
       </div>
       <ConfirmDialog
