@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import logging
 import re
 import threading
@@ -2809,16 +2810,19 @@ def _declared_cves(name: str, content: Any) -> Set[str]:
     return _cves(*values)
 
 
-def cve_covered(cve: str) -> bool:
-    """Whether an active rule that passes Runs and Sees, and counts as coverage
-    (``_counted``), names this CVE (``_declared_cves``). A CVE named on a linked
-    rule counts for the passing copy: a SIEM copy by its origin_rule_id, a live
-    overlay copy by the repo rule carrying its key, and the other way round."""
-    wanted = _cves(cve)
-    if len(wanted) != 1:
-        return False
-    (wanted_id,) = wanted
-    needle = wanted_id[4:].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+def covered_cves(cves: Iterable[str]) -> Set[str]:
+    """The CVEs of ``cves`` an active rule that passes Runs and Sees, and counts as
+    coverage (``_counted``), names (``_declared_cves``). A CVE named on a linked rule
+    counts for the passing copy: a SIEM copy by its origin_rule_id, a live overlay
+    copy by the repo rule carrying its key, and the other way round. The same few
+    queries however many CVEs are asked. Returns them as asked."""
+    asked: Dict[str, str] = {}  # each CVE as asked, by its one canonical form
+    for cve in cves:
+        if len(one := _cves(cve)) == 1:
+            asked[cve] = next(iter(one))
+    wanted = set(asked.values())
+    if not wanted:
+        return set()
     with get_db_manager().session_scope() as session:
         # The haystack match only narrows to candidates; the parse decides.
         rows = session.execute(
@@ -2830,48 +2834,80 @@ def cve_covered(cve: str) -> bool:
                 DetectionRule.native_key,
                 DetectionRule.origin_rule_id,
                 DetectionRule.link_kind,
+                DetectionRule.path,
                 DetectionRuleVersion.content,
+            ).join(DetectionRuleVersion, _latest_join())
+            # One regex pass over each haystack; the digits carry no metacharacter.
+            .where(ACTIVE, HAYSTACK.op("~")("|".join(c[4:] for c in sorted(wanted))))
+        ).all()
+        named = []
+        for r in rows:
+            # A CVE counts on a rule only when its haystack holds it (its name alone
+            # does not), as each CVE's own match did; jsonb's text keeps the digits.
+            hay = f"{r.language} {r.path or ''} {json.dumps(r.content, ensure_ascii=False)}"
+            hit = {
+                c for c in wanted & _declared_cves(r.name, r.content) if c[4:] in hay
+            }
+            if hit:
+                named.append((r, hit))
+        if not named:
+            return set()
+        # What a passing rule must match to cover a named rule's CVEs.
+        by_id: Dict[int, Set[str]] = {}
+        by_origin: Dict[int, Set[str]] = {}  # a linked named copy's origin
+        by_key: Dict[Tuple[str, str], Set[str]] = {}
+        by_splunk: Dict[str, Set[str]] = {}
+        for r, hit in named:
+            by_id.setdefault(r.id, set()).update(hit)
+            if r.link_kind in LINKED_KINDS and r.origin_rule_id is not None:
+                by_origin.setdefault(r.origin_rule_id, set()).update(hit)
+            if r.source.startswith(REPO_PREFIX):
+                by_key.setdefault((r.language, r.native_key), set()).update(hit)
+                if r.language == "splunk":
+                    by_splunk.setdefault(r.name, set()).update(hit)
+        passing = session.execute(
+            select(
+                DetectionRule.id,
+                DetectionRule.name,
+                DetectionRule.source,
+                DetectionRule.language,
+                DetectionRule.native_key,
+                DetectionRule.origin_rule_id,
+                DetectionRule.link_kind,
             )
             .join(DetectionRuleVersion, _latest_join())
-            .where(ACTIVE, HAYSTACK.ilike(f"%{needle}%", escape="\\"))
-        ).all()
-        named = [r for r in rows if wanted_id in _declared_cves(r.name, r.content)]
-        if not named:
-            return False
-        ids = {r.id for r in named}
-        origins = {r.origin_rule_id for r in named if r.link_kind in LINKED_KINDS}
-        repo = [r for r in named if r.source.startswith(REPO_PREFIX)]
-        keys = {(r.language, r.native_key) for r in repo}
-        splunk_names = {r.name for r in repo if r.language == "splunk"}
-        return (
-            session.scalar(
-                select(DetectionRule.id)
-                .join(DetectionRuleVersion, _latest_join())
-                .where(
-                    _counted(session),
-                    RUNS == "pass",
-                    SEES == "pass",
-                    or_(
-                        DetectionRule.id.in_(ids | origins - {None}),
-                        and_(DetectionRule.origin_rule_id.in_(ids), LINKED),
-                        and_(
-                            DetectionRule.source == OVERLAY_SOURCE,
-                            or_(
-                                tuple_(
-                                    DetectionRule.language, DetectionRule.native_key
-                                ).in_(keys),
-                                and_(
-                                    DetectionRule.language == "splunk",
-                                    DetectionRule.name.in_(splunk_names),
-                                ),
+            .where(
+                _counted(session),
+                RUNS == "pass",
+                SEES == "pass",
+                or_(
+                    DetectionRule.id.in_(by_id.keys() | by_origin.keys()),
+                    and_(DetectionRule.origin_rule_id.in_(list(by_id)), LINKED),
+                    and_(
+                        DetectionRule.source == OVERLAY_SOURCE,
+                        or_(
+                            tuple_(
+                                DetectionRule.language, DetectionRule.native_key
+                            ).in_(list(by_key)),
+                            and_(
+                                DetectionRule.language == "splunk",
+                                DetectionRule.name.in_(list(by_splunk)),
                             ),
                         ),
                     ),
-                )
-                .limit(1)
+                ),
             )
-            is not None
-        )
+        ).all()
+    out: Set[str] = set()
+    for p in passing:
+        out |= by_id.get(p.id, set()) | by_origin.get(p.id, set())
+        if p.link_kind in LINKED_KINDS:
+            out |= by_id.get(p.origin_rule_id, set())
+        if p.source == OVERLAY_SOURCE:
+            out |= by_key.get((p.language, p.native_key), set())
+            if p.language == "splunk":
+                out |= by_splunk.get(p.name, set())
+    return {cve for cve, one in asked.items() if one in out}
 
 
 def _stage_rows(session: Any, rule_ids: List[int]) -> Dict[int, List[Dict]]:
