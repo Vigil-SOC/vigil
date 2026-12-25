@@ -43,15 +43,17 @@ export function CloseCounts({ onOpen }: { onOpen: (id: string) => void }) {
   if (!counts) return null
   return (
     <section className="close-counts" aria-label={`Close check, last ${counts.days} days`}>
-      <TallyBlock title="Agent closes held" times="held" tally={counts.held} days={counts.days} tip={HELD_TIP} onOpen={onOpen} none="No agent close was held." />
-      <TallyBlock title="Closed over open work" times="closed" tally={counts.closed_over} days={counts.days} tip={OVER_TIP} onOpen={onOpen} none="No close went over open work." />
+      <TallyBlock title="Agent closes held" times="held" by="Held by" tally={counts.held} days={counts.days} tip={HELD_TIP} onOpen={onOpen} none="No agent close was held." />
+      <TallyBlock title="Closed over open work" times="closed" by="Over" tally={counts.closed_over} days={counts.days} tip={OVER_TIP} onOpen={onOpen} none="No close went over open work." />
     </section>
   )
 }
 
-function TallyBlock({ title, times, tally, days, tip, onOpen, none }: {
+function TallyBlock({ title, times, by, tally, days, tip, onOpen, none }: {
   title: string
   times: string
+  /** before the counts by kind: "Held by", "Over" */
+  by: string
   tally: Tally
   days: number
   tip: { source: string; calculation: string; limit: string }
@@ -70,6 +72,7 @@ function TallyBlock({ title, times, tally, days, tip, onOpen, none }: {
       </div>
       {tally.by_kind.length > 0 && (
         <p className="close-count-kinds">
+          <span>{by}:</span>
           {tally.by_kind.map((k) => (
             <span key={k.kind}>{k.word} <span className="mono">{k.count}</span></span>
           ))}
