@@ -680,6 +680,49 @@ def _replaced(was: Mapping[str, Any], name: Optional[str]) -> str:
     return f"Replaced the {category} made {_MADE[kind]}"
 
 
+_REPLACED_WORDS = {
+    "root_cause": "root cause",
+    "lessons_learned": "lessons learned",
+    "recommendations": "recommendations",
+    "executive_summary": "executive summary",
+    "false_positive_reason": "false-positive reason",
+    "false_positive_cause": "false-positive cause",
+}
+
+
+def _replaced_text(entry: Mapping[str, Any]) -> Optional[list[dict]]:
+    """The text a close or reopen replaced, from beside the hash: ``{field, text}``
+    per field the payload names, text None where erasure blanked it. None when
+    the entry names no fields (an older entry makes no claim)."""
+    payload = entry.get("payload") or {}
+    named = payload.get("replaced_fields")
+    if (
+        payload.get("action") not in _CLOSING
+        or not isinstance(named, list)
+        or not named
+    ):
+        return None
+    personal = entry.get("personal")
+    kept = personal.get("replaced") if isinstance(personal, Mapping) else None
+    kept = kept if isinstance(kept, Mapping) else {}
+    return [
+        {
+            "field": _REPLACED_WORDS.get(str(f), str(f).replace("_", " ")),
+            "text": kept.get(f) if isinstance(kept.get(f), str) else None,
+        }
+        for f in named
+    ]
+
+
+def _replaced_summary(replaced: Optional[list[dict]]) -> Optional[str]:
+    if not replaced:
+        return None
+    names = ", ".join(r["field"] for r in replaced)
+    if all(r["text"] is None for r in replaced):
+        return f"Replaced text erased ({names})"
+    return f"Replaced {names}"
+
+
 def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
     """A close or reopen with its reason, the authority, and what it replaced.
 
@@ -708,7 +751,13 @@ def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
         replaced = "A person's conclusion was kept"
     elif payload.get("conclusion_kept") is False:
         replaced = "A person's conclusion no longer holds"
-    return _join(text, reason, _authority(payload), replaced)
+    return _join(
+        text,
+        reason,
+        _authority(payload),
+        replaced,
+        _replaced_summary(_replaced_text(entry)),
+    )
 
 
 def _detail(entry: Mapping[str, Any], text: str) -> str:
@@ -910,6 +959,11 @@ def merge_record(
                 "text": text,
                 "after_close": mark,
                 **disagrees,
+                **(
+                    {"replaced_text": r}
+                    if (r := _replaced_text(entry)) is not None
+                    else {}
+                ),
                 "_seq": 0,
             }
         )

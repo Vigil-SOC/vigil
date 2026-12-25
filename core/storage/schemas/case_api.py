@@ -666,6 +666,9 @@ class CaseRecordRow(BaseModel):
     # A late run's note that contradicts a person's conclusion (``answered`` false
     # until a person answers it).
     disagrees: Optional[dict[str, Any]] = None
+    # The closure text a close or reopen replaced, per field; ``text`` is null
+    # once erased. Absent on an entry that names no replaced fields.
+    replaced_text: Optional[list[dict[str, Optional[str]]]] = None
 
 
 class CaseRecordResponse(BaseModel):

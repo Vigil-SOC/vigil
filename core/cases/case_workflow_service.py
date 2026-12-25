@@ -933,6 +933,29 @@ class CaseWorkflowService:
             and closure.closure_category != ClosureCategory.UNSPECIFIED.value
             else None
         )
+        # The closure text this close overwrites or clears, for its entry.
+        stated_text = {
+            "root_cause": root_cause,
+            "lessons_learned": lessons_learned,
+            "recommendations": recommendations,
+            "executive_summary": executive_summary,
+            "false_positive_reason": false_positive_reason,
+        }
+        if determining:
+            if category not in CAUSE_CATEGORIES:
+                stated_text["false_positive_cause"] = None
+            elif stated_cause is not _CAUSE_OMITTED:
+                stated_text["false_positive_cause"] = stated_cause
+        replaced_text = {
+            field: old
+            for field, value in stated_text.items()
+            if closure is not None
+            and (value is not None or field == "false_positive_cause")
+            and not (overridden and field != "false_positive_cause")
+            and (old := getattr(closure, field)) is not None
+            and old.strip()
+            and old != value
+        }
         # Whether this close agrees with the one that stands: the same category
         # and no reopen between (a reopen clears the state).
         agrees = (
@@ -1095,6 +1118,7 @@ class CaseWorkflowService:
                 authority=authority if by_model else None,
                 closed_over=closed_over,
                 from_case=from_case,
+                replaced_text=replaced_text,
             )
             if determining and take_ownership and not reopens:
                 self._take_on_close(session, case)
@@ -1237,6 +1261,14 @@ class CaseWorkflowService:
         # person's (#7172); a person's keeps its question.
         elif not stands and not challenge and (current := open_challenge(closure)):
             _end(session, case_id, closure, current, ENDED_REOPENED)
+        # What the reopen clears of the closure's text, for its entry.
+        cleared = (
+            {"false_positive_cause": closure.false_positive_cause}
+            if closure is not None
+            and not kept
+            and (closure.false_positive_cause or "").strip()
+            else None
+        )
         if closure is not None and not kept:
             # The reason went with the determination it explained.
             closure.standing_reason = None
@@ -1245,7 +1277,9 @@ class CaseWorkflowService:
             closure.closure_category = ClosureCategory.UNSPECIFIED.value
             closure.false_positive_cause = None
         # One entry, with the reason beside the hash and any archived-team move.
-        record_reopen(session, case_id, reason, kept=kept if stands else None)
+        record_reopen(
+            session, case_id, reason, kept=kept if stands else None, cleared=cleared
+        )
         from core.response.approval_service import reopen_settled
 
         # What the close settled is asked again (#5107).

@@ -343,6 +343,8 @@ export interface CaseRecordRow {
   after_close?: string | null
   /** A late run's note that contradicts a person's conclusion, and has not been answered. */
   disagrees?: { category: string; closed_by: string; channel: string; closed_at: string; answered: boolean } | null
+  /** The closure text a close or reopen replaced, per field; text is null once erased. */
+  replaced_text?: { field: string; text: string | null }[] | null
 }
 
 export interface CaseRecordResponse {

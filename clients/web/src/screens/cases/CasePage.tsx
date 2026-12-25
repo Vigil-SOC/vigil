@@ -3018,6 +3018,17 @@ export function CasePage({
                           {row.chained && <span className="rec-chained">chained</span>}
                         </span>
                         <button type="button" className="rec-why" onClick={() => setAskSeed({ id, seed: { text: promptFor(row.text) } })}>Why?</button>
+                        {row.replaced_text?.some((r) => r.text !== null) && (
+                          <details className="rec-replaced">
+                            <summary>Replaced text</summary>
+                            {row.replaced_text.map((r) => (
+                              <div key={r.field}>
+                                <b>{r.field[0].toUpperCase() + r.field.slice(1)}</b>
+                                <p>{r.text ?? 'Erased'}</p>
+                              </div>
+                            ))}
+                          </details>
+                        )}
                       </div>
                     )
                   })}

@@ -15873,6 +15873,10 @@ export interface components {
             id: string;
             /** Kind */
             kind: string;
+            /** Replaced Text */
+            replaced_text?: {
+                [key: string]: string | null;
+            }[] | null;
             /** Run Id */
             run_id?: string | null;
             /** Source */
