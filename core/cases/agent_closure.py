@@ -363,6 +363,7 @@ def record_close(
     no_conclusion: bool = False,
     authority: Optional[dict] = None,
     closed_over: Optional[list] = None,
+    from_case: Optional[str] = None,
 ) -> None:
     """Append the close to the trail in the caller's transaction.
 
@@ -383,7 +384,9 @@ def record_close(
     ``no_conclusion`` marks a case created closed. ``stood`` is a person's
     conclusion that stood over this close's ``category`` (#7004), in the shape
     of ``replaces``. ``closed_over`` is what a person's or outside caller's
-    close went over (#7151), each item without its reason text.
+    close went over (#7151), each item without its reason text. ``from_case``
+    is the case whose run corrected the conclusion of this still-closed case
+    (#7170).
     """
     from core.cases import case_alarm
 
@@ -433,12 +436,32 @@ def record_close(
         # The dev-mode bypass closes as a person, labelled the local account.
         if closer_is_person() and close_channel() != CHANNEL_COOKIE:
             payload["local_account"] = True
+    if from_case:
+        payload["from_case"] = from_case
     trail.append(
         session,
         payload,
         actor_text=actor_text or CALLER_UNAUTHENTICATED,
         **({"operator_text": reason} if reason else {}),
     )
+
+
+def workflow_run() -> tuple[Optional[str], Optional[str]]:
+    """``(agent, run id)`` of a workflow run with no person behind the call, else
+    ``(None, None)``. Console chat's claims, an /mcp client and an API token are
+    not a run, so a ``run_id`` alone does not make one (#7061)."""
+    from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
+    from core.auth.tool_principal import current_claims
+
+    agent = _headless_agent()
+    claims = current_claims()
+    if (
+        not agent
+        or claims is None
+        or claims.agent_id == agent_principal_id(CHAT_PLUGIN_ID)
+    ):
+        return None, None
+    return agent, claims.run_id
 
 
 # Who this server acts as when it writes a name into a record.

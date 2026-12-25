@@ -218,9 +218,26 @@ def _reopen_team(p: Mapping[str, Any]) -> str:
     return "Reopened the case"
 
 
+def _authority_words(said: Any) -> str:
+    """What let a model close (#7003), as a clause."""
+    if not isinstance(said, Mapping):
+        return "an authority not recorded"
+    if said.get("setting") == "workflow":
+        tier = str(said.get("tier") or "").capitalize()
+        return f"workflow {said.get('workflow_id')}'s {tier} tier"
+    return "the fleet's setting to act on reversible steps"
+
+
 def _close(p: Mapping[str, Any]) -> str:
     """A close, with what it concluded and the open work it went over (#7151);
     a case created closed concluded nothing."""
+    if p.get("from_case"):
+        # An agent's conclusion corrected from another case (#7170).
+        run = p.get("run_id") or "its run"
+        return (
+            f"Corrected from {p['from_case']} by {run}, on "
+            f"{_authority_words(p.get('authority'))}: now {_word(p.get('category'))}"
+        )
     if p.get("no_conclusion"):
         return "Closed the case with no conclusion"
     category = p.get("category")
@@ -334,6 +351,10 @@ def _need(p: Mapping[str, Any]) -> str:
     return "Noted the case needs someone"
 
 
+# Whose conclusion, by the stored close channel (closure.trust_word).
+_CLOSER_OF = {"cookie": "a person's", "jira": "Jira's"}
+
+
 _HELD_BY = {
     "run": "other runs",
     "step": "open steps",
@@ -365,6 +386,25 @@ def _close_held(p: Mapping[str, Any]) -> str:
 def _challenge(p: Mapping[str, Any]) -> str:
     """An agent's challenge to a person's conclusion (#7005); its evidence is beside the hash."""
     would = _word(str(p.get("conclusion") or "")) or "otherwise"
+    raised_from = p.get("from_case")
+    if p.get("event") == "answered" and raised_from:
+        # Answered by a correction from another case (#7170).
+        return (
+            f"Answered the challenge: corrected from {raised_from}, "
+            f"{_word(p.get('replaced')) or 'the conclusion'} to "
+            f"{_word(p.get('category')) or 'another'}"
+        )
+    if raised_from:
+        # Raised from another case: the case stays closed (#7170).
+        if p.get("event") == "evidence":
+            return (
+                f"Added evidence from {raised_from} to the challenge: "
+                f"it would conclude {would}"
+            )
+        stood = p.get("stood") if isinstance(p.get("stood"), Mapping) else {}
+        whose = _CLOSER_OF.get(stood.get("channel"), "an agent's")
+        was = _word(str(stood.get("category") or "")) or "conclusion"
+        return f"Put {whose} {was} in question from {raised_from}: it would conclude {would}"
     if p.get("event") == "answered":
         # A person's answer (#7006): keep, change, or no longer holds.
         then = (
@@ -461,12 +501,36 @@ def _noise_mark(p: Mapping[str, Any]) -> str:
     return f"Marked {p.get('finding_id') or 'an alert'} as noise"
 
 
+def _dismissal_undone(p: Mapping[str, Any]) -> str:
+    """Whose dismissal an undo or a rescue ended (#7061)."""
+    if p.get("undone_by_kind") == "agent":
+        return f", an agent's dismissal (run {p.get('undone_run') or 'not recorded'})"
+    if p.get("undone_by_kind"):
+        return ", a person's dismissal"
+    return ""
+
+
 def _noise_clear(p: Mapping[str, Any]) -> str:
-    return f"Cleared the noise mark on {p.get('finding_id') or 'an alert'}"
+    return (
+        f"Cleared the noise mark on {p.get('finding_id') or 'an alert'}"
+        + _dismissal_undone(p)
+    )
 
 
 def _rescue(p: Mapping[str, Any]) -> str:
-    return f"Marked {p.get('finding_id') or 'an alert'} as real and queued it for investigation"
+    return (
+        f"Marked {p.get('finding_id') or 'an alert'} as real and queued it for investigation"
+        + _dismissal_undone(p)
+    )
+
+
+def _dismiss(p: Mapping[str, Any]) -> str:
+    permit = p.get("permitted")
+    return (
+        f"Dismissed {p.get('finding_id') or 'an alert'} as noise"
+        f" (run {p.get('run_id') or 'not recorded'};"
+        f" permitted by {permit.get('text') if isinstance(permit, Mapping) else 'not recorded'})"
+    )
 
 
 def _import(verb: str) -> Callable[[Mapping[str, Any]], str]:
@@ -898,6 +962,9 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.reopen": _reopen_team,
     "case.challenge": _challenge,
     "case.close.held": _close_held,
+    # A person's answer to a waiting close (#7152).
+    "case.close.keep_open": "Kept the case open: an agent's close now waits for a "
+    "person until a new alert arrives",
     "case.edit": lambda p: "Edited the case" + _fields(p.get("changed")),
     "case.findings.link": _findings("Linked", "linked"),
     "case.findings.unlink": _findings("Unlinked", "unlinked"),
@@ -945,6 +1012,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     trail.ACTION_FINDING_NOISE_MARK: _noise_mark,
     trail.ACTION_FINDING_NOISE_CLEAR: _noise_clear,
     trail.ACTION_FINDING_RESCUE: _rescue,
+    trail.ACTION_FINDING_DISMISS: _dismiss,
     # The site proposal (core/site_proposal.py)
     "site.proposal.save": "Saved a site proposal",
     "site.proposal.discard": "Discarded a site proposal",
@@ -971,6 +1039,10 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     + (f": {_word(p['outcome'])}" if p.get("outcome") else ""),
     "agent.directive": lambda p: "Gave a run a directive"
     + (f" ({_word(p['kind'])})" if p.get("kind") else ""),
+    # A run's held challenge to another case, dropped at its end (#7170).
+    "agent.challenge_dropped": lambda p: "Dropped a held challenge"
+    + (f" to {p['challenged_case']}" if p.get("challenged_case") else "")
+    + (f": {p['reason']}" if p.get("reason") else ""),
     "agent.close_sweep": lambda p: f"Stopped {p.get('stopped', 0)} runs left"
     " going on cases closed before the upgrade",
     # The trail itself (core/audit/)

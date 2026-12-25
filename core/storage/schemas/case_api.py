@@ -383,6 +383,10 @@ class CaseInvestigationRef(BaseModel):
     capped: Optional[bool] = None
     citation_count: Optional[int] = None
     grounded: Optional[bool] = None
+    # The case this run ran on, when a merge moved it here (#7076).
+    origin_case_id: Optional[str] = None
+    # That case is deleted: only the id, state and origin are given.
+    withheld: bool = False
 
 
 class CaseRuleGuide(BaseModel):
@@ -442,6 +446,12 @@ class CaseKeepOpenResponse(BaseModel):
     success: bool
     # The issue keys whose resolution this answers.
     issue_keys: list[str]
+
+
+class CaseCloseKeepOpenResponse(BaseModel):
+    success: bool
+    # The runs whose waiting close this dropped (#7152).
+    run_ids: list[str]
 
 
 class CaseDetailResponse(CaseSchema):
