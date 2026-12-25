@@ -2201,6 +2201,7 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
             {(() => {
               const on = ceil.hold_crown_jewels
               const n = ceil.crown_jewels
+              const ot = ceil.ot_roles ?? 0
               const managedOn = onManaged['act.hold_crown_jewels']?.declared === true
               const refusal = offRefusal('act.hold_crown_jewels', on, ceil.stopped)
               return (
@@ -2208,10 +2209,11 @@ function AutoInvestigateFull({ notify, openChat }: SectionProps) {
                   <div className="toggle-row-text">
                     <span className="toggle-row-label">Hold crown jewels</span>
                     <span className="toggle-row-hint">
-                      A model’s close, exception, dismissal or outside call on a declared crown jewel waits for a person.
+                      A model’s close, exception, dismissal or outside call on a declared crown jewel or OT machine (a controller, HMI or engineering workstation under an OT role) waits for a person.
                     </span>
                     <span className="toggle-row-hint">
-                      {n === 0 ? 'No crown jewels declared.' : n === 1 ? '1 crown jewel declared.' : `${n} crown jewels declared.`}{' '}
+                      {n === 0 ? 'No crown jewels declared' : n === 1 ? '1 crown jewel declared' : `${n} crown jewels declared`}
+                      {ot === 0 ? '.' : ot === 1 ? ', 1 OT role.' : `, ${ot} OT roles.`}{' '}
                       {canReadSite && (
                         <button type="button" className="stop-link" onClick={showSite}>
                           View the declared site

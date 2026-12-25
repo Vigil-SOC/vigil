@@ -2658,8 +2658,9 @@ async def save_skill(
 def get_autonomy_ceiling() -> str:
     """Read the autonomy ceiling, as GET /api/v1/autonomy does: the stored act
     flags, who stopped it, the actions that stop is holding, the effective
-    read/write/propose state, environment_locked, four_eyes, hold_crown_jewels,
-    the declared crown_jewels count, the step-score factor switches
+    read/write/propose state, environment_locked, four_eyes, hold_crown_jewels
+    (holds a model's act on a declared crown jewel or a machine under a declared
+    OT role), the declared crown_jewels and ot_roles counts, the step-score factor switches
     (confidence_precedent, confidence_blind_spots, confidence_run_quality,
     confidence_proven_detection, confidence_detector_score,
     confidence_seen_before, confidence_rule_guide: on counts the factor),

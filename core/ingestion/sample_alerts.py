@@ -6,13 +6,15 @@ any other alert (its enrichment backfill picks up stored findings that were
 never triaged). Every one carries ``data_source = SAMPLE_DATA_SOURCE`` and is
 cleared by that mark, so a load and a clear never touch real alerts.
 
-The set mixes a short intrusion story with the routine noise a SOC sees, at
-every severity, so the queue shows both verdicts. Addresses are from the
-documentation ranges (RFC 5737) and names use ``example.corp``.
+Each set mixes a short intrusion story with the routine noise a SOC sees, at
+every severity, so the queue shows both verdicts. ``office`` matches
+``data/site-examples/office`` and ``plant`` matches ``data/site-examples/plant``.
+Addresses are from the documentation ranges (RFC 5737, RFC 3849) and names are
+examples.
 """
 
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional, get_args
 
 from core.time import utcnow
 
@@ -160,18 +162,184 @@ _SAMPLES: List[Dict[str, Any]] = [
     },
 ]
 
-SAMPLE_COUNT = len(_SAMPLES)
+# A plant (data/site-examples/plant): a vendor's remote session reaches an
+# operations workstation, which scans the controllers and writes setpoints
+# over Modbus/TCP, beside the plant's routine traffic.
+_PLANT_SAMPLES: List[Dict[str, Any]] = [
+    {
+        "key": "plant-vendor-vpn",
+        "minutes_ago": 125,
+        "severity": "medium",
+        "title": "Vendor remote session on the jump host outside the support window",
+        "description": (
+            "The vendor account v.lund signed in to jump-01 over the VPN from "
+            "203.0.113.45 at 02:10. The vendor's agreed support window is "
+            "weekdays 08:00-17:00."
+        ),
+        "anomaly_score": 0.62,
+        "mitre": {"T0822": 0.74, "T1133": 0.7},
+        "entities": {
+            "usernames": ["v.lund"],
+            "hostnames": ["jump-01"],
+            "src_ips": ["203.0.113.45"],
+            "dest_ips": ["198.51.100.5"],
+        },
+    },
+    {
+        "key": "plant-rdp-ops",
+        "minutes_ago": 108,
+        "severity": "high",
+        "title": "RDP from the jump host to an operations workstation",
+        "description": (
+            "v.lund opened an RDP session from jump-01 (198.51.100.5) to "
+            "ops-ws-03 (198.51.100.24). Vendor sessions normally end on the "
+            "historian replica."
+        ),
+        "anomaly_score": 0.81,
+        "mitre": {"T0886": 0.78, "T1021.001": 0.8},
+        "entities": {
+            "usernames": ["v.lund"],
+            "hostnames": ["jump-01", "ops-ws-03"],
+            "src_ips": ["198.51.100.5"],
+            "dest_ips": ["198.51.100.24"],
+        },
+    },
+    {
+        "key": "plant-modbus-scan",
+        "minutes_ago": 84,
+        "severity": "high",
+        "title": "Modbus device identification sweep of the control network",
+        "description": (
+            "ops-ws-03 sent Modbus/TCP Read Device Identification (function 43) "
+            "to every address in 198.51.100.64/27 on port 502. Only the HMI and "
+            "the engineering workstation talk to the controllers."
+        ),
+        "anomaly_score": 0.86,
+        "mitre": {"T0846": 0.84, "T0888": 0.71},
+        "entities": {
+            "hostnames": ["ops-ws-03"],
+            "src_ips": ["198.51.100.24"],
+            "dest_ips": ["198.51.100.70", "198.51.100.71"],
+        },
+    },
+    {
+        "key": "plant-modbus-write",
+        "minutes_ago": 66,
+        "severity": "critical",
+        "title": "Modbus write to a controller from outside the control zone",
+        "description": (
+            "ops-ws-03 (198.51.100.24, operations zone) sent Modbus/TCP Write "
+            "Multiple Registers (function 16) to plc-02 (198.51.100.71:502), "
+            "changing holding registers 40010-40012, the filler's temperature "
+            "setpoints. No maintenance window is open."
+        ),
+        "anomaly_score": 0.98,
+        "mitre": {"T0855": 0.93, "T0836": 0.9},
+        "entities": {
+            "usernames": ["v.lund"],
+            "hostnames": ["ops-ws-03", "plc-02"],
+            "src_ips": ["198.51.100.24"],
+            "dest_ips": ["198.51.100.71"],
+        },
+    },
+    {
+        "key": "plant-ews-download",
+        "minutes_ago": 240,
+        "severity": "low",
+        "title": "Program download to a controller from the engineering workstation",
+        "description": (
+            "ews-01 (198.51.100.45) downloaded a new program to plc-01 "
+            "(198.51.100.70) during maintenance window MW-2231, as planned by "
+            "Controls Engineering."
+        ),
+        "anomaly_score": 0.35,
+        "mitre": {"T0843": 0.48},
+        "entities": {
+            "hostnames": ["ews-01", "plc-01"],
+            "src_ips": ["198.51.100.45"],
+            "dest_ips": ["198.51.100.70"],
+        },
+    },
+    {
+        "key": "plant-hmi-poll",
+        "minutes_ago": 52,
+        "severity": "low",
+        "title": "HMI polling rate to the controllers doubled",
+        "description": (
+            "hmi-01 (198.51.100.40) now reads holding registers (function 3) "
+            "from plc-01 and plc-02 every 500 ms instead of every second, since "
+            "yesterday's HMI project update."
+        ),
+        "anomaly_score": 0.3,
+        "mitre": {"T0801": 0.33},
+        "entities": {
+            "hostnames": ["hmi-01", "plc-01", "plc-02"],
+            "src_ips": ["198.51.100.40"],
+            "dest_ips": ["198.51.100.70", "198.51.100.71"],
+        },
+    },
+    {
+        "key": "plant-historian-sync",
+        "minutes_ago": 37,
+        "severity": "low",
+        "title": "Historian replication to the DMZ",
+        "description": (
+            "hist-01 (198.51.100.20) pushed 2.1 GB to hist-dmz-01 "
+            "(198.51.100.8) over HTTPS, the nightly replication the office "
+            "reports read from."
+        ),
+        "anomaly_score": 0.22,
+        "mitre": {"T1041": 0.2},
+        "entities": {
+            "hostnames": ["hist-01", "hist-dmz-01"],
+            "src_ips": ["198.51.100.20"],
+            "dest_ips": ["198.51.100.8"],
+        },
+    },
+    {
+        "key": "plant-office-report",
+        "minutes_ago": 18,
+        "severity": "medium",
+        "title": "Office laptop reached the operations zone",
+        "description": (
+            "corp-lt-07 (2001:db8:100::27) connected to hist-01 "
+            "(198.51.100.20) on 443 through the plant firewall. Office reports "
+            "are meant to read the DMZ replica, hist-dmz-01."
+        ),
+        "anomaly_score": 0.58,
+        "mitre": {"T0886": 0.4},
+        "entities": {
+            "hostnames": ["corp-lt-07", "hist-01"],
+            "src_ips": ["2001:db8:100::27"],
+            "dest_ips": ["198.51.100.20"],
+        },
+    },
+]
+
+SampleKind = Literal["office", "plant"]
+SAMPLE_KINDS: tuple = get_args(SampleKind)
+_SETS: Dict[str, List[Dict[str, Any]]] = {"office": _SAMPLES, "plant": _PLANT_SAMPLES}
+
+
+def sample_count(kind: str) -> int:
+    return len(_SETS[kind])
 
 
 def sample_finding_id(key: str) -> str:
     return f"sample-{key}"
 
 
-def build_sample_alerts(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+def sample_ids(kind: str) -> List[str]:
+    return [sample_finding_id(s["key"]) for s in _SETS[kind]]
+
+
+def build_sample_alerts(
+    kind: str = "office", now: Optional[datetime] = None
+) -> List[Dict[str, Any]]:
     """Rows for ``DatabaseService.bulk_create_findings``, timed back from ``now``."""
     now = now or utcnow()
     rows = []
-    for sample in _SAMPLES:
+    for sample in _SETS[kind]:
         rows.append(
             {
                 "finding_id": sample_finding_id(sample["key"]),

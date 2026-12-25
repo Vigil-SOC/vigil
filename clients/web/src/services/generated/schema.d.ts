@@ -4579,6 +4579,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/config/route-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Route Out
+         * @description Whether the site has a route to the internet, and who said so when.
+         */
+        get: operations["get_api_config_route-out"];
+        /**
+         * Put Route Out
+         * @description State whether the site has a route out. Same permission both ways: it
+         *     describes the site, it is not a security control.
+         */
+        put: operations["put_api_config_route-out"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/config/s3": {
         parameters: {
             query?: never;
@@ -7069,19 +7094,23 @@ export interface paths {
         };
         /**
          * Sample Alerts Status
-         * @description How many of the sample alerts are stored.
+         * @description How many sample alerts are stored, which sets, and whether the example
+         *     site is applied.
          */
         get: operations["get_api_ingest_sample-alerts"];
         put?: never;
         /**
          * Load Sample Alerts
-         * @description Store the sample alerts as findings. The daemon triages them like any
-         *     other alert. Loading again while they are there adds nothing.
+         * @description Store the office or plant sample alerts as findings, and apply the
+         *     matching example site when no site is applied and no directory is
+         *     declared. The daemon triages them like any other alert. Loading again
+         *     while they are there adds nothing.
          */
         post: operations["post_api_ingest_sample-alerts"];
         /**
          * Clear Sample Alerts
-         * @description Delete the sample alerts and the cases that held only them.
+         * @description Delete the sample alerts and the cases that held only them, and the
+         *     example site when it is the one applied.
          */
         delete: operations["delete_api_ingest_sample-alerts"];
         options?: never;
@@ -16246,6 +16275,8 @@ export interface components {
             held: components["schemas"]["HeldAction"][];
             /** Hold Crown Jewels */
             hold_crown_jewels: boolean;
+            /** Ot Roles */
+            ot_roles: number;
             /** Propose */
             propose: boolean;
             /** Read */
@@ -22109,6 +22140,8 @@ export interface components {
             held: components["schemas"]["HeldAction"][];
             /** Hold Crown Jewels */
             hold_crown_jewels: boolean;
+            /** Ot Roles */
+            ot_roles: number;
             /** Propose */
             propose: boolean;
             /** Read */
@@ -22455,6 +22488,8 @@ export interface components {
              * @default []
              */
             not_started: components["schemas"]["RestartedRun"][];
+            /** Ot Roles */
+            ot_roles: number;
             /** Propose */
             propose: boolean;
             /** Read */
@@ -22657,6 +22692,20 @@ export interface components {
         RouteOrder: {
             /** Agent Ids */
             agent_ids: string[];
+        };
+        /** RouteOut */
+        RouteOut: {
+            /** Route Out */
+            route_out: boolean;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Updated By Name */
+            updated_by_name?: string | null;
+        };
+        /** RouteOutUpdate */
+        RouteOutUpdate: {
+            /** Route Out */
+            route_out: boolean;
         };
         /**
          * RoutePreviewBody
@@ -22915,6 +22964,11 @@ export interface components {
         SampleAlertsCleared: {
             /** Cases Deleted */
             cases_deleted: number;
+            /**
+             * Example Site Cleared
+             * @default false
+             */
+            example_site_cleared: boolean;
             /** Findings Deleted */
             findings_deleted: number;
             /**
@@ -22923,11 +22977,36 @@ export interface components {
              */
             restricted_cases_kept: number;
         };
+        /** SampleAlertsLoaded */
+        SampleAlertsLoaded: {
+            /** Example Site */
+            example_site?: ("office" | "plant") | null;
+            /**
+             * Kinds
+             * @default []
+             */
+            kinds: ("office" | "plant")[];
+            /** Loaded */
+            loaded: number;
+            /** Site Applied */
+            site_applied: boolean;
+            /** Site Not Applied Reason */
+            site_not_applied_reason?: string | null;
+            /** Total */
+            total: number;
+        };
         /**
          * SampleAlertsStatus
-         * @description How many sample alerts are stored, out of the set.
+         * @description How many sample alerts are stored, out of the sets loaded.
          */
         SampleAlertsStatus: {
+            /** Example Site */
+            example_site?: ("office" | "plant") | null;
+            /**
+             * Kinds
+             * @default []
+             */
+            kinds: ("office" | "plant")[];
             /** Loaded */
             loaded: number;
             /** Total */
@@ -34180,6 +34259,72 @@ export interface operations {
             };
         };
     };
+    "get_api_config_route-out": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RouteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_config_route-out": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RouteOutUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RouteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_api_config_s3: {
         parameters: {
             query?: never;
@@ -38669,7 +38814,9 @@ export interface operations {
     };
     "post_api_ingest_sample-alerts": {
         parameters: {
-            query?: never;
+            query?: {
+                kind?: "office" | "plant";
+            };
             header?: {
                 authorization?: string | null;
             };
@@ -38684,7 +38831,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SampleAlertsStatus"];
+                    "application/json": components["schemas"]["SampleAlertsLoaded"];
                 };
             };
             /** @description Validation Error */
