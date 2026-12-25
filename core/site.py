@@ -53,6 +53,12 @@ Each file's YAML front matter may hold these lists:
   repository whose selectors match the resource's key (:func:`repositories_for`).
   ``github_enterprise`` is ``true`` for a GitHub Enterprise Server host; any
   other host but github.com gets a ticket instead.
+- ``do_not_share``: ``selectors``, ``why`` (#6958) -- values that must never
+  leave Vigil. The case indicator exports (JSON, CSV, STIX) leave out an
+  indicator whose value matches and empty a field that names one
+  (``core.cases.case_ioc_service.withhold``). Alerting, Jira, Slack/Teams and
+  lookups are unaffected. :func:`match` returns them; readers that place an
+  entity skip them by kind.
 
 A Selector is ``cidr:<range>`` (matches ``ip:`` keys) or an Entity Key whose
 type is in ``ENTITY_KEY_TYPES``, normalised as ``normalise_key`` mints it,
@@ -125,6 +131,7 @@ KINDS: Dict[str, Dict[str, bool]] = {
         "github_enterprise": False,
     },
     "subjects": {"name": True, "selectors": True, "not": False, "why": False},
+    "do_not_share": {"selectors": True, "why": True},
 }
 SELECTOR_LISTS = (
     "selectors",
@@ -977,6 +984,7 @@ def _site_items_view(row: Dict[str, Any], *, report: bool) -> Dict[str, Any]:
         "links": list(items.get("links") or []),
         "repositories": list(items.get("repositories") or []),
         "subjects": list(items.get("subjects") or []),
+        "do_not_share": list(items.get("do_not_share") or []),
         "role_names": list(role_names()),
     }
 

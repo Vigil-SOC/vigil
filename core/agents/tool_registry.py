@@ -1083,6 +1083,7 @@ def update_case(
     assignee: Optional[str] = None,
     add_note: Optional[str] = None,
     reason: Optional[str] = None,
+    dropped_suggestions: Optional[list] = None,
 ) -> Args:
     if refusal := permission_refusal("cases.write"):
         return refusal
@@ -1130,7 +1131,6 @@ def update_case(
     # A run under a cap may not lower a case above it, or unrated, to it or under.
     if priority and (refusal := _lowering_refused(case.get("priority"), priority)):
         return refusal
-
     updates: Args = {}
     # One new entry per list, added under the case's lock with the rest.
     entries: Args = {}
@@ -1198,6 +1198,18 @@ def update_case(
         except OwnerNotCurrent as exc:
             return {"error": exc.message, "code": exc.code}
 
+    # An agent's close over open work (#7149): a run's waits and closes by itself;
+    # chat's is refused with the list. An outside /mcp caller is #7151's. Last
+    # before the write, so nothing refused after it leaves a hold behind.
+    waiting: Optional[Args] = None
+    if change is StatusChange.CLOSE and data.is_using_database():
+        waiting = _close_waits(case_id, reason, dropped_suggestions)
+        if waiting and "error" in waiting:
+            return waiting
+        if waiting and waiting.get("waiting_to_close"):
+            status, change = None, None
+            updates.pop("status", None)
+
     # A run's own call (not chat, not /mcp) leaves a field a person set since the
     # run began, unless it names the value standing (#6966).
     guarded = (
@@ -1256,7 +1268,7 @@ def update_case(
     if "error" in written:
         return written
     change = written.get("change")
-    result: Args = {"success": True, "case_id": case_id}
+    result: Args = {"success": True, "case_id": case_id, **(waiting or {})}
     if after_close := written.get("after_close"):
         result["after_close"] = after_close
     if change is StatusChange.REOPEN and data.is_using_database():
@@ -1266,8 +1278,14 @@ def update_case(
         with service_session() as session:
             if standing := standing_conclusion(session, case_id):
                 result["standing_conclusion"] = standing
-    # A status a person's edit held back is explained by refused_note.
-    if reason and not change and "status" not in held:
+    # A status a person's edit held back is explained by refused_note; a
+    # waiting close keeps its reason for the close.
+    if (
+        reason
+        and not change
+        and not (waiting or {}).get("waiting_to_close")
+        and "status" not in held
+    ):
         result["reason_note"] = (
             f"the case was already {status}; the rest was saved and the reason "
             "was not recorded"
@@ -1293,6 +1311,57 @@ def update_case(
             else f"the title was not applied: {why}"
         )
     return result
+
+
+def _close_waits(
+    case_id: str, reason: Optional[str], dropped: Optional[list]
+) -> Optional[Args]:
+    """What an agent's close over open work does instead (#7149): chat is refused
+    with the list; a run's close is stored as waiting, and the answer says so.
+    None when the close goes ahead: settled, or no agent of Vigil's asks it."""
+    from core.cases.close_check import said, unsettled
+
+    claims = current_claims()
+    chat = claims is not None and claims.agent_id == agent_principal_id(CHAT_PLUGIN_ID)
+    if claims is None or not (chat or claims.run_id):
+        return None
+    not_dropped: list = []
+    if dropped and not chat:
+        from core.response.approval_service import drop_suggestions
+
+        _, not_dropped = drop_suggestions(
+            case_id, dropped, claims.run_id, claims.agent_id
+        )
+    items = unsettled(case_id, closing_run=None if chat else claims.run_id, agent=True)
+    if not items:
+        return {"not_dropped": not_dropped} if not_dropped else None
+    if chat:
+        return {
+            "error": f"Not closed: work is still open on the case: {said(items)}. "
+            "A person closes over open work from the case's Close dialog, which "
+            "lists it. Nothing was changed.",
+            "code": "close_unsettled",
+            "unsettled": items,
+        }
+    from core.workflows.run_bridge_router import hold_close
+
+    if not hold_close(
+        case_id, claims.run_id, None, items, reason=reason, not_dropped=not_dropped
+    ):
+        return {
+            "error": f"Not closed: work is still open on the case: {said(items)}, "
+            "and this run's earlier close no longer stands, so a person decides. "
+            "Nothing was changed.",
+            "code": "close_unsettled",
+            "unsettled": items,
+        }
+    return {
+        "waiting_to_close": True,
+        "unsettled": items,
+        **({"not_dropped": not_dropped} if not_dropped else {}),
+        "message": "The case is Waiting to close: it closes by itself once "
+        f"nothing is left. Waiting for: {said(items)}",
+    }
 
 
 # Conclusions a challenge may name: the six outcomes and duplicate (#7007).

@@ -221,6 +221,16 @@ class TaskScheduler:
                 )
             )
 
+        # Hourly tick: each agent's waiting close looked at again, closed once
+        # nothing is left, or dropped (#7149). A run finishing looks sooner.
+        self._tasks.append(
+            ScheduledTask(
+                name="settle_waiting_closes",
+                func=self._run_settle_waiting_closes,
+                interval=3600,
+            )
+        )
+
         # Hourly tick; the trail check inside makes the entry once a day, across
         # replicas and restarts (#4177).
         self._tasks.append(
@@ -626,6 +636,14 @@ class TaskScheduler:
         read = await check_confirmed()
         if read:
             logger.info("Checked %d confirmed containments with their tools", read)
+
+    async def _run_settle_waiting_closes(self):
+        """Each agent's waiting close, settled or dropped where it now may (#7149)."""
+        from core.workflows.run_bridge_router import settle_waiting_closes
+
+        closed = await asyncio.to_thread(settle_waiting_closes)
+        if closed:
+            logger.info("Closed %d cases whose waiting close settled", closed)
 
     async def _run_stop_closed_case_runs(self):
         """Stop the runs still going on cases closed after they started (#7150)."""
