@@ -22,7 +22,7 @@ from core.cases.agent_closure import (
     run_agent,
 )
 from core.exceptions import CaseBusy, CaseClosed, NotFoundError
-from core.storage import case_seal_hook, case_trail_hook
+from core.storage import case_merges, case_seal_hook, case_trail_hook
 from core.storage.case_trail_hook import TrailWriteError  # noqa: F401 - its home
 
 COMMENT = "case.comment"
@@ -51,10 +51,12 @@ REOPEN = "case.reopen"
 CHALLENGE = "case.challenge"
 # A person kept the case open against a Jira resolution (#6942).
 JIRA_KEEP_OPEN = "case.jira.keep_open"
+# A person sent the closed case to OpenCTI as a report (#6959).
+OPENCTI_SEND = "case.opencti.send"
 TASK = "case.task"
 TASK_UPDATE = "case.task.update"
 LINK = "case.link"
-MERGE = "case.merge"
+MERGE = case_merges.MERGE_ACTION
 SLA_ASSIGN = "case.sla.assign"
 SLA_PAUSE = "case.sla.pause"
 SLA_RESUME = "case.sla.resume"

@@ -85,13 +85,14 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Session
 
 from core.cases.closure import PERSON_CHANNELS, ClosureCategory, closure_says_real
+from core.ingestion.sample_alerts import PRACTICE_SOURCES
 from core.shared_facts import RUN_OUTCOMES, STOP_CAUSE_PROPS, STOP_CAUSES
 from core.storage.models import Case, Finding
 from core.storage.models.base import case_findings
 from core.storage.models.case_entities import CaseClosureInfo
 from core.storage.models.workflow import Investigation, WorkflowRun
 from core.storage.unit_of_work import unit_of_work
-from core.supervisory.feedback import _NOT_REAL_DATA, WINDOW_DAYS, _naive
+from core.supervisory.feedback import WINDOW_DAYS, _naive
 
 # What the orchestrator writes when it kills an investigation that went quiet.
 STALE_NOTE = "Stale: no activity"
@@ -379,7 +380,7 @@ def _not_real_data(case_id):
         exists().where(
             case_findings.c.case_id == case_id,
             case_findings.c.finding_id == Finding.finding_id,
-            Finding.data_source.in_(_NOT_REAL_DATA),
+            Finding.data_source.in_(PRACTICE_SOURCES),
         )
         # The run's Case can come from the run itself, so both outer tables correlate.
         .correlate_except(case_findings, Finding)
@@ -393,7 +394,7 @@ def _not_real_data(case_id):
         exists()
         .where(
             Finding.finding_id.in_(trigger_ids),
-            Finding.data_source.in_(_NOT_REAL_DATA),
+            Finding.data_source.in_(PRACTICE_SOURCES),
         )
         .correlate(Investigation)
     )

@@ -43,6 +43,7 @@ from core.cases import (
     case_trail,
     elastic_alert_sync,
     jira_readback,
+    opencti_send,
 )
 from core.cases.agent_closure import title_edited_activity
 from core.cases.assignee import (
@@ -60,6 +61,9 @@ from core.cases.case_handoff import (
     assignee_needs_assign,
     claim_case,
     handoff_handed_back,
+    may_claim,
+    may_move,
+    may_take_from,
 )
 from core.cases.case_handoff import move_case as move_case_row
 from core.cases.case_handoff import (
@@ -91,16 +95,18 @@ from core.cases.closure import (
 from core.cases.closure_block import preview_closure_block
 from core.cases.combined_state import queue_item
 from core.cases.linked_entities import finding_entities
+from core.cases.run_reports import case_for_reader, reads_run_content
 from core.deps import provide_workflows
 from core.detections.inventory import catalog
 from core.findings.arrival_counts import range_window
 from core.findings.source_evidence import stored_rule_guide
 from core.findings.source_link import resolve_source_link
+from core.ingestion.sample_alerts import is_practice_case, practice_case_sql
 from core.memory.entity_keys import finding_entity_keys
 from core.reporting.recheck_review import case_recheck
 from core.response.approval_service import carried_challenges, needs_you
 from core.routing import Auth, OptionalUnitOfWorkSession, RouterMeta, UnitOfWorkSession
-from core.site import SiteUnreadable
+from core.site import SiteUnreadable, UnknownZone, zone_findings
 from core.storage.case_repository import PAGE_LIMIT, CaseRepository, first_finding_id
 from core.storage.database_data_service import DatabaseDataService
 from core.storage.models import Case, CaseClosureInfo, Finding, User, case_findings
@@ -132,6 +138,7 @@ from core.storage.schemas.case_api import (
     CaseRulesResponse,
     CaseSearchResponse,
     CaseSummaryResponse,
+    CaseUnsettledResponse,
     CaseUpdateResponse,
     ChallengeAnswerResponse,
     ClosureDispositionsResponse,
@@ -248,6 +255,17 @@ class CaseMove(BaseModel):
     owner: Optional[str] = None
 
 
+_FINGERPRINT_DOC = (
+    "On a person's close: the ``unsettled_fingerprint`` from closure-dispositions "
+    "they saw. A new run or step since is a 409 carrying the list now (#7151)."
+)
+_OVER_DOC = (
+    "On an API token's or bearer session's close: close over the open work "
+    "(live runs, open steps) the close would otherwise be refused over. Live "
+    "runs stop and proposed steps become Not taken. Ignored for anyone else."
+)
+
+
 class CaseUpdate(BaseModel):
     """Case update request."""
 
@@ -271,6 +289,14 @@ class CaseUpdate(BaseModel):
         default=None,
         description="On a person's close: the ``raised_at`` of the open challenge "
         "it answers (#7006). Another, or one already answered, is a 409.",
+    )
+    unsettled_fingerprint: Optional[str] = Field(
+        default=None,
+        description=_FINGERPRINT_DOC,
+    )
+    close_over_open_work: Optional[bool] = Field(
+        default=None,
+        description=_OVER_DOC,
     )
 
 
@@ -351,6 +377,10 @@ class ClosureInfo(BaseModel):
     take_ownership: bool = True
     # The raised_at of the open challenge a person's close answers (#7006).
     answers_challenge: Optional[str] = None
+    unsettled_fingerprint: Optional[str] = Field(
+        default=None, description=_FINGERPRINT_DOC
+    )
+    close_over_open_work: Optional[bool] = Field(default=None, description=_OVER_DOC)
 
 
 class ChallengeAnswerRequest(BaseModel):
@@ -457,6 +487,28 @@ def _empty_queue(limit: int, offset: int) -> dict:
     }
 
 
+def _zone_finding_ids(zone: Optional[str], findings: Optional[list] = None):
+    """The findings on any case that the site places in ``zone`` (#7207); None
+    without a zone. Demo passes its findings. An unknown zone answers 422."""
+    if zone is None:
+        return None
+
+    def read():
+        if findings is not None:
+            return [(f.get("finding_id"), f.get("entity_context")) for f in findings]
+        with unit_of_work() as session:
+            return session.execute(
+                select(Finding.finding_id, Finding.entity_context).where(
+                    Finding.finding_id.in_(select(case_findings.c.finding_id))
+                )
+            ).all()
+
+    try:
+        return zone_findings(zone, read)
+    except UnknownZone as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _know_cases(request: Request, case_ids: List[str]) -> None:
     """A hidden reader's page of cases: its alerts' values are known values for
     the reply edge, as a ``/{case_id}`` route's are (#6997)."""
@@ -489,6 +541,7 @@ def get_cases(
     alerts_from: Optional[Literal["today", "24h", "all"]] = None,
     alerts_or_new_from: Optional[Literal["today", "24h", "all"]] = None,
     kind: Optional[str] = None,
+    zone: Optional[str] = None,
     limit: int = Query(default=PAGE_LIMIT, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     workflows: WorkflowsService = Depends(provide_workflows),
@@ -519,6 +572,9 @@ def get_cases(
     the owning team's id, repeated for several; omitting it returns every
     readable case. ``assignee`` is an exact stored owner; ``unassigned=true``
     adds cases with no owner (NULL or "").
+    ``zone`` keeps cases holding a finding the declared site places in that zone
+    (``core.site.place``, #7207); an undeclared zone answers 422 naming the
+    declared ones.
 
     Restricted cases the caller may not read are left out of the page, the
     total and the strip; ``restricted_not_counted`` says how many there are,
@@ -530,6 +586,7 @@ def get_cases(
         from core.findings.demo_reads import case_queue, load_demo
 
         findings, cases = load_demo()
+        zone_ids = _zone_finding_ids(_blank(zone), findings)
         return case_queue(
             cases,
             findings,
@@ -552,9 +609,12 @@ def get_cases(
             workflow_constrained=bool(_blank(workflow) or _blank(kind)),
             data_source=_blank(data_source),
             teams=team_ids,
+            finding_ids=zone_ids,
         )
     if not data_service.is_using_database():
+        _zone_finding_ids(_blank(zone), [])  # an unknown zone still answers 422
         return _empty_queue(limit, offset)
+    zone_ids = _zone_finding_ids(_blank(zone))
 
     now = utcnow()
     # One read: the queue order, the id set, and each row's reason and group.
@@ -600,6 +660,8 @@ def get_cases(
             alerts_span=alerts_span,
             counted_span=counted_span,
             team_ids=team_ids,
+            finding_ids=zone_ids,
+            practice_sql=practice_case_sql("cases.case_id"),
         )
         strip = repo.strip(
             now=now,
@@ -711,9 +773,18 @@ def _load_case(case_id: str) -> Optional[dict]:
     return data_service.get_case(case_id)
 
 
+def _for(user: User, case: Optional[dict], session=None) -> Optional[dict]:
+    """``case`` as ``user`` may read it: a run's report is run content."""
+    return case_for_reader(case, reads_run_content(user.user_id, session))
+
+
 @router.get("/{case_id}", response_model=CaseDetailResponse)
 @covered(hides=True)
-def get_case(case_id: str, session: OptionalUnitOfWorkSession):
+def get_case(
+    case_id: str,
+    session: OptionalUnitOfWorkSession,
+    current_user: User = Depends(get_current_user),
+):
     """
     Get a specific case by ID.
 
@@ -721,7 +792,9 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     are newest first; the audit run is ``run_id_for`` of the latest, never the
     shadow adjudication. ``linked_findings`` is one entry per linked finding
     that still exists, with ``source_link`` when the resolver can fill one.
-    ``opened_from`` is the first finding linked to the case.
+    ``opened_from`` is the first finding linked to the case. ``can_move``,
+    ``can_merge_across`` and ``can_claim`` answer for the reader with the
+    checks the move, merge and claim routes run; null in demo mode.
 
     Args:
         case_id: The case ID
@@ -738,10 +811,11 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     case = dict(loaded)
     if session is None:
         investigations, closure, runs, steps, facts = [], None, [], {}, {}
+        found = None
     else:
-        investigations = case_records_service.list_case_investigations(session, case_id)
+        found = case_records_service.case_runs(session, case_id, withheld=True)
+        investigations, runs = found.investigations, found.runs
         closure = session.get(CaseClosureInfo, case_id)
-        runs = case_records_service.list_case_runs(session, case_id)
         steps = case_records_service.run_step_counts(
             session, [run.run_id for run in runs]
         )
@@ -749,7 +823,16 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
             session, run_ids(investigations, runs)
         )
     case.update(
-        detail_fields(case.get("status"), investigations, closure, runs, steps, facts)
+        detail_fields(
+            case.get("status"),
+            investigations,
+            closure,
+            runs,
+            steps,
+            facts,
+            found.origins if found else {},
+            found.withheld if found else (),
+        )
     )
     with_owner_state(session, [case])
     with_handoff(session, [case], utcnow())
@@ -761,13 +844,31 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
         case["carried_challenges"] = carried_challenges(session, case_id)
     # Past the read check above: a case the caller can't read never gets here.
     case["jira"] = jira_readback.tickets(session, case_id) if session else []
+    if session is not None and (row := session.get(Case, case_id)) is not None:
+        case["opencti"] = opencti_send.case_view(session, row)
+        # The move, merge and claim routes' own checks, for this reader.
+        name, user_id = current_user.username, current_user.user_id
+        case["can_move"] = may_move(session, row, name, user_id)
+        case["can_merge_across"] = may_take_from(
+            session, name, row.team_id, user_id=user_id
+        )
+        case["can_claim"] = may_claim(session, row, current_user)
+        case["practice"] = is_practice_case(session, case_id)
     if data_service.is_demo_mode():
-        from core.findings.demo_reads import demo_jira, linked_findings, load_demo
+        from core.findings.demo_reads import (
+            demo_challenge,
+            demo_jira,
+            linked_findings,
+            load_demo,
+        )
 
         findings, cases = load_demo()
         sample = demo_jira(cases)
         if sample and sample[0] == case_id:
             case["jira"] = sample[1]["issues"]
+        # The sample closed case in question from a linked case (#7172).
+        if question := demo_challenge(case_id, cases):
+            case["closure"] = question
         case["linked_findings"] = linked_findings(case.get("finding_ids"), findings)
     else:
         case["linked_findings"] = _linked_findings(session, case.get("finding_ids"))
@@ -779,7 +880,7 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     else:
         case["recheck"] = None
         case["reviewers_differ"] = False
-    return case
+    return _for(current_user, case, session)
 
 
 @router.post("", dependencies=_CASES_WRITE, response_model=CaseSchema)
@@ -887,7 +988,7 @@ def restrict_case(
         case_readers.http_restricter(session, current_user),
         body.reader_teams,
     )
-    return _readers_response(session, case)
+    return _for(current_user, _readers_response(session, case), session)
 
 
 @router.patch(
@@ -920,7 +1021,7 @@ def change_case_readers(
         add_teams=body.add_teams,
         remove_teams=body.remove_teams,
     )
-    return _readers_response(session, case)
+    return _for(current_user, _readers_response(session, case), session)
 
 
 @router.delete(
@@ -942,7 +1043,7 @@ def lift_case_restriction(
     case_readers.lift(
         session, case, case_readers.http_restricter(session, current_user)
     )
-    return _readers_response(session, case)
+    return _for(current_user, _readers_response(session, case), session)
 
 
 def _naive_utc(at: datetime) -> datetime:
@@ -993,21 +1094,77 @@ def _stale_fields(
     return conflicts
 
 
-def _conflict_response(conflicts: List[CaseFieldConflict]) -> JSONResponse:
+def _conflict_response(
+    conflicts: List[CaseFieldConflict], unsettled: Optional[list] = None
+) -> JSONResponse:
+    from core.cases.close_check import fingerprint
+
     return JSONResponse(
         status_code=409,
         content=CaseConflictResponse(
             detail="This case changed after you last read it.",
             conflicts=conflicts,
+            **(
+                {
+                    "unsettled": unsettled,
+                    "unsettled_fingerprint": fingerprint(unsettled),
+                }
+                if unsettled is not None
+                else {}
+            ),
         ).model_dump(),
     )
 
 
+def _close_check(
+    session: Session,
+    case: dict,
+    expected: Optional[CaseExpected],
+    seen: Optional[str],
+    over: Optional[bool],
+) -> tuple[Optional[list], Optional[JSONResponse]]:
+    """A person's or an outside caller's close, under the case's lock (#7151).
+
+    Returns what the close goes over, for its trail entry, or the 409 that
+    refuses it: stale ``expected`` fields, a person's fingerprint that a new run
+    or step moved, or an outside close over open work without ``OVER_FIELD``.
+    Closing a closed case again (Agree) is not re-checked, and demo cases keep
+    no runs or steps to check.
+    """
+    from core.cases import close_check
+
+    conflicts = _stale_fields(session, case, expected) if expected else []
+    kind = close_check.closer_kind()
+    if kind is None or case.get("status") == CLOSED or data_service.is_demo_mode():
+        return None, _conflict_response(conflicts) if conflicts else None
+    items = close_check.unsettled(case["case_id"])
+    now = close_check.fingerprint(items)
+    if kind == close_check.PERSON and seen is not None and seen != now:
+        conflicts.append(
+            CaseFieldConflict(field="unsettled", expected=seen, current=now)
+        )
+        return items, _conflict_response(conflicts, items)
+    if conflicts:
+        return items, _conflict_response(conflicts)
+    if kind == close_check.OUTSIDE and (
+        why := close_check.outside_refusal(items, bool(over))
+    ):
+        return items, JSONResponse(
+            status_code=409,
+            content=CaseUnsettledResponse(
+                detail=why, field=close_check.OVER_FIELD, unsettled=items
+            ).model_dump(),
+        )
+    return items, None
+
+
 _STALE_RESPONSE = {
     409: {
-        "model": Union[CaseConflictResponse, CaseClosedResponse],
+        "model": Union[CaseConflictResponse, CaseClosedResponse, CaseUnsettledResponse],
         "description": "A field in `expected` no longer holds that value, or "
-        "the case is closed (`CASE_CLOSED`): reopen it to change it.",
+        "the case is closed (`CASE_CLOSED`): reopen it to change it. On a close: "
+        "a new run or step since the person's `unsettled_fingerprint`, or an API "
+        "close over open work without `close_over_open_work` (`close_unsettled`).",
     }
 }
 
@@ -1054,7 +1211,20 @@ def update_case(
     if (case := case_for_write(session, case_id, write=write)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case = case if isinstance(case, dict) else CaseSchema.dump(case)
-    if case_data.expected and (
+    closed_over = None
+    if status_change(case.get("status"), case_data.status) is StatusChange.CLOSE:
+        # Before the list is read: a caller who may not close learns nothing of it.
+        deny_unless(current_user.user_id, "cases.close", session)
+        closed_over, refused = _close_check(
+            session,
+            case,
+            case_data.expected,
+            case_data.unsettled_fingerprint,
+            case_data.close_over_open_work,
+        )
+        if refused:
+            return refused
+    elif case_data.expected and (
         conflicts := _stale_fields(session, case, case_data.expected)
     ):
         return _conflict_response(conflicts)
@@ -1146,6 +1316,7 @@ def update_case(
             reason=reason,
             no_longer_holds=bool(case_data.conclusion_no_longer_holds),
             answers=case_data.answers_challenge,
+            closed_over=closed_over,
         )
     from core.cases.case_workflow_service import standing_conclusion
 
@@ -1210,7 +1381,7 @@ def move_case(
         user_id=current_user.user_id,
         http=True,
     )
-    return CaseSchema.dump(case)
+    return _for(current_user, CaseSchema.dump(case), session)
 
 
 @router.post(
@@ -1232,7 +1403,7 @@ def claim_case_route(
     acknowledged its confirmed attack. That claim ends the case's alarm.
     """
     case = claim_case(session, case_id, current_user)
-    return CaseSchema.dump(case)
+    return _for(current_user, CaseSchema.dump(case), session)
 
 
 @router.post(
@@ -1253,7 +1424,7 @@ def acknowledge_case_route(
     attack, waits on them; a case with nothing waiting is a 409.
     """
     case = acknowledge_case(session, case_id, current_user.username)
-    return CaseSchema.dump(case)
+    return _for(current_user, CaseSchema.dump(case), session)
 
 
 @router.post(
@@ -1261,7 +1432,9 @@ def acknowledge_case_route(
     dependencies=[*_CASES_WRITE, permission_gate("findings.read")],
     response_model=CaseSchema,
 )
-def add_finding_to_case(case_id: str, finding_id: str):
+def add_finding_to_case(
+    case_id: str, finding_id: str, current_user: User = Depends(get_current_user)
+):
     """
     Add a finding to a case.
 
@@ -1278,7 +1451,7 @@ def add_finding_to_case(case_id: str, finding_id: str):
             raise HTTPException(status_code=404, detail="Case not found")
         raise HTTPException(status_code=500, detail="Failed to add finding")
 
-    return data_service.get_case(case_id)
+    return _for(current_user, data_service.get_case(case_id))
 
 
 @router.delete(
@@ -1286,7 +1459,9 @@ def add_finding_to_case(case_id: str, finding_id: str):
     dependencies=_CASES_WRITE,
     response_model=CaseSchema,
 )
-def remove_finding_from_case(case_id: str, finding_id: str):
+def remove_finding_from_case(
+    case_id: str, finding_id: str, current_user: User = Depends(get_current_user)
+):
     """
     Remove a finding from a case.
 
@@ -1305,7 +1480,7 @@ def remove_finding_from_case(case_id: str, finding_id: str):
             raise HTTPException(status_code=404, detail="Case not found")
         raise HTTPException(status_code=500, detail="Failed to remove finding")
 
-    return data_service.get_case(case_id)
+    return _for(current_user, data_service.get_case(case_id))
 
 
 # Counts by status and priority: no identity values (#6994).
@@ -1600,12 +1775,36 @@ def closure_dispositions(
     Read-only: the record of who accepted what is not a field the closer edits.
     A caller who cannot read the case gets no text. A recommendation on a case
     the caller cannot read is left out; the close itself stores the full list.
+
+    Beside it, what a close now would go over (#7151), from the one check every
+    close makes (``close_check.unsettled``), and its fingerprint. On a closed
+    case, what its latest close went over instead.
     """
+    from core.audit.words import CLOSED_OVER, held_words
+    from core.cases import close_check
+
+    if data_service.is_demo_mode():
+        # A sample case lives in demo data, not the case table.
+        if (demo := data_service.get_case(case_id)) is None:
+            raise HTTPException(status_code=404, detail="Case not found")
+        items = close_check.demo_unsettled(demo)
+        return {
+            "text": "",
+            "unsettled": items if demo.get("status") != CLOSED else [],
+            "unsettled_fingerprint": close_check.fingerprint(items),
+        }
     case = session.get(Case, case_id)
     if case is None or not may_read_case(case):
         raise HTTPException(status_code=404, detail="Case not found")
+    text = preview_closure_block(session, case_id, closer=current_user.username)
+    # A closed case's close again is not checked, but still stops its live runs.
+    items = close_check.unsettled(case_id)
+    over = close_check.closed_over_last(case_id) if case.status == CLOSED else None
     return {
-        "text": preview_closure_block(session, case_id, closer=current_user.username)
+        "text": text,
+        "unsettled": items,
+        "unsettled_fingerprint": close_check.fingerprint(items),
+        "closed_over": held_words(over, CLOSED_OVER) if over else None,
     }
 
 
@@ -1634,8 +1833,15 @@ def close_case(
     if (case := case_for_write(session, case_id, write=DECISION)) is None:
         raise HTTPException(status_code=404, detail="Case not found")
     case = case if isinstance(case, dict) else CaseSchema.dump(case)
-    if data.expected and (conflicts := _stale_fields(session, case, data.expected)):
-        return _conflict_response(conflicts)
+    closed_over, refused = _close_check(
+        session,
+        case,
+        data.expected,
+        data.unsettled_fingerprint,
+        data.close_over_open_work,
+    )
+    if refused:
+        return refused
     try:
         category = requested_category(data.closure_category, data.outcome)
     except ValueError as exc:
@@ -1656,6 +1862,7 @@ def close_case(
         take_ownership=data.take_ownership,
         reason=data.reason,
         answers=data.answers_challenge,
+        closed_over=closed_over,
         **(
             {
                 "false_positive_cause": (
@@ -1716,13 +1923,33 @@ def answer_challenge(
     """
     from core.cases.case_workflow_service import CaseWorkflowService
 
-    if data_service.is_demo_mode():
-        raise HTTPException(status_code=409, detail="Demo cases carry no challenge.")
     if data.answer == "change" and data.closure_category is None:
         raise HTTPException(
             status_code=422,
             detail="Choose the conclusion that replaces the one that stands.",
         )
+    if data_service.is_demo_mode():
+        # The sample question is answered in the demo data (#7172).
+        from core.findings.demo_reads import answer_demo_question
+
+        reason = (data.reason or "").strip()
+        if not reason:
+            raise HTTPException(status_code=422, detail="An answer needs a reason.")
+        answered = answer_demo_question(
+            case_id,
+            raised_at=data.raised_at,
+            answer=data.answer,
+            reason=reason,
+            by=current_user.username,
+            category=data.closure_category.value if data.closure_category else None,
+            close=data.close,
+        )
+        if answered is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This demo case carries no open challenge. Nothing was changed.",
+            )
+        return {"success": True, "answer": answered}
     # An answer that closes takes cases.close, as every other close does.
     if data.answer == "keep" or data.close:
         case = session.get(Case, case_id)
@@ -1865,7 +2092,7 @@ def merge_cases(
         case_id, data.source_case_id, current_user.username, current_user
     )
 
-    result_case = data_service.get_case(case_id)
+    result_case = _for(current_user, data_service.get_case(case_id))
     return {
         "success": True,
         "target_case": result_case,
@@ -1877,7 +2104,11 @@ def merge_cases(
 
 @router.post("/search", response_model=CaseSearchResponse)
 @covered(hides=True)
-def search_cases(data: SearchRequest, request: Request):
+def search_cases(
+    data: SearchRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
     """Advanced case search."""
     from core.cases.case_search_service import CaseSearchService
 
@@ -1901,4 +2132,8 @@ def search_cases(data: SearchRequest, request: Request):
         offset=data.offset,
     )
     _know_cases(request, [c.get("case_id") for c in results.get("results") or []])
+    reads = reads_run_content(current_user.user_id)
+    results["results"] = [
+        case_for_reader(c, reads) for c in results.get("results") or []
+    ]
     return results

@@ -256,6 +256,12 @@ export const findingsApi = {
       { reason },
     ),
 
+  /** An agent's dismissal drawn for a check was right. Not a noise mark; answers the sample only. */
+  agreeNoise: (id: string) =>
+    api.post<operations['post_api_findings_finding_id_agree-noise']['responses'][200]['content']['application/json']>(
+      `/findings/${encodeURIComponent(id)}/agree-noise`,
+    ),
+
   launchIntake: (id: string) =>
     api.post<{ queued: boolean; already_queued: boolean; trigger_id?: number | null }>(
       `/findings/${encodeURIComponent(id)}/intake`,
@@ -335,6 +341,8 @@ export interface CaseRecordRow {
   run_id?: string | null
   /** Added to a closed case: when the close it followed was made. */
   after_close?: string | null
+  /** A late run's note that contradicts a person's conclusion, and has not been answered. */
+  disagrees?: { category: string; closed_by: string; channel: string; closed_at: string; answered: boolean } | null
 }
 
 export interface CaseRecordResponse {
@@ -410,6 +418,8 @@ export const casesApi = {
     /** alerts_from's cases, plus those opened in the span that hold no alert */
     alerts_or_new_from?: CountRange
     kind?: string
+    /** A declared site zone; an undeclared one answers 422. */
+    zone?: string
     /** Owning-team ids. Repeated as `team=`. Omitted returns every readable case. */
     team?: string[]
     limit?: number
@@ -529,10 +539,6 @@ export const casesApi = {
   answerChallenge: (id: string, data: Schema<'ChallengeAnswerRequest'>) =>
     api.post<Schema<'ChallengeAnswerResponse'>>(`/cases/${encodeURIComponent(id)}/challenge/answer`, data),
 
-  /** The runs a close of the case would stop now: the read the close itself makes. */
-  closeStops: (id: string) =>
-    api.get<Schema<'CaseCloseStopsResponse'>>(`/cases/${encodeURIComponent(id)}/close-stops`),
-
   /** The disposition block a close now would append. Read-only; not a reason. */
   closureDispositions: (id: string) =>
     api.get<Schema<'ClosureDispositionsResponse'>>(`/cases/${encodeURIComponent(id)}/closure-dispositions`),
@@ -553,6 +559,12 @@ export const casesApi = {
       source_case_id: sourceCaseId,
       merged_by: 'user',
     }),
+
+  /** What a send to OpenCTI would carry, and any do-not-share value in the title or summary (#6959). */
+  reviewOpenCTI: (id: string, data: Schema<'OpenCTIReviewRequest'>) =>
+    api.post<Schema<'OpenCTIReviewResponse'>>(`/v1/cases/${encodeURIComponent(id)}/export/opencti/review`, data),
+  sendOpenCTI: (id: string, data: Schema<'OpenCTISendRequest'>) =>
+    api.post<Schema<'OpenCTISendResponse'>>(`/v1/cases/${encodeURIComponent(id)}/export/opencti`, data, { timeout: 0 }),
 
   /** Exports the case to a Jira issue and returns the note to show; a refused export throws its error. */
   exportJira: async (id: string, projectKey: string): Promise<string> => {
@@ -951,6 +963,11 @@ export const configApi = {
   
   getDemoMode: () => api.get('/config/demo-mode'),
   setDemoMode: (enabled: boolean) => api.post('/config/demo-mode', { enabled }),
+  /** Whether the site has a route to the internet, as an admin stated it (platform.read). */
+  getRouteOut: () => coalesce('route-out', () => api.get<Schema<'RouteOut'>>('/config/route-out')),
+  putRouteOut: (routeOut: boolean) =>
+    // the answer changes Home's setup steps too, so a read already in flight is not reused
+    afterWrite('setup-steps', afterWrite('route-out', api.put<Schema<'RouteOut'>>('/config/route-out', { route_out: routeOut }))),
   getSetupSteps: () =>
     coalesce('setup-steps', () => api.get<Schema<'SetupStepsResponse'>>('/config/setup-steps')),
   /** Marks setup steps Not needed for the whole install, or brings them back (platform.write). */
@@ -1030,6 +1047,8 @@ export const configApi = {
   getIntent: () => api.get<Schema<'IntentReportResponse'>>('/config/intent'),
   // The applied site/ revision, read-only (#5214); a hunt may start on one of its zones (#5212).
   getSite: () => api.get<Schema<'SiteContextResponse'>>('/config/site'),
+  /** The Site map (#7207): zones by level with what is open in each, and the links of the last `days` closed days. */
+  getSiteMap: (days?: number) => api.get<Schema<'SiteMapResponse'>>('/config/site/map', { params: days ? { days } : {} }),
   // The open site proposal (#5229): its folder as a .tar.gz, its discard, and a refresh by the site agent (#5259).
   getSiteProposalArchive: () => api.get<Blob>('/config/site/proposal/archive', { responseType: 'blob' }),
   // The install's effective settings as a declared directory (.tar.gz, #5813).
@@ -1343,12 +1362,15 @@ export const ingestionApi = {
   getJob: (jobId: string) => api.get<IngestionJob>(`/ingest/jobs/${jobId}`),
   // a fixed set of example alerts, stored as findings the daemon triages
   sampleAlerts: () => api.get<SampleAlertsStatus>('/ingest/sample-alerts'),
-  loadSampleAlerts: () => api.post<SampleAlertsStatus>('/ingest/sample-alerts'),
+  loadSampleAlerts: (kind: SampleKind = 'office') =>
+    api.post<SampleAlertsLoaded>('/ingest/sample-alerts', undefined, { params: { kind } }),
   clearSampleAlerts: () => api.delete<SampleAlertsCleared>('/ingest/sample-alerts'),
 }
 
 export type ConnectedHistorySource = Schema<'ConnectedHistoryRequest'>['source']
 export type SampleAlertsStatus = Schema<'SampleAlertsStatus'>
+export type SampleAlertsLoaded = Schema<'SampleAlertsLoaded'>
+export type SampleKind = NonNullable<SampleAlertsStatus['example_site']>
 export type SampleAlertsCleared = Schema<'SampleAlertsCleared'>
 
 export interface BudgetSettings {
@@ -1515,6 +1537,8 @@ export interface AnalyticsPayload {
 }
 
 export const analyticsApi = {
+  /** GET /analytics/close-counts: agent closes held, and closes over open work, in the last 30 days (#7153). */
+  getCloseCounts: () => api.get<Schema<'CloseCountsResponse'>>('/analytics/close-counts'),
   getAnalytics: (timeRange: AnalyticsRange, signal?: AbortSignal) =>
     api.get<AnalyticsPayload>('/analytics', { params: { time_range: timeRange }, signal }),
   /** GET /analytics/agreement; the route returns an untyped dict, so the block is typed here. */
@@ -3769,12 +3793,44 @@ export interface TriageRow {
   threat_intel_check: ThreatIntelCheck | null
   /** A person's word that triage was wrong and the alert is real; null when none stands. */
   rescue: { by: string | null; at: string; reason: string | null } | null
+  /** Who dismissed the alert now, and what permitted it; null when nobody did. */
+  dismissal: TriageDismissal | null
+  /** The alert's dismissal drawn for a check, kept after a rescue; null when none was. */
+  dismissal_sample: DismissalSample | null
   /** The emulated step that explains this alert (#6773); null when none does. */
   emulation: FindingEmulation | null
   finding_id: string | null
   created_at: string | null
   decided_at: string | null
 }
+
+export interface TriageDismissal {
+  by: 'agent' | 'person' | 'triage'
+  who: string | null
+  at: string | null
+  /** the run the audit trail names, for an agent's dismissal */
+  run_id: string | null
+  /** what permitted it, from the trail; null is "not recorded" */
+  permitted: string | null
+  /** set when the trail could not be read, instead of "not recorded" */
+  permitted_error: string | null
+}
+
+export interface DismissalSample {
+  drawn_at: string
+  kind: 'triage' | 'run'
+  run_id: string | null
+  /** the agent's reason as copied at the draw */
+  reason: string | null
+  answer: 'real' | 'noise' | null
+  answered_by: string | null
+  answered_at: string | null
+}
+
+/** The check of agents' dismissals; `error` instead of the figures when the list could not be read. */
+export type DismissalSamples =
+  | { drawn: number; unanswered: number; answered: number; wrong: number; note: string; drawn_on: string | null; error?: undefined }
+  | { error: string; note: string }
 
 /** A finding's emulation mark (#6773): the compose run step that explains it. */
 export interface FindingEmulation {
@@ -3855,6 +3911,8 @@ export interface TriagePayload {
     source: Record<string, number>
     state: Record<string, number>
   }
+  /** Absent in demo data written before the check existed. */
+  dismissal_samples?: DismissalSamples
   sources: TriageSource[]
   range: CountRange
   window_start?: string
@@ -3874,6 +3932,12 @@ export interface TriageQuery {
   source?: string
   state?: string
   range?: CountRange
+  /** UTC day (YYYY-MM-DD) a dismissal was drawn for a check; not bounded by arrival */
+  drawn?: string
+  /** alerts now dismissed by agents or by people; the range then bounds the dismissal */
+  by?: 'agents' | 'people'
+  /** A declared site zone; an undeclared one answers 422. */
+  zone?: string
 }
 
 export const triageApi = {
@@ -3953,6 +4017,11 @@ export const authApi = {
   /** Records on the account that its person has seen the console tour, so a sign-in elsewhere skips it. */
   markConsoleTourSeen: (userId?: string) =>
     api.post<void>('/auth/me/console-tour-seen', userId ? { user_id: userId } : undefined),
+  /** Records on the account that its person closed the setup guide, so the console does not open it by itself again. */
+  markSetupGuideSeen: (userId?: string) =>
+    api.post<void>('/auth/me/setup-guide-seen', userId ? { user_id: userId } : undefined),
+  /** The screen `/` sends this account to; null follows the console's rule. */
+  setLandingScreen: (body: Schema<'LandingScreenRequest'>) => api.put<void>('/auth/me/landing-screen', body),
 }
 
 // Confirm it's you: opens the window the privileged changes read.

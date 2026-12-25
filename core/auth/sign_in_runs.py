@@ -44,17 +44,24 @@ def live_runs(sign_in_ids: Iterable[str]) -> dict[str, str]:
 def case_runs(case_id: str, before: Optional[datetime] = None) -> dict[str, str]:
     """As ``live_runs``, for the runs filed under this case, minus the ones already
     asked to stop (an ``abort`` directive is queued; ``escalate_overdue`` makes sure).
-    ``before``: only runs started earlier (naive UTC), with their child runs.
+    A run a merge moved here is this case's from when it arrived (#7105).
+    ``before``: the runs that were on it then (naive UTC), wherever a merge has
+    taken them since, with their child runs.
     """
-    seed = "trigger_context->>'case_id' = :case_id AND "
-    params: dict = {"case_id": case_id}
-    if before is not None:
-        seed += "started_at < :before AND "
-        params["before"] = before
-    runs = _tree(seed, params)
+    from core.cases.case_access import live_run_homes
+    from core.storage.connection import get_db_session
+
+    with get_db_session() as session:
+        roots = [
+            run_id
+            for run_id, home in live_run_homes(session).items()
+            if (home.home == case_id if before is None else home.on_at(case_id, before))
+        ]
+    if not roots:
+        return {}
+    runs = _tree("CAST(run_id AS text) = ANY(:roots) AND ", {"roots": roots})
     if not runs:
         return runs
-    from core.storage.connection import get_db_session
 
     with get_db_session() as session:
         asked = set(

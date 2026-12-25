@@ -8,7 +8,7 @@ under ``services/api/routers/`` because every module there must export a
 
 from typing import Any, List, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from core.storage.schemas.base import OptDateTime
 from core.storage.schemas.case import CaseSchema, CaseTeam
@@ -107,10 +107,23 @@ class ChallengeEvidenceView(BaseModel):
     at: Optional[str] = None
 
 
+class ChallengeEndedView(BaseModel):
+    """How a challenge ended with no answer (#7172): its conclusion was
+    reopened, or the attack it rested on no longer stands."""
+
+    reason: Literal["reopened", "attack_gone"]
+    at: Optional[str] = None
+
+
 class ChallengeView(BaseModel):
     """An agent's challenge to a person's conclusion (#7005), and any answer."""
 
     conclusion: Optional[str] = None
+    # The case that raised it (#7170), when the caller may open it; else
+    # ``from_case_hidden`` (#7172).
+    from_case: Optional[str] = None
+    from_case_hidden: bool = False
+    ended: Optional[ChallengeEndedView] = None
     # Names the challenge an answer answers.
     raised_at: Optional[str] = None
     stood_category: Optional[str] = None
@@ -147,6 +160,26 @@ class CaseCloseStopsResponse(BaseModel):
     runs: List[CaseCloseStop]
 
 
+class UnsettledItem(BaseModel):
+    """One thing a close would leave open (``core.cases.close_check``). Kinds
+    grow (#7190, #7194): read ``reason``; other keys are the kind's ids."""
+
+    model_config = ConfigDict(extra="allow")
+
+    kind: str
+    reason: str = ""
+
+
+class CaseUnsettledResponse(BaseModel):
+    """An API or outside MCP close refused over open work (#7151). Nothing was
+    written. Sending ``field`` true closes over it, unless an item is ``unchecked``."""
+
+    detail: str
+    code: Literal["close_unsettled"] = "close_unsettled"
+    field: str
+    unsettled: List[UnsettledItem]
+
+
 class CaseClosureView(BaseModel):
     """What the closed summary shows. ``verdict`` is the stated reason.
     ``closure_category`` is the old word; ``outcome`` the exact one of the six,
@@ -175,11 +208,19 @@ class CaseFieldConflict(BaseModel):
     ``closed_at`` is the close the caller saw: ``current`` is the standing
     close's time, or ``reopened`` when the case is no longer closed.
     ``standing_close`` is who decided what and when, on a closure conflict and
-    on a status conflict over a case that is closed now.
+    on a status conflict over a case that is closed now. ``unsettled`` is the
+    fingerprint of the open work a person's close saw (#7151): the response
+    carries the list as it is now.
     """
 
     field: Literal[
-        "title", "description", "status", "priority", "assignee", "closed_at"
+        "title",
+        "description",
+        "status",
+        "priority",
+        "assignee",
+        "closed_at",
+        "unsettled",
     ]
     expected: Optional[str] = None
     current: Optional[str] = None
@@ -191,6 +232,9 @@ class CaseConflictResponse(BaseModel):
 
     detail: str
     conflicts: List[CaseFieldConflict]
+    # On an ``unsettled`` conflict: the open work now, and its fingerprint (#7151).
+    unsettled: Optional[List[UnsettledItem]] = None
+    unsettled_fingerprint: Optional[str] = None
 
 
 class CaseHandoffView(BaseModel):
@@ -283,6 +327,8 @@ class CaseQueueItem(BaseModel):
     restricted: bool = False
     readers: list[str] = []
     reader_teams: list[str] = []
+    # Every alert on it is practice data: Vigil learns nothing from it (#7196).
+    practice: bool = False
 
 
 class CaseQueueStrip(BaseModel):
@@ -352,6 +398,10 @@ class CaseInvestigationRef(BaseModel):
     capped: Optional[bool] = None
     citation_count: Optional[int] = None
     grounded: Optional[bool] = None
+    # The case this run ran on, when a merge moved it here (#7076).
+    origin_case_id: Optional[str] = None
+    # That case is deleted: only the id, state and origin are given.
+    withheld: bool = False
 
 
 class CaseRuleGuide(BaseModel):
@@ -407,6 +457,22 @@ class CaseJiraTicket(BaseModel):
     kept_open: Optional[CaseJiraKeptOpen] = None
 
 
+class CaseOpenCTIReport(BaseModel):
+    """The case's one OpenCTI report (#6959); ``url`` is set once OpenCTI answered."""
+
+    name: str
+    published: Optional[str] = None
+    url: Optional[str] = None
+
+
+class CaseOpenCTI(BaseModel):
+    """Whether Send to OpenCTI is offered (write_as set, the case closed as
+    resolved and not restricted), and the report once there is one."""
+
+    sendable: bool = False
+    report: Optional[CaseOpenCTIReport] = None
+
+
 class CaseKeepOpenResponse(BaseModel):
     success: bool
     # The issue keys whose resolution this answers.
@@ -445,6 +511,14 @@ class CaseDetailResponse(CaseSchema):
     carried_challenges: List[CarriedChallenge] = []
     # The case's Jira issues; empty when it has none.
     jira: list[CaseJiraTicket] = []
+    opencti: CaseOpenCTI = CaseOpenCTI()
+    # The reader's answers from the move, merge and claim routes' own checks
+    # (``case_handoff``); null in demo mode, where the console asks can() alone.
+    can_move: Optional[bool] = None
+    can_merge_across: Optional[bool] = None
+    can_claim: Optional[bool] = None
+    # Every alert on it is practice data (#7196); false in demo mode, which the banner covers.
+    practice: bool = False
 
 
 class CaseRuleCard(BaseModel):
@@ -499,6 +573,9 @@ class CaseRecordRow(BaseModel):
     run_id: Optional[str] = None
     # Added to a closed case: the time of the close it followed (#6965).
     after_close: Optional[str] = None
+    # A late run's note that contradicts a person's conclusion (``answered`` false
+    # until a person answers it).
+    disagrees: Optional[dict[str, Any]] = None
 
 
 class CaseRecordResponse(BaseModel):
@@ -564,6 +641,17 @@ class IndicatorFigures(BaseModel):
     no_time: int
 
 
+class IndicatorSighting(BaseModel):
+    """Whether Vigil's sighting of the indicator is in OpenCTI (core/cases/opencti_sightings.py)."""
+
+    state: Literal["written", "not_written", "pending"]
+    # written: the count last written, and when.
+    count: Optional[int] = None
+    written_at: Optional[str] = None
+    # not_written: why, in plain words.
+    reason: Optional[str] = None
+
+
 class CaseIndicatorConfirmationItem(BaseModel):
     stix_id: str
     source: str
@@ -578,6 +666,8 @@ class CaseIndicatorConfirmationItem(BaseModel):
     confirmed_at: Optional[str] = None
     # Set only while confirmed.
     figures: Optional[IndicatorFigures] = None
+    # Set only while Vigil writes to OpenCTI (write_as) and there is something to say.
+    sighting: Optional[IndicatorSighting] = None
 
 
 class CaseIndicatorConfirmationsResponse(BaseModel):
@@ -624,9 +714,18 @@ class CaseRelationshipsResponse(BaseModel):
 
 class ClosureDispositionsResponse(BaseModel):
     """The disposition block closing this case now would append. Empty when
-    there is nothing to record. Not a field the closer edits."""
+    there is nothing to record. Not a field the closer edits.
+
+    ``unsettled`` is what a close now would go over (#7151): live runs it stops,
+    steps it marks Not taken, alerts no completed run has read, and parts that
+    couldn't be checked. A person's close sends ``unsettled_fingerprint`` back.
+    On a closed case, ``closed_over`` is what its latest close went over, as the
+    Record words it; closing it again is not checked, but still stops its runs."""
 
     text: str
+    unsettled: List[UnsettledItem] = []
+    unsettled_fingerprint: str = ""
+    closed_over: Optional[str] = None
 
 
 class CaseCloseResponse(BaseModel):

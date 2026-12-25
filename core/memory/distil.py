@@ -673,6 +673,17 @@ def clear_failure(session: Session, key: FailureKey) -> None:
     )
 
 
+def _practice_run(session: Session, terminal: Terminal) -> bool:
+    """Whether the run this terminal ended is practice."""
+    from core.ingestion.sample_alerts import is_practice_run
+
+    ctx = session.execute(
+        text("SELECT trigger_context FROM workflow_runs WHERE run_id = :run_id"),
+        {"run_id": str(terminal.run_id)},
+    ).scalar()
+    return is_practice_run(session, ctx)
+
+
 def write_distil(
     session: Session, terminal: Terminal, payload: Mapping[str, Any]
 ) -> Dict[str, Any]:
@@ -697,7 +708,12 @@ def write_distil(
     # marker: a marker records that the investigation was processed, not that it
     # was remembered, and without one this run comes back on every tick forever.
     agent_keys: List[str] = []
-    if str(payload.get("outcome") or "") == ABORTED:
+    if _practice_run(session, terminal):
+        # Practice (epic #7196) is marked as processed and teaches nothing:
+        # anything an earlier version wrote for it goes too.
+        clear_investigation(session, kind, concluded.investigation_id)
+        counts = {"sightings": 0, "verdicts": 0, "gaps": 0}
+    elif str(payload.get("outcome") or "") == ABORTED:
         counts = {"sightings": 0, "verdicts": 0, "gaps": 0}
     else:
         clear_investigation(session, kind, concluded.investigation_id)

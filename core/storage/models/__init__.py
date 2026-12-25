@@ -52,6 +52,7 @@ from core.storage.models.case_entities import (
     CaseTask,
     CaseTemplate,
     CaseWatcher,
+    OpenCTISighting,
     SLAPolicy,
 )
 from core.storage.models.config import (
@@ -85,6 +86,7 @@ from core.storage.models.directory import (
     DirectoryGroupMember,
     DirectoryPending,
 )
+from core.storage.models.dismissal_sample import DismissalSample
 from core.storage.models.entity_fact import EntityFact
 from core.storage.models.entity_link import EntityLink
 from core.storage.models.episodic import (
@@ -166,6 +168,7 @@ __all__ = [
     "CaseEvidence",
     "CaseFindingRemoval",
     "CaseIndicatorConfirmation",
+    "OpenCTISighting",
     "CaseIOC",
     "CaseMetrics",
     "CaseNotification",
@@ -185,6 +188,7 @@ __all__ = [
     "DetectionProposal",
     "DetectionProposalEvent",
     "DirectoryGroup",
+    "DismissalSample",
     "DirectoryGroupMember",
     "DirectoryPending",
     "DetectionRule",

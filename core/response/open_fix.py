@@ -34,9 +34,12 @@ from typing import Any, Dict, List, Optional
 from core.response.approval_service import (
     FIX_TOOL_BEFORE,
     OPEN_FIX,
+    PRACTICE,
+    PRACTICE_WORDS,
     ApprovalService,
     PendingAction,
     case_ids_for,
+    practice_action,
 )
 
 logger = logging.getLogger(__name__)
@@ -461,6 +464,7 @@ _SAID = {
     "in_repo": lambda r: f"already on {r['branch']} of {r['repository']}: no PR opened",
     "ticket_opened": lambda r: f"opened Jira issue {r['issue_key']} ({r['why']})",
     "kept_on_row": lambda r: f"kept on the approval for a person to carry: {r['why']}",
+    PRACTICE: lambda r: f"{PRACTICE_WORDS}; Vigil would have {r['would']}",
 }
 
 
@@ -497,6 +501,19 @@ def carry_out(action: PendingAction, by: str) -> PendingAction:
     claimed = service.claim_run(action.action_id, by)
     if claimed is None:
         return action
+    if practice_action(claimed):
+        # Practice data is never acted on (#7216): nothing is opened.
+        fix = (claimed.parameters or {}).get("fix") or {}
+        repo = (fix.get("repository") or {}).get("name")
+        would = (
+            f"opened a pull request on {repo}"
+            if repo and fix.get("files")
+            else "opened a ticket"
+        )
+        result = {"run_by": by, "would": would, "outcome": PRACTICE_WORDS}
+        done = service.mark_practice(action.action_id, result)
+        _note(claimed, {**result, "state": PRACTICE})
+        return done or claimed
     try:
         result = _deliver(claimed)
     except Exception as exc:  # noqa: BLE001 — a person may approve it again

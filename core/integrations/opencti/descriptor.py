@@ -1,7 +1,9 @@
 """OpenCTI integration descriptor — source of truth for its registry entries.
 
-Read-only: observable, indicator and entity lookups over the GraphQL API, and
-the TAXII 2.1 collections the threat feed poller pulls into threat_indicators.
+Observable, indicator and entity lookups over the GraphQL API, and the TAXII 2.1
+collections the threat feed poller pulls into threat_indicators. With ``write_as``
+set, a person may send a closed case to OpenCTI as one report (#6959), and each
+confirmed indicator's sighting is kept equal to Vigil's totals (#7247).
 """
 
 from typing import Any, Dict, Optional
@@ -38,7 +40,7 @@ OPENCTI = register_descriptor(
         id="opencti",
         category="Threat Intelligence",
         mcp_servers={
-            # OpenCTI GraphQL API, read-only: observable, indicator and entity lookups.
+            # OpenCTI GraphQL API: observable, indicator and entity lookups.
             # Configure in Settings (platform URL, API token, optional CA path). The
             # tool reads via resolve(); there is no required env placeholder, so the
             # server stays dormant until the URL and token resolve.
@@ -66,7 +68,10 @@ OPENCTI = register_descriptor(
                 help=(
                     "From your OpenCTI profile. The user's role needs Access knowledge "
                     "(KNOWLEDGE) and Allow token usage (APIACCESS_USETOKEN); add Access "
-                    "connectors (MODULES) to show the ingest backlog. Vigil never writes."
+                    "connectors (MODULES) to show the ingest backlog. With Write As set, the "
+                    "role also needs Create / Update knowledge (KNOWLEDGE_KNUPDATE), and Delete "
+                    "knowledge (KNOWLEDGE_KNUPDATE_KNDELETE) to remove a sighting Vigil "
+                    "wrote once its count falls to zero."
                 ),
             ),
             # Unset verifies: skipping it sends the API token to whoever answers.
@@ -94,14 +99,27 @@ OPENCTI = register_descriptor(
                     "and proxy settings above. Leave blank for lookups only."
                 ),
             ),
+            # The one switch for writes: blank, Vigil never writes to OpenCTI.
+            IntegrationField(
+                "write_as",
+                label="Write As (Organization)",
+                placeholder="Vigil SOC",
+                help=(
+                    "The OpenCTI organization Vigil writes as: the reports it sends and "
+                    "the sightings of indicators confirmed on cases are created by it. "
+                    "Vigil creates it if missing. Leave blank and Vigil never writes."
+                ),
+            ),
         ),
         taxii_feed=_taxii_feed,
         name="OpenCTI",
         description=(
-            "Read-only lookups in OpenCTI: observables and their indicators, threat "
-            "actors, intrusion sets, malware, attack patterns and the relationships "
+            "Lookups in OpenCTI: observables and their indicators, threat actors, "
+            "intrusion sets, malware, attack patterns and the relationships "
             "between them. Optionally pulls TAXII collections into Vigil's "
-            "indicator feed."
+            "indicator feed. With Write As set, Vigil also writes: a closed case "
+            "can be sent as one report, and each indicator confirmed as seen on a "
+            "case gets a sighting with Vigil's count. Blank, Vigil never writes."
         ),
         functionality_type="Data Enrichment",
         docs_url="https://docs.opencti.io/latest/reference/api/",

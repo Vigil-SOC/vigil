@@ -15,13 +15,16 @@ import type { ConsoleScreenProps } from '../../shared/types'
 import { parseSourceEvidence } from '../../data/sourceEvidence'
 import { SourceEvidenceSection } from '../dashboard/SourceEvidenceSection'
 import { EmulationMark } from '../../shared/EmulationMark'
-import { findingsApi, triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck, type DismissPrecedent } from '../../services/api'
+import { findingsApi, triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck, type DismissPrecedent, type TriageDismissal, type DismissalSample, type DismissalSamples } from '../../services/api'
 import { SeverityMark } from '../../shared/SeverityMark'
 import FindingDetails from '../../shared/FindingDetails'
+import { PracticeMark } from '../../shared/PracticeMark'
+import { isPracticeSource } from '../../shared/practice'
 import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { RangeToggle } from '../../shared/RangeToggle'
 import { SavedViews } from '../../shared/SavedViews'
+import { FilterChip } from '../../shared/FilterChip'
 import { ModelLine, modelRow } from '../workflows/runSteps'
 import type { RecordedCall } from '../workflows/runRead'
 import { errorText } from '../../shared/errorText'
@@ -39,7 +42,7 @@ const PAGE_DESC_OFF =
   'Every incoming alert and what triage did with it. Agents pick alerts up only while AutoOps is on; check that grouping looks right.'
 
 type Phase = 'loading' | 'error' | 'ready'
-type FilterKey = 'kind' | 'source' | 'state'
+type FilterKey = 'kind' | 'source' | 'state' | 'by' | 'drawn' | 'zone'
 
 const DETECTION = 'detection'
 const QUEUED = 'queued'
@@ -63,6 +66,21 @@ const STATES = [
   { value: 'excluded', label: 'Excluded', dot: 'tx3' },
 ]
 const QUEUED_OFF = 'AutoOps is off'
+const DISMISSED_BY = [
+  { value: 'agents', label: 'Agents' },
+  { value: 'people', label: 'People' },
+]
+const DRAWN_DAYS = 7
+
+// "Today", "Yesterday", then "12 Dec": the UTC days a dismissal can have been drawn on, newest first, plus a day the URL names
+function drawnOptions(selected: string) {
+  const day = (back: number) => new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10)
+  const days = Array.from({ length: DRAWN_DAYS }, (_, back) => day(back))
+  if (selected && !days.includes(selected)) days.push(selected)
+  const label = (iso: string, back: number) =>
+    back === 0 ? 'Today' : back === 1 ? 'Yesterday' : new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+  return [{ value: '', label: 'Any day' }, ...days.map((iso, back) => ({ value: iso, label: label(iso, back) }))]
+}
 
 function fmtShare(share: number | null): string {
   if (share === null) return BLANK
@@ -154,13 +172,16 @@ function Cards({ data, waitingOn, toggleWaiting }: { data: TriagePayload; waitin
 }
 
 function Filters({
-  data, kind, source, state, setFilter, clear, autoOpsOff,
+  data, kind, source, state, by, drawn, zone, setFilter, clear, autoOpsOff,
 }: {
   data: TriagePayload
   autoOpsOff: boolean | null
   kind: string
   source: string
   state: string
+  by: string
+  drawn: string
+  zone: string
   setFilter: (key: FilterKey, value: string) => void
   clear: () => void
 }) {
@@ -171,10 +192,10 @@ function Filters({
   const sourceNames = Object.keys(counts.source)
   if (source && !sourceNames.includes(source)) sourceNames.push(source)
   sourceNames.sort()
-  const filtered = Boolean(kind || source || state)
+  const filtered = Boolean(kind || source || state || by || drawn || zone)
 
   // the first option is All; each option carries its count, zeros stay selectable
-  const menu = (key: FilterKey, options: { value: string; label: string; dot?: string; title?: string }[]) => [
+  const menu = (key: 'kind' | 'source' | 'state', options: { value: string; label: string; dot?: string; title?: string }[]) => [
     { value: '', label: 'All', count: counts.total },
     ...options.map((o) => ({ ...o, dot: o.dot && `var(--${o.dot})`, count: counts[key][o.value] ?? 0 })),
   ]
@@ -198,6 +219,19 @@ function Filters({
           <InfoTip label={data.arrival_info} text={data.arrival_info} align="start" />
         </span>
         <Select name="What happened" value={state} options={menu('state', states)} onSelect={(v) => setFilter('state', v)} />
+        <Select name="Dismissed by" value={by} options={[{ value: '', label: 'Anyone' }, ...DISMISSED_BY]} onSelect={(v) => setFilter('by', v)} />
+        <Select name="Drawn for a check" value={drawn} options={drawnOptions(drawn)} onSelect={(v) => setFilter('drawn', v)} />
+        {/* set by a Site map link */}
+        {zone && (
+          <FilterChip
+            list
+            active
+            label={`In zone ${zone}`}
+            count={<Icon name="close" size={11} />}
+            title="Remove this filter"
+            onClick={() => setFilter('zone', '')}
+          />
+        )}
       </div>
       {filtered ? (
         <span className="filter-row-summary">
@@ -213,6 +247,34 @@ function Filters({
       ) : null}
     </div>
   )
+}
+
+/** How many dismissals are not checked yet and how many were wrong; a list that could not be read says so, with no figures. */
+function SampleCounts({ samples, drawn }: { samples: DismissalSamples; drawn: string }) {
+  if (samples.error !== undefined) {
+    return (
+      <p className="tq-sample" aria-label="Dismissal check">
+        <span className="tq-sample-error" role="alert">{samples.error}.</span> {samples.note}
+      </p>
+    )
+  }
+  return (
+    <p className="tq-sample" aria-label="Dismissal check">
+      <strong>Dismissals drawn for a check{drawn ? ` on ${drawn}` : ''}:</strong>{' '}
+      {samples.unanswered.toLocaleString()} not checked yet · {samples.wrong.toLocaleString()} wrong of {samples.answered.toLocaleString()} answered. {samples.note}
+    </p>
+  )
+}
+
+/** Says what the period means while a drawn or dismissed-by filter is on. */
+function ScopeNote({ by, drawn, range }: { by: string; drawn: string; range: TriagePayload['range'] }) {
+  if (!by && !drawn) return null
+  const parts = [
+    drawn && 'A drawn dismissal is listed whenever its alert arrived, whatever the period.',
+    by && `With Dismissed by on, the period is when the alert was dismissed, not when it arrived${range === 'all' ? '' : ` (${rangeWhen(range)})`}.`,
+    'The cards and counts above still count by arrival.',
+  ].filter(Boolean)
+  return <p className="tq-sample">{parts.join(' ')}</p>
 }
 
 function SourceName({ source }: { source: string }) {
@@ -518,15 +580,83 @@ function RescueForm({ findingId, autoOpsOff, onDone }: { findingId: string; auto
   )
 }
 
+const DISMISSERS: Record<TriageDismissal['by'], string> = { agent: 'An agent', triage: 'Triage', person: 'A person' }
+
+/** Says an agent's dismissal drawn for a check was right. It is not a noise mark: it answers the sample only. */
+function AgreeNoise({ findingId, onDone }: { findingId: string; onDone: () => void }) {
+  const { can, refreshUser } = useAuth()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (!can('post /api/findings/{finding_id}/agree-noise')) return null
+  return (
+    <span className="tq-agree">
+      <button
+        type="button"
+        className="btn ghost"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true)
+          setError(null)
+          findingsApi
+            .agreeNoise(findingId)
+            .then(onDone)
+            .catch((e) => {
+              if (refusalOf(e) === 'permission') void refreshUser()
+              // a 403 for a session that is not a console person, or a 409 for an answer already given, says so
+              setError(errorText(e, 'The answer was not recorded.'))
+            })
+            .finally(() => setBusy(false))
+        }}
+      >
+        {busy ? 'Sending…' : 'Agree, it’s noise'}
+      </button>
+      {error && <p className="tq-rescue-error" role="alert">{error}</p>}
+    </span>
+  )
+}
+
+/** Who dismissed the alert, what permitted it, and the check a person made of it; the agent's reason stays beside the answer after a rescue. */
+function DismissalPanel({ dismissal, sample, shownReason }: { dismissal: TriageDismissal | null; sample: DismissalSample | null; shownReason: string | null }) {
+  const by = dismissal ? DISMISSERS[dismissal.by] : sample ? (sample.kind === 'triage' ? 'Triage' : 'An agent') : null
+  const run = dismissal?.run_id ?? sample?.run_id
+  if (!by) return null
+  const answer = sample?.answer
+  return (
+    <>
+      <span className="tq-h">{dismissal ? 'Dismissal' : 'Dismissal, since undone'}</span>
+      <BreakdownRow label="Dismissed by">{dismissal?.who && dismissal.by !== 'agent' ? dismissal.who : by}</BreakdownRow>
+      {dismissal?.at && <BreakdownRow label="Dismissed at"><UtcTime at={dismissal.at} fallback={BLANK} utc /></BreakdownRow>}
+      {run && <BreakdownRow label="Run"><Link to={`/workflows?run=${encodeURIComponent(run)}`} onClick={(event) => event.stopPropagation()}>{run}</Link></BreakdownRow>}
+      {dismissal && dismissal.by !== 'person' && (
+        <BreakdownRow label="What permitted it">{dismissal.permitted_error ?? dismissal.permitted ?? 'not recorded'}</BreakdownRow>
+      )}
+      {sample && (
+        <>
+          {sample.reason && sample.reason !== shownReason && <p className="tq-reasoning tq-agent-reason">{sample.reason}</p>}
+          <BreakdownRow label="Drawn for a check"><UtcTime at={sample.drawn_at} fallback={BLANK} utc /></BreakdownRow>
+          <BreakdownRow label="Checked">
+            {answer === 'real' ? 'Wrong: the alert was real' : answer === 'noise' ? 'Agreed: it’s noise' : 'Not checked yet'}
+          </BreakdownRow>
+          {answer && <BreakdownRow label="Answered by">{sample.answered_by ?? BLANK}</BreakdownRow>}
+          {answer && <BreakdownRow label="Answered at"><UtcTime at={sample.answered_at} fallback={BLANK} utc /></BreakdownRow>}
+        </>
+      )}
+    </>
+  )
+}
+
 function Expanded({ row, data, autoOpsOff, openCase, onRescued }: { row: TriageRow; data: TriagePayload; autoOpsOff: boolean; openCase: (id: string) => void; onRescued: (findingId: string) => void }) {
   const tips = data.breakdown_info
   const findingId = row.finding_id
   const canRescue = row.kind === 'detection' && findingId !== null && RESCUABLE.has(row.state)
+  // only while the dismissal stands: an undone one has nothing left to agree with
+  const canAgree = findingId !== null && row.dismissal !== null && row.dismissal_sample !== null && row.dismissal_sample.answer === null
   return (
     <div className="tq-panel" aria-label="Expanded row">
       {row.reason && <BreakdownRow label="Why it was not picked up">{row.reason}</BreakdownRow>}
       {row.emulation && <BreakdownRow label="Explained by"><EmulationMark mark={row.emulation} /></BreakdownRow>}
       {row.payload?.dismiss_precedent && <BreakdownRow label="Triage dismissal">{precedentText(row.payload.dismiss_precedent)}</BreakdownRow>}
+      <DismissalPanel dismissal={row.dismissal} sample={row.dismissal_sample} shownReason={row.reason} />
       <WorkDone row={row} openCase={openCase} />
       {row.triage && <VerdictPanel verdict={row.triage} findingId={row.finding_id} />}
       {row.rescue && <RescueMark rescue={row.rescue} />}
@@ -546,7 +676,12 @@ function Expanded({ row, data, autoOpsOff, openCase, onRescued }: { row: TriageR
           <a href={row.source_link} target="_blank" rel="noopener noreferrer">Open in source</a>
         </div>
       )}
-      {canRescue && <RescueForm key={findingId} findingId={findingId} autoOpsOff={autoOpsOff} onDone={() => onRescued(findingId)} />}
+      {(canRescue || canAgree) && findingId && (
+        <div className="tq-decide">
+          {canAgree && <AgreeNoise key={findingId} findingId={findingId} onDone={() => onRescued(findingId)} />}
+          {canRescue && <RescueForm key={findingId} findingId={findingId} autoOpsOff={autoOpsOff} onDone={() => onRescued(findingId)} />}
+        </div>
+      )}
     </div>
   )
 }
@@ -557,6 +692,9 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
   const kind = searchParams.get('kind') ?? ''
   const source = searchParams.get('source') ?? ''
   const state = searchParams.get('state') ?? ''
+  const by = searchParams.get('by') ?? ''
+  const drawn = searchParams.get('drawn') ?? ''
+  const zone = searchParams.get('zone') ?? ''
   const [range, setRange] = useCountRange()
   const [phase, setPhase] = useState<Phase>('loading')
   const [refused, setRefused] = useState(false)
@@ -587,7 +725,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
 
   const load = useCallback(() => {
     // only a filter change supersedes an in-flight request; a poll must not starve a slow one
-    const filter = [kind, source, state, range].join('|')
+    const filter = [kind, source, state, by, drawn, zone, range].join('|')
     if (filter !== loadedFilter.current) {
       loadedFilter.current = filter
       loadTicket.current++
@@ -598,6 +736,9 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
     if (kind) params.kind = kind
     if (source) params.source = source
     if (state) params.state = state
+    if (by === 'agents' || by === 'people') params.by = by
+    if (/^\d{4}-\d{2}-\d{2}$/.test(drawn)) params.drawn = drawn
+    if (zone) params.zone = zone
     triageApi
       .get(params)
       .then((res) => {
@@ -616,7 +757,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
         setRefused(refusalOf(e) === 'permission')
         setPhase('error')
       })
-  }, [kind, source, state, range])
+  }, [kind, source, state, by, drawn, zone, range])
 
   useEffect(() => {
     load()
@@ -646,6 +787,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
         return (
           <>
             <span className="tq-alert" title={full === BLANK ? undefined : full}>{text}</span>
+            {row.kind === 'detection' && isPracticeSource(row.source) && <PracticeMark />}
             {row.emulation && <EmulationMark mark={row.emulation} />}
           </>
         )
@@ -710,7 +852,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
     },
   ], [openCase, openId, data, autoOpsOff])
 
-  const filtered = Boolean(kind || source || state)
+  const filtered = Boolean(kind || source || state || by || drawn)
 
   return (
     <div className="tq-page">
@@ -742,11 +884,16 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
             kind={kind}
             source={source}
             state={state}
+            by={by}
+            drawn={drawn}
+            zone={zone}
             setFilter={setFilter}
             // clearing the filters keeps the range
             clear={() => setSearchParams(range === '24h' ? {} : { range }, { replace: true })}
             autoOpsOff={autoOpsOff}
           />
+          {data.dismissal_samples && <SampleCounts samples={data.dismissal_samples} drawn={drawn} />}
+          <ScopeNote by={by} drawn={drawn} range={data.range} />
           <div className="tq-card" data-testid="triage-scroll">
             <DataTable
               className="tbl tq-table"

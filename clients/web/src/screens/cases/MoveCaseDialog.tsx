@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { casesApi } from '../../services/api'
 import { PersonPicker, onTeam, usePeople } from '../../shared/people'
 import { Popup, Select } from '../../shared/ui'
-import { errorDetail } from './caseFormat'
+import { refusedText } from './caseFormat'
+import { useAuth } from '../../contexts/AuthContext'
 import { inputCls } from './CaseSections'
 
 export interface MoveTeam {
@@ -21,6 +22,7 @@ export function MoveCaseDialog({
   teams,
   onClose,
   onMoved,
+  onRefused,
 }: {
   caseId: string
   source: MoveTeam
@@ -28,7 +30,10 @@ export function MoveCaseDialog({
   teams: MoveTeam[]
   onClose: () => void
   onMoved: () => void
+  /** Re-read the case after a refusal, so its answers follow. */
+  onRefused?: () => void
 }) {
+  const { refreshUser } = useAuth()
   const only = teams.length === 1 ? teams[0] : null
   const { people } = usePeople()
   const [destination, setDestination] = useState(only?.id ?? '')
@@ -56,7 +61,8 @@ export function MoveCaseDialog({
       })
       onMoved()
     } catch (e) {
-      setErr(errorDetail(e, 'Couldn’t move the case'))
+      // the typed reason stays in the dialog
+      setErr(refusedText(e, 'Couldn’t move the case', refreshUser, onRefused))
       setBusy(false)
     }
   }

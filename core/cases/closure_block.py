@@ -20,6 +20,8 @@ from core.response.approval_service import (
     ENDED,
     NOT_TAKEN,
     OPEN_FIX,
+    PRACTICE,
+    PRACTICE_WORDS,
     PROPOSED,
     REJECTED,
     ActionStatus,
@@ -95,6 +97,8 @@ def _result(row: ApprovalActionRow, ends: bool) -> str:
     result = row.execution_result if isinstance(row.execution_result, dict) else {}
     state = result.get("state")
     not_by_vigil = "not carried out by Vigil"
+    if state == PRACTICE:
+        return PRACTICE_WORDS
     if row.status == ActionStatus.ACCEPTED.value:
         return not_by_vigil
     if row.action_type == OPEN_FIX and row.status == ActionStatus.EXECUTED.value:

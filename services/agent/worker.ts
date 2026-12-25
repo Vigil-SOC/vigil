@@ -38,6 +38,7 @@ import { assembleSpec, buildSpec, DEFAULT_BUDGETS, loadArch, parseConfig, parseP
 import { LedgerRepository, RunEnded } from "./ledger/repository.js";
 import { httpMirror, nullMirror, type Mirror, type StatusUpdate, type TerminalResult } from "./plugins/compose/mirror.js";
 import { runCompose } from "./plugins/compose/workflow.js";
+import { composeResult } from "./plugins/compose/hooks.js";
 import type { ComposeKinds } from "./plugins/compose/vocabulary.js";
 import { runHunt } from "./plugins/hunt/workflow.js";
 import { runRootCauseV3 } from "./plugins/rootcause/v3/engine.js";
@@ -157,6 +158,51 @@ async function report(job: RunJob, principal: string | undefined, result: Termin
     if (!(error instanceof RunRefused)) throw error;
     log.warn("the run's end was refused by the bridge", { run_id: job.run_id });
   }
+}
+
+// The run's end as the ledger holds it, told to the console. Whatever wrote it --
+// this worker, one that took the lease over, or the record's parent_ended -- that
+// ending is the one told, never the one this worker proposed. None held: nothing
+// is posted, and the lost-report sweep recovers the row.
+async function reportEnded(state: State, job: RunJob, principal: string | undefined, held?: TerminalPayload): Promise<void> {
+  const terminal = held ?? (await state.terminal(job.run_id));
+  if (terminal === null) {
+    log.warn("no terminal on the ledger to report", { run_id: job.run_id });
+    return;
+  }
+  if (job.run_kind === "compose") {
+    const spec = await specOf(state, job.run_id);
+    if (spec === null) return log.warn("no run event to build the compose report from", { run_id: job.run_id });
+    await report(job, principal, await composeResult(as<ComposeKinds>(state), job.run_id, spec, terminal));
+    return;
+  }
+  const spent = await spentOn(state, job.run_id);
+  await report(job, principal, {
+    outcome: terminal.outcome,
+    reason: terminal.reason,
+    stop_cause: terminal.stop_cause,
+    summary: terminal.summary ?? "",
+    // A sealed hunt report already rounded to the row's four places. Other
+    // kinds keep the raw sum, which the column rounds on its own.
+    cost_usd: terminal.finished_at === undefined ? spent : roundCost(spent),
+    ...(terminal.finished_at === undefined ? {} : { finished_at: terminal.finished_at }),
+    handoffs: terminal.handoffs ?? [],
+    proposed_actions: terminal.proposed_actions ?? [],
+    dropped_suggestions: terminal.dropped_suggestions ?? [],
+    ...(terminal.disposition === undefined ? {} : { disposition: terminal.disposition }),
+    ...(terminal.title === undefined ? {} : { title: terminal.title }),
+    ...(terminal.capped === undefined ? {} : { capped: terminal.capped }),
+    ...(terminal.citation_count === undefined ? {} : { citation_count: terminal.citation_count }),
+    ...(terminal.grounded === undefined ? {} : { grounded: terminal.grounded }),
+    ...(terminal.blind_spots === undefined ? {} : { blind_spots: terminal.blind_spots }),
+    ...(terminal.unserved_tools === undefined ? {} : { unserved_tools: terminal.unserved_tools }),
+    ...(terminal.guide_questions === undefined ? {} : { guide_questions: terminal.guide_questions }),
+    ...(terminal.guide_answered === undefined ? {} : { guide_answered: terminal.guide_answered }),
+    ...(terminal.asked === undefined ? {} : { asked: terminal.asked }),
+    ...(terminal.held_because === undefined ? {} : { held_because: terminal.held_because }),
+    ...(terminal.review === undefined ? {} : { review: terminal.review }),
+    ...(terminal.stopped_by === undefined ? {} : { stopped_by: terminal.stopped_by }),
+  });
 }
 
 // What the console was last told of each open run, so a sweep that finds a hunt
@@ -326,7 +372,9 @@ export async function advance(
     return;
   }
 
-  const owner = workerName();
+  // One token per attempt, not per process: two attempts in one worker would
+  // otherwise renew, release and drop each other's claims.
+  const owner = `${workerName()}:${randomUUID()}`;
   if (!(await leases.claim(job.run_id, job.run_kind, owner, LEASE_TTL_MS))) return;
 
   const halt = new AbortController();
@@ -372,7 +420,7 @@ export async function advance(
     // The run-life cap: ended while its principal can still carry the end.
     if (claims.exp_ms - Date.now() < LIFE_MARGIN_MS) return await end(OUTLIVED);
     if (await abandonIfStalled(state, leases, job, principal)) return;
-    if (latest !== null) await markResumed(state, job, owner, latest);
+    if (latest !== null) await markResumed(state, job, latest);
     // An answer was just taken, so the run is working again from here: the first
     // iteration can take minutes, and onCost only clears the row once it ends.
     // Compose reports its own state through its phases.
@@ -387,6 +435,13 @@ export async function advance(
     const parked = await drive(state, job, spec, build, halt.signal, directives, principal);
     await settle(state, leases, job, spec, owner, parked, principal);
   } catch (error) {
+    // Only a failed renewal aborts halt: another worker holds this run now, so it is
+    // handed back untouched -- no terminal, no report, no lease write -- and not
+    // rethrown, so the queue never counts the attempt as the run's failure.
+    if (halt.signal.aborted) {
+      log.info("lease lost mid-attempt; handing the run back", { run_id: job.run_id, ...errorFields(error) });
+      return;
+    }
     await forget(state, leases, job, owner, error, final || unrecoverable(error), principal);
     throw error;
   } finally {
@@ -414,11 +469,20 @@ async function forget(state: State, leases: Leases, job: RunJob, owner: string, 
     if (job.reason === "start" && last) {
       await report(job, principal, { outcome: "failed", reason: messageOf(error), stop_cause: stopCauseOf(error), summary: "" });
     }
+    // Fenced: no terminal here, so a stale attempt must not drop a successor's claim.
+    await leases.finish(job.run_id, owner);
+    return;
+  }
+  if (await stopBecauseItCannotSucceed(state, leases, job, error, principal)) return;
+  // Thrown after the run ended, as when its own end lost the race to another writer:
+  // the ending that stands is told. With none, nothing is: the run is still open.
+  const ended = await state.terminal(job.run_id);
+  if (ended !== null) {
+    await reportEnded(state, job, principal, ended);
+    told.delete(job.run_id);
     await leases.finish(job.run_id);
     return;
   }
-  await abandon(job, error, principal);
-  if (await stopBecauseItCannotSucceed(state, leases, job, error, principal)) return;
   await leases.release(job.run_id, owner, 0);
 }
 
@@ -439,17 +503,15 @@ async function stopBecauseItCannotSucceed(
   if (error instanceof GatewayExhausted) {
     const reason = error.message;
     await endRecord(state, job, { outcome: "budget_exhausted", reason, stop_cause: error.kind });
-    // abandon() does not report this error, so every kind, compose included, hears
-    // budget_exhausted once. The spec-error path leaves compose to abandon().
-    await report(job, principal, { outcome: "budget_exhausted", reason, stop_cause: error.kind, summary: "" });
+    await reportEnded(state, job, principal);
     await leases.finish(job.run_id);
     return true;
   }
 
   // Before the parked exemption: a refused run never gets another chance, open
-  // checkpoint or not. abandon() already told compose.
+  // checkpoint or not.
   if (error instanceof RunRefused) {
-    await endFailed(state, leases, job, principal, error.message, job.run_kind !== "compose");
+    await endFailed(state, leases, job, principal, error.message);
     return true;
   }
 
@@ -460,11 +522,8 @@ async function stopBecauseItCannotSucceed(
 
   const reason = `its spec cannot be built: ${error.message}`;
   await endRecord(state, job, { outcome: "failed", reason });
-  // abandon() already told the mirror for compose; every other kind is told off the
-  // terminal in settle, which this path returns before reaching.
-  if (job.run_kind !== "compose") {
-    await report(job, principal, { outcome: "failed", reason, summary: "" });
-  }
+  // settle tells a terminal, and this path returns before reaching it.
+  await reportEnded(state, job, principal);
   await leases.finish(job.run_id);
   return true;
 }
@@ -482,13 +541,13 @@ async function endRecord(state: State, job: RunJob, payload: TerminalPayload): P
 
 // A run that can no longer carry its principal: ended as failed on the ledger,
 // told to the console, and taken off the list, as abandonIfParkedOut ends one.
-async function endFailed(state: State, leases: Leases, job: RunJob, principal: string | undefined, reason: string, tellIt = true): Promise<void> {
+async function endFailed(state: State, leases: Leases, job: RunJob, principal: string | undefined, reason: string): Promise<void> {
   log.warn("ending a run that cannot continue", { run_id: job.run_id, reason });
   // A refusal can land after the workflow journaled its own end; that end stands.
   if ((await state.terminal(job.run_id)) === null) {
     await endRecord(state, job, { outcome: "failed", reason });
   }
-  if (tellIt) await report(job, principal, { outcome: "failed", reason, summary: "" });
+  await reportEnded(state, job, principal);
   told.delete(job.run_id);
   await leases.finish(job.run_id);
 }
@@ -497,11 +556,11 @@ async function endFailed(state: State, leases: Leases, job: RunJob, principal: s
 // than a silent gap. Skipped when the last event is itself a resume: a parked run
 // is swept on every interval, and a mark per sweep would say nothing happened
 // several hundred times.
-async function markResumed(state: State, job: RunJob, owner: string, latest: number): Promise<void> {
+async function markResumed(state: State, job: RunJob, latest: number): Promise<void> {
   const [last] = await state.read(job.run_id, { since: latest - 1 });
   if (last?.kind === "resumed") return;
   await state.append(job.run_id, [
-    { run_id: job.run_id, run_kind: job.run_kind, kind: "resumed", payload: { worker: owner, enqueued_by: job.enqueued_by } } as never,
+    { run_id: job.run_id, run_kind: job.run_kind, kind: "resumed", payload: { worker: workerName(), enqueued_by: job.enqueued_by } } as never,
   ]);
 }
 
@@ -521,37 +580,9 @@ async function settle(state: State, leases: Leases, job: RunJob, spec: RunSpec, 
   if (terminal !== null) {
     // Only compose was ever handed a mirror, so every other kind reached its end
     // with nobody to tell: the console read workflow_runs and showed a finished
-    // hunt as running forever, with no duration and no cost. Off the terminal
-    // this already read, so one place reports for every kind there is.
-    if (job.run_kind !== "compose") {
-      const spent = await spentOn(state, job.run_id);
-      await report(job, principal, {
-        outcome: terminal.outcome,
-        reason: terminal.reason,
-        stop_cause: terminal.stop_cause,
-        summary: terminal.summary ?? "",
-        // A sealed hunt report already rounded to the row's four places. Other
-        // kinds keep the raw sum, which the column rounds on its own.
-        cost_usd: terminal.finished_at === undefined ? spent : roundCost(spent),
-        ...(terminal.finished_at === undefined ? {} : { finished_at: terminal.finished_at }),
-        handoffs: terminal.handoffs ?? [],
-        proposed_actions: terminal.proposed_actions ?? [],
-        dropped_suggestions: terminal.dropped_suggestions ?? [],
-        ...(terminal.disposition === undefined ? {} : { disposition: terminal.disposition }),
-        ...(terminal.title === undefined ? {} : { title: terminal.title }),
-        ...(terminal.capped === undefined ? {} : { capped: terminal.capped }),
-        ...(terminal.citation_count === undefined ? {} : { citation_count: terminal.citation_count }),
-        ...(terminal.grounded === undefined ? {} : { grounded: terminal.grounded }),
-        ...(terminal.blind_spots === undefined ? {} : { blind_spots: terminal.blind_spots }),
-        ...(terminal.unserved_tools === undefined ? {} : { unserved_tools: terminal.unserved_tools }),
-        ...(terminal.guide_questions === undefined ? {} : { guide_questions: terminal.guide_questions }),
-        ...(terminal.guide_answered === undefined ? {} : { guide_answered: terminal.guide_answered }),
-        ...(terminal.asked === undefined ? {} : { asked: terminal.asked }),
-        ...(terminal.held_because === undefined ? {} : { held_because: terminal.held_because }),
-        ...(terminal.review === undefined ? {} : { review: terminal.review }),
-        ...(terminal.stopped_by === undefined ? {} : { stopped_by: terminal.stopped_by }),
-      });
-    }
+    // hunt as running forever, with no duration and no cost. Compose's kernel
+    // told it through the ended hook.
+    if (job.run_kind !== "compose") await reportEnded(state, job, principal, terminal);
     told.delete(job.run_id);
     await leases.finish(job.run_id);
     return;
@@ -566,13 +597,6 @@ async function settle(state: State, leases: Leases, job: RunJob, spec: RunSpec, 
 // What the run cost, off the spend events every kind writes (costOf).
 export async function spentOn(state: State, runId: string): Promise<number> {
   return costOf((await state.read(runId)) as readonly AgentEvent<Record<never, never>>[]);
-}
-
-// A compose run that dies after its ledger opened, before it journals a terminal,
-// leaves its record open. One that died before the ledger opened is forget()'s.
-async function abandon(job: RunJob, error: unknown, principal: string | undefined): Promise<void> {
-  if (job.run_kind !== "compose" || error instanceof GatewayExhausted) return;
-  await report(job, principal, { outcome: "failed", reason: messageOf(error), stop_cause: stopCauseOf(error), summary: "" });
 }
 
 function messageOf(error: unknown): string {
@@ -597,7 +621,7 @@ async function abandonIfParkedOut(state: State, leases: Leases, job: RunJob, spe
   await endRecord(state, job, { outcome: "abandoned", reason });
   // This path returns before settle, so nobody reported it: the console showed the
   // run paused forever and its question stayed in the approvals queue for good.
-  await report(job, principal, { outcome: "abandoned", reason, summary: "" });
+  await reportEnded(state, job, principal);
   await leases.finish(job.run_id);
   return true;
 }
@@ -626,7 +650,7 @@ async function abandonIfStalled(state: State, leases: Leases, job: RunJob, princ
 
   const reason = `picked up ${resumes} times without advancing; something upstream is failing without saying so`;
   await endRecord(state, job, { outcome: "abandoned", reason });
-  await report(job, principal, { outcome: "abandoned", reason, summary: "" });
+  await reportEnded(state, job, principal);
   await leases.finish(job.run_id);
   return true;
 }

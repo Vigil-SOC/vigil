@@ -358,7 +358,8 @@ Values = Iterable[str] | Callable[[], Iterable[str]]
 def crown_jewel_held(
     values: Values, stored: Ceiling, *, exact: bool = False
 ) -> Optional[str]:
-    """Why an act naming a declared crown jewel is left for a person, or None (#5227).
+    """Why an act naming a declared crown jewel or OT machine is left for a
+    person, or None (#5227, #7205).
 
     ``values`` are Entity Keys or argument values, or a callable read only once
     a site is declared. None while the hold is off or no site is declared. A
@@ -382,14 +383,22 @@ def crown_jewel_held(
         jewel, link = site.crown_jewel(named, row, exact=exact), None
         if jewel is None:
             jewel, link = _linked_jewel(named, row, exact=exact)
+        # A declared OT role is held like a crown jewel (#7205); links stay jewel-only.
+        ot = site.ot_role(named, row, exact=exact) if jewel is None else None
     except Exception as exc:  # noqa: BLE001 — no answer is not permission
         logger.error("crown jewels not checked; act held: %s", exc)
         return f"declared crown jewels could not be checked ({type(exc).__name__})"
-    if jewel is None:
+    hit = jewel or ot
+    if hit is None:
         return None
     # A pattern match still holds, but says so: a person judges a fitted name.
-    selector = jewel.get("matched_by") or ""
+    selector = hit.get("matched_by") or ""
     by = f", matched by pattern {selector}" if "*" in selector else ""
+    if jewel is None:
+        return (
+            f"{hit['name']}: {hit['value']} is a declared OT machine "
+            f"({hit.get('file')}:{hit.get('line')}, revision {hit.get('revision')}{by})"
+        )
     reason = (
         f"{jewel['name']} is a declared crown jewel "
         f"({jewel.get('file')}:{jewel.get('line')}, revision {jewel.get('revision')}{by})"
@@ -717,6 +726,7 @@ def ceiling_read() -> dict[str, Any]:
         "held": held_for_ceiling(),
         "hold_crown_jewels": stored.hold_crown_jewels,
         "crown_jewels": _crown_jewel_count(),
+        "ot_roles": _ot_role_count(),
         **{attr: getattr(stored, attr) for attr in CONFIDENCE_SWITCHES},
         "released_per_hour": stored.released_per_hour,
         "auto_model_changes": stored.auto_model_changes,
@@ -734,6 +744,17 @@ def _crown_jewel_count() -> int:
         return len((row.get("items") or {}).get("crown_jewels") or [])
     except Exception as exc:  # noqa: BLE001 — a count, never a refusal
         logger.warning("crown jewels not counted: %s", exc)
+        return 0
+
+
+def _ot_role_count() -> int:
+    """Declared OT roles in the applied site revision; 0 when none or unreadable."""
+    from core import site
+
+    try:
+        return len(site.ot_roles())
+    except Exception as exc:  # noqa: BLE001 — a count, never a refusal
+        logger.warning("OT roles not counted: %s", exc)
         return 0
 
 
@@ -2083,7 +2104,7 @@ def direct_act_refusal(tool: str, run_id: Optional[str]) -> Optional[str]:
 
 
 def _run_case_priority(run_id: Optional[str]) -> Optional[str]:
-    """The priority of the case the run was started on; None (unrated) without one."""
+    """The priority of the case the run belongs to now; None (unrated) without one."""
     from core.cases.case_access import run_case_id
     from core.storage.models import Case
 

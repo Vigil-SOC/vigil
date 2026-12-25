@@ -113,7 +113,7 @@ export function Rail({ steps, active, mark, onPick, onDemo, demoBusy }: RailProp
       </div>
       {onDemo && (
         <button type="button" className="su-demo" disabled={demoBusy} onClick={onDemo}>
-          Skip setup and look around with demo data
+          Look around: skip setup and use demo data
         </button>
       )}
     </aside>

@@ -332,7 +332,7 @@ def no_such(thing: str, ident: Any, own: Optional[str] = None) -> MCPFailure:
     return MCPFailure("not_found", f"no such {thing}: {ident}{hint}")
 
 
-# The case the calling run was started on, for a not_found's hint.
+# The case the calling run belongs to now, for a not_found's hint and the own-case check.
 def _own_case() -> Optional[str]:
     from core.memory.recall import _run_case
 
@@ -680,7 +680,10 @@ def dismiss_finding(
 ) -> Args:
     if refusal := permission_refusal("findings.write"):
         return refusal
-    from core.cases.agent_closure import actor, service_session
+    from core.audit import trail
+    from core.cases import case_trail
+    from core.cases.agent_closure import actor, run_agent, service_session, workflow_run
+    from core.findings import dismissal_samples
     from core.time import utcnow
 
     reason = (reason or "").strip()
@@ -703,6 +706,27 @@ def dismiss_finding(
         finding.noise_marked_by_kind = ClosedByKind.AGENT.value
         finding.noise_reason = reason
         finding.noise_cause = cause
+        run_id = run_agent()[1]
+        # What permitted it: the write permission checked above; no autonomy
+        # ceiling gates a dismissal.
+        case_trail.append_or_legacy(
+            session,
+            action=trail.ACTION_FINDING_DISMISS,
+            signed_in=actor(),
+            case_id=None,
+            operator_text=reason,
+            ids=lambda: {
+                "finding_id": finding_id,
+                "run_id": run_id,
+                "permitted": {"text": "findings.write"},
+            },
+        )
+        # A workflow run's own dismissal is drawn, in this transaction; chat,
+        # an API token and an outside MCP client are not (#7061).
+        if workflow_run()[0]:
+            dismissal_samples.draw(
+                session, finding_id, dismissal_samples.KIND_RUN, reason, run_id
+            )
         return {
             "success": True,
             "finding_id": finding_id,
@@ -779,9 +803,11 @@ def list_cases(
 
 
 def get_case(*, case_id: str) -> Any:
+    from core.cases.run_reports import case_for_caller
+
     case = _reached().get_case(case_id)
     if case:
-        return _with_owner_state([dict(case)])[0]
+        return case_for_caller(_with_owner_state([dict(case)])[0])
     # get_case answers None for a read that failed too. Absent and withheld are one answer.
     raise case_gone(case_id)
 
@@ -1084,6 +1110,7 @@ def update_case(
     add_note: Optional[str] = None,
     reason: Optional[str] = None,
     dropped_suggestions: Optional[list] = None,
+    close_over_open_work: Optional[bool] = None,
 ) -> Args:
     if refusal := permission_refusal("cases.write"):
         return refusal
@@ -1199,11 +1226,14 @@ def update_case(
             return {"error": exc.message, "code": exc.code}
 
     # An agent's close over open work (#7149): a run's waits and closes by itself;
-    # chat's is refused with the list. An outside /mcp caller is #7151's. Last
-    # before the write, so nothing refused after it leaves a hold behind.
+    # chat's is refused with the list; an outside /mcp caller's is refused unless
+    # it says it closes over it (#7151). Last before the write, so nothing
+    # refused after it leaves a hold behind.
     waiting: Optional[Args] = None
     if change is StatusChange.CLOSE and data.is_using_database():
-        waiting = _close_waits(case_id, reason, dropped_suggestions)
+        waiting = _close_waits(
+            case_id, reason, dropped_suggestions, bool(close_over_open_work)
+        )
         if waiting and "error" in waiting:
             return waiting
         if waiting and waiting.get("waiting_to_close"):
@@ -1259,6 +1289,7 @@ def update_case(
             handing=handing,
             reason=reason,
             authority=authority,
+            closed_over=(waiting or {}).get("closed_over"),
         )
     except CaseClosed as exc:
         return closed_refusal(exc)
@@ -1314,16 +1345,32 @@ def update_case(
 
 
 def _close_waits(
-    case_id: str, reason: Optional[str], dropped: Optional[list]
+    case_id: str, reason: Optional[str], dropped: Optional[list], over: bool = False
 ) -> Optional[Args]:
     """What an agent's close over open work does instead (#7149): chat is refused
     with the list; a run's close is stored as waiting, and the answer says so.
+    An outside /mcp client's is refused with the list unless ``over`` (#7151);
+    with it, ``closed_over`` is what the close goes over, for its entry.
     None when the close goes ahead: settled, or no agent of Vigil's asks it."""
+    from core.cases import close_check
     from core.cases.close_check import said, unsettled
 
     claims = current_claims()
     chat = claims is not None and claims.agent_id == agent_principal_id(CHAT_PLUGIN_ID)
-    if claims is None or not (chat or claims.run_id):
+    if claims is None:
+        # ``over`` is honoured only here: Vigil's own runs and chat never read it.
+        if close_check.closer_kind() != close_check.OUTSIDE:
+            return None
+        items = unsettled(case_id)
+        if why := close_check.outside_refusal(items, over):
+            return {
+                "error": why,
+                "code": "close_unsettled",
+                "field": close_check.OVER_FIELD,
+                "unsettled": items,
+            }
+        return {"closed_over": items} if items else None
+    if not (chat or claims.run_id):
         return None
     not_dropped: list = []
     if dropped and not chat:
@@ -1529,6 +1576,7 @@ def _write_case_update(
     authority: Optional[dict],
     previous_owner: Optional[str] = None,
     handing: bool = False,
+    closed_over: Optional[list] = None,
 ) -> Args:
     """``update_case``'s write: ``{"change": ...}``, with ``after_close`` when
     it landed on a closed case, or an ``error``; ``held`` receives the fields a
@@ -1579,6 +1627,7 @@ def _write_case_update(
                 take_ownership=assignee is None,
                 reason=reason,
                 authority=authority,
+                closed_over=closed_over,
             )
         landed = landed_after_close(session, case_id) if session else None
     written: Args = {"change": change}

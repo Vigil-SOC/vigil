@@ -1,13 +1,15 @@
 """Read-only Triage queue. Nothing on this router writes."""
 
+from datetime import date
 from typing import Any, Dict, Literal, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from core.auth.permissions import permission_gate
 from core.reporting.analytics_service import get_finding_calls
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
+from core.site import UnknownZone
 from services.api.triage_read import triage_payload
 
 router = APIRouter()
@@ -28,6 +30,18 @@ def get_triage(
     source: Optional[str] = Query(None),
     state: Optional[str] = Query(None),
     range: Literal["today", "24h", "all"] = Query("today"),
+    drawn: Optional[date] = Query(
+        None,
+        description="Only alerts whose dismissal was drawn for a check on this UTC day (#7061). Not bounded by when the alert arrived.",
+    ),
+    by: Optional[Literal["agents", "people"]] = Query(
+        None,
+        description="Only alerts now dismissed by agents (a run, or triage itself) or by people. `range` then bounds when they were dismissed, not when the alert arrived.",
+    ),
+    zone: Optional[str] = Query(
+        None,
+        description="Only alerts the declared site places in this zone (#7207). An undeclared zone answers 422.",
+    ),
 ):
     """Intake rows, ranking inputs, and the strip. Polled.
 
@@ -36,14 +50,19 @@ def get_triage(
     """
     # Encoded here, in the threadpool: a returned dict goes through
     # jsonable_encoder on the event loop, which is slow at 200 rows.
-    return JSONResponse(
-        triage_payload(
+    try:
+        payload = triage_payload(
             kind=kind or None,
             source=source or None,
             state=state or None,
             range=range,
+            drawn=drawn,
+            by=by,
+            zone=zone or None,
         )
-    )
+    except UnknownZone as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return JSONResponse(payload)
 
 
 @router.get("/triage/{finding_id}/calls")

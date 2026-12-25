@@ -115,7 +115,7 @@ export function PersonPicker({
   ownersOnly?: boolean
 }) {
   const { people, failed } = usePeople(!disabled)
-  const { hasPermission } = useAuth()
+  const { can } = useAuth()
   const [typed, setTyped] = useState<string | null>(null)
   if (failed && !disabled) {
     const commit = () => {
@@ -142,8 +142,8 @@ export function PersonPicker({
   const onListTeam = (p: Person) => !teamId || onTeam(p, teamId)
   const listed = (teamId ? people.filter((p) => onTeam(p, teamId) || (onOffTeam && p.teams.length > 0 && !onTeam(p, teamId))) : people)
     .filter((p) => !ownersOnly || p.can_own_case)
-  // A caller sent only their own entry was not told who is on the team.
-  const seesTeam = hasPermission('cases.assign') || hasPermission('cases.write')
+  // The people read sends everyone only to those who may save an owner; anyone else gets their own entry.
+  const seesTeam = can('patch /api/cases/{case_id}')
   const leftOut = !!ownersOnly && seesTeam && people.some((p) => onListTeam(p) && !p.can_own_case)
   const options = [
     { value: '', label: 'Unassigned' },
@@ -195,7 +195,7 @@ export function OwnerFix({
     <div role="alert" className="owner-fix">
       <p>
         {owner} is {NOT_CURRENT}.{' '}
-        {canChange ? 'Pick a person or set Unassigned, then try again.' : 'Someone holding cases.assign must reassign it.'}
+        {canChange ? 'Pick a person or set Unassigned, then try again.' : 'Someone who can assign cases must reassign it.'}
       </p>
       {onAssignToMe && (
         <button type="button" className="btn" onClick={onAssignToMe}>Assign to me</button>

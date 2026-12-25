@@ -22,15 +22,14 @@ from typing import (
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, create_model
-from sqlalchemy import exists, select, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from core import site_proposal
-from core.api.v1.findings_router import data_service as findings_data_service
 from core.audit.feed import INTEGRATION_ID as AUDIT_FEED_INTEGRATION_ID
 from core.auth import tool_principal
 from core.auth.current_user import is_machine_request
@@ -38,7 +37,6 @@ from core.auth.permissions import deny_unless, missing_permission, permission_ga
 from core.config import (
     _load_json_config,
     get_settings,
-    in_container,
     is_demo_mode,
     load_integrations_config,
     vigil_path,
@@ -105,7 +103,7 @@ from core.integrations.opensearch.descriptor import OPENSEARCH
 from core.integrations.opensearch.descriptor import field_refusal as opensearch_refusal
 from core.integrations.opensearch.descriptor import unread_secrets
 from core.integrations.pagerduty.page import paging_ready
-from core.integrations.readiness import evaluate, sources_settled
+from core.integrations.readiness import evaluate
 from core.integrations.rss import client as rss_client
 from core.integrations.rss.descriptor import RSS
 from core.integrations.splunk.descriptor import SPLUNK, splunk_unread_secrets
@@ -118,8 +116,6 @@ from core.llm.system_prompt import OPERATOR_INSTRUCTIONS_KEY, validate_system_pr
 from core.orchestrator_settings import OrchestratorSettingsConfig
 from core.platform.process_health import ProcessHealth
 from core.platform.url_safety import destination_refusal
-from core.reporting import deployment_score, deployment_survey
-from core.reporting.enablement import disabled_module_ids
 from core.response.ceiling import (
     CeilingRefusal,
     CeilingWriteError,
@@ -137,13 +133,15 @@ from core.secrets import (
     set_secret,
 )
 from core.secrets_manager import get_secrets_manager
-from core.site import applied_site, site_view
-from core.skills.skill_library import (
-    is_bundled,
-    load_skills,
-    operator_skills_root,
-    skill_roots,
+from core.setup_steps import (
+    ROUTE_OUT_KEY,
+    NotAStep,
+    _route_out,
+    _secrets_set_map,
+    set_not_needed,
+    setup_steps,
 )
+from core.site import applied_site, site_view
 from core.sources import (
     SourceInvalid,
     SourcesRefused,
@@ -157,8 +155,6 @@ from core.sources import (
 )
 from core.storage.config_service import get_config_service, write_config_audit
 from core.storage.models import (
-    AIModelConfig,
-    HistoryImport,
     SystemConfig,
     User,
 )
@@ -830,22 +826,25 @@ def set_theme_config(
     return {"success": True, "message": "Theme saved"}
 
 
-def assigned_model_ids(session) -> set[str]:
-    """Distinct models actually assigned. ``fallback_model`` is not one of them."""
-    found: set[str] = set()
-    for (value,) in session.query(AIModelConfig.model_id).all():
-        text = value.strip() if isinstance(value, str) else ""
-        if text:
-            found.add(text)
-    return found
-
-
 class SetupStep(BaseModel):
     id: str
     title: str
     state_line: str
     done: bool
     href: str
+    # The milestone this step moves toward, or None.
+    milestone: Optional[str] = None
+
+
+class SetupMilestone(BaseModel):
+    id: str
+    title: str
+    gives: str
+    state: Literal["met", "not_yet", "not_checked", "sample_only"]
+    reason: Optional[str] = None
+    # When a read first saw it met; kept when it stops being met.
+    reached_at: Optional[str] = None
+    next: bool
 
 
 class SurveyCommand(BaseModel):
@@ -869,210 +868,8 @@ class SetupStepsResponse(BaseModel):
     deployment_survey: Optional[SurveyHelp] = None
     alerts_exist: int
     demo_enabled: bool
-
-
-_SURVEY_LABELS = {
-    "compose": "Docker Compose",
-    "helm": "Kubernetes (Helm)",
-    "native": "start.sh or systemd",
-}
-
-
-def _survey_shape(session: Session, user: User) -> Optional[str]:
-    """The shape to show the survey step for, or None to leave it out: only for
-    someone who can upload it, not on the desktop app, and not while its module
-    is off. On the host (``start.sh``, or the systemd server on it) it is native."""
-    if get_settings().vigil_desktop_app or "deployment" in disabled_module_ids():
-        return None
-    if missing_permission(str(user.user_id), "platform.write", session):
-        return None
-    if deployment_survey.in_kubernetes():
-        return "helm"
-    return "compose" if in_container() else "native"
-
-
-def _step(step_id: str, title: str, state_line: str, done: bool, href: str) -> dict:
-    return {
-        "id": step_id,
-        "title": title,
-        "state_line": state_line,
-        "done": done,
-        "href": href,
-    }
-
-
-# Every id build_setup_steps can serve; Not needed accepts only these.
-SETUP_STEP_IDS = (
-    "connect_tools",
-    "notify",
-    "rules",
-    "history",
-    "per_agent",
-    "custom_skill",
-    "deployment_survey",
-)
-# Steps an admin decided this install does not need, kept for the install so
-# they stay gone in every browser and after sign-out (#6946).
-SETUP_NOT_NEEDED_KEY = "setup.not_needed"
-SETUP_NOT_NEEDED_LOCK = 48752
-
-
-def _not_needed_ids(raw: Any) -> List[str]:
-    """The stored ids, minus anything a hand edit left that is not a step."""
-    ids = raw.get("ids") if isinstance(raw, dict) else None
-    return [i for i in SETUP_STEP_IDS if isinstance(ids, list) and i in ids]
-
-
-def build_setup_steps(
-    *,
-    loaded: dict,
-    secrets_set: dict,
-    sources: list,
-    model_ids: set[str],
-    descriptor_count: int,
-    alerts_exist: int,
-    demo_enabled: bool,
-    skills_root_set: bool = False,
-    custom_skills: int = 0,
-    history_imported: bool = False,
-    tools_done: Optional[bool] = None,
-    survey_shape: Optional[str] = None,
-    survey_kept: bool = False,
-) -> dict:
-    """Five to seven setup steps from config that already exists. No ranking, no dismissal.
-
-    ``survey_shape`` (compose, helm or native) serves the Run the Deployment Survey step: the caller decides who sees it. It is optional work, never counted as readiness.
-
-    The custom skill step is served unless operator skills are off (``VIGIL_SKILLS_PATH`` set empty), so it can always be finished.
-    """
-    integrations = loaded.get("integrations") or {}
-    connected = len(integrations)
-    slack = (secrets_set.get("slack") or {}).get("bot_token") is True
-    pagerduty = (secrets_set.get("pagerduty") or {}).get("api_token") is True
-    notify_done = slack or pagerduty
-    rules_done = any(
-        source.get("status") == "ready" and (source.get("rule_count") or 0) > 0
-        for source in sources
-    )
-    distinct = len(model_ids)
-    if distinct == 0:
-        model_line = "No model assigned"
-    elif distinct == 1:
-        model_line = "All agents use one model"
-    else:
-        model_line = "Agents use more than one model"
-    integrations_href = "/settings?section=integrations"
-    # The tick is sources_settled on the web stack, so the detail says what it measured.
-    if tools_done is None:
-        # Desktop app: it does not judge sources, so done is "a row exists".
-        tools_done = connected >= 1
-        # saved configs, not Settings' Connected (which also counts tool servers and LogLM): say so
-        tools_line = (
-            f"{connected} of {descriptor_count} integrations "
-            f"{'has' if connected == 1 else 'have'} saved settings"
-        )
-    elif tools_done:
-        tools_line = (
-            "An alert source is on, and every switched-on source healthy and collecting"
-        )
-    else:
-        tools_line = "Needs an alert source on, and every switched-on source healthy and collecting"
-    steps = [
-        _step(
-            "connect_tools",
-            "Connect your sources",
-            tools_line,
-            tools_done,
-            integrations_href,
-        ),
-        _step(
-            "notify",
-            "Where Vigil pings you",
-            (
-                "Slack or PagerDuty route is set"
-                if notify_done
-                else "No Slack or PagerDuty route yet"
-            ),
-            notify_done,
-            integrations_href,
-        ),
-        _step(
-            "rules",
-            "Link detection rules",
-            (
-                "Detection rules are on disk"
-                if rules_done
-                else "No detection rules on disk"
-            ),
-            rules_done,
-            "/settings?section=data&tab=detection",
-        ),
-        _step(
-            "history",
-            "Bring your alert and ticket history",
-            (
-                "History is in agent memory"
-                if history_imported
-                else "No alert or ticket history imported"
-            ),
-            history_imported,
-            "/settings?section=data&tab=history",
-        ),
-        _step(
-            "per_agent",
-            "Pick a model per agent",
-            model_line,
-            distinct >= 1,
-            "/settings?section=ai-config&tab=assignment",
-        ),
-    ]
-    if skills_root_set:
-        steps.append(
-            _step(
-                "custom_skill",
-                "Add a custom skill",
-                (
-                    "Teach Vigil your team’s playbooks"
-                    if custom_skills == 0
-                    else f"{custom_skills} custom skill{'s' if custom_skills != 1 else ''}"
-                ),
-                custom_skills >= 1,
-                "/workflows?tab=skills",
-            )
-        )
-    help_ = None
-    if survey_shape in _SURVEY_LABELS:
-        steps.append(
-            _step(
-                "deployment_survey",
-                "Run the Deployment Survey",
-                (
-                    "A survey is kept; re-run it after an upgrade"
-                    if survey_kept
-                    else "Not run yet: Vigil can't see its own host or cluster"
-                ),
-                survey_kept,
-                "/report",
-            )
-        )
-        order = [survey_shape, *(k for k in _SURVEY_LABELS if k != survey_shape)]
-        help_ = {
-            "shape": survey_shape,
-            "commands": [
-                {
-                    "shape": k,
-                    "label": _SURVEY_LABELS[k],
-                    "command": deployment_score.SURVEY_COMMANDS[k],
-                }
-                for k in order
-            ],
-        }
-    return {
-        "steps": steps,
-        "deployment_survey": help_,
-        "alerts_exist": alerts_exist,
-        "demo_enabled": demo_enabled,
-    }
+    milestones: List[SetupMilestone] = Field(default_factory=list)
+    line: str = ""
 
 
 @router.get(
@@ -1087,40 +884,9 @@ async def get_setup_steps(
     processes: ProcessHealth = Depends(provide_process_health),
 ):
     """Home's setup list: tools, a notify route, rules on disk, imported history, model variety, a custom skill."""
-    loaded = load_integrations_config(get_config_service())
-    skills_root_set = operator_skills_root() is not None
-    try:
-        custom_skills = sum(1 for s in load_skills(skill_roots()) if not is_bundled(s))
-    except Exception:  # a bad skills folder must not fail the setup read
-        logger.warning("Could not count custom skills", exc_info=True)
-        custom_skills = 0
-    survey_shape = _survey_shape(session, current_user)
-    result = build_setup_steps(
-        loaded=loaded,
-        secrets_set=_secrets_set_map(loaded.get("integrations") or {}),
-        sources=detection_rules.list_sources(),
-        model_ids=assigned_model_ids(session),
-        descriptor_count=len(iter_descriptors()),
-        alerts_exist=findings_data_service.count_findings(),
-        demo_enabled=is_demo_mode(),
-        skills_root_set=skills_root_set,
-        custom_skills=custom_skills,
-        # Only a finished import counts; a running or failed one does not.
-        history_imported=bool(
-            session.scalar(select(exists().where(HistoryImport.status == "done")))
-        ),
-        tools_done=sources_settled(await evaluate(processes)),
-        survey_shape=survey_shape,
-        # Any kept survey counts, an old one too: an upgrade does not reopen the step.
-        survey_kept=survey_shape is not None
-        and deployment_survey.stored(session) is not None,
+    return await setup_steps(
+        session, current_user, detection_rules, await evaluate(processes)
     )
-    not_needed = set(
-        _not_needed_ids(get_config_service().get_system_config(SETUP_NOT_NEEDED_KEY))
-    )
-    result["not_needed"] = [s["id"] for s in result["steps"] if s["id"] in not_needed]
-    result["steps"] = [s for s in result["steps"] if s["id"] not in not_needed]
-    return result
 
 
 class SetupNotNeededUpdate(BaseModel):
@@ -1143,61 +909,103 @@ def put_setup_not_needed(
 ):
     """Mark setup steps Not needed for the install, or bring them back. Adds or
     removes only the ids sent, so two admins do not undo each other."""
-    unknown = sorted(set(update.ids) - set(SETUP_STEP_IDS))
-    if unknown:
-        raise HTTPException(
-            status_code=422, detail=f"Not a setup step: {', '.join(unknown)}"
-        )
     try:
-        with unit_of_work() as session:
-            session.execute(
-                text("SELECT pg_advisory_xact_lock(:key)"),
-                {"key": SETUP_NOT_NEEDED_LOCK},
-            )
-            row = (
-                session.query(SystemConfig)
-                .filter_by(key=SETUP_NOT_NEEDED_KEY)
-                .one_or_none()
-            )
-            raw = row.value if row is not None else None
-            old = set(_not_needed_ids(raw))
-            new = old | set(update.ids) if update.not_needed else old - set(update.ids)
-            ids = [i for i in SETUP_STEP_IDS if i in new]
-            if new == old:
-                return SetupNotNeeded(not_needed=ids)
-            payload = {"ids": ids}
-            if row is None:
-                session.add(
-                    SystemConfig(
-                        key=SETUP_NOT_NEEDED_KEY,
-                        value=payload,
-                        description="Home setup steps this install does not need",
-                        config_type="setup",
-                        updated_by=str(current_user.user_id),
-                    )
-                )
-            else:
-                row.value = payload
-                row.updated_by = str(current_user.user_id)
-            _for_user(current_user)._create_audit_log(
-                session,
-                config_type="setup",
-                config_key=SETUP_NOT_NEEDED_KEY,
-                action="update" if row is not None else "create",
-                old_value=raw if isinstance(raw, dict) else None,
-                new_value=payload,
-                change_reason=(
-                    "setup steps marked not needed"
-                    if update.not_needed
-                    else "setup steps brought back"
-                ),
-            )
-    except HTTPException:
-        raise
+        ids = set_not_needed(update.ids, update.not_needed, current_user)
+    except NotAStep as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
     except Exception:
         logger.exception("setup not-needed steps were not saved")
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None
     return SetupNotNeeded(not_needed=ids)
+
+
+# Whether the site reaches the internet (core.setup_steps.ROUTE_OUT_KEY).
+ROUTE_OUT_LOCK = 48753
+
+
+class RouteOut(BaseModel):
+    route_out: bool
+    # Who stated it and when; None while nobody has.
+    updated_by_name: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class RouteOutUpdate(BaseModel):
+    route_out: bool
+
+
+def _route_out_view(session: Session, row: Optional[SystemConfig]) -> RouteOut:
+    if row is None:
+        return RouteOut(route_out=True)
+    editor = row.updated_by and session.get(User, row.updated_by)
+    return RouteOut(
+        route_out=_route_out(row.value),
+        updated_by_name=(editor.full_name or editor.username) if editor else None,
+        updated_at=_iso_utc(row.updated_at),
+    )
+
+
+@router.get("/route-out", response_model=RouteOut, dependencies=_PLATFORM_READ)
+def get_route_out(session: UnitOfWorkSession):
+    """Whether the site has a route to the internet, and who said so when."""
+    return _route_out_view(
+        session,
+        session.query(SystemConfig).filter_by(key=ROUTE_OUT_KEY).one_or_none(),
+    )
+
+
+@router.put("/route-out", response_model=RouteOut, dependencies=_PLATFORM_WRITE)
+def put_route_out(
+    update: RouteOutUpdate,
+    current_user: User = Depends(get_current_active_user),
+):
+    """State whether the site has a route out. Same permission both ways: it
+    describes the site, it is not a security control."""
+    try:
+        with unit_of_work() as session:
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"), {"key": ROUTE_OUT_LOCK}
+            )
+            row = session.query(SystemConfig).filter_by(key=ROUTE_OUT_KEY).one_or_none()
+            raw = row.value if row is not None else None
+            if _route_out(raw) == update.route_out:
+                return _route_out_view(session, row)
+            payload = {"route_out": update.route_out}
+            if row is None:
+                row = SystemConfig(
+                    key=ROUTE_OUT_KEY,
+                    value=payload,
+                    description="Whether this site has a route to the internet",
+                    config_type="site",
+                    updated_by=str(current_user.user_id),
+                )
+                session.add(row)
+                action = "create"
+            else:
+                row.value = payload
+                row.updated_by = str(current_user.user_id)
+                action = "update"
+            _for_user(current_user)._create_audit_log(
+                session,
+                config_type="site",
+                config_key=ROUTE_OUT_KEY,
+                action=action,
+                old_value={"route_out": _route_out(raw)},
+                new_value=payload,
+                change_reason=(
+                    "site has a route out"
+                    if update.route_out
+                    else "site has no route out"
+                ),
+            )
+            session.flush()
+            session.refresh(row)  # the stored updated_at, not the in-memory one
+            return _route_out_view(session, row)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("route out was not saved")
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None
 
 
 # The setup wizard's place, kept for the install rather than one browser, so a
@@ -1302,19 +1110,6 @@ def put_setup_state(
         logger.exception("setup state was not saved")
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None
     return state
-
-
-def _secrets_set_map(integrations: dict) -> dict:
-    """Per-integration ``{secret_field: bool}`` — booleans only, never the
-    values, so the wizard can show "saved" without the browser seeing a secret."""
-    result: dict = {}
-    for iid in integrations:
-        fields = secret_fields_for(iid)
-        if fields:
-            result[iid] = {
-                field: bool(get_secret(env)) for field, env in fields.items()
-            }
-    return result
 
 
 def _last_tests(integrations: dict) -> dict:
@@ -2885,6 +2680,8 @@ class SiteZone(BaseModel):
     name: str
     selectors: list[str]
     description: Optional[str] = None
+    # Purdue level (#7206): "0" ... "5", "3.5" the industrial DMZ; None when not declared.
+    level: Optional[str] = None
     file: str
     line: int
     # The owners whose selectors overlap this zone's.
@@ -2969,6 +2766,8 @@ class SiteLink(BaseModel):
     to: str
     # A port, an admin-type service name, or "any".
     service: Union[int, str]
+    # False when people say the link should not be there (#7206); absent means expected.
+    expected: bool = True
     file: str
     line: int
 
@@ -3202,6 +3001,155 @@ def get_site_context(
     except Exception as exc:  # noqa: BLE001 - the answers still show, unlinked
         logger.error("site proposal answers not linked: %s", type(exc).__name__)
     return view
+
+
+# --- The Site map read (#7207) ------------------------------------------------
+
+
+class SiteMapCount(BaseModel):
+    """A number, or None with why it is not shown (never 0 for an unread count)."""
+
+    count: Optional[int] = None
+    # "not shown: needs cases.read", or "not read: ..." when the read failed.
+    not_shown: Optional[str] = None
+
+
+class SiteMapCounts(BaseModel):
+    open_cases: SiteMapCount
+    waiting_alerts: SiteMapCount
+    contained_machines: SiteMapCount
+
+
+class SiteMapCase(BaseModel):
+    case_id: str
+    title: str
+    priority: Optional[str] = None
+
+
+class SiteMapBlindSpot(BaseModel):
+    what: Optional[str] = None
+    file: Optional[str] = None
+    line: Optional[int] = None
+
+
+class SiteMapLineSource(BaseModel):
+    """One source's tally of a line over the window: no address, no machine name."""
+
+    source: str
+    days: int
+    connections: int
+    # The highest single day on each end, never a sum of days.
+    from_machines: int
+    to_machines: int
+    change: str
+    first_kept: Optional[str] = None
+    first_day: Optional[str] = None
+    other_ports: Optional[int] = None
+    first_seen: Optional[str] = None
+    last_seen: Optional[str] = None
+
+
+class SiteMapLine(BaseModel):
+    """One (from, to, service) line of the kept totals, as the Day 1 Report
+    classifies it, with the skip-level mark."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: str = Field(alias="from")
+    to: str
+    service: str
+    # declared (a crown jewel's administrators), expected, not_expected, undeclared
+    state: Literal["declared", "expected", "not_expected", "undeclared"]
+    admin: bool = False
+    direction_known: bool = True
+    sources: list[SiteMapLineSource] = Field(default_factory=list)
+    may_overlap: bool = False
+    change: Optional[str] = None
+    blind_spots: list[str] = Field(default_factory=list)
+    fails: Optional[bool] = None
+    why: Optional[str] = None
+    # A blocked connection: attempted, refused.
+    blocked: bool = False
+    # Ends more than one band apart, or crossing 3.5 without ending in it.
+    skips_level: bool = False
+
+
+class SiteMapZone(BaseModel):
+    name: str
+    # "0" ... "5", "3.5" the industrial DMZ; None when not declared.
+    level: Optional[str] = None
+    description: Optional[str] = None
+    file: Optional[str] = None
+    line: Optional[int] = None
+    owners: list[SiteOwnerRef] = Field(default_factory=list)
+    # Roles whose selectors overlap the zone's.
+    roles: list[str] = Field(default_factory=list)
+    crown_jewels: list[str] = Field(default_factory=list)
+    blind_spots: list[SiteMapBlindSpot] = Field(default_factory=list)
+    counts: SiteMapCounts
+    cases: list[SiteMapCase] = Field(default_factory=list)
+    cases_left_out: int = 0
+    alert_ids: list[str] = Field(default_factory=list)
+    alerts_left_out: int = 0
+    # Lines to or from a crown jewel in this zone, or its administrators.
+    jewel_links: list[SiteMapLine] = Field(default_factory=list)
+
+
+class SiteMapSourceDay(BaseModel):
+    day: str
+    # read, first_pass_only, not_read (with its reason), or no_read_yet
+    state: str
+    reason: Optional[str] = None
+
+
+class SiteMapSource(BaseModel):
+    source: str
+    read: int
+    of: int
+    first_pass_only: int
+    # Days not read in the window, by reason.
+    not_read: Dict[str, int] = Field(default_factory=dict)
+    by_day: list[SiteMapSourceDay] = Field(default_factory=list)
+
+
+class SiteMapWindow(BaseModel):
+    first: str
+    last: str
+    days: int
+    capped_from: Optional[int] = None
+    # Closed days the totals hold (at most 90), and the window choices from them.
+    kept_days: int
+    choices: list[int] = Field(default_factory=list)
+    last_read_at: Optional[str] = None
+
+
+class SiteMapResponse(BaseModel):
+    declared: bool
+    revision: Optional[str] = None
+    zones: list[SiteMapZone] = Field(default_factory=list)
+    links: list[SiteMapLine] = Field(default_factory=list)
+    blocked: list[SiteMapLine] = Field(default_factory=list)
+    # Lines to a crown jewel that declares no zone.
+    unzoned_jewel_links: list[SiteMapLine] = Field(default_factory=list)
+    window: Optional[SiteMapWindow] = None
+    sources: list[SiteMapSource] = Field(default_factory=list)
+    traffic_not_checked: Optional[str] = None
+    checked_at: str
+
+
+@router.get("/site/map", response_model=SiteMapResponse, dependencies=_PLATFORM_READ)
+def get_site_map(
+    days: int = Query(7, ge=1, le=90),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """What the Site map draws: each zone with its level, owners, roles, crown
+    jewels, blind spots and what is open in it (open cases, waiting alerts,
+    contained machines), and every line of the kept site traffic in the last
+    ``days`` closed days with its state and skip-level mark. A count the caller
+    may not read says so; it is never 0. Informs only."""
+    from services.api.site_map_read import site_map
+
+    return site_map(current_user.user_id, days)
 
 
 @router.get(

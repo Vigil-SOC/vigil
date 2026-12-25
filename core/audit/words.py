@@ -171,6 +171,51 @@ def _jira_outcome(p: Mapping[str, Any]) -> str:
     return "Pushed the case to Jira"
 
 
+def _opencti_intent(p: Mapping[str, Any]) -> str:
+    report = p.get("report")
+    return "Asked to send the case to OpenCTI" + (
+        f" as report {report}" if report else ""
+    )
+
+
+def _opencti_outcome(p: Mapping[str, Any]) -> str:
+    if p.get(trail.OUTCOME) == trail.OUTCOME_DONE:
+        return f"Sent the case to OpenCTI as report {p.get('report') or ''}".rstrip()
+    # Starts with a verb: the Record puts the actor in front and lowers the first letter.
+    return "Could not send the case to OpenCTI" + (
+        f": {p['error']}" if p.get("error") else ""
+    )
+
+
+def _opencti_send(p: Mapping[str, Any]) -> str:
+    n = p.get("indicators")
+    count = f" with {n} indicator{'' if n == 1 else 's'}" if isinstance(n, int) else ""
+    marking = f", marked {p['marking']}" if p.get("marking") else ""
+    return f"Sent the case to OpenCTI{count}{marking}"
+
+
+_SIGHTING_OP = {
+    "create": ("create", "Created"),
+    "patch": ("update", "Updated"),
+    "delete": ("remove", "Removed"),
+}
+
+
+def _sighting(p: Mapping[str, Any], done: bool) -> str:
+    verb, past = _SIGHTING_OP.get(str(p.get("op")), ("write", "Wrote"))
+    of = f" of {p['stix_id']}" if p.get("stix_id") else ""
+    n = p.get("count")
+    count = f" (count {n})" if isinstance(n, int) and p.get("op") != "delete" else ""
+    if not done:
+        return f"Asked to {verb} the OpenCTI sighting{of}{count}"
+    outcome = p.get(trail.OUTCOME)
+    if outcome == trail.OUTCOME_DONE:
+        return f"{past} the OpenCTI sighting{of}{count}"
+    # Starts with a verb: the Record puts the actor in front.
+    why = ": OpenCTI refused it" if outcome == "refused remotely" else ""
+    return f"Could not {verb} the OpenCTI sighting{of}{why}"
+
+
 def _elastic_intent(p: Mapping[str, Any]) -> str:
     status = _word(p.get("status"))
     if status:
@@ -229,7 +274,8 @@ def _authority_words(said: Any) -> str:
 
 
 def _close(p: Mapping[str, Any]) -> str:
-    """A close, with what it concluded; a case created closed concluded nothing."""
+    """A close, with what it concluded and the open work it went over (#7151);
+    a case created closed concluded nothing."""
     if p.get("from_case"):
         # An agent's conclusion corrected from another case (#7170).
         run = p.get("run_id") or "its run"
@@ -240,9 +286,15 @@ def _close(p: Mapping[str, Any]) -> str:
     if p.get("no_conclusion"):
         return "Closed the case with no conclusion"
     category = p.get("category")
-    if category and category != "unspecified":
-        return f"Closed the case as {_word(category)}"
-    return "Closed the case"
+    line = (
+        f"Closed the case as {_word(category)}"
+        if category and category != "unspecified"
+        else "Closed the case"
+    )
+    over = held_words(p.get("closed_over") or [], CLOSED_OVER)
+    if over:
+        line += f", over {over}"
+    return line + (" (local account)" if p.get("local_account") else "")
 
 
 _ALARM_TOLD = {
@@ -357,10 +409,25 @@ _HELD_BY = {
 }
 
 
+# Public, for the counts on the Cases screen (core/cases/close_counts.py).
+HELD_BY = _HELD_BY
+
+# What a person's or outside caller's close went over: no run of its own (#7151).
+CLOSED_OVER = {**_HELD_BY, "run": "live runs"}
+
+
+def held_words(items: Any, words: Mapping[str, str] = _HELD_BY) -> str:
+    """Kinds, or items carrying a ``kind``, as "other runs, open steps and unread alerts"."""
+    kinds = sorted(
+        {i.get("kind") if isinstance(i, Mapping) else i for i in items} - {None}
+    )
+    held = [words.get(k, _word(str(k))) for k in kinds]
+    return ", ".join(held[:-1]) + f" and {held[-1]}" if len(held) > 1 else "".join(held)
+
+
 def _close_held(p: Mapping[str, Any]) -> str:
     """An agent's close held as waiting (#7149); what held it is beside the hash."""
-    held = [_HELD_BY.get(k, _word(str(k))) for k in p.get("held_by") or []]
-    said = ", ".join(held[:-1]) + f" and {held[-1]}" if len(held) > 1 else "".join(held)
+    said = held_words(p.get("held_by") or [])
     return "Waiting to close" + (f": held by {said}" if said else "")
 
 
@@ -368,6 +435,14 @@ def _challenge(p: Mapping[str, Any]) -> str:
     """An agent's challenge to a person's conclusion (#7005); its evidence is beside the hash."""
     would = _word(str(p.get("conclusion") or "")) or "otherwise"
     raised_from = p.get("from_case")
+    if p.get("event") == "ended":
+        # Ended with no answer (#7172).
+        if p.get("reason") == "attack_gone":
+            return (
+                f"Ended the question: the attack it rested on no longer stands"
+                f"{f', {raised_from} closed as no attack' if raised_from else ''}"
+            )
+        return "Ended the question, withdrawn: the conclusion was reopened"
     if p.get("event") == "answered" and raised_from:
         # Answered by a correction from another case (#7170).
         return (
@@ -482,12 +557,36 @@ def _noise_mark(p: Mapping[str, Any]) -> str:
     return f"Marked {p.get('finding_id') or 'an alert'} as noise"
 
 
+def _dismissal_undone(p: Mapping[str, Any]) -> str:
+    """Whose dismissal an undo or a rescue ended (#7061)."""
+    if p.get("undone_by_kind") == "agent":
+        return f", an agent's dismissal (run {p.get('undone_run') or 'not recorded'})"
+    if p.get("undone_by_kind"):
+        return ", a person's dismissal"
+    return ""
+
+
 def _noise_clear(p: Mapping[str, Any]) -> str:
-    return f"Cleared the noise mark on {p.get('finding_id') or 'an alert'}"
+    return (
+        f"Cleared the noise mark on {p.get('finding_id') or 'an alert'}"
+        + _dismissal_undone(p)
+    )
 
 
 def _rescue(p: Mapping[str, Any]) -> str:
-    return f"Marked {p.get('finding_id') or 'an alert'} as real and queued it for investigation"
+    return (
+        f"Marked {p.get('finding_id') or 'an alert'} as real and queued it for investigation"
+        + _dismissal_undone(p)
+    )
+
+
+def _dismiss(p: Mapping[str, Any]) -> str:
+    permit = p.get("permitted")
+    return (
+        f"Dismissed {p.get('finding_id') or 'an alert'} as noise"
+        f" (run {p.get('run_id') or 'not recorded'};"
+        f" permitted by {permit.get('text') if isinstance(permit, Mapping) else 'not recorded'})"
+    )
 
 
 def _import(verb: str) -> Callable[[Mapping[str, Any]], str]:
@@ -931,6 +1030,11 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.jira.outcome": _jira_outcome,
     "case.jira.status": _jira_status,
     "case.jira.resolution": _jira_resolution,
+    "case.opencti.intent": _opencti_intent,
+    "case.opencti.outcome": _opencti_outcome,
+    "case.opencti.send": _opencti_send,
+    "opencti.sighting.intent": lambda p: _sighting(p, False),
+    "opencti.sighting.outcome": lambda p: _sighting(p, True),
     "elastic.alert.intent": _elastic_intent,
     "elastic.alert.outcome": _elastic_outcome,
     "case.delete": "Deleted the case",
@@ -969,6 +1073,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     trail.ACTION_FINDING_NOISE_MARK: _noise_mark,
     trail.ACTION_FINDING_NOISE_CLEAR: _noise_clear,
     trail.ACTION_FINDING_RESCUE: _rescue,
+    trail.ACTION_FINDING_DISMISS: _dismiss,
     # The site proposal (core/site_proposal.py)
     "site.proposal.save": "Saved a site proposal",
     "site.proposal.discard": "Discarded a site proposal",

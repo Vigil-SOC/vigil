@@ -39,7 +39,14 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session, noload
 from sqlalchemy.orm.attributes import flag_modified
 
-from core.cases.closure import CLOSURE_OUTCOMES, ClosureCategory, says_false, trust_word
+from core.cases.closure import (
+    CLOSURE_OUTCOMES,
+    ClosureCategory,
+    open_challenge,
+    says_false,
+    trust_word,
+)
+from core.ingestion.sample_alerts import practice_case_sql
 from core.memory.distil import (
     DEFAULT_BATCH,
     FailureKey,
@@ -150,6 +157,13 @@ _MARKED_VERDICTS = frozenset(
 # of those, so it has its own signal: ``cases.ioc_marks_at``, offered until the
 # marker has seen that value. It counts as the Case moving for the failure test
 # too, so a write that failed before the mark does not hide the Case.
+#
+# A closed Case whose conclusion is under an open challenge (``open_challenge``:
+# an object with neither a truthy ``answered`` nor a truthy ``ended``) holds no
+# Verdict, so it is offered only while it still has a marker to withdraw. Once
+# answered or ended, the missing marker offers it again; the challenge never
+# moves the date a Verdict records. Both branches must test the same predicate,
+# or a Case is offered on every tick or never.
 _CANDIDATES = text("""
     SELECT c.case_id AS case_id
     FROM cases c
@@ -168,6 +182,23 @@ _CANDIDATES = text("""
       AND (
         (
           c.status = 'closed'
+          AND jsonb_typeof(i.challenge) = 'object'
+          AND COALESCE(i.challenge->'answered', 'null'::jsonb)
+              IN ('null'::jsonb, 'false'::jsonb)
+          AND COALESCE(i.challenge->'ended', 'null'::jsonb)
+              IN ('null'::jsonb, 'false'::jsonb)
+          AND m.investigation_id IS NOT NULL
+        )
+        OR (
+          c.status = 'closed'
+          AND NOT COALESCE(
+            jsonb_typeof(i.challenge) = 'object'
+            AND COALESCE(i.challenge->'answered', 'null'::jsonb)
+                IN ('null'::jsonb, 'false'::jsonb)
+            AND COALESCE(i.challenge->'ended', 'null'::jsonb)
+                IN ('null'::jsonb, 'false'::jsonb),
+            false
+          )
           AND (
             m.investigation_id IS NULL
             OR m.distil_version <> :version
@@ -522,17 +553,19 @@ def _accept(session: Session, case: Case) -> ClosedCase:
     return ClosedCase(case, closure, concluded_at)
 
 
-def _withdraw(session: Session, case_id: str, status: Optional[str]) -> Dict[str, int]:
-    """Take back what a Case concluded, because it is no longer closed.
+def _withdraw(session: Session, case_id: str, reason: str) -> Dict[str, int]:
+    """Take back what a Case concluded: it is no longer closed, or its
+    conclusion is under an open challenge.
 
-    A reopened Case has retracted its determination, and memory that keeps
-    asserting it is memory arguing with the analyst who reopened it. The rows
+    A reopened Case has retracted its determination, and a challenged one has
+    put it in question; memory that keeps asserting either is memory arguing
+    with the Case. A Keep or a Change brings it back through the poll. The rows
     are already cleared by the caller; what is left is the marker, and deleting
     it rather than rewriting it is what stops the Case being offered on every
-    tick for the rest of its life -- a Case that is not closed has nothing to be
-    marked as processed for.
+    tick for the rest of its life -- a Case with no standing conclusion has
+    nothing to be marked as processed for.
     """
-    logger.info("Case Distil: %s is %r again, withdrawing its Verdict", case_id, status)
+    logger.info("Case Distil: %s %s, withdrawing its Verdict", case_id, reason)
     session.query(EpisodicDistilMarker).filter_by(
         investigation_kind=InvestigationKind.CASE.value, investigation_id=case_id
     ).delete()
@@ -561,9 +594,29 @@ def write_case_distil(session: Session, case_id: str) -> Dict[str, int]:
     clear_investigation(session, kind, case_id)
 
     if (case.status or "").strip() != "closed":
-        return _withdraw(session, case_id, case.status)
+        return _withdraw(session, case_id, f"is {case.status!r} again")
+    if open_challenge(session.get(CaseClosureInfo, case_id)) is not None:
+        return _withdraw(session, case_id, "has its conclusion under an open challenge")
 
     closed = _accept(session, case)
+
+    # A practice case (epic #7196) is marked as processed and teaches nothing.
+    # Read live, so one that gains a real finding and closes again is derived.
+    if session.execute(
+        text(f"SELECT {practice_case_sql('CAST(:case_id AS varchar)')}"),
+        {"case_id": case_id},
+    ).scalar():
+        counts = {"verdicts": 0}
+        write_marker(
+            session,
+            kind=kind,
+            investigation_id=case_id,
+            version=CASE_DISTIL_MAPPING_VERSION,
+            counts=counts,
+            concluded_at=closed.concluded_at,
+            ioc_marks_at=case.ioc_marks_at,
+        )
+        return counts | {"derived": 1, "withdrawn": 0}
 
     category = closed.category
     outcome = CLOSURE_OUTCOMES.get(category) if category is not None else None
@@ -658,7 +711,8 @@ def pending(session: Session, limit: int = DEFAULT_BATCH) -> List[str]:
     """Cases whose episodic rows disagree with their state, newest close first.
 
     Both directions: closed Cases with no Verdict, a stale one, or one derived
-    at another version, and reopened Cases still holding one to withdraw.
+    at another version, and reopened or challenged Cases still holding one to
+    withdraw.
     """
     rows = session.execute(
         _CANDIDATES, {"version": CASE_DISTIL_MAPPING_VERSION, "limit": limit}

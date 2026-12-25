@@ -9,4 +9,4 @@ can change them without code changes.
 # refuse (no_llm_provider_configured) rather than guess a vendor's id.
 
 # The reasoning effort a model assignment may set (``settings.effort``).
-EFFORT_LEVELS = ("low", "medium", "high")
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")

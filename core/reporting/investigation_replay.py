@@ -29,6 +29,7 @@ from core.auth.permissions import case_read_clause
 from core.cases.closure import closed_by_person, closure_says_real
 from core.config import get_settings
 from core.llm.cost.calls import CallQuote
+from core.llm.defaults import EFFORT_LEVELS
 from core.llm.router.router import call_row
 from core.llm.target import route_profile
 from core.reporting.analytics_service import (
@@ -62,7 +63,6 @@ CONCURRENCY = 2
 # How often a paused candidate looks again; well inside WALL, so it never reads stale.
 PAUSE_S = 15
 LIVE = ("pending", "running")
-EFFORTS = ("low", "medium", "high")  # services/agent/core/spec.ts EFFORTS
 MAX_CANDIDATES = 8
 NO_CASES = "No closed cases were available."
 
@@ -333,9 +333,10 @@ def _candidates(db: Session, candidates: list[Candidate]) -> list[LLMProviderCon
         raise HTTPException(status_code=400, detail="at most one baseline")
     seen = set()
     for c in candidates:
-        if c.effort is not None and c.effort not in EFFORTS:
+        if c.effort is not None and c.effort not in EFFORT_LEVELS:
             raise HTTPException(
-                status_code=400, detail=f"effort must be one of {', '.join(EFFORTS)}"
+                status_code=400,
+                detail=f"effort must be one of {', '.join(EFFORT_LEVELS)}",
             )
         key = (c.provider_id, c.model_id, c.effort)
         if key in seen:

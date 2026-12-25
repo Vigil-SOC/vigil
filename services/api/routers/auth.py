@@ -11,7 +11,7 @@ import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, List, NamedTuple, Optional, Union
+from typing import Annotated, List, Literal, NamedTuple, Optional, Union, get_args
 from urllib.parse import urlencode
 
 from fastapi import (
@@ -103,6 +103,7 @@ from core.config import get_settings
 from core.platform.email_service import mail_is_configured, send_email
 from core.platform.notices import SIGN_IN_LIMIT_KIND, notify
 from core.routing import Auth, RouterMeta, UnitOfWorkSession
+from core.site import has_levels as site_has_levels
 from core.storage.models import (
     Principal,
     Role,
@@ -564,22 +565,35 @@ def _user_payload(user: User, session: Session, sid: Optional[str] = None) -> di
     payload["sso_only"] = sso.sso_only(session, user)
     payload["sso_provider"] = step_up._provider_name() if payload["sso_only"] else None
     payload[CONSOLE_TOUR_SEEN] = console_tour_seen(session, user.user_id)
+    payload[SETUP_GUIDE_SEEN] = console_tour_seen(
+        session, user.user_id, SETUP_GUIDE_SEEN
+    )
+    # Where `/` sends this person: their own choice, else the Site map at an OT site (#7209).
+    payload[LANDING_SCREEN] = landing_screen(session, user.user_id)
+    payload["site_has_levels"] = site_has_levels()
     return payload
 
 
 # Kept on the account, not in the browser: signing out clears site storage, so
 # a browser-only flag showed the console tour again at every sign-in.
 CONSOLE_TOUR_SEEN = "console_tour_seen"
+# The setup guide opens by itself once; closing it sets this (#7213).
+SETUP_GUIDE_SEEN = "setup_guide_seen"
 
 
-def console_tour_seen(session: Session, user_id: str) -> bool:
+def console_tour_seen(
+    session: Session, user_id: str, key: str = CONSOLE_TOUR_SEEN
+) -> bool:
     row = session.get(UserPreference, user_id)
     preferences = row.preferences if row else None
-    return isinstance(preferences, dict) and preferences.get(CONSOLE_TOUR_SEEN) is True
+    return isinstance(preferences, dict) and preferences.get(key) is True
 
 
-def mark_console_tour_seen_for(session: Session, user_id: str) -> None:
-    """Set the flag, keeping every other preference key. Idempotent."""
+def mark_console_tour_seen_for(
+    session: Session, user_id: str, key: str = CONSOLE_TOUR_SEEN
+) -> None:
+    """Set the flag (the tour's, or ``key``), keeping every other preference
+    key. Idempotent."""
     session.execute(
         pg_insert(UserPreference)
         .values(user_id=user_id, preferences={})
@@ -587,8 +601,36 @@ def mark_console_tour_seen_for(session: Session, user_id: str) -> None:
     )
     row = session.get(UserPreference, user_id, with_for_update=True)
     kept = row.preferences if isinstance(row.preferences, dict) else {}
-    if kept.get(CONSOLE_TOUR_SEEN) is not True:
-        row.preferences = {**kept, CONSOLE_TOUR_SEEN: True}
+    if kept.get(key) is not True:
+        row.preferences = {**kept, key: True}
+
+
+# A person's own landing screen (#7209); absent follows the console's rule.
+LANDING_SCREEN = "landing_screen"
+LandingChoice = Literal["sitemap", "home", "overview"]
+LANDING_CHOICES = get_args(LandingChoice)
+
+
+def landing_screen(session: Session, user_id: str) -> Optional[str]:
+    row = session.get(UserPreference, user_id)
+    preferences = row.preferences if row else None
+    value = preferences.get(LANDING_SCREEN) if isinstance(preferences, dict) else None
+    return value if value in LANDING_CHOICES else None
+
+
+def set_landing_screen_for(
+    session: Session, user_id: str, screen: Optional[str]
+) -> None:
+    """Write the choice, or drop it for None, keeping every other preference key."""
+    session.execute(
+        pg_insert(UserPreference)
+        .values(user_id=user_id, preferences={})
+        .on_conflict_do_nothing(index_elements=["user_id"])
+    )
+    row = session.get(UserPreference, user_id, with_for_update=True)
+    kept = row.preferences if isinstance(row.preferences, dict) else {}
+    rest = {k: v for k, v in kept.items() if k != LANDING_SCREEN}
+    row.preferences = rest if screen is None else {**rest, LANDING_SCREEN: screen}
 
 
 @router.get("/bootstrap", response_model=BootstrapStatusResponse)
@@ -2878,6 +2920,58 @@ def mark_console_tour_seen(
             detail="Signed-in account changed",
         )
     mark_console_tour_seen_for(session, current_user.user_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/me/setup-guide-seen", status_code=status.HTTP_204_NO_CONTENT)
+@covered
+def mark_setup_guide_seen(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    session: UnitOfWorkSession,
+    body: Optional[ConsoleTourSeenRequest] = None,
+) -> Response:
+    """Record that this account has closed the setup guide, so the console
+    does not open it by itself again. ``setup_guide_seen`` on ``GET /me``
+    reads it back. ``user_id`` is checked as for the console tour."""
+    if (
+        body is not None
+        and body.user_id is not None
+        and body.user_id != current_user.user_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Signed-in account changed",
+        )
+    mark_console_tour_seen_for(session, current_user.user_id, SETUP_GUIDE_SEEN)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class LandingScreenRequest(BaseModel):
+    # None (Default) follows the console's rule
+    screen: Optional[LandingChoice] = None
+    user_id: Optional[str] = None
+
+
+@router.put("/me/landing-screen", status_code=status.HTTP_204_NO_CONTENT)
+@covered
+def set_landing_screen(
+    body: LandingScreenRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    session: UnitOfWorkSession,
+) -> Response:
+    """Set the screen ``/`` sends this account to, or clear it with ``null``.
+
+    ``landing_screen`` on ``GET /me`` (and the sign-in payload) reads it back.
+    The console uses it only when the person may open that screen. When
+    ``user_id`` is supplied, the write is refused if the signed-in session now
+    belongs to another account.
+    """
+    if body.user_id is not None and body.user_id != current_user.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Signed-in account changed",
+        )
+    set_landing_screen_for(session, current_user.user_id, body.screen)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

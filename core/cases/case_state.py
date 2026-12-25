@@ -27,6 +27,7 @@ from core.cases.combined_state import combined_state as _combined_state
 from core.storage.models import (
     LIVE_CASE_STATES,
     LIVE_INVESTIGATION_STATUSES,
+    Case,
     CaseClosureInfo,
     Investigation,
     Principal,
@@ -175,28 +176,66 @@ def answer_view(session, answered: Optional[Mapping]) -> Optional[dict]:
     }
 
 
+def _may_open(session, case_id: Optional[str]) -> bool:
+    """Whether the caller may open ``case_id``; a demo session has no row."""
+    if not case_id:
+        return False
+    if session is None:
+        return True
+    from core.auth.permissions import may_read_case
+
+    case = session.get(Case, case_id)
+    return case is not None and may_read_case(case)
+
+
 def challenge_view(session, challenge: Optional[Mapping]) -> Optional[dict]:
     """What the case page shows of a challenge: the agent's conclusion, its
     evidence and runs, the conclusion it questions, and any answer."""
     if not isinstance(challenge, Mapping):
         return None
     stood = challenge.get("stood")
+    raised_from = challenge.get("from_case")
+    ended = challenge.get("ended")
+    readable = _may_open(session, raised_from)
+    pieces = [
+        one for one in challenge.get("evidence") or [] if isinstance(one, Mapping)
+    ]
+    # A run of a case the caller can't open is that case's too: not shown.
+    opens = {
+        c: _may_open(session, c) for c in {p.get("from_case") for p in pieces} if c
+    }
+    hidden_runs = {
+        p.get("run_id")
+        for p in pieces
+        if p.get("from_case") and not opens[p["from_case"]]
+    }
     return {
         "conclusion": challenge.get("conclusion"),
+        # The case that raised it (#7170), and whether the caller may open it:
+        # one they can't is not named (#7172), as Needs you does.
+        "from_case": raised_from if readable else None,
+        "from_case_hidden": bool(raised_from) and not readable,
+        # How it ended with no answer (#7172).
+        "ended": (
+            {"reason": ended.get("reason"), "at": ended.get("at")}
+            if isinstance(ended, Mapping)
+            else None
+        ),
         "raised_at": challenge.get("raised_at"),
         "stood_category": stood.get("category") if isinstance(stood, Mapping) else None,
         "evidence": [
             {
                 "text": one.get("text") or "",
                 "finding_ids": list(one.get("finding_ids") or []),
-                "run_id": one.get("run_id"),
+                "run_id": (
+                    None if one.get("run_id") in hidden_runs else one.get("run_id")
+                ),
                 "at": one.get("at"),
             }
-            for one in challenge.get("evidence") or []
-            if isinstance(one, Mapping)
+            for one in pieces
         ],
         "finding_ids": list(challenge.get("finding_ids") or []),
-        "runs": list(challenge.get("runs") or []),
+        "runs": [r for r in challenge.get("runs") or [] if r not in hidden_runs],
         "answered": answer_view(session, challenge.get("answered")),
     }
 
@@ -287,6 +326,24 @@ def _tier(ref: Mapping) -> int:
     return 1
 
 
+def withheld_ref(
+    run_id: str, status: str, started: Optional[datetime], origin: str
+) -> dict:
+    """A run of a deleted case, listed for every reader: its id, state and origin.
+    What describes the work (workflow, cost, steps) is not in it."""
+    state = RUN_CASE_STATE.get(status)
+    return {
+        "investigation_id": None,
+        "status": status,
+        "workflow_id": "",
+        "run_id": run_id,
+        "live": state is not None or status in LIVE_INVESTIGATION_STATUSES,
+        "created_at": started.isoformat() if started else None,
+        "origin_case_id": origin,
+        "withheld": True,
+    }
+
+
 def primary_choice(refs: Sequence[dict]) -> tuple[Optional[dict], Optional[str]]:
     """The case's run and what picked it, the one place either is decided.
 
@@ -297,6 +354,7 @@ def primary_choice(refs: Sequence[dict]) -> tuple[Optional[dict], Optional[str]]
     stands, then one unread, then one that does not stand. Newest first in, as
     ``case_run_refs`` returns them. ``(None, None)`` only when there is no ref.
     """
+    refs = [ref for ref in refs if not ref.get("withheld")]
     listed = {ref["run_id"] for ref in refs}
     eligible = [ref for ref in refs if ref.get("spawned_by") not in listed] or list(
         refs
@@ -327,6 +385,8 @@ def case_run_refs(
     runs: Sequence[WorkflowRun],
     steps: Mapping[str, int] = {},
     facts: Mapping[str, Mapping] = {},
+    origins: Mapping[str, str] = {},
+    withheld: Sequence[dict] = (),
 ) -> list[tuple[dict, str]]:
     """Investigation and run refs together, newest first, each with its state word.
 
@@ -334,6 +394,8 @@ def case_run_refs(
     ``workflow_runs`` row; that run is listed once, as the investigation. ``steps``
     is phases recorded per run id, for a run that reports no iteration. ``facts`` is
     ``list_run_facts`` of the same ids: what each run's report stands on, merged in.
+    ``origins`` names the case a run a merge moved here ran on; ``withheld`` are the
+    refs of runs whose case is deleted, listed with their state only.
     """
     items: list[tuple[datetime, dict, str]] = [
         (item.created_at or datetime.min, investigation_ref(item), item.status)
@@ -351,6 +413,21 @@ def case_run_refs(
     ]
     for _, ref, _ in items:
         ref.update(facts.get(ref["run_id"], {}))
+        if ref["run_id"] in origins:
+            ref["origin_case_id"] = origins[ref["run_id"]]
+    items += [
+        (
+            (
+                datetime.fromisoformat(ref["created_at"])
+                if ref["created_at"]
+                else datetime.min
+            ),
+            ref,
+            RUN_CASE_STATE.get(ref["status"], ref["status"]),
+        )
+        for ref in withheld
+        if ref["run_id"] not in seen
+    ]
     items.sort(key=lambda item: (item[0], item[1]["run_id"]), reverse=True)
     return [(ref, state) for _, ref, state in items]
 
@@ -362,9 +439,11 @@ def detail_fields(
     runs: Sequence[WorkflowRun] = (),
     steps: Mapping[str, int] = {},
     facts: Mapping[str, Mapping] = {},
+    origins: Mapping[str, str] = {},
+    withheld: Sequence[dict] = (),
 ) -> dict:
     """Extras on ``GET /cases/{id}``. Inputs are newest first; so is the output."""
-    refs = case_run_refs(investigations, runs, steps, facts)
+    refs = case_run_refs(investigations, runs, steps, facts, origins, withheld)
     primary, basis = primary_choice([ref for ref, _ in refs])
     for ref, _ in refs:
         ref["primary"] = ref is primary

@@ -30,8 +30,26 @@ import {
   useKafka,
   useS3,
   notifyDemoModeChanged,
+  notifyExampleChanged,
   type KafkaConfig,
 } from './useSettings'
+import {
+  ExampleLoadDialog,
+  LOOK_AROUND,
+  LOOK_AROUND_TEXT,
+  PRACTICE_DOC,
+  PRACTICE_SENTENCE,
+  SAMPLE_CLEAR_NEEDS,
+  WATCH_VIGIL_WORK,
+  WATCH_VIGIL_WORK_TEXT,
+  clearedText,
+  errorDetail,
+  exampleClearBody,
+  examplesLoaded,
+  learnedText,
+  useExampleStatus,
+} from './example'
+import { turnOnDemoMode, DEMO_ENV_NOTICE } from '../setup/demoMode'
 import type { SectionProps } from './types'
 import { AccessNote, needs, readFailure, useWriteFailure } from './access'
 
@@ -45,7 +63,7 @@ function formatFileSize(bytes: number): string {
 export const DEMO_OFF = 'Demo data is off. Vigil now shows your real findings and cases.'
 
 export function DemoDataClear({ notify }: SectionProps) {
-  const [enabled, setEnabled] = useState(false)
+  const [enabled, setEnabled] = useState<boolean | null>(null)
   // DEMO_MODE in the server's environment wins over the setting saved here
   const [fromEnv, setFromEnv] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -72,7 +90,47 @@ export function DemoDataClear({ notify }: SectionProps) {
     }
   }, [])
 
-  if (!enabled) return null
+  if (enabled === null) return null
+
+  const turnOn = async () => {
+    setBusy(true)
+    try {
+      if ((await turnOnDemoMode()) === 'environment') {
+        setFromEnv(true)
+        notify('err', DEMO_ENV_NOTICE)
+        return
+      }
+      setEnabled(true)
+      setTurnedOff(false)
+      notify('ok', 'Demo data is on. Every screen now shows generated data.')
+    } catch (e) {
+      notify('err', writeFailure(e, 'Your role can no longer turn on demo data.', () => errorDetail(e, 'Could not turn on demo data.')).text)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!enabled || turnedOff) {
+    return (
+      <SettingsCard title={LOOK_AROUND} desc={LOOK_AROUND_TEXT}>
+        {canTurnOff && !fromEnv ? (
+          <button className="btn ghost" onClick={turnOn} disabled={busy}>
+            {busy ? 'Turning on…' : 'Turn on demo data'}
+          </button>
+        ) : (
+          <AccessNote>
+            {fromEnv ? `${DEMO_ENV_NOTICE} (DEMO_MODE), so it can only be turned on there.` : 'Turning on demo data takes access to change platform settings.'}
+          </AccessNote>
+        )}
+        {turnedOff && (
+          <div className="settings-banner ok mt-3" role="status">
+            <Icon name="check2" size={13} />
+            <span className="text-xs">{DEMO_OFF}</span>
+          </div>
+        )}
+      </SettingsCard>
+    )
+  }
 
   const clear = async () => {
     setBusy(true)
@@ -107,10 +165,10 @@ export function DemoDataClear({ notify }: SectionProps) {
 
   return (
     <SettingsCard
-      title="Demo data"
-      desc="Findings and cases on screen are generated sample data. Clearing them regenerates that set."
+      title={LOOK_AROUND}
+      desc={`${LOOK_AROUND_TEXT} Demo data is on now; clearing it regenerates that set.`}
     >
-      {!turnedOff && (canReset || (canTurnOff && !fromEnv)) && (
+      {(canReset || (canTurnOff && !fromEnv)) && (
         <div className="flex flex-wrap gap-2.5">
           {canReset && (
             <button className="btn primary" onClick={clear} disabled={busy}>
@@ -129,11 +187,11 @@ export function DemoDataClear({ notify }: SectionProps) {
           Demo mode is set by the server&apos;s environment (DEMO_MODE), so it can only be turned off there.
         </p>
       )}
-      {!turnedOff && (!canReset || (!canTurnOff && !fromEnv)) && <AccessNote>Clearing or turning off demo data takes access to change platform settings.</AccessNote>}
-      {(report || turnedOff) && (
+      {(!canReset || (!canTurnOff && !fromEnv)) && <AccessNote>Clearing or turning off demo data takes access to change platform settings.</AccessNote>}
+      {report && (
         <div className="settings-banner ok mt-3" role="status">
           <Icon name="check2" size={13} />
-          <span className="text-xs">{turnedOff ? DEMO_OFF : report}</span>
+          <span className="text-xs">{report}</span>
         </div>
       )}
       <ConfirmDialog
@@ -150,72 +208,37 @@ export function DemoDataClear({ notify }: SectionProps) {
   )
 }
 
-export const SAMPLE_TRIAGE_NOTE = 'The daemon triages them like any other alert, within about five minutes.'
-
-// Said before loading, to someone whose role loads samples but can't remove them again.
-export const SAMPLE_CLEAR_NEEDS = 'Removing sample alerts takes access to delete cases, so someone with it has to clear them.'
-
-function errorDetail(e: unknown, fallback: string): string {
-  return (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || fallback
-}
-
-export function SampleAlertsCard({ notify }: SectionProps) {
-  const [loaded, setLoaded] = useState<number | null>(null)
-  const [total, setTotal] = useState(0)
+/** "Watch Vigil work": loads the office or plant example, reports the reply, and clears it. */
+export function SampleAlertsCard({ notify, title = WATCH_VIGIL_WORK }: SectionProps & { title?: string }) {
   const [busy, setBusy] = useState(false)
+  const [picking, setPicking] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
+  // `loaded`: the count the reply left; a later load or clear elsewhere makes it stale
+  const [report, setReport] = useState<{ ok: boolean; text: string; loaded?: number } | null>(null)
   const { can } = useAuth()
   const canLoad = can('post /api/ingest/sample-alerts')
   const canClear = can('delete /api/ingest/sample-alerts')
+  const { status, blocked } = useExampleStatus()
 
-  useEffect(() => {
-    let live = true
-    ingestionApi
-      .sampleAlerts()
-      .then((res) => {
-        if (!live) return
-        setLoaded(res.data.loaded)
-        setTotal(res.data.total)
-      })
-      // 409 in demo mode: the demo card covers that case
-      .catch(() => {})
-    return () => {
-      live = false
-    }
-  }, [])
+  // a refused read shows nothing; demo mode shows the server's reason instead of the controls
+  if (!status && !blocked) return null
+  const loaded = status?.loaded ?? 0
+  // memory rows practice wrote: a clear removes them even with no sample stored (epic #7196, decision 7)
+  const learned = status?.learned ?? 0
 
-  if (loaded === null) return null
-
-  const load = async () => {
-    setBusy(true)
-    try {
-      const res = await ingestionApi.loadSampleAlerts()
-      setLoaded(res.data.loaded)
-      setTotal(res.data.total)
-      notify('ok', `${res.data.loaded} sample alerts stored. ${SAMPLE_TRIAGE_NOTE}`)
-    } catch (e) {
-      notify('err', errorDetail(e, 'Could not load sample alerts.'))
-    } finally {
-      setBusy(false)
-    }
+  const done = (ok: boolean, text: string, after?: number) => {
+    setReport({ ok, text, loaded: after })
+    notify(ok ? 'ok' : 'err', text)
   }
 
   const clear = async () => {
     setBusy(true)
     try {
-      const res = await ingestionApi.clearSampleAlerts()
-      setLoaded(0)
-      const cases = res.data.cases_deleted
-      const kept = res.data.restricted_cases_kept ?? 0
-      notify(
-        'ok',
-        `Removed ${res.data.findings_deleted} sample alerts` +
-          (cases ? ` and ${cases} case${cases === 1 ? '' : 's'} made from them.` : '.') +
-          (kept ? ` ${kept} restricted case${kept === 1 ? '' : 's'} kept.` : ''),
-      )
+      done(true, clearedText((await ingestionApi.clearSampleAlerts()).data), 0)
     } catch (e) {
-      notify('err', errorDetail(e, 'Could not clear sample alerts.'))
+      done(false, errorDetail(e, 'Could not clear the example.'))
     } finally {
+      notifyExampleChanged()
       setBusy(false)
       setConfirmClear(false)
     }
@@ -223,30 +246,52 @@ export function SampleAlertsCard({ notify }: SectionProps) {
 
   return (
     <SettingsCard
-      title="Sample alerts"
-      desc="A short set of example alerts, stored next to your real ones and marked vigil-sample, to watch triage work before a source is connected."
+      title={title}
+      desc={
+        <>
+          {WATCH_VIGIL_WORK_TEXT} {PRACTICE_SENTENCE}{' '}
+          <a className="text-[var(--ac)] underline-offset-2 hover:underline" href={PRACTICE_DOC} target="_blank" rel="noreferrer">
+            How Vigil treats practice data
+          </a>
+        </>
+      }
     >
-      <div className="flex flex-wrap items-center gap-2.5">
-        {canLoad && loaded < total && (
-          <button className="btn primary" onClick={load} disabled={busy}>
-            {busy ? 'Loading…' : 'Load sample alerts'}
-          </button>
-        )}
-        {canClear && loaded > 0 && (
-          <button className="btn ghost" onClick={() => setConfirmClear(true)} disabled={busy}>
-            Clear sample alerts
-          </button>
-        )}
-        <span className="text-xs text-tx-3">
-          {loaded ? `${loaded} of ${total} stored. ${SAMPLE_TRIAGE_NOTE}` : `${total} alerts across every severity.`}
-        </span>
-        {canLoad && !canClear && <span className="text-xs text-tx-3 w-full">{SAMPLE_CLEAR_NEEDS}</span>}
-        {!canLoad && loaded < total && <span className="text-xs text-tx-3 w-full">Loading sample alerts takes access to add findings.</span>}
-      </div>
+      {blocked ? (
+        <p className="text-xs text-tx-3">{blocked}</p>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2.5">
+          {canLoad && (status?.kinds.length ?? 0) < 2 && (
+            <button className="btn primary" onClick={() => setPicking(true)} disabled={busy}>
+              {loaded ? 'Load another example' : 'Load an example'}
+            </button>
+          )}
+          {canClear && (loaded > 0 || learned > 0) && (
+            <button className="btn ghost" onClick={() => setConfirmClear(true)} disabled={busy}>
+              {loaded ? 'Clear the example' : 'Clear what practice left'}
+            </button>
+          )}
+          <span className="text-xs text-tx-3">
+            {loaded && status
+              ? `${examplesLoaded(status.kinds)}: ${loaded} alerts` +
+                (status.example_site ? `, and the ${status.example_site} example site.` : '. No example site is applied.')
+              : 'No example is loaded.'}
+            {learned > 0 && ` Clearing ${loaded ? 'also ' : ''}removes the ${learnedText(learned)}.`}
+          </span>
+          {canLoad && !canClear && <span className="text-xs text-tx-3 w-full">{SAMPLE_CLEAR_NEEDS}</span>}
+          {!canLoad && <span className="text-xs text-tx-3 w-full">Loading an example takes access to add findings.</span>}
+        </div>
+      )}
+      {report && (report.loaded === undefined || report.loaded === loaded) && (
+        <div className={`settings-banner ${report.ok ? 'ok' : 'err'} mt-3`} role="status">
+          <Icon name={report.ok ? 'check2' : 'alert'} size={13} />
+          <span className="text-xs">{report.text}</span>
+        </div>
+      )}
+      <ExampleLoadDialog open={picking} onClose={() => setPicking(false)} onDone={done} />
       <ConfirmDialog
         open={confirmClear}
-        title="Clear sample alerts"
-        body="Deletes the sample alerts and any case that holds only sample alerts. Your real alerts and cases are not touched."
+        title={loaded ? 'Clear the example' : 'Clear what practice left'}
+        body={exampleClearBody(learned, loaded)}
         confirmLabel="Clear"
         busy={busy}
         onConfirm={clear}

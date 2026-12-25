@@ -39,6 +39,7 @@ class AgentId(str, Enum):
     NETWORK_ANALYST = "network_analyst"
     AUTO_RESPONDER = "auto_responder"
     SITE_CONTEXT = "site_context"
+    SETUP_GUIDE = "setup_guide"
 
 
 # The autonomous loop authors decisions of its own but is not an agent: it has

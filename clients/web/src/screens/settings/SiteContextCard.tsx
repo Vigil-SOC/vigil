@@ -8,6 +8,7 @@ import { refusalOf } from '../../shared/decisionOffer'
 import { configApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { DO_NOT_SHARE_NOTE } from '../../shared/doNotShare'
+import { noteSiteZones } from '../../shell/siteZones'
 import { errorText } from '../../shared/errorText'
 import { AccessNote, needs, readFailure, useWriteFailure } from './access'
 import type { ConsoleScreenProps } from '../../shared/types'
@@ -695,6 +696,7 @@ export default function SiteContextCard({
         if (cancelled) return
         setSite(res.data)
         setFailed(null)
+        noteSiteZones((res.data.zones ?? []).length > 0)
       })
       .catch((e) => {
         if (cancelled) return
@@ -815,6 +817,12 @@ export default function SiteContextCard({
               <>
                 from <span className="mono">{site.directory}</span>. Change it there, not here.
               </>
+            ) : site.revision?.startsWith('example:') ? (
+              <>
+                from Vigil&apos;s example files (
+                <span className="mono">data/site-examples/{site.revision.slice('example:'.length)}/</span>), with the
+                sample alerts. Clearing the sample alerts clears it.
+              </>
             ) : (
               'from the console, by applying the site proposal.'
             )}
@@ -847,6 +855,7 @@ export default function SiteContextCard({
           <Group title="Zones" count={zones.length}>
             {zones.map((z) => (
               <Item key={`${z.file}:${z.line}`} head={<span className="text-tx font-medium">{z.name}</span>} at={z}>
+                {z.level && <span>Level {z.level}{z.level === '3.5' && ' (industrial DMZ)'}</span>}
                 {z.description && <span>{z.description}</span>}
                 <Selectors selectors={z.selectors} />
                 <span>
@@ -913,7 +922,7 @@ export default function SiteContextCard({
               </Item>
             ))}
           </Group>
-          <Group title="Expected links" count={links.length}>
+          <Group title="Links" count={links.length}>
             {links.map((l) => (
               <Item
                 key={`${l.file}:${l.line}`}
@@ -925,6 +934,7 @@ export default function SiteContextCard({
                 at={l}
               >
                 <span>Service: {typeof l.service === 'number' ? `port ${l.service}` : l.service}</span>
+                {l.expected === false && <span>Not expected: people say this link should not be there</span>}
               </Item>
             ))}
           </Group>

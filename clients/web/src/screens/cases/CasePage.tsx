@@ -43,7 +43,8 @@ import { Markdown } from '../../shared/Markdown'
 import { useAuth } from '../../contexts/AuthContext'
 import type { CaseRecord } from '../../data/data'
 import { RestrictedMark, useReaderNames } from './RestrictCase'
-import { OwnerFix, PersonPicker, isOwnerNotCurrent, usePeople, onTeam } from '../../shared/people'
+import { PracticeMark } from '../../shared/PracticeMark'
+import { OwnerFix, PersonPicker, isOwnerNotCurrent } from '../../shared/people'
 import { REOPEN_REASON_REQUIRED } from '../../shared/demoMode'
 import type { ChatSeed } from '../../shared/types'
 import Chat from '../../shell/Chat'
@@ -53,6 +54,7 @@ import { BlindSpots, CheckedList, blindSpotsOf } from './RunChecks'
 import { EvidenceCard, IOCsCard } from './CaseSections'
 import { FeedIndicators } from './FeedIndicators'
 import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, closurePayload, type ClosureCategory } from './ClosureFields'
+import { OpenCTISendDialog } from './OpenCTISendDialog'
 import { CaseSide, SlaValue, type Sla } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
@@ -60,7 +62,7 @@ import type { Citation } from '../../shell/citations'
 import type { Schema } from '../../services/apiTypes'
 import { CaseConflicts, closedLine, type CaseConflict } from './CaseConflicts'
 import { CaseReopen, ClosedRefusal, closeRefused, ReopenPanel, type Refused } from './ClosedRefusal'
-import { caseConflicts, errorDetail, type CaseClosed, OWNER_CANNOT_READ_NOTE, runLabel, when } from './caseFormat'
+import { caseConflicts, errorDetail, refusedText, type CaseClosed, OWNER_CANNOT_READ_NOTE, runLabel, when } from './caseFormat'
 import {
   addedBy,
   agentRows,
@@ -1213,9 +1215,19 @@ function RunReader({ runId, evidenceLimit, onRead, onLoader, onSettled, onReread
   return null
 }
 
+/** The case a merge moved a run here from. */
+function RunOrigin({ id, gone }: { id?: string | null; gone?: boolean }) {
+  if (!id) return null
+  return (
+    <span className="case-other-origin">
+      From case {gone ? <>{id} (deleted)</> : <Link to={`/cases?case=${encodeURIComponent(id)}`}>{id}</Link>}
+    </span>
+  )
+}
+
 /** The other runs on the case, one head line each, under the primary run's cards. */
-function OtherRuns({ runs, names }: { runs: CaseRun[]; names: Record<string, string> }) {
-  if (runs.length === 0) return null
+function OtherRuns({ runs, withheld, names }: { runs: CaseRun[]; withheld: CaseInvestigationRef[]; names: Record<string, string> }) {
+  if (runs.length === 0 && withheld.length === 0) return null
   return (
     <section className="case-other-runs" aria-label="Other runs on this case">
       <h3>Other runs on this case</h3>
@@ -1225,7 +1237,10 @@ function OtherRuns({ runs, names }: { runs: CaseRun[]; names: Record<string, str
           const state = run.phase === 'loading' ? 'Loading…' : run.phase === 'error' ? 'Couldn’t read the run' : wordDisplay(run.fold?.outcome || run.fold?.run.status || run.ref.status || '—')
           return (
             <li key={run.ref.run_id}>
-              <Link className="case-other-name" to={`/workflows?run=${encodeURIComponent(run.ref.run_id)}`} title={runLabel(run.ref, names)}>{runLabel(run.ref, names)}</Link>
+              <div className="case-other-main">
+                <Link className="case-other-name" to={`/workflows?run=${encodeURIComponent(run.ref.run_id)}`} title={runLabel(run.ref, names)}>{runLabel(run.ref, names)}</Link>
+                <RunOrigin id={run.ref.origin_case_id} />
+              </div>
               <span className="case-other-state">
                 {state}
                 {word && <> · <b>{wordDisplay(word)}</b></>}
@@ -1233,6 +1248,17 @@ function OtherRuns({ runs, names }: { runs: CaseRun[]; names: Record<string, str
             </li>
           )
         })}
+        {withheld.map((ref) => (
+          <li key={ref.run_id}>
+            <div className="case-other-main">
+              <span className="case-other-name" title="Its case was deleted, so what the run did is not shown.">Run {ref.run_id.slice(0, 8)} · details withheld</span>
+              <RunOrigin id={ref.origin_case_id} gone />
+            </div>
+            <span className="case-other-state">
+              {wordDisplay(ref.status || '—')}
+            </span>
+          </li>
+        ))}
       </ul>
     </section>
   )
@@ -1504,7 +1530,7 @@ function AgentsTable({ fold, row, phase }: { fold: RunFold | null; row: RunMeta 
 }
 
 /** ⋯ menu in the head row. Same pattern as the console's More menu: closes on outside click and Escape. */
-function CaseMenu({ onEdit, onMerge, onDelete }: { onEdit: () => void; onMerge?: () => void; onDelete?: () => void }) {
+function CaseMenu({ onEdit, onMerge, onDelete }: { onEdit?: () => void; onMerge?: () => void; onDelete?: () => void }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -1550,7 +1576,7 @@ function CaseMenu({ onEdit, onMerge, onDelete }: { onEdit: () => void; onMerge?:
       </button>
       {open && (
         <div className="vg-more-menu dh-menu" role="menu" aria-label="Case actions">
-          <button type="button" role="menuitem" onClick={pick(onEdit)}><Icon name="edit" size={14} /> Edit</button>
+          {onEdit && <button type="button" role="menuitem" onClick={pick(onEdit)}><Icon name="edit" size={14} /> Edit</button>}
           {onMerge && <button type="button" role="menuitem" onClick={pick(onMerge)}><Icon name="link" size={14} /> Merge</button>}
           {onDelete && (
             <button type="button" role="menuitem" className="danger" onClick={pick(onDelete)}>
@@ -1577,6 +1603,7 @@ export function CasePage({
   recheck = null,
   reviewersDiffer = false,
   jira = [],
+  opencti = null,
   phase,
   error,
   pageKey,
@@ -1618,6 +1645,8 @@ export function CasePage({
   reviewersDiffer?: boolean
   /** The case's Jira issues, as last read. */
   jira?: Schema<'CaseJiraTicket'>[]
+  /** Whether Send to OpenCTI is offered, and the case's report (#6959). */
+  opencti?: Schema<'CaseOpenCTI'> | null
   phase: Phase
   error: string | null
   /** Route key stored as page_context. Cases passes `cases`; the drawer passes SocConsole's current. */
@@ -1634,13 +1663,13 @@ export function CasePage({
   /** Full page: back to the side panel; shows the Collapse icon. */
   onCollapse?: () => void
   onEdit: () => void
-  /** Set only with cases.close: a merge closes the source case. */
+  /** Set only when the merge route is allowed: a merge closes the source case. */
   onMerge?: () => void
   onDelete: () => void
   canDelete: boolean
-  /** cases.write: edits, and the status PATCH Reopen uses. */
+  /** The case PATCH: edits, Hand back, and the status PATCH Reopen uses. */
   canWrite: boolean
-  /** cases.close: the close route behind Close case. */
+  /** The close route behind Close case. */
   canClose: boolean
   onChanged: () => void
   /** Re-read the case in place, without blanking it. Used while the run is live. */
@@ -1650,9 +1679,9 @@ export function CasePage({
   /** An Assign to me the closed case refused (#6968), shown over the tabs until reopened or dismissed. */
   claimRefused?: Refused | null
   onClaimRefused?: (refused: Refused | null) => void
-  /** Open the move dialog. A closed case does not. */
+  /** Open the move dialog: set only when the case's answer allows a move and there is a team to move to. */
   onMove?: () => void
-  /** Open the restrict dialog: restrict, change readers or lift. Set only with cases.restrict. */
+  /** Open the restrict dialog: restrict, change readers or lift. Set only when the restrict route is allowed. */
   onRestrict?: () => void
 }) {
   const landingTab: Tab = TABS.find((name) => name === openTab) ?? 'Summary'
@@ -1692,6 +1721,7 @@ export function CasePage({
   const recStatusTicket = useRef(0)
   const [busy, setBusy] = useState(false)
   const [closing, setClosing] = useState(false)
+  const [sendingOpenCTI, setSendingOpenCTI] = useState(false)
   // The close a Jira entry prepared: the dialog opens with it; the header's Close case opens empty.
   const [prepared, setPrepared] = useState<Schema<'NeedsYouJiraClose'> | null>(null)
   // Bumped when the close dialog's feed indicator boxes write, so the side card reads again.
@@ -1703,13 +1733,13 @@ export function CasePage({
   const [agreement, setAgreement] = useState<WorkflowAgreement[]>([])
   const [agreementKey, setAgreementKey] = useState(0)
   const [ceiling, setCeiling] = useState<Ceiling | null>(null)
-  const { user, hasPermission, can } = useAuth()
-  const canReadAudit = hasPermission('audit.read')
-  const canAssign = hasPermission('cases.assign')
+  const { user, can, hasPermission, refreshUser } = useAuth()
+  const canExportAudit = can('get /api/audit/export')
+  const canVerify = can('get /api/workflows/runs/{run_id}/verify')
+  // The PATCH checks cases.assign itself, for an owner other than yourself.
+  const canAssign = canWrite && hasPermission('cases.assign')
   const me = user?.username ?? ''
-  const { people } = usePeople()
   const { names: readerNames } = useReaderNames()
-  const member = !!(c?.teamId && people.some((person) => person.username === me && onTeam(person, c.teamId!)))
   // Reopen's owner: the stored one unless changed here; sent only when changed.
   const storedOwner = c?.stored.assignee ?? ''
   // Shown as the server returns it: it decides whether the handover is live and whether it is overdue.
@@ -1776,8 +1806,9 @@ export function CasePage({
     void loadNeeds()
     return pollWhileVisible(() => void loadNeeds(), NEEDS_POLL_MS)
   }, [loadNeeds])
-  // A claim, an acknowledgement or a new owner changes the alarm: read Needs you again at once.
-  const alarmKey = `${c?.alarm?.state}:${c?.alarm?.owes}:${c?.alarm?.holder}`
+  // A claim, an acknowledgement or a new owner changes the alarm, and a reopen can end a question
+  // (#7172): read Needs you again at once.
+  const alarmKey = `${c?.alarm?.state}:${c?.alarm?.owes}:${c?.alarm?.holder}:${c?.status}`
   useEffect(() => {
     void loadNeeds()
   }, [alarmKey, loadNeeds])
@@ -1872,7 +1903,7 @@ export function CasePage({
   // RunReader, re-read on Watch a run's interval while it is in flight, and pages its evidence alone.
   const caseRuns = useMemo(() => {
     const rest = investigations
-      .filter((item, i) => item.run_id && investigations.findIndex((one) => one.run_id === item.run_id) === i && item.run_id !== latest?.run_id)
+      .filter((item, i) => item.run_id && investigations.findIndex((one) => one.run_id === item.run_id) === i && item.run_id !== latest?.run_id && !item.withheld)
       .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
     return latest ? [latest, ...rest] : rest
   }, [investigations, latest])
@@ -2219,7 +2250,7 @@ export function CasePage({
       await casesApi.acknowledge(id)
       onChanged()
     } catch (e) {
-      setAckError(errorDetail(e, 'Couldn’t acknowledge the case'))
+      setAckError(refusedText(e, 'Couldn’t acknowledge the case', refreshUser))
       onChanged() // a refusal means this page is stale: re-read who holds it and what is pending
     } finally {
       setBusy(false)
@@ -2287,7 +2318,7 @@ export function CasePage({
       await casesApi.update(id, { assignee: '', expected: { assignee: storedOwner } })
       onChanged()
     } catch (e) {
-      const message = errorDetail(e, 'Couldn’t hand the case back')
+      const message = refusedText(e, 'Couldn’t hand the case back', refreshUser, onChanged)
       setNote(message)
       notify('err', message)
     } finally {
@@ -2295,8 +2326,8 @@ export function CasePage({
     }
   }
 
-  // An agent's challenge to the conclusion that stands (#7006): answered here, Keep or Change.
-  const openChallenge = closure?.challenge && !closure.challenge.answered ? closure.challenge : null
+  // An agent's challenge to the conclusion that stands (#7006): answered here, Keep or Change; one ended (#7172) is not open.
+  const openChallenge = closure?.challenge && !closure.challenge.answered && !closure.challenge.ended ? closure.challenge : null
   const challengeCard = closure?.challenge ? (
     <ChallengeCard
       key={closure.challenge.raised_at ?? ''}
@@ -2367,7 +2398,7 @@ export function CasePage({
       const again = { ...sent, expected: undefined }
       if (refused(e, 'The case was not reopened: it changed after you looked.', () => void reopen(again))) return
       if (isOwnerNotCurrent(e)) setReopenStale(storedOwner)
-      else setNote(errorDetail(e, 'Couldn’t reopen the case'))
+      else setNote(refusedText(e, 'Couldn’t reopen the case', refreshUser, onChanged))
     } finally {
       setBusy(false)
     }
@@ -2394,7 +2425,7 @@ export function CasePage({
     } catch (e) {
       const again = { ...sent, expected: undefined }
       if (refused(e, 'Your agreement was not recorded: the case changed after you looked.', () => void agree(again))) return
-      setNote(errorDetail(e, 'Couldn’t record your agreement'))
+      setNote(refusedText(e, 'Couldn’t record your agreement', refreshUser, onChanged))
     } finally {
       setBusy(false)
     }
@@ -2448,7 +2479,7 @@ export function CasePage({
   const rerunWf = latest && workflowKinds[latest.workflow_id]
     ? { id: latest.workflow_id, name: workflowNames[latest.workflow_id] || latest.workflow_id, ...workflowKinds[latest.workflow_id] }
     : null
-  const canRunAgain = !!rerunWf && hasPermission('ai_chat.use')
+  const canRunAgain = !!rerunWf && can('post /api/workflows/{workflow_id}/execute')
   const rerunSeed = (): RunSeed => {
     const t = (runId ? reads[runId]?.trigger : null) ?? {}
     const subjects = t.hypothesis_subjects && typeof t.hypothesis_subjects === 'object'
@@ -2529,7 +2560,7 @@ export function CasePage({
   // A case with several runs can ask where they part ways; the brief carries every run.
   const started = howStarted(runs)
   const startedCard = started && <HowStarted started={started} names={workflowNames} />
-  const disagree = investigations.length > 1 && (
+  const disagree = investigations.filter((item) => !item.withheld).length > 1 && (
     <div className="case-disagree">
       <button type="button" className="btn" onClick={() => setAskSeed({ id, seed: { text: DISAGREE_ASK } })}>
         Where do the runs disagree?
@@ -2574,7 +2605,9 @@ export function CasePage({
           <span className="mono">{caseLabel(id)}</span>
           <CopyButton text={id} label="case id" />
           <div className="dh-crumb-end">
-            {c && <CaseMenu onEdit={onEdit} onMerge={onMerge} onDelete={canDelete ? onDelete : undefined} />}
+            {c && (canWrite || onMerge || canDelete) && (
+              <CaseMenu onEdit={canWrite ? onEdit : undefined} onMerge={onMerge} onDelete={canDelete ? onDelete : undefined} />
+            )}
             {onExpand && (
               <button type="button" className="btn ghost icon" aria-label="Open as full page" title="Open as full page" onClick={onExpand}>
                 <Icon name="fit" size={15} />
@@ -2600,19 +2633,22 @@ export function CasePage({
                 {((handoff && handoff.recipient === me) || alarmOwesMe) && (
                   <button type="button" className="btn" onClick={() => void acknowledge()} disabled={busy}>Acknowledge</button>
                 )}
-                {onClaim && member && (!storedOwner || c.ownerState === 'not_current') && (
+                {onClaim && (!storedOwner || c.ownerState === 'not_current') && (
                   <button type="button" className="btn" onClick={onClaim} disabled={busy}>Assign to me</button>
                 )}
                 {canWrite && storedOwner && (storedOwner === me || canAssign) && (
                   <button type="button" className="btn" onClick={() => void handBack()} disabled={busy}>Hand back</button>
                 )}
-                {onMove && !closed && (member || hasPermission('cases.move')) && (
+                {onMove && !closed && (
                   <button type="button" className="btn" onClick={onMove} disabled={busy}>Move</button>
                 )}
                 {onRestrict && (
                   <button type="button" className="btn" onClick={onRestrict} disabled={busy}>{c.restricted ? 'Readers' : 'Restrict'}</button>
                 )}
                 {canClose && !closed && <button type="button" className="btn primary" onClick={() => { setPrepared(null); setClosing(true) }}>Close case</button>}
+                {closed && opencti?.sendable && can('post /api/v1/cases/{case_id}/export/opencti') && (
+                  <button type="button" className="btn" onClick={() => setSendingOpenCTI(true)}>Send to OpenCTI</button>
+                )}
               </div>
             </div>
             {handoff && (
@@ -2663,6 +2699,8 @@ export function CasePage({
             )}
             <div className="case-state-line">
               <SeverityMark level={c.prio} />
+              {/* Open or Closed, with the work state beside it (#7153); the Closed pill says Closed itself */}
+              {!closed && <span className="case-status-word">Open</span>}
               <StatePill state={pillState} needs={needsShown > 0} label={stopped?.word} />
               {reason && !sameAsWaiting && <span className="case-reason clamp2" title={reason}>{reason}</span>}
               {waitingFor !== null && (
@@ -2675,6 +2713,7 @@ export function CasePage({
                 </>
               )}
               {c.ownerCannotRead && <span className="owner-note">{OWNER_CANNOT_READ_NOTE}</span>}
+              {c.practice && <PracticeMark />}
               {c.restricted && <RestrictedMark names={readerNames(c.readers, c.readerTeams)} />}
             </div>
             <div className="dh-meta">
@@ -2696,6 +2735,9 @@ export function CasePage({
               )}
               <span>Opened {created}</span>
               {jira.map((ticket) => <span key={ticket.key} className="case-ticket">{jiraTicketLine(ticket)}</span>)}
+              {opencti?.report?.url && (
+                <a className="case-ticket text-accent-2 no-underline hover:underline" href={opencti.report.url} target="_blank" rel="noreferrer" title={opencti.report.name}>OpenCTI report</a>
+              )}
               <span>
                 <Icon name="clock" size={13} /> {sla !== 'unreadable' && 'Resolve by '}<SlaValue sla={sla} closed={closed} onRetry={() => setSlaKey((k) => k + 1)} />
               </span>
@@ -2758,17 +2800,19 @@ export function CasePage({
                       {assessed && <span className="case-assess-done">{[assessed, agreementText(workflowAgreement)?.text].filter(Boolean).join(' · ')}</span>}
                       {canWrite && (
                         <div className="case-actions case-reopen">
-                          <span className="case-reopen-owner">
-                            <PersonPicker
-                              label="Owner when reopened"
-                              value={reopenOwner ?? storedOwner}
-                              state={reopenOwner === null || reopenOwner === storedOwner ? c?.ownerState : undefined}
-                              onSelect={setReopenOwner}
-                              disabled={!canAssign || busy}
-                              teamId={c?.teamId}
-                              ownersOnly
-                            />
-                          </span>
+                          {canAssign && (
+                            <span className="case-reopen-owner">
+                              <PersonPicker
+                                label="Owner when reopened"
+                                value={reopenOwner ?? storedOwner}
+                                state={reopenOwner === null || reopenOwner === storedOwner ? c?.ownerState : undefined}
+                                onSelect={setReopenOwner}
+                                disabled={busy}
+                                teamId={c?.teamId}
+                                ownersOnly
+                              />
+                            </span>
+                          )}
                           {reopenWhy === null && <button className="btn" onClick={() => setReopenWhy('')} disabled={busy}>Reopen</button>}
                         </div>
                       )}
@@ -2790,7 +2834,7 @@ export function CasePage({
                           )}
                         </ReopenPanel>
                       )}
-                      {reopenStale && <OwnerFix owner={reopenStale} canChange={canAssign} onAssignToMe={member ? onClaim : undefined} />}
+                      {reopenStale && <OwnerFix owner={reopenStale} canChange={canAssign} onAssignToMe={onClaim} />}
                     </div>
                   )}
                 </section>
@@ -2848,7 +2892,7 @@ export function CasePage({
                     </div>
                   </section>
                 )}
-                <OtherRuns runs={runs.filter((one) => one.ref !== latest)} names={workflowNames} />
+                <OtherRuns runs={runs.filter((one) => one.ref !== latest)} withheld={investigations.filter((item) => item.withheld)} names={workflowNames} />
                 {runId !== null && (
                   <section className="case-card" aria-label="Findings so far">
                     <h3>Findings so far</h3>
@@ -2938,15 +2982,8 @@ export function CasePage({
                       <InfoTip label="Why Replay is unavailable" text="This case has no run to replay." />
                     </>
                   )}
-                  {runId && <button type="button" className="rec-btn" onClick={verify} disabled={busy}>Verify chain</button>}
-                  {canReadAudit ? (
-                    <button type="button" className="rec-btn" onClick={download} disabled={busy}>Export audit</button>
-                  ) : (
-                    <>
-                      <button type="button" className="rec-btn" disabled>Export audit</button>
-                      <InfoTip label="Why Export audit is unavailable" text="Exporting this case’s audit trail needs the audit.read permission." />
-                    </>
-                  )}
+                  {runId && canVerify && <button type="button" className="rec-btn" onClick={verify} disabled={busy}>Verify chain</button>}
+                  {canExportAudit && <button type="button" className="rec-btn" onClick={download} disabled={busy}>Export audit</button>}
                 </div>
               </div>
               {recordPhase === 'loading' && <EmptyState loading compact icon="clock" title="Loading the record…" />}
@@ -2974,6 +3011,7 @@ export function CasePage({
                         <span className={`rec-type ${type}`}>{type[0].toUpperCase() + type.slice(1)}</span>
                         <span className="rec-text" title={row.text}>
                           {row.after_close && <span className="after-close">After close</span>}
+                          {row.disagrees && !row.disagrees.answered && <span className="after-close disagrees">Disagrees, not answered</span>}
                           {runLabel && <span className="rec-run">{runLabel}</span>}
                           {row.text || row.kind}
                           {row.chained && <span className="rec-chained">chained</span>}
@@ -3007,6 +3045,16 @@ export function CasePage({
             onClosed={() => { void loadNeeds(); afterClose(); onChanged() }}
             onStale={onChanged}
           />
+          {c && (
+            <OpenCTISendDialog
+              open={sendingOpenCTI}
+              caseId={id}
+              defaultTitle={c.title}
+              defaultSummary={closure?.verdict || c.desc || ''}
+              onClose={() => setSendingOpenCTI(false)}
+              onSent={onRefresh ?? onChanged}
+            />
+          )}
           <CloseCaseDialog
             open={disagreeing}
             id={id}

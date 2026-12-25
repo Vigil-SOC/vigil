@@ -18,6 +18,11 @@ logger = logging.getLogger(__name__)
 
 JIRA_INTENT = "case.jira.intent"
 JIRA_OUTCOME = "case.jira.outcome"
+OPENCTI_INTENT = "case.opencti.intent"
+OPENCTI_OUTCOME = "case.opencti.outcome"
+# The sighting writer's create, patch or delete (#7247): no case, no person.
+OPENCTI_SIGHTING_INTENT = "opencti.sighting.intent"
+OPENCTI_SIGHTING_OUTCOME = "opencti.sighting.outcome"
 ELASTIC_INTENT = "elastic.alert.intent"
 ELASTIC_OUTCOME = "elastic.alert.outcome"
 # A 4xx from the outside system. Not a list-filter value.

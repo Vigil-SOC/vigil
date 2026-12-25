@@ -28,9 +28,11 @@ import ConfirmItHost from './ConfirmItDialog'
 import RuleHealthBell from './RuleHealthBell'
 import { HOME_PERM } from './landing'
 import ConsoleTour, { type TourStopId } from './ConsoleTour'
-import { markConsoleTourSeen, readConsoleTourSeen } from './consoleTourSeen'
+import { SETUP_GUIDE_SEEN_KEY, markConsoleTourSeen, readConsoleTourSeen } from './consoleTourSeen'
+import { SETUP_GUIDE } from '../shared/setupGuide'
 import ErrorBoundary from './ErrorBoundary'
 import { ToastProvider } from './toast'
+import { ExampleBanner } from './ExampleBanner'
 import SignInWatch from './SignInWatch'
 import { useDesktopNotifications } from './useDesktopNotifications'
 import { useNavPrefs, writeNavPrefs } from './navPrefs'
@@ -47,6 +49,7 @@ import SupervisoryScreen from '../screens/supervisory/SupervisoryScreen'
 import HealthScreen from '../screens/health/HealthScreen'
 import HomeScreen from '../screens/home/HomeScreen'
 import ReportScreen from '../screens/report/ReportScreen'
+import SiteMapScreen from '../screens/sitemap/SiteMapScreen'
 import ReviewScreen from '../screens/review/ReviewScreen'
 import {
   HOME_SETUP_HREF,
@@ -58,6 +61,7 @@ import {
 import SettingsScreen from '../screens/settings/SettingsScreen'
 import { AUTONOMY_CHANGED, DEMO_MODE_CHANGED } from '../screens/settings/useSettings'
 import { ROUTABILITY_CHANGED } from '../screens/settings/routabilityChanged'
+import { ROUTE_OUT_CHANGED, useNoRouteOut } from '../shared/routeOut'
 import { openCasesText, refreshOpenCases, resetOpenCases, useOpenCases } from '../shared/openCases'
 import NotFoundScreen from '../screens/notfound/NotFoundScreen'
 import OverviewScreen from '../screens/overview/OverviewScreen'
@@ -96,9 +100,13 @@ const SCREENS: Record<ConsoleScreenKey, (props: ConsoleScreenProps) => JSX.Eleme
   medic: MedicScreen,
   supervisory: SupervisoryScreen,
   report: ReportScreen,
+  sitemap: SiteMapScreen,
   review: ReviewScreen,
   settings: SettingsScreen,
 }
+
+// The first question the setup guide answers when it opens by itself, so it speaks first.
+const GUIDE_OPENER = 'What is set up so far, and what should I do next?'
 
 /** What a widened dock leaves of the page beside it. */
 const PAGE_MIN = 320
@@ -111,6 +119,8 @@ const NAV_TOP_MAX = 600
 
 const setupTip = (left: number) =>
   `Finish setting up Vigil: ${left === 1 ? '1 step is' : `${left} steps are`} left. Opens the setup steps on Home.`
+
+const NO_ROUTE_TIP = 'No route out: an admin stated this site has no route to the internet'
 
 export default function SocConsole() {
   return (
@@ -145,8 +155,8 @@ function SocConsoleInner() {
   // while manifests load, a deep-linked extension tab shows loading rather than
   // flashing 404
   const valid = screen !== undefined && screen in screens
-  const landing = landingOf(hasPermission, can)
-  const landingLabel = landing === 'home' ? 'Home' : landing === 'overview' ? 'Overview' : 'your account'
+  const landing = landingOf(hasPermission, can, user)
+  const landingLabel = landing === 'settings' ? 'your account' : titles[landing][0]
   const current: string = valid ? (screen as string) : landing
   const resolvingExtension = !valid && screen !== undefined && extLoading
   const currentPerm = valid ? screenPerms[current] : undefined
@@ -251,6 +261,8 @@ function SocConsoleInner() {
     setTourIndex(0)
   }
   const [demoOn, setDemoOn] = useState(false)
+  // re-read on each screen change and after Settings changes it; a refused read shows nothing
+  const noRoute = useNoRouteOut(current)
   // the stored choice yields to a narrow window and to the open dock, without being rewritten
   const vertical = navPrefs.layout === 'vertical' && viewportWidth > NAV_TOP_MAX && !wallMode
   const navCollapseForced = chatOpen || viewportWidth < NAV_COLLAPSE_BELOW
@@ -260,15 +272,26 @@ function SocConsoleInner() {
   const [needsYou, setNeedsYou] = useState(0)
   const openCases = useOpenCases()
 
+  // the dock's conversation is the setup guide's: closing it marks the guide seen
+  const guideShown = useRef(false)
   const openChat = useCallback((prompt?: string, options?: { document?: SeedDocument; agent?: ChatAgent; conversationId?: string }) => {
     setChatOpen(true)
     const { document, agent, conversationId } = options ?? {}
-    if (prompt || document || agent || conversationId) setChatSeed({ text: prompt ?? '', document, agent, conversationId })
+    if (prompt || document || agent || conversationId) {
+      // kept once shown, so an ask in the dock afterwards still lets closing mark it seen
+      if (agent?.id === SETUP_GUIDE.id) guideShown.current = true
+      setChatSeed({ text: prompt ?? '', document, agent, conversationId })
+    }
   }, [])
   const closeChat = useCallback(() => {
     setChatOpen(false)
     setDockFull(false)
-  }, [])
+    if (guideShown.current) {
+      guideShown.current = false
+      markConsoleTourSeen(userId, SETUP_GUIDE_SEEN_KEY)
+      void authApi.markSetupGuideSeen(userId).catch(() => {})
+    }
+  }, [userId])
   // the open case: the drawer wins over the full page's ?case= param
   const pageCase = current === 'cases' && allowed ? new URLSearchParams(location.search).get('case') : null
   const openCaseId = drawerCase ?? pageCase
@@ -344,6 +367,22 @@ function SocConsoleInner() {
     prepareStop(tourIndex)
   }, [tourOn, tourIndex, prepareStop, wallMode, chatOpen, viewFull])
 
+  // The setup guide opens by itself once: for a platform.write holder whose wizard
+  // is finished and who has not closed it, after the tour when the tour is due.
+  const guideDue =
+    canChat && hasPermission('platform.write') && user?.setup_guide_seen !== true && !readConsoleTourSeen(userId, SETUP_GUIDE_SEEN_KEY)
+  const guideTried = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!guideDue || tourOn || !userId || guideTried.current === userId) return
+    guideTried.current = userId
+    configApi
+      .getSetupState()
+      .then(({ data }) => {
+        if (data.finished && guideTried.current === userId) openChat(GUIDE_OPENER, { agent: SETUP_GUIDE })
+      })
+      .catch(() => {})
+  }, [guideDue, tourOn, userId, openChat])
+
   // a change of screen clears full-bleed and wall mode during render, before the new screen mounts,
   // so the screen's own effect re-asserting them always lands after the reset (#2559)
   const [shownScreen, setShownScreen] = useState(current)
@@ -411,9 +450,12 @@ function SocConsoleInner() {
     setSetupHidden(readSetupHidden())
     void read()
     window.addEventListener(SETUP_NOT_NEEDED_CHANGED, read)
+    // no route out leaves the notify step out
+    window.addEventListener(ROUTE_OUT_CHANGED, read)
     return () => {
       live = false
       window.removeEventListener(SETUP_NOT_NEEDED_CHANGED, read)
+      window.removeEventListener(ROUTE_OUT_CHANGED, read)
     }
   }, [current])
 
@@ -540,7 +582,7 @@ function SocConsoleInner() {
   // open. Home never folds; the vertical bar scrolls instead.
   const foldable = bar.map((item) => item[2]).filter((key) => key !== 'home').reverse()
   // On the top bar the status chip yields first, to its dot, never a cut-off sentence
-  const statusStep = status && !vertical ? 1 : 0
+  const statusStep = (status || noRoute) && !vertical ? 1 : 0
   const statusDot = statusStep === 1 && folded > 0
   const foldedKeys = new Set(vertical ? [] : foldable.slice(0, Math.max(0, folded - statusStep)))
   const barShown = bar.filter((item) => !foldedKeys.has(item[2]))
@@ -569,7 +611,7 @@ function SocConsoleInner() {
     const over = box.right - (window.innerWidth - 12)
     if (!vertical && over > 0) menu.style.left = `${-over}px`
   }, [moreOpen, vertical, folded])
-  const barKey = `${bar.map((item) => item[2]).join()}|${iconsOnly}|${status?.sentence ?? ''}`
+  const barKey = `${bar.map((item) => item[2]).join()}|${iconsOnly}|${status?.sentence ?? ''}|${noRoute}`
   // A width change can make room again: start over and refold. The window
   // can also change width while the wall hides the bar, so refold on return,
   // and a change to what the bar holds or the status says refolds too.
@@ -793,6 +835,17 @@ function SocConsoleInner() {
                 <span className="vg-status-text">{status.sentence}</span>
               </div>
             )}
+            {/* a stated fact beside the status, not a fault inside it */}
+            {noRoute && (
+              <div
+                className={`vg-status-chip vg-route-chip${statusDot ? ' is-dot' : ''}`}
+                aria-label={NO_ROUTE_TIP}
+                title={NO_ROUTE_TIP}
+              >
+                <Icon name="globe" size={13} />
+                <span className="vg-status-text">No route out</span>
+              </div>
+            )}
             {setupLeft !== null && setupLeft > 0 && (
               <Link
                 to={HOME_SETUP_HREF}
@@ -825,9 +878,11 @@ function SocConsoleInner() {
         <div className={mainClass}>
           {demoOn && (
             <div className="demo-banner" role="status">
-              The data on screen is demo data.
+              The data on screen is demo data. Vigil does not learn from it.
             </div>
           )}
+          {/* the server answers 409 while demo mode is on, so the two never show together */}
+          {!demoOn && <ExampleBanner screen={current} />}
           <main className="view" style={{ overflowY: viewFull ? 'hidden' : 'auto' }}>
             <div className="screen" style={viewFull ? { height: '100%' } : undefined}>
               {showHeading && (

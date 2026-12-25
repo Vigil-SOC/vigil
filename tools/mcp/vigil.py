@@ -25,6 +25,7 @@ from core.auth.permissions import (
     missing_permission,
     permission_refusal,
 )
+from core.cases import ticket_resolution
 from core.cases.agent_closure import acting_principal, actor, service_session
 from core.cases.assignee import (
     OwnerNotCurrent,
@@ -33,7 +34,6 @@ from core.cases.assignee import (
     task_is_open,
     with_owner_state,
 )
-from core.cases import ticket_resolution
 from core.cases.case_handoff import ESCALATE_REPLACED
 from core.cases.case_handoff import move_case as move_case_row
 from core.cases.case_status import CaseStatus
@@ -43,6 +43,7 @@ from core.cases.closure import (
     api_closure,
     false_positive_cause_value,
 )
+from core.cases.run_reports import case_for_caller
 from core.integrations.mcp.surface import surface_user
 from core.response.approval_service import ActionStatus, ActionType, ApprovalService
 from core.response.ceiling import CeilingRefusal, CeilingWriteError, ceiling_read
@@ -545,6 +546,7 @@ def update_case(
     add_note: Optional[str] = None,
     reason: Optional[str] = None,
     dropped_suggestions: Optional[list] = None,
+    close_over_open_work: Optional[bool] = None,
 ) -> str:
     """Update a case. Closing or reopening records the closure row.
 
@@ -558,7 +560,13 @@ def update_case(
     and closes by itself once nothing is left. ``dropped_suggestions``: pending
     steps agents proposed that your close drops, each ``{action_id, reason}``;
     they become Not taken with your reason. A person's own steps, and
-    containment for a confirmed attack, still hold the close."""
+    containment for a confirmed attack, still hold the close.
+
+    An outside client's close over open work (live runs, open steps) is
+    refused with the list in ``unsettled``. Send ``close_over_open_work: true``
+    to close over it: live runs stop, proposed steps become Not taken, and the
+    close's Record entry lists what it went over. Unread alerts alone don't
+    refuse. A part that couldn't be checked refuses either way."""
     return _call(
         tool_registry.update_case,
         case_id=case_id,
@@ -570,6 +578,7 @@ def update_case(
         add_note=add_note,
         reason=reason,
         dropped_suggestions=dropped_suggestions,
+        close_over_open_work=close_over_open_work,
     )
 
 
@@ -1703,7 +1712,7 @@ def move_case(
                 user_id=None,
                 http=False,
             )
-            payload = CaseSchema.dump(moved)
+            payload = case_for_caller(CaseSchema.dump(moved))
         return jdump({"success": True, "case": payload})
     except SOCError as exc:
         return jdump({"error": exc.message, "code": exc.code})
@@ -1916,9 +1925,8 @@ _releases: set = set()
 
 def _run_case_params(run_id: str) -> dict:
     from core.workflows.run_bridge_router import _origin_case
-    from core.workflows.workflow_run_service import WorkflowRunService
 
-    case_id = _origin_case(run_id, WorkflowRunService())
+    case_id = _origin_case(run_id)
     return {"run_id": run_id, **({"case_ids": [case_id]} if case_id else {})}
 
 
@@ -2658,8 +2666,9 @@ async def save_skill(
 def get_autonomy_ceiling() -> str:
     """Read the autonomy ceiling, as GET /api/v1/autonomy does: the stored act
     flags, who stopped it, the actions that stop is holding, the effective
-    read/write/propose state, environment_locked, four_eyes, hold_crown_jewels,
-    the declared crown_jewels count, the step-score factor switches
+    read/write/propose state, environment_locked, four_eyes, hold_crown_jewels
+    (holds a model's act on a declared crown jewel or a machine under a declared
+    OT role), the declared crown_jewels and ot_roles counts, the step-score factor switches
     (confidence_precedent, confidence_blind_spots, confidence_run_quality,
     confidence_proven_detection, confidence_detector_score,
     confidence_seen_before, confidence_rule_guide: on counts the factor),
@@ -4372,3 +4381,168 @@ async def start_day1_report() -> str:
             "message": "Poll get_day1_report for status.latest_id.",
         }
     )
+
+
+# --- Setup guide (#7213) ------------------------------------------------------
+# The setup state and the three changes the setup guide agent may make. Each
+# calls the function its route calls (core.setup_steps, core.ingestion.
+# sample_example), under the route's permissions, as the person behind the call.
+
+
+def _setup_person():
+    """The person behind this call, or the error to return when none is bound."""
+    user = _caller_user()
+    if user is None:
+        return None, jdump({"error": "no person is bound to this call"})
+    return user, None
+
+
+def _via() -> str:
+    """Where a change came from, for its audit entry: chat, a run, or /mcp."""
+    from core.auth import tool_principal
+    from core.auth.principals import CHAT_PLUGIN_ID, agent_principal_id
+
+    claims = tool_principal.current_claims()
+    if claims is None:
+        return "mcp"
+    return "chat" if claims.agent_id == agent_principal_id(CHAT_PLUGIN_ID) else "run"
+
+
+# The newest import's fields get_setup_state summarises.
+_IMPORT_FIELDS = (
+    "import_id",
+    "source_system",
+    "status",
+    "error",
+    "imported_at",
+    "tickets_kept",
+    "verdicts_written",
+)
+
+
+@tool("Setup state", reads=True)
+@requires("platform.read")
+async def get_setup_state() -> str:
+    """The install's setup state, as Home shows it. ``setup``: GET
+    /api/config/setup-steps (steps with done, state_line, href and milestone;
+    ``not_needed`` step ids; the five milestones in order with state met,
+    not_yet, not_checked or sample_only, reason, reached_at and next; ``line``,
+    the readiness sentence). ``readiness``: the install readiness check (state,
+    line, items each with area and fix). ``example``: the sample alerts loaded
+    and of which kind (office, plant), the example site applied, and the
+    example files' paths, or ``error`` in demo mode. ``history_imports``: the
+    alert and ticket history imports (count by status and the newest).
+    Practice data (sample alerts, the example site) never meets a milestone.
+    Read only."""
+    from core.detections.detection_rules_service import DetectionRulesService
+    from core.ingestion.sample_alerts import SAMPLE_KINDS
+    from core.integrations.readiness import evaluate
+    from core.memory.imported_history import list_imports
+    from core.setup_steps import setup_steps
+    from core.site_example import SampleRefused, example_path, sample_db, sample_status
+
+    user, refusal = _setup_person()
+    if refusal:
+        return refusal
+    readiness = None
+    if _process_health is not None:
+        try:
+            readiness = await evaluate(_process_health)
+        except Exception as e:  # readiness unread is reported, not fatal
+            logger.warning("get_setup_state could not read readiness: %s", e)
+
+    async def read() -> dict:
+        with service_session() as session:
+            setup = await setup_steps(session, user, DetectionRulesService(), readiness)
+            imports = list_imports(session)
+        try:
+            example = await asyncio.to_thread(lambda: sample_status(sample_db()))
+        except SampleRefused as e:
+            example = {"error": e.detail}
+        example["files"] = {k: example_path(k) for k in SAMPLE_KINDS}
+        statuses: dict = {}
+        for row in imports:
+            statuses[row["status"]] = statuses.get(row["status"], 0) + 1
+        return {
+            "setup": setup,
+            "readiness": readiness
+            or {"state": "unavailable", "line": "Readiness could not be read."},
+            "example": example,
+            "history_imports": {
+                "total": len(imports),
+                "by_status": statuses,
+                "newest": (
+                    {k: imports[0][k] for k in _IMPORT_FIELDS} if imports else None
+                ),
+            },
+        }
+
+    return await _acall(read)
+
+
+@tool("Mark setup steps not needed", destructive=True)
+@requires("platform.write")
+def mark_setup_step_not_needed(
+    ids: Annotated[list[str], Field(min_length=1, max_length=20)],
+    not_needed: bool = True,
+) -> str:
+    """Mark Home setup steps (ids from get_setup_state's steps) Not needed for
+    the install, or with ``not_needed`` false bring them back, as PUT
+    /api/config/setup-steps/not-needed does, as you. Returns the ids now Not
+    needed. An unknown id is refused."""
+    from core.setup_steps import NotAStep, set_not_needed
+
+    user, refusal = _setup_person()
+    if refusal:
+        return refusal
+    try:
+        return jdump({"not_needed": set_not_needed(ids, not_needed, user, _via())})
+    except NotAStep as e:
+        return jdump({"error": str(e)})
+    except Exception as e:
+        logger.error("mark_setup_step_not_needed failed: %s", e)
+        return jdump({"error": "The setup steps could not be saved"})
+
+
+@tool("Load the example")
+@requires("findings.write")
+async def load_example(kind: Literal["office", "plant"] = "office") -> str:
+    """Load the example, as POST /api/ingest/sample-alerts does, as you: the
+    office (IT) or plant (OT) sample alerts as findings that Vigil triages, and
+    the matching example site when no site is applied and no declared directory
+    is set (``site_applied``, else ``site_not_applied_reason`` with the example
+    files to read). Loading again adds nothing. Refused in demo mode."""
+    from core.site_example import SampleRefused
+    from core.site_example import load_example as load
+
+    user, refusal = _setup_person()
+    if refusal:
+        return refusal
+    try:
+        return jdump(await asyncio.to_thread(load, kind, user, _via()))
+    except SampleRefused as e:
+        return jdump({"error": e.detail})
+    except Exception as e:
+        logger.error("load_example failed: %s", e)
+        return jdump({"error": "The example could not be loaded"})
+
+
+@tool("Clear the example", destructive=True)
+@requires("findings.write", "cases.delete")
+async def clear_example() -> str:
+    """Clear the example, as DELETE /api/ingest/sample-alerts does, as you: the
+    sample alerts, the cases that held only them, and the example site when it
+    is the one applied. Refused while a sample case has a live investigation,
+    and in demo mode."""
+    from core.site_example import SampleRefused, clear_example_data
+
+    user, refusal = _setup_person()
+    if refusal:
+        return refusal
+    try:
+        return jdump(await asyncio.to_thread(clear_example_data, user, _via()))
+    except SampleRefused as e:
+        return jdump({"error": e.detail})
+    except Exception as e:
+        logger.error("clear_example failed: %s", e)
+        return jdump({"error": "The example could not be cleared"})

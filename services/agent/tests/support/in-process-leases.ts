@@ -43,7 +43,8 @@ export class InProcessLeases implements Leases {
     held.claim_until = this.now();
   }
 
-  async finish(runId: string): Promise<void> {
+  async finish(runId: string, owner?: string): Promise<void> {
+    if (owner !== undefined && this.runs.get(runId)?.owner !== owner) return;
     this.runs.delete(runId);
   }
 

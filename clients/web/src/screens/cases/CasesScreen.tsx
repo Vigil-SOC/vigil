@@ -29,18 +29,20 @@ import { SeverityMark } from '../../shared/SeverityMark'
 import { LevelBadge, slaLevel } from '../../shared/LevelBadge'
 import { InfoTip } from '../../shared/InfoTip'
 import { useAuth } from '../../contexts/AuthContext'
-import { OwnerFix, PersonPicker, isOwnerNotCurrent, isOwnerOffTeam, onTeam, usePeople, type Person } from '../../shared/people'
+import { NOT_CURRENT, OwnerFix, PersonPicker, isOwnerNotCurrent, isOwnerOffTeam, usePeople, type Person } from '../../shared/people'
 import { refreshOpenCases, useOpenCases } from '../../shared/openCases'
 import { useToast } from '../../shell/toast'
 import { inputCls } from './CaseSections'
 import { CasePage } from './CasePage'
 import { MoveCaseDialog, type MoveTeam } from './MoveCaseDialog'
+import { PracticeMark } from '../../shared/PracticeMark'
 import { ReaderPicker, RestrictCaseDialog, RestrictHelp, RestrictedMark, useNamedTeams, useReaderNames } from './RestrictCase'
-import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue } from './CaseConflicts'
+import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue, statusWord } from './CaseConflicts'
 import { ClosedRefusal, closeRefused, refusedBy, type Refused } from './ClosedRefusal'
-import { caseConflicts, errorDetail, OWNER_CANNOT_READ_NOTE, STALE_OWNER_NOTE } from './caseFormat'
+import { caseConflicts, errorDetail, refusedText, OWNER_CANNOT_READ_NOTE, STALE_OWNER_NOTE } from './caseFormat'
 import { FeedIndicators } from './FeedIndicators'
-import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, type ClosureCategory, type ClosureChoice } from './ClosureFields'
+import { CloseCounts } from './CloseCounts'
+import { ClosureDispositionNote, ClosureFields, closurePayload, closureProblem, seenUnsettled, UnsettledList, unsettledMoved, useClosePreview, type ClosureCategory, type ClosureChoice } from './ClosureFields'
 import { LATER_RELEASE } from '../../shared/later'
 import { NotMeasured } from '../../shared/NotMeasured'
 import { falseCloseText } from '../../shared/autonomy'
@@ -55,16 +57,17 @@ const cap = (s: string) => s[0].toUpperCase() + s.slice(1)
 
 const RATED_PRIO_OPTIONS = CASE_PRIO_OPTIONS.filter((o) => o.value !== 'unknown')
 
+// The console's two status words: new, open and investigating all read as Open (#7153).
+// The API keeps all four (core/cases/case_status.py).
 const STATE_OPTIONS = [
-  { value: '', label: 'Open queue' },
-  { value: 'new', label: 'New' },
-  { value: 'open', label: 'Open' },
-  { value: 'investigating', label: 'Investigating' },
-  { value: 'assigned', label: 'Assigned' },
-  { value: 'executing', label: 'Executing' },
+  { value: '', label: 'Open' },
   { value: 'waiting_approval', label: 'Waiting approval' },
   { value: 'closed', label: 'Closed' },
 ]
+// Stored words that are Open on screen: never offered as a filter of their own.
+const OPEN_WORDS = new Set(['new', 'open', 'investigating'])
+// Open, as a search's status list.
+const OPEN_STATUSES = [...OPEN_WORDS]
 
 /** "4 alerts · step 9 · active 3h ago · age 2d": one line, the description is on hover. */
 function metaLine(c: CaseRow): string {
@@ -245,6 +248,7 @@ const PARAMS = {
   state: 'state', needsYou: 'needs_you', working: 'working', idle: 'idle', closedBy: 'closed_by',
   alertsFrom: 'alerts_from', alertsOrNewFrom: 'alerts_or_new_from', assignee: 'owner', unassigned: 'unassigned',
   query: 'q', kind: 'kind', priority: 'priority', sla: 'sla', workflow: 'workflow', dataSource: 'source',
+  zone: 'zone',
 } as const satisfies Record<keyof Omit<CaseFilters, 'limit' | 'offset'>, string>
 
 /** Every CaseFilters field but the page, from the URL; a missing param is the default. */
@@ -255,7 +259,8 @@ function readCaseFilters(params: URLSearchParams): Omit<CaseFilters, 'limit' | '
   return {
     query: get('query'),
     // a closed_by link is about closed cases, whatever ?state says
-    state: isClosedBy(closedBy) ? 'closed' : /^[a-z_]+$/.test(state) ? state : '',
+    // an old link or saved view on new, open or investigating reads as Open
+    state: isClosedBy(closedBy) ? 'closed' : OPEN_WORDS.has(state) ? '' : /^[a-z_]+$/.test(state) ? state : '',
     needsYou: get('needsYou') === '1',
     working: get('working') === '1',
     idle: get('idle') === '1',
@@ -269,6 +274,7 @@ function readCaseFilters(params: URLSearchParams): Omit<CaseFilters, 'limit' | '
     unassigned: get('unassigned') === '1',
     workflow: get('workflow'),
     dataSource: get('dataSource'),
+    zone: get('zone'),
   }
 }
 
@@ -395,10 +401,11 @@ function CasesTable({
 }) {
   const { kinds, names: workflowNames } = useWorkflowCatalog()
   const owners = useCaseOwners()
-  const { user, hasPermission } = useAuth()
+  const { user, hasPermission, can } = useAuth()
   const me = user?.username ?? ''
   // Free-text search is refused a role that hides identities (#6997): no box to type into.
   const clear = hasPermission(ENTITIES_CLEAR)
+  const canCreate = can('post /api/cases')
   const { people, failed: peopleFailed, loaded: peopleLoaded, reload: reloadPeople } = usePeople()
   const openCases = useOpenCases()
   const { names: readerNames } = useReaderNames()
@@ -489,13 +496,15 @@ function CasesTable({
     (filters.alertsFrom ? 1 : 0) +
     (filters.alertsOrNewFrom ? 1 : 0) +
     (filters.kind ? 1 : 0) +
-    (filters.sla ? 1 : 0)
+    (filters.sla ? 1 : 0) +
+    (filters.zone ? 1 : 0)
   const showingSearch = results !== null
   const display = showingSearch ? results : rows
   const openCount = Object.values(strip.by_state).reduce((sum, n) => sum + n, 0)
   const stateKeys = [
     ...STATE_WORDS.map((o) => o.value),
-    ...Object.keys(strip.by_state).filter((k) => k !== 'closed' && !STATE_WORDS.some((o) => o.value === k)),
+    // a run state the list counts (assigned, executing…) keeps its option; a stored status word does not
+    ...Object.keys(strip.by_state).filter((k) => k !== 'closed' && !OPEN_WORDS.has(k) && !STATE_WORDS.some((o) => o.value === k)),
   ].filter((k) => (strip.by_state[k] ?? 0) > 0 || k === filters.state)
   const pageStart = total === 0 ? 0 : filters.offset + 1
   const pageEnd = Math.min(filters.offset + rows.length, total)
@@ -520,6 +529,7 @@ function CasesTable({
       unassigned: false,
       workflow: '',
       dataSource: '',
+      zone: '',
     })
 
   // State: the needs-you, working and idle flags read as their own options; each makes its own call
@@ -533,7 +543,7 @@ function CasesTable({
         : { ...allOpen, state: v },
     )
   const stateOptions = [
-    { value: '', label: 'All open', count: openCount },
+    { value: '', label: 'Open', count: openCount },
     { value: NEEDS_YOU, label: 'Needs you', count: strip.needs_you, dot: TONE_DOT.needs },
     { value: WORKING, label: 'Still working', count: strip.working ?? 0, dot: 'var(--ac)' },
     { value: IDLE, label: 'Idle', count: strip.idle ?? 0, dot: TONE_DOT.idle },
@@ -615,7 +625,7 @@ function CasesTable({
                 Advanced
               </button>
               <button className="btn ghost icon" title="Refresh" aria-label="Refresh" onClick={() => { reloadPeople(); reload() }}><Icon name="refresh" /></button>
-              <button className="btn primary" onClick={() => setNewOpen(true)}><Icon name="plus" /> New case</button>
+              {canCreate && <button className="btn primary" onClick={() => setNewOpen(true)}><Icon name="plus" /> New case</button>}
             </>
           }
         />
@@ -715,6 +725,17 @@ function CasesTable({
                 onClick={() => setFilters({ alertsOrNewFrom: '' })}
               />
             )}
+            {/* set by a Site map link */}
+            {filters.zone && (
+              <FilterChip
+                list
+                active
+                label={`In zone ${filters.zone}`}
+                count={<Icon name="close" size={11} />}
+                title="Remove this filter"
+                onClick={() => setFilters({ zone: '' })}
+              />
+            )}
           </div>
           {phase === 'ready' && (
             <span className="filter-row-summary">
@@ -728,6 +749,7 @@ function CasesTable({
           )}
         </div>
       </div>
+      {filters.state === 'closed' && !showingSearch && <CloseCounts onOpen={onSelect} />}
       {showAdvanced && <AdvancedSearchPanel onResults={setResults} rows={rows} owners={owners} me={me} clear={clear} />}
       {results && (
         <div className="adv-results-bar">
@@ -763,7 +785,7 @@ function CasesTable({
                   icon={showingSearch || activeFilters || filters.query ? 'filter' : 'folder'}
                   title={showingSearch ? 'No cases match this search' : activeFilters || filters.query ? 'No cases match these filters' : 'No cases yet'}
                   body={showingSearch || activeFilters || filters.query ? 'Clear the search and filters to return to the open queue.' : 'Create a case manually or link findings from the dashboard to start an investigation record.'}
-                  primary={showingSearch || activeFilters || filters.query ? { label: 'Clear filters', onClick: () => { setResults(null); onFilters({ ...INITIAL_CASE_FILTERS, limit: filters.limit }, pickedTeam) }, icon: 'close' } : { label: 'New case', onClick: () => setNewOpen(true), icon: 'plus' }}
+                  primary={showingSearch || activeFilters || filters.query ? { label: 'Clear filters', onClick: () => { setResults(null); onFilters({ ...INITIAL_CASE_FILTERS, limit: filters.limit }, pickedTeam) }, icon: 'close' } : canCreate ? { label: 'New case', onClick: () => setNewOpen(true), icon: 'plus' } : undefined}
                 />
               </StateRow>
             )}
@@ -791,6 +813,7 @@ function CasesTable({
                         </span>
                       )}
                       <span className="cg-sub">
+                        {c.practice && <><PracticeMark />{' · '}</>}
                         {c.restricted && <><RestrictedMark names={readerNames(c.readers, c.readerTeams)} limit={2} />{' · '}</>}
                         {metaLine(c)}
                       </span>
@@ -869,6 +892,7 @@ function DeleteCaseDialog({
   onDeleted: (deleted: CaseRow) => void
 }) {
   const { notify } = useToast()
+  const { refreshUser } = useAuth()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -888,7 +912,7 @@ function DeleteCaseDialog({
       onClose()
       onDeleted(deleting)
     } catch (cause) {
-      const message = errorDetail(cause, `Failed to delete ${deleting.id}`)
+      const message = refusedText(cause, `Failed to delete ${deleting.id}`, refreshUser)
       setBusy(false)
       setError(message)
       notify('err', message)
@@ -961,7 +985,7 @@ function AdvancedSearchPanel({ onResults, rows, owners, me, clear }: {
     const filters: Partial<Schema<'SearchRequest'>> = {}
     if (query.trim()) filters.query_text = query.trim()
     if (priority) filters.priority = [priority]
-    if (status) filters.status = [status]
+    if (status) filters.status = status === 'open' ? OPEN_STATUSES : [status]
     const owner = ownerPick(assignee, me)
     if (owner?.assignee) filters.assignee = [owner.assignee]
     if (owner?.unassigned) filters.unassigned = true
@@ -1044,9 +1068,7 @@ function AdvancedSearchPanel({ onResults, rows, owners, me, clear }: {
           placeholder="Any"
           options={[
             { value: '', label: 'Any' },
-            { value: 'open', label: 'Open' },
-            { value: 'investigating', label: 'Investigating' },
-            { value: 'closed', label: 'Closed' },
+            ...CASE_STATUS_OPTIONS,
           ]}
         />
       </label>
@@ -1077,8 +1099,8 @@ function NewCaseDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
   const [priority, setPriority] = useState('medium')
   const [status, setStatus] = useState<CaseStatus>('open')
   const [description, setDescription] = useState('')
-  // Opening a case already closed is a close: cases.close.
-  const canClose = useAuth().hasPermission('cases.close')
+  // Opening a case already closed is a close: the create route asks what the close route does.
+  const canClose = useAuth().can('post /api/cases/{case_id}/close')
   // Restricted from the first insert; you are pre-ticked.
   const [restricted, setRestricted] = useState(false)
   const [readers, setReaders] = useState<string[]>([])
@@ -1142,11 +1164,7 @@ function NewCaseDialog({ open, onClose, onCreated }: { open: boolean; onClose: (
             <Select
               value={status}
               onSelect={(v) => isCaseStatus(v) && setStatus(v)}
-              options={[
-                { value: 'open', label: 'Open' },
-                { value: 'investigating', label: 'Investigating' },
-                ...(canClose ? [{ value: 'closed', label: 'Closed' }] : []),
-              ]}
+              options={canClose ? CASE_STATUS_OPTIONS : CASE_STATUS_OPTIONS.filter((o) => o.value !== 'closed')}
             />
           </label>
         </div>
@@ -1248,10 +1266,11 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
   const [refused, setRefused] = useState<Refused | null>(null)
   // An owner this dialog already saved stands over a close retried after it (#4983).
   const namedOwner = useRef(false)
-  const { hasPermission } = useAuth()
+  const { can, hasPermission, refreshUser } = useAuth()
+  // The PATCH checks cases.assign itself, for an owner other than yourself.
   const canAssign = hasPermission('cases.assign')
-  // Setting Closed is a close (cases.close); a closed case keeps it to show.
-  const statusOptions = hasPermission('cases.close') || seen.status === 'closed'
+  // Setting Closed goes through the close route; a closed case keeps it to show.
+  const statusOptions = can('post /api/cases/{case_id}/close') || seen.status === 'closed'
     ? CASE_STATUS_OPTIONS
     : CASE_STATUS_OPTIONS.filter((o) => o.value !== 'closed')
   const { people } = usePeople()
@@ -1262,6 +1281,9 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
   // and re-derive its verdict for a typo fix.
   const closingFrom = (mine: CaseEditValues, stored: CaseEditValues) => mine.status === 'closed' && stored.status !== 'closed'
   const closing = closingFrom(values, seen)
+  // What the close goes over (#7151), read once the status is set to Closed.
+  const [preview, setPreview] = useClosePreview(c.id, closing)
+  const [workMoved, setWorkMoved] = useState(false)
   const reopeningFrom = (mine: CaseEditValues, stored: CaseEditValues) => stored.status === 'closed' && mine.status !== 'closed'
   const reopening = reopeningFrom(values, seen)
 
@@ -1306,6 +1328,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
     setBusy(true)
     setErr('')
     setStaleOwner('')
+    setWorkMoved(false)
     if (!reopenWhy) setRefused(null) // a failed reopen keeps its panel and the reason typed there
     try {
       // A close that changes nothing else sends no PATCH: the close endpoint judges it.
@@ -1320,6 +1343,7 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
         await casesApi.closeCase(c.id, {
           ...closurePayload(category as ClosureCategory, reason, cause),
           expected: { status: stored.status },
+          ...seenUnsettled(preview),
           ...(namedOwner.current ? { take_ownership: false } : {}),
         })
       }
@@ -1328,10 +1352,16 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
     } catch (e) {
       const moved = caseConflicts(e)
       const shut = refusedBy(e)
+      const work = unsettledMoved(e)
+      if (work && preview) {
+        // A run or step started after the person looked: the list now, and Save again closes over it.
+        setPreview({ ...preview, ...work })
+        setWorkMoved(true)
+      }
       if (shut) {
         setRefused(shut)
       } else if (moved) {
-        setConflicts(moved.filter((one): one is CaseConflict => one.field !== 'closed_at'))
+        setConflicts(moved.filter((one): one is CaseConflict => one.field !== 'closed_at' && one.field !== 'unsettled'))
         onStale()
       } else if (isOwnerNotCurrent(e)) {
         setStaleOwner(stored.assignee)
@@ -1340,7 +1370,8 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
         if (person && person.teams.length) onOffTeam(person)
         else setErr(errorDetail(e, 'Failed to save changes'))
       } else {
-        setErr(errorDetail(e, 'Failed to save changes'))
+        // what was typed (a close reason too) stays in the form
+        setErr(refusedText(e, 'Failed to save changes', refreshUser, onStale))
       }
     } finally {
       setBusy(false)
@@ -1352,7 +1383,9 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
   const answer = (conflict: CaseConflict, take: 'current' | 'mine') => {
     const current = conflict.current ?? ''
     const nextSeen = { ...seen, [conflict.field]: current }
-    const nextValues = take === 'current' ? { ...values, [conflict.field]: current } : values
+    // Mine on a status that reads the same (Open over a stored investigating) keeps the stored word
+    const same = conflict.field === 'status' && statusWord(current) === statusWord(values.status)
+    const nextValues = take === 'current' || same ? { ...values, [conflict.field]: current } : values
     const left = conflicts.filter((other) => other.field !== conflict.field)
     setSeen(nextSeen)
     setValues(nextValues)
@@ -1373,22 +1406,35 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
         </label>
         <label className="flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
           <span>Status</span>
-          <Select value={values.status} onSelect={set('status')} options={withStored(statusOptions, values.status)} />
+          <Select
+            value={statusWord(values.status)}
+            // Open keeps a new or investigating case's stored word, so the save sends no status
+            onSelect={(v) => set('status')(v === 'closed' ? 'closed' : seen.status !== 'closed' ? seen.status : 'open')}
+            options={statusOptions}
+          />
         </label>
       </div>
       {closing && <ClosureFields category={category} reason={reason} cause={cause} onCategory={setCategory} onReason={setReason} onCause={setCause} />}
       {reopening && <ReopenReasonField value={why} onChange={(v) => { setWhy(v); setWhyErr('') }} error={whyErr} />}
       <label className="flex flex-col gap-1.5 text-xs font-semibold uppercase tracking-wide text-tx-3">
         <span>Assignee</span>
-        <PersonPicker
-          value={values.assignee}
-          state={values.assignee === c.stored.assignee ? c.ownerState : undefined}
-          onSelect={set('assignee')}
-          disabled={!canAssign}
-          teamId={c.teamId}
-          onOffTeam={onOffTeam}
-          ownersOnly
-        />
+        {canAssign ? (
+          <PersonPicker
+            value={values.assignee}
+            state={values.assignee === c.stored.assignee ? c.ownerState : undefined}
+            onSelect={set('assignee')}
+            teamId={c.teamId}
+            onOffTeam={onOffTeam}
+            ownersOnly
+          />
+        ) : (
+          <>
+            <span className="text-[13px] font-normal normal-case tracking-normal text-tx">
+              {c.ownerState === 'not_current' && values.assignee ? `${values.assignee} · ${NOT_CURRENT}` : values.assignee || 'Unassigned'}
+            </span>
+            <span className="text-xs font-normal normal-case tracking-normal text-tx-3">Choosing the owner needs access to assign cases.</span>
+          </>
+        )}
       </label>
       {staleOwner && <OwnerFix owner={staleOwner} canChange={canAssign} onAssignToMe={onAssignToMe} />}
       {claimRefused && <ClosedRefusal refused={claimRefused} onDismiss={() => onClaimRefused?.(null)} />}
@@ -1411,17 +1457,28 @@ function EditCaseForm({ c, onClose, onSaved, onStale, onOffTeam, onAssignToMe, c
       )}
       {refused && <ClosedRefusal refused={refused} send={(reason) => save(values, seen, reason)} onDismiss={() => setRefused(null)} />}
       {err && <div className="text-[13px]" style={{ color: 'var(--crit)' }}>{err}</div>}
+      {closing && <UnsettledList preview={preview} caseId={c.id} moved={workMoved} />}
       {closing && <FeedIndicators caseId={c.id} variant="dialog" />}
-      {closing && <ClosureDispositionNote caseId={c.id} active={closing} />}
+      {closing && <ClosureDispositionNote text={preview?.text ?? ''} />}
       <div className="flex justify-end gap-2.5">
         <button className="btn ghost" onClick={onClose}>Cancel</button>
-        <button className="btn primary" onClick={() => void save(values, seen)} disabled={busy || conflicts.length > 0 || (closing && !category)}>{busy ? 'Saving…' : 'Save changes'}</button>
+        <button className="btn primary" onClick={() => void save(values, seen)} disabled={busy || conflicts.length > 0 || (closing && (!category || !preview))}>{busy ? 'Saving…' : 'Save changes'}</button>
       </div>
     </div>
   )
 }
 
-function MergeCaseDialog({ open, c, onClose, onMerged }: { open: boolean; c: CaseRow | null; onClose: () => void; onMerged: () => void }) {
+function MergeCaseDialog({ open, c, acrossTeams, onRefused, onClose, onMerged }: {
+  open: boolean
+  c: CaseRow | null
+  /** The case's answer: whether this person may merge it into another team's case. */
+  acrossTeams: boolean
+  /** Re-read the case after a refusal, so its answers follow. */
+  onRefused: () => void
+  onClose: () => void
+  onMerged: () => void
+}) {
+  const { refreshUser } = useAuth()
   const [target, setTarget] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -1431,7 +1488,10 @@ function MergeCaseDialog({ open, c, onClose, onMerged }: { open: boolean; c: Cas
   const [loadKey, setLoadKey] = useState(0)
   // Merging into a closed case is refused: reopen the target, then merge again.
   const [refused, setRefused] = useState<Refused | null>(null)
-  const candidates = useMemo(() => rows.filter((r) => r.id !== c?.id), [rows, c])
+  const others = useMemo(() => rows.filter((r) => r.id !== c?.id), [rows, c])
+  // Without the cross-team answer, only this case's own team is offered.
+  const candidates = useMemo(() => (acrossTeams ? others : others.filter((r) => r.teamId === c?.teamId)), [others, acrossTeams, c])
+  const leftOut = candidates.length < others.length
 
   // the picker loads its own list: the drawer holds none
   useEffect(() => {
@@ -1468,7 +1528,7 @@ function MergeCaseDialog({ open, c, onClose, onMerged }: { open: boolean; c: Cas
     } catch (e) {
       const shut = refusedBy(e)
       if (shut) setRefused(shut)
-      else setErr(errorDetail(e, 'Merge failed'))
+      else setErr(refusedText(e, 'Merge failed', refreshUser, onRefused))
     } finally {
       setBusy(false)
     }
@@ -1490,6 +1550,11 @@ function MergeCaseDialog({ open, c, onClose, onMerged }: { open: boolean; c: Cas
             options={candidates.map((r) => ({ value: r.id, label: `${r.id} — ${r.title}` }))}
           />
         </label>
+        {leftOut && (
+          <p className="text-xs text-tx-3 m-0">
+            Cases in other teams are left out. Merging across teams needs membership of this case’s team, or access to move cases.
+          </p>
+        )}
         {phase === 'error' && (
           <div role="alert" className="text-[13px]" style={{ color: 'var(--crit)' }}>
             Couldn’t load cases: {loadError}{' '}
@@ -1538,20 +1603,21 @@ export function CasesDetail({
 }) {
   const {
     row: c, created, combinedState, investigations, closure, linkedFindings, openedFrom,
-    recheck, reviewersDiffer, jira, phase, error, reload: reloadDetail, refresh,
+    recheck, reviewersDiffer, jira, opencti, answers, phase, error, reload: reloadDetail, refresh,
   } = useCaseDetail(id)
-  const { user, hasPermission } = useAuth()
-  const canDelete = hasPermission('cases.delete')
-  const canWrite = hasPermission('cases.write')
-  // The close, merge and reader routes take cases.write as well.
-  const canClose = canWrite && hasPermission('cases.close')
-  const canRestrict = canWrite && hasPermission('cases.restrict')
+  const { can, refreshUser } = useAuth()
+  const canDelete = can('delete /api/cases/{case_id}')
+  const canWrite = can('patch /api/cases/{case_id}')
+  const canClose = can('post /api/cases/{case_id}/close')
+  const canMerge = can('post /api/cases/{case_id}/merge')
+  const canRestrict = can('post /api/cases/{case_id}/restrict')
+  // The case's own answers decide what its team rules allow; absent (demo mode), the route alone does.
+  const canClaim = can('post /api/cases/{case_id}/claim') && answers.claim !== false
+  const canMove = can('post /api/cases/{case_id}/move') && answers.move !== false
   const [action, setAction] = useState<'edit' | 'merge' | 'delete' | 'restrict' | null>(null)
   const [move, setMove] = useState<{ owner: string; teams: MoveTeam[] } | null>(null)
   const { people } = usePeople()
   const { notify } = useToast()
-  const viewer = people.find((person) => person.username === user?.username)
-  const member = !!(c?.teamId && viewer && onTeam(viewer, c.teamId))
   // a list left mounted behind the drawer reloads on this
   const onChanged = () => { reloadDetail(); notifyCasesChanged() }
   // An Assign to me the closed case refused: shown on the page; "Reopen and save" reopens, then assigns again.
@@ -1566,7 +1632,7 @@ export function CasesDetail({
     } catch (e) {
       const shut = refusedBy(e, () => void claim())
       if (shut) setClaimRefused(shut) // the edit dialog stays open: it shows this too, and keeps what was typed
-      else notify('err', errorDetail(e, 'Couldn’t assign this case to you'))
+      else notify('err', refusedText(e, 'Couldn’t assign this case to you', refreshUser, refresh))
     }
   }
   const openMove = (owner: string, teams: MoveTeam[]) => {
@@ -1602,6 +1668,7 @@ export function CasesDetail({
         recheck={recheck}
         reviewersDiffer={reviewersDiffer}
         jira={jira}
+        opencti={opencti}
         phase={phase}
         error={error}
         pageKey={pageKey}
@@ -1612,21 +1679,21 @@ export function CasesDetail({
         onClose={onClose}
         onCollapse={onCollapse}
         onEdit={() => setAction('edit')}
-        onMerge={canClose ? () => setAction('merge') : undefined}
+        onMerge={canMerge ? () => setAction('merge') : undefined}
         onDelete={() => setAction('delete')}
         canDelete={canDelete}
         canWrite={canWrite}
         canClose={canClose}
         onChanged={onChanged}
         onRefresh={refresh}
-        onClaim={canWrite ? claim : undefined}
+        onClaim={canClaim ? claim : undefined}
         claimRefused={claimRefused}
         onClaimRefused={setClaimRefused}
-        onMove={c?.teamId && c.status !== 'closed' ? () => openMove('', otherTeams()) : undefined}
+        onMove={canMove && c?.teamId && c.status !== 'closed' && otherTeams().length > 0 ? () => openMove('', otherTeams()) : undefined}
         onRestrict={canRestrict ? () => setAction('restrict') : undefined}
       />
       {action === 'restrict' && c && (
-        <RestrictCaseDialog key={c.id} c={c} onClose={() => setAction(null)} onChanged={onChanged} />
+        <RestrictCaseDialog key={c.id} c={c} onClose={() => setAction(null)} onChanged={onChanged} onRefused={refresh} />
       )}
 
       <EditCaseDialog
@@ -1635,8 +1702,8 @@ export function CasesDetail({
         onClose={() => setAction(null)}
         onSaved={onChanged}
         onStale={refresh}
-        onOffTeam={(person) => openMove(person.username, person.teams)}
-        onAssignToMe={member ? claim : undefined}
+        onOffTeam={canMove ? (person) => openMove(person.username, person.teams) : undefined}
+        onAssignToMe={canClaim ? claim : undefined}
         claimRefused={claimRefused}
         onClaimRefused={setClaimRefused}
       />
@@ -1648,12 +1715,15 @@ export function CasesDetail({
           initialOwner={move.owner}
           teams={move.teams}
           onClose={() => setMove(null)}
+          onRefused={refresh}
           onMoved={() => { setMove(null); setAction(null); onChanged() }}
         />
       )}
       <MergeCaseDialog
         open={action === 'merge'}
         c={c}
+        acrossTeams={answers.mergeAcross !== false}
+        onRefused={refresh}
         onClose={() => setAction(null)}
         onMerged={() => { notifyCasesChanged(); onBack() }}
       />
