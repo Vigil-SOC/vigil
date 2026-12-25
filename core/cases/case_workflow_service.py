@@ -9,7 +9,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, object_session
 from sqlalchemy.orm.attributes import flag_modified
 
-from core.cases import case_readers, case_trail, elastic_alert_sync
+from core.cases import case_readers, case_trail, elastic_alert_sync, merge_refusal
 from core.cases.agent_closure import (
     activity_actor,
     actor_identity,
@@ -47,6 +47,7 @@ from core.cases.closure import (
     ChallengeRefused,
     ClosureCategory,
     ConclusionStands,
+    MergeHeld,
     api_category,
     closed_by_person,
     closer_kind,
@@ -94,44 +95,21 @@ def preferred_merge_priority(target: str, source: str) -> str:
     return target
 
 
-def _case_review_threshold(session: Session) -> int:
-    """``case_review_threshold`` as saved in ``orchestrator.settings``, else the
-    daemon's default, as the daemon reads it."""
-    from core.daemon_config import OrchestratorConfig
-    from core.storage.models import SystemConfig
-
-    cfg = session.query(SystemConfig).filter_by(key="orchestrator.settings").first()
-    saved = (
-        cfg.value.get("case_review_threshold")
-        if cfg and isinstance(cfg.value, dict)
-        else None
-    )
-    return int(saved if saved is not None else OrchestratorConfig.case_review_threshold)
-
-
 def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
-    """Queue a review of the target when the merge brought its alerts since the
-    last run to the threshold and doubled it, and say so on ``activity``. Only
-    this volume rule applies to a case merge. Never raises: in a savepoint, so a
-    failure leaves the merge to commit."""
-    from core.cases.case_records_service import review_volume_due
+    """Queue one look at the whole target after every merge, however few alerts
+    moved, and say so on ``activity``: a run from before the merge cannot close
+    or rename the case (#7078), so the look re-reads it. The volume rule does not
+    apply to a merge. Never raises: in a savepoint, so a failure leaves the merge
+    to commit."""
     from core.storage.intake_queue import intake_severity_band, queue_case_review
 
     case_id = target.case_id
-    moved = activity["details"]["finding_ids"]
-    # The merge's findings and case_merged activity are what the count reads.
-    session.flush()
     try:
         with session.begin_nested():
-            unread = review_volume_due(
-                session, case_id, _case_review_threshold(session)
-            )
-            if unread is None:
-                return
             inserted, _ = queue_case_review(
                 session,
                 case_id,
-                moved,
+                activity["details"]["finding_ids"],
                 intake_severity_band(None, priority=target.priority),
             )
     except Exception:
@@ -139,13 +117,14 @@ def _review_after_merge(session: Session, target: Case, activity: dict) -> None:
             "Case %s was merged but its review could not be queued", case_id
         )
         return
-    review = f"{unread} alert{'' if unread == 1 else 's'} since the last run"
+    why = "a merge always queues one look at the whole case"
     activity["description"] += (
-        f"; queued a review ({review})"
+        f"; queued a review ({why})"
         if inserted
-        else f"; added to the queued review ({review})"
+        else f"; added to the queued review ({why})"
     )
-    activity["details"]["review_queued"] = review
+    activity["details"]["review_queued"] = why
+    activity["details"]["review_queued_at"] = utcnow().isoformat() + "Z"
     flag_modified(target, "activities")
 
 
@@ -864,6 +843,15 @@ class CaseWorkflowService:
                 category=category.value,
                 from_case=from_case,
             )
+        # A run from before a merge, or while one that came with it works, can't
+        # close the survivor (#7078); a correction from another case is no close.
+        if (
+            on_trail
+            and closer_run
+            and from_case is None
+            and (why := merge_refusal.refusal(session, case_id, closer_run))
+        ):
+            raise MergeHeld(why)
         if (
             on_trail
             and closer_is_person()
@@ -1746,8 +1734,7 @@ class CaseWorkflowService:
             )
             # The details were filled in after the activity was appended.
             flag_modified(target, "activities")
-            if moved_finding_ids:
-                _review_after_merge(session, target, merged_activity)
+            _review_after_merge(session, target, merged_activity)
             carried = owner.get("carried")
             # One entry, on the target. The trail's case filter also matches
             # source_case_id, so the source's record finds it too.

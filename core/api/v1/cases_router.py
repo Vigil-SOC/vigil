@@ -16,7 +16,7 @@ contract); the console router does not use them.
 
 import logging
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -143,6 +143,7 @@ from core.storage.schemas.case_api import (
     CaseUpdateResponse,
     ChallengeAnswerResponse,
     ClosureDispositionsResponse,
+    DisagreementListResponse,
 )
 from core.storage.service import (
     DECISION,
@@ -706,6 +707,64 @@ def get_cases(
         "strip": asdict(strip),
         "restricted_not_counted": hidden,
     }
+
+
+@router.get(
+    "/disagreements",
+    response_model=DisagreementListResponse,
+    openapi_extra=_BETA["openapi_extra"],
+)
+@covered(hides=True)
+def get_disagreements(
+    session: UnitOfWorkSession,
+    period: Optional[Literal["24h", "7d", "30d"]] = None,
+    since: Optional[date] = None,
+    until: Optional[date] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    """Where a person overruled an agent, newest first, read from the case trail (#7060).
+
+    Two kinds: a person reopened a Vigil run's close, and a person closed a case on
+    the other side of what an agent concluded. Each is one row at its latest stage.
+    The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
+    goes by when the person disagreed. Nothing is guessed: an entry that cannot say
+    who acted makes no row, and ``history_starts`` is the trail's oldest entry.
+    Restricted cases the caller may not read are left out of the rows and the total;
+    ``left_out`` says how many. There is no figure by person.
+    """
+    from core.cases.disagreements import listing
+
+    if data_service.is_demo_mode() or not data_service.is_using_database():
+        # Sample cases keep no trail to read.
+        now = utcnow().replace(tzinfo=timezone.utc)
+        return {
+            "rows": [],
+            "total": 0,
+            "limit": limit,
+            "offset": offset,
+            "has_more": False,
+            "left_out": 0,
+            "history_starts": None,
+            "since": now,
+            "until": now,
+        }
+
+    def day(value: Optional[date]) -> Optional[datetime]:
+        return (
+            None
+            if value is None
+            else datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+        )
+
+    return listing(
+        session,
+        period=period,
+        since=day(since),
+        until=day(until),
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/owners", response_model=CaseOwnersResponse)

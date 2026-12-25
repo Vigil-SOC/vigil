@@ -1951,6 +1951,28 @@ select.vg-side-input {
   gap: 6px;
 }
 
+.vg-side-finder-top,
+.vg-side-finder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* the select button wraps under the field once the field would drop below its placeholder's width */
+.vg-side-finder-top {
+  flex-wrap: wrap;
+}
+
+.vg-side-finder-top > .vg-side-input {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.vg-side-finder-row > .vg-side-finder-group {
+  flex: 1;
+  min-width: 0;
+}
+
 .vg-side-finder-list {
   display: flex;
   flex-direction: column;

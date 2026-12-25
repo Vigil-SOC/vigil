@@ -1,11 +1,11 @@
-"""A closure's conclusion has its own time, apart from when the case closed (#7079).
+"""Index the audit trail by case, so a list across cases reads it without a scan (#7060).
 
 Chains after ``0212_closer_kind``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0213_closure_concluded_at"
+revision = "0213_audit_trail_case_index"
 down_revision = "0212_closer_kind"
 
 
