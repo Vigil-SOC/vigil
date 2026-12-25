@@ -260,7 +260,8 @@ class WorkflowRunService:
         try:
             db = get_db_manager()
             with db.session_scope() as session:
-                row = session.get(WorkflowRun, run_id)
+                # Locked: a held challenge writes the same column (#7170).
+                row = session.get(WorkflowRun, run_id, with_for_update=True)
                 if row is None or (row.trigger_context or {}).get("case_id"):
                     return False
                 # A new dict, so the JSONB column is written rather than mutated in place.

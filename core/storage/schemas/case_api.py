@@ -417,6 +417,12 @@ class CaseKeepOpenResponse(BaseModel):
     issue_keys: list[str]
 
 
+class CaseCloseKeepOpenResponse(BaseModel):
+    success: bool
+    # The runs whose waiting close this dropped (#7152).
+    run_ids: list[str]
+
+
 class CaseDetailResponse(CaseSchema):
     """``GET /cases/{id}`` — the case, its combined state, and the runs on it."""
 

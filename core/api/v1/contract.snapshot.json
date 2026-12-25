@@ -334,6 +334,12 @@
             "title": "Started",
             "type": "boolean"
           },
+          "timed_out": {
+            "default": false,
+            "description": "The attempt with no recorded answer timed out: the tool did not answer within the act timeout, so it may have acted.",
+            "title": "Timed Out",
+            "type": "boolean"
+          },
           "unanswered_at": {
             "anyOf": [
               {
@@ -1455,6 +1461,27 @@
           "state"
         ],
         "title": "CaseAlarmView",
+        "type": "object"
+      },
+      "CaseCloseKeepOpenResponse": {
+        "properties": {
+          "run_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Run Ids",
+            "type": "array"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "run_ids"
+        ],
+        "title": "CaseCloseKeepOpenResponse",
         "type": "object"
       },
       "CaseCloseResponse": {
@@ -7049,7 +7076,8 @@
                   "not_settled",
                   "held_dismissal",
                   "challenge",
-                  "jira_resolution"
+                  "jira_resolution",
+                  "ready_to_close"
                 ],
                 "type": "string"
               },
@@ -7057,7 +7085,7 @@
                 "type": "null"
               }
             ],
-            "description": "Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, an agent's open challenge to a person's conclusion, or a Jira issue of the case resolved. Absent on an ask, a demo case and a restricted placeholder.",
+            "description": "Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, an agent's open challenge to a person's conclusion, a Jira issue of the case resolved, or an agent's close waiting on a person (ready_to_close). Absent on an ask, a demo case and a restricted placeholder.",
             "title": "Group"
           },
           "hypotheses": {
@@ -7098,7 +7126,7 @@
             "description": "A jira_resolution open_case: each Jira issue of the case, the close its resolutions prepare, and what is unsettled on the case."
           },
           "kind": {
-            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject. containment_review: a containment carried out with no end time, due for review; its source_id is the action id. Answered with POST /approvals/{action_id}/review: can_approve says whether the caller may.failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with). released_outside: a confirmed containment the tool shows released that Vigil did not release, or that the tool no longer has by its own ID; its source_id is the act. Answered with Leave it released or Contain it again (POST /approvals/{source_id}/released-outside).",
+            "description": "recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id (a ready_to_close one's is the waiting run's id). It offers no approve or reject. containment_review: a containment carried out with no end time, due for review; its source_id is the action id. Answered with POST /approvals/{action_id}/review: can_approve says whether the caller may.failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with). released_outside: a confirmed containment the tool shows released that Vigil did not release, or that the tool no longer has by its own ID; its source_id is the act. Answered with Leave it released or Contain it again (POST /approvals/{source_id}/released-outside).",
             "enum": [
               "approval",
               "checkpoint",
@@ -7124,6 +7152,17 @@
             ],
             "description": "released_outside: a person's proposal to contain it again that still waits; Contain it again is not offered while it does.",
             "title": "Proposed Again Id"
+          },
+          "ready_to_close": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NeedsYouReadyToClose"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A ready_to_close open_case: the agent's waiting close, what only a person can settle and what Vigil still is. Close posts prepared when person is empty; Keep open is POST /cases/{case_id}/close/keep-open."
           },
           "reason": {
             "title": "Reason",
@@ -7443,6 +7482,119 @@
         "title": "NeedsYouJiraIssue",
         "type": "object"
       },
+      "NeedsYouReadyClose": {
+        "properties": {
+          "category": {
+            "description": "The closure category the agent's close records.",
+            "title": "Category",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "category"
+        ],
+        "title": "NeedsYouReadyClose",
+        "type": "object"
+      },
+      "NeedsYouReadyToClose": {
+        "properties": {
+          "can_keep_open": {
+            "default": true,
+            "description": "False in demo mode, which stores no answer.",
+            "title": "Can Keep Open",
+            "type": "boolean"
+          },
+          "conclusion": {
+            "description": "The agent's conclusion, in words.",
+            "title": "Conclusion",
+            "type": "string"
+          },
+          "disposition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the agent concluded; null when it stated none.",
+            "title": "Disposition"
+          },
+          "held_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Held At"
+          },
+          "person": {
+            "description": "What only a person can settle.",
+            "items": {
+              "$ref": "#/components/schemas/NeedsYouUnsettled"
+            },
+            "title": "Person",
+            "type": "array"
+          },
+          "prepared": {
+            "$ref": "#/components/schemas/NeedsYouReadyClose"
+          },
+          "run_id": {
+            "description": "The run whose close waits.",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "steps": {
+            "description": "The case's items about the held steps, answered here rather than listed on their own.",
+            "items": {
+              "$ref": "#/components/schemas/NeedsYouItem"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "vigil": {
+            "description": "What Vigil is still settling.",
+            "items": {
+              "$ref": "#/components/schemas/NeedsYouUnsettled"
+            },
+            "title": "Vigil",
+            "type": "array"
+          }
+        },
+        "required": [
+          "run_id",
+          "conclusion",
+          "prepared"
+        ],
+        "title": "NeedsYouReadyToClose",
+        "type": "object"
+      },
       "NeedsYouResponse": {
         "properties": {
           "count": {
@@ -7461,6 +7613,89 @@
           "count"
         ],
         "title": "NeedsYouResponse",
+        "type": "object"
+      },
+      "NeedsYouUnsettled": {
+        "properties": {
+          "action_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Id"
+          },
+          "finding_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finding Ids"
+          },
+          "kind": {
+            "enum": [
+              "run",
+              "step",
+              "alerts",
+              "keep_open",
+              "unchecked"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "part": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Part"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "title": "NeedsYouUnsettled",
         "type": "object"
       },
       "OutsideAnswer": {
@@ -13488,6 +13723,64 @@
           }
         },
         "summary": "Close Stops",
+        "tags": [
+          "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/close/keep-open": {
+      "post": {
+        "operationId": "post_api_v1_cases_case_id_close_keep-open",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseCloseKeepOpenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Keep Close Open",
         "tags": [
           "cases"
         ]

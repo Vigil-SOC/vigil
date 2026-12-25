@@ -604,6 +604,9 @@ def _authority(payload: Mapping[str, Any]) -> Optional[str]:
     """What let a model close (#7003); a person's or an API close has no line."""
     if payload.get("action") != "case.close" or payload.get("closed_as") != "model":
         return None
+    # A correction from another case names its authority in its sentence (#7170).
+    if payload.get("from_case"):
+        return None
     said = payload.get("authority")
     if not isinstance(said, Mapping):
         return "Authority not recorded"

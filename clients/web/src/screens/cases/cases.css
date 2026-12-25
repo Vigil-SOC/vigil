@@ -160,6 +160,19 @@
   gap: 12px;
 }
 
+/* A Ready to close item's held steps, each its own card inside it (#7152). */
+.case-needs .needs-ready-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-gap);
+}
+
+.case-needs .needs-ready-steps article {
+  padding: 14px 16px;
+  border-color: var(--ln1);
+  border-radius: var(--radius-card-inner);
+}
+
 .case-needs .needs-head {
   display: flex;
   align-items: center;
