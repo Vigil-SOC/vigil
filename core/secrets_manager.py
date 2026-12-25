@@ -15,9 +15,12 @@ Usage:
     set_secret("CLAUDE_API_KEY", "sk-ant-...")
 """
 
+import fcntl
 import json
 import logging
 import os
+import tempfile
+from contextlib import contextmanager
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -349,11 +352,13 @@ class EncryptedFileBackend(SecretsBackend):
 
     SECRETS_FILENAME = "secrets.enc"
     MASTER_KEY_FILENAME = "master.key"
+    LOCK_FILENAME = "secrets.lock"
 
     def __init__(self, data_dir: Optional[Path] = None):
         self.data_dir = data_dir or vigil_path()
         self.secrets_path = self.data_dir / self.SECRETS_FILENAME
         self.master_key_path = self.data_dir / self.MASTER_KEY_FILENAME
+        self.lock_path = self.data_dir / self.LOCK_FILENAME
         self._fernet = None  # lazy
         self._fernet_key: Optional[bytes] = None
         self._cache: Optional[Dict[str, str]] = None
@@ -378,19 +383,47 @@ class EncryptedFileBackend(SecretsBackend):
         except OSError:
             pass
 
+    @contextmanager
+    def _locked(self):
+        """Hold an exclusive cross-process lock on the store (load through rename)."""
+        self._ensure_dir()
+        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)  # closing releases the flock
+
+    def _atomic_write(self, path: Path, data: bytes) -> None:
+        """Write via a per-process temp file in the same dir, then rename."""
+        fd, tmp = tempfile.mkstemp(
+            dir=self.data_dir, prefix=f"{path.stem}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
     def _load_or_create_master_key(self) -> bytes:
-        """Return the Fernet key bytes, creating ``master.key`` on first use."""
+        """Return the Fernet key bytes, creating ``master.key`` on first use.
+
+        Creation only happens from ``_write_cache``, which runs under
+        ``_locked``, so siblings on a fresh dir agree on one key.
+        """
         from cryptography.fernet import Fernet
 
         self._ensure_dir()
         if self.master_key_path.exists():
             return self.master_key_path.read_bytes().strip()
         key = Fernet.generate_key()
-        # Atomic write
-        tmp = self.master_key_path.with_suffix(".tmp")
-        tmp.write_bytes(key)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, self.master_key_path)
+        self._atomic_write(self.master_key_path, key)
         logger.info(f"Generated new Vigil master key at {self.master_key_path}")
         return key
 
@@ -478,10 +511,7 @@ class EncryptedFileBackend(SecretsBackend):
         self._ensure_dir()
         plaintext = json.dumps(self._cache or {}, sort_keys=True).encode("utf-8")
         blob = self._get_fernet().encrypt(plaintext)
-        tmp = self.secrets_path.with_suffix(".tmp")
-        tmp.write_bytes(blob)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, self.secrets_path)
+        self._atomic_write(self.secrets_path, blob)
         # Keep our mtime tracker in sync so we don't needlessly
         # re-read the file we just wrote.
         self._cache_mtime = self._current_mtime()
@@ -502,38 +532,46 @@ class EncryptedFileBackend(SecretsBackend):
         # _load_cache returns the live dict, and _write_cache returns False
         # instead of raising. Roll the assignment back or get() serves a
         # value that never reached disk.
-        cache = self._load_cache()
-        if self._load_failed:
-            logger.error(
-                "Refusing to save secret '%s': existing %s cannot be decrypted, "
-                "and saving would overwrite every stored credential. Restore "
-                "the original %s.",
-                key,
-                self.secrets_path,
-                self.master_key_path,
-            )
+        with self._locked():
+            # Reload unconditionally: mtime granularity can hide a sibling's write.
+            self._cache = None
+            cache = self._load_cache()
+            if self._load_failed:
+                logger.error(
+                    "Refusing to save secret '%s': existing %s cannot be decrypted, "
+                    "and saving would overwrite every stored credential. Restore "
+                    "the original %s.",
+                    key,
+                    self.secrets_path,
+                    self.master_key_path,
+                )
+                return False
+            had_key = key in cache
+            previous = cache.get(key)
+            cache[key] = value
+            if self._write_cache():
+                logger.info(f"Set secret '{key}' in encrypted store")
+                return True
+            if had_key:
+                cache[key] = previous
+            else:
+                cache.pop(key, None)
             return False
-        had_key = key in cache
-        previous = cache.get(key)
-        cache[key] = value
-        if self._write_cache():
-            logger.info(f"Set secret '{key}' in encrypted store")
-            return True
-        if had_key:
-            cache[key] = previous
-        else:
-            cache.pop(key, None)
-        return False
 
     def delete(self, key: str) -> bool:
         if not self._crypto_ok:
             return False
-        cache = self._load_cache()
-        if key in cache:
-            del cache[key]
+        with self._locked():
+            self._cache = None
+            cache = self._load_cache()
+            if key not in cache:
+                return True
+            previous = cache.pop(key)
             if self._write_cache():
                 logger.info(f"Deleted secret '{key}' from encrypted store")
-        return True
+                return True
+            cache[key] = previous
+            return False
 
     def is_available(self) -> bool:
         return self._crypto_ok
