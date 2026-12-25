@@ -2651,7 +2651,16 @@ export interface paths {
          *     ``chat``, ``api_token``, ``mcp`` (an outside client), ``jira``, ``local`` (dev
          *     mode's account) or ``unrecorded`` (the agent channel with no run on the row).
          *     ``agent`` is ``run`` plus ``unrecorded`` plus a case with no closure row, as
-         *     before kinds; ``draw`` is a sampled dismissal still on the agent channel.
+         *     before kinds. ``draw`` is the ``not_checked_yet`` figure's list.
+         *     ``figure`` opens the cases a figure about agents counted (#7058), open or closed:
+         *     the rows of ``agent_agreement``, so its count is this list's total. ``workflow``
+         *     and ``model`` (``(unknown)`` for runs under no single model) scope it as the
+         *     panel's per-workflow and per-model figures are; ``period`` (``24h``, ``7d``,
+         *     ``30d``) or ``since`` and ``until`` (UTC dates) is its window, all time when none
+         *     is given. ``same_way`` takes ``like``, an agent's close: the same workflow's and
+         *     model's no-attack closes 7 days either side of it unless a window is given, ones
+         *     no person has checked first. Its rows carry ``permitted_by`` and the close.
+         *     Figure lists skip the ``team`` and ``workflow`` filters.
          *     And ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
          *     ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
@@ -11749,7 +11758,16 @@ export interface paths {
          *     ``chat``, ``api_token``, ``mcp`` (an outside client), ``jira``, ``local`` (dev
          *     mode's account) or ``unrecorded`` (the agent channel with no run on the row).
          *     ``agent`` is ``run`` plus ``unrecorded`` plus a case with no closure row, as
-         *     before kinds; ``draw`` is a sampled dismissal still on the agent channel.
+         *     before kinds. ``draw`` is the ``not_checked_yet`` figure's list.
+         *     ``figure`` opens the cases a figure about agents counted (#7058), open or closed:
+         *     the rows of ``agent_agreement``, so its count is this list's total. ``workflow``
+         *     and ``model`` (``(unknown)`` for runs under no single model) scope it as the
+         *     panel's per-workflow and per-model figures are; ``period`` (``24h``, ``7d``,
+         *     ``30d``) or ``since`` and ``until`` (UTC dates) is its window, all time when none
+         *     is given. ``same_way`` takes ``like``, an agent's close: the same workflow's and
+         *     model's no-attack closes 7 days either side of it unless a window is given, ones
+         *     no person has checked first. Its rows carry ``permitted_by`` and the close.
+         *     Figure lists skip the ``team`` and ``workflow`` filters.
          *     And ``alerts_from=today|24h|all`` keeps cases holding an
          *     alert created that UTC day, in the last 24 hours, or ever.
          *     ``alerts_or_new_from`` (same ranges) keeps those and also the cases opened in
@@ -15292,6 +15310,23 @@ export interface components {
             standing_close?: components["schemas"]["CaseClosureView"] | null;
         };
         /**
+         * CaseFigureInfo
+         * @description What a figure's list was read for: its window, and the workflow and model it
+         *     was matched to (for what else went the same way, the close's own).
+         */
+        CaseFigureInfo: {
+            /** Figure */
+            figure: string;
+            /** Model */
+            model?: string | null;
+            /** Since */
+            since?: string | null;
+            /** Until */
+            until?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+        };
+        /**
          * CaseHandoffView
          * @description A handoff waiting on the owner's acknowledgment (#6750). Read only.
          *
@@ -15562,6 +15597,7 @@ export interface components {
         CaseListResponse: {
             /** Cases */
             cases: components["schemas"]["CaseQueueItem"][];
+            figure?: components["schemas"]["CaseFigureInfo"] | null;
             /** Has More */
             has_more: boolean;
             /** Limit */
@@ -15710,6 +15746,12 @@ export interface components {
             budget_health?: string | null;
             /** Case Id */
             case_id: string;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Closed By Run */
+            closed_by_run?: boolean | null;
+            /** Closure Category */
+            closure_category?: string | null;
             /** Combined State */
             combined_state: string;
             /**
@@ -15744,12 +15786,16 @@ export interface components {
             needs_you_group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge" | "jira_resolution") | null;
             /** Needs You Reason */
             needs_you_reason?: string | null;
+            /** Outcome */
+            outcome?: string | null;
             /** Owner Cannot Read */
             owner_cannot_read?: boolean | null;
             /** Owner On Team */
             owner_on_team?: boolean | null;
             /** Owner State */
             owner_state: ("current" | "not_current") | null;
+            /** Permitted By */
+            permitted_by?: string | null;
             /**
              * Practice
              * @default false
@@ -15869,10 +15915,16 @@ export interface components {
             disagrees?: {
                 [key: string]: unknown;
             } | null;
+            /** From Case Id */
+            from_case_id?: string | null;
             /** Id */
             id: string;
             /** Kind */
             kind: string;
+            /** Merged */
+            merged?: {
+                [key: string]: unknown;
+            } | null;
             /** Run Id */
             run_id?: string | null;
             /** Source */
@@ -31761,6 +31813,12 @@ export interface operations {
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
                 zone?: string | null;
+                figure?: ("closed_by_agent_alone" | "scored" | "agreed" | "disagreed" | "agreed_unchecked" | "agreed_unknown" | "draws" | "answered" | "not_checked_yet" | "false_closes" | "unattributed" | "same_way") | null;
+                model?: string | null;
+                like?: string | null;
+                period?: ("24h" | "7d" | "30d") | null;
+                since?: string | null;
+                until?: string | null;
                 limit?: number;
                 offset?: number;
             };
@@ -48225,6 +48283,12 @@ export interface operations {
                 alerts_or_new_from?: ("today" | "24h" | "all") | null;
                 kind?: string | null;
                 zone?: string | null;
+                figure?: ("closed_by_agent_alone" | "scored" | "agreed" | "disagreed" | "agreed_unchecked" | "agreed_unknown" | "draws" | "answered" | "not_checked_yet" | "false_closes" | "unattributed" | "same_way") | null;
+                model?: string | null;
+                like?: string | null;
+                period?: ("24h" | "7d" | "30d") | null;
+                since?: string | null;
+                until?: string | null;
                 limit?: number;
                 offset?: number;
             };
