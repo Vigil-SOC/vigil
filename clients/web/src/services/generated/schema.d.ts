@@ -45158,8 +45158,10 @@ export interface operations {
                 source?: string | null;
                 state?: string | null;
                 range?: "today" | "24h" | "all";
-                /** @description Only alerts whose dismissal was drawn for a check on this UTC day (#7061). */
+                /** @description Only alerts whose dismissal was drawn for a check on this UTC day (#7061). Not bounded by when the alert arrived. */
                 drawn?: string | null;
+                /** @description Only alerts now dismissed by agents (a run, or triage itself) or by people. `range` then bounds when they were dismissed, not when the alert arrived. */
+                by?: ("agents" | "people") | null;
                 /** @description Only alerts the declared site places in this zone (#7207). An undeclared zone answers 422. */
                 zone?: string | null;
             };

@@ -29,6 +29,9 @@ KIND_RUN = "run"
 REAL = "real"
 NOISE = "noise"
 
+# How the reason of an alert triage dismissed starts (processor.not_offered_reason).
+TRIAGE_DISMISS_PREFIX = "Not offered: triage said dismiss"
+
 NOT_COUNTED = (
     "Alerts left unqueued only because their severity is not investigated are not "
     "dismissals and are not in this sample."

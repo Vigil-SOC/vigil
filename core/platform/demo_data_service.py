@@ -198,6 +198,26 @@ class DemoDataService:
         DemoDataService._cases = [
             self._generate_case(DemoDataService._findings) for _ in range(num_cases)
         ]
+        # One alert an agent dismissed alone, drawn for a person to check (#7062).
+        dismissed = DemoDataService._findings[-1]
+        when = datetime.now(timezone.utc) - timedelta(hours=2)
+        reason = "Known scanner noise: the source IP is an internal vulnerability scan."
+        dismissed.update(
+            timestamp=(when - timedelta(minutes=30)).isoformat(),
+            noise_marked_at=when.isoformat(),
+            noise_marked_by="demo-agent",
+            noise_marked_by_kind="agent",
+            noise_reason=reason,
+            dismissal_sample={
+                "drawn_at": when.isoformat(),
+                "kind": "run",
+                "run_id": None,
+                "reason": reason,
+                "answer": None,
+                "answered_by": None,
+                "answered_at": None,
+            },
+        )
         logger.info("Demo data generated successfully")
 
     def get_findings(self, limit: int = 10000, offset: int = 0) -> List[Dict]:

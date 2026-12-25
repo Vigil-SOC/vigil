@@ -256,6 +256,12 @@ export const findingsApi = {
       { reason },
     ),
 
+  /** An agent's dismissal drawn for a check was right. Not a noise mark; answers the sample only. */
+  agreeNoise: (id: string) =>
+    api.post<operations['post_api_findings_finding_id_agree-noise']['responses'][200]['content']['application/json']>(
+      `/findings/${encodeURIComponent(id)}/agree-noise`,
+    ),
+
   launchIntake: (id: string) =>
     api.post<{ queued: boolean; already_queued: boolean; trigger_id?: number | null }>(
       `/findings/${encodeURIComponent(id)}/intake`,
@@ -3787,12 +3793,44 @@ export interface TriageRow {
   threat_intel_check: ThreatIntelCheck | null
   /** A person's word that triage was wrong and the alert is real; null when none stands. */
   rescue: { by: string | null; at: string; reason: string | null } | null
+  /** Who dismissed the alert now, and what permitted it; null when nobody did. */
+  dismissal: TriageDismissal | null
+  /** The alert's dismissal drawn for a check, kept after a rescue; null when none was. */
+  dismissal_sample: DismissalSample | null
   /** The emulated step that explains this alert (#6773); null when none does. */
   emulation: FindingEmulation | null
   finding_id: string | null
   created_at: string | null
   decided_at: string | null
 }
+
+export interface TriageDismissal {
+  by: 'agent' | 'person' | 'triage'
+  who: string | null
+  at: string | null
+  /** the run the audit trail names, for an agent's dismissal */
+  run_id: string | null
+  /** what permitted it, from the trail; null is "not recorded" */
+  permitted: string | null
+  /** set when the trail could not be read, instead of "not recorded" */
+  permitted_error: string | null
+}
+
+export interface DismissalSample {
+  drawn_at: string
+  kind: 'triage' | 'run'
+  run_id: string | null
+  /** the agent's reason as copied at the draw */
+  reason: string | null
+  answer: 'real' | 'noise' | null
+  answered_by: string | null
+  answered_at: string | null
+}
+
+/** The check of agents' dismissals; `error` instead of the figures when the list could not be read. */
+export type DismissalSamples =
+  | { drawn: number; unanswered: number; answered: number; wrong: number; note: string; drawn_on: string | null; error?: undefined }
+  | { error: string; note: string }
 
 /** A finding's emulation mark (#6773): the compose run step that explains it. */
 export interface FindingEmulation {
@@ -3873,6 +3911,8 @@ export interface TriagePayload {
     source: Record<string, number>
     state: Record<string, number>
   }
+  /** Absent in demo data written before the check existed. */
+  dismissal_samples?: DismissalSamples
   sources: TriageSource[]
   range: CountRange
   window_start?: string
@@ -3892,6 +3932,10 @@ export interface TriageQuery {
   source?: string
   state?: string
   range?: CountRange
+  /** UTC day (YYYY-MM-DD) a dismissal was drawn for a check; not bounded by arrival */
+  drawn?: string
+  /** alerts now dismissed by agents or by people; the range then bounds the dismissal */
+  by?: 'agents' | 'people'
   /** A declared site zone; an undeclared one answers 422. */
   zone?: string
 }

@@ -354,7 +354,8 @@ def _matches(
     if needs_you_only and case_id not in needs_you_ids:
         return False
     # Demo closes have no closure row, so they all read as an agent close.
-    # A sampled dismissal needs ``sampled_at``, which a demo case does not have.
+    # A case's sampled close needs ``sampled_at``, which a demo case does not have.
+    # (An alert's drawn dismissal is on one demo finding: see ``_demo_triage``.)
     # Demo cases have no live run, so no demo case is being worked.
     if working:
         return False
