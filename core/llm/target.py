@@ -276,7 +276,7 @@ PROFILE_KINDS: Dict[str, Tuple[Any, ...]] = {
     "forced_tool": ("tool_choice", "only_tool", "prompt"),
     "answer_tools": ("tool_choice_none", "tools_offered"),
     "output_cap": ("max_tokens", "max_completion_tokens"),
-    "effort": ("none", "reasoning", "output_config"),
+    "effort": ("none", "reasoning", "output_config", "reasoning_effort"),
     "cache_marker": (False, True),
     "thinking_flag": (False, True),
 }
