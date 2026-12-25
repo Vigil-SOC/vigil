@@ -30,6 +30,7 @@ from core.cases.case_handoff import (
     require_merge_source,
 )
 from core.cases.case_notification_service import may_receive, principal_of
+from core.cases.case_status import CLOSED, StatusChange, record_status_change
 from core.cases.closure import (
     ANSWER_CHANGE,
     ANSWER_KEEP,
@@ -65,7 +66,15 @@ from core.cases.closure_block import append_closure_block
 from core.exceptions import ChallengeAnswerRefused, NotFoundError, SOCError
 from core.findings import dismissal_samples
 from core.storage.models import Case, CaseTask, User, case_findings
-from core.storage.service import DECISION, EDIT, OPEN, append_to_case, case_for_write
+from core.storage.service import (
+    DECISION,
+    EDIT,
+    OPEN,
+    append_to_case,
+    case_for_write,
+    closed_refusal,
+    merged_home,
+)
 from core.storage.shared_ioc_repository import reconcile_case_safely
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -852,11 +861,12 @@ class CaseWorkflowService:
             and (why := merge_refusal.refusal(session, case_id, closer_run))
         ):
             raise MergeHeld(why)
-        if (
+        answers_challenge = (
             on_trail
             and closer_is_person()
             and (answers is not None or open_challenge(closure))
-        ):
+        )
+        if answers_challenge:
             current = _challenge_to_answer(closure, answers)
             said = _said(
                 reason,
@@ -990,6 +1000,19 @@ class CaseWorkflowService:
             closure.evidence_opened = (
                 evidence_opened if closed_by_person(channel) else None
             )
+            # A console person's attack or no-attack conclusion answers the case's
+            # draw, once. A duplicate, an undecided close, Jira's, and the close
+            # that answers a challenge do not (#7057).
+            if (
+                closure.sampled_at is not None
+                and closure.sample_answer is None
+                and channel == CHANNEL_COOKIE
+                and not answers_challenge
+                and closure_says_real(category.value) is not None
+            ):
+                closure.sample_answer = category.value
+                closure.sample_answered_by = stored_by
+                closure.sample_answered_at = utcnow()
             # A console person's attack or no-attack conclusion answers the
             # case's drawn dismissals; a close that takes neither side, none.
             if channel == CHANNEL_COOKIE and (
@@ -1158,13 +1181,13 @@ class CaseWorkflowService:
         lessons learned and the executive summary are work, not a verdict, and
         deleting them is a data loss nobody asked for.
 
-        What must not survive is the category, or the sample drawn from it.
+        What must not survive is the category.
         Left standing, the next status edit -- which states no category of its
         own -- would close the Case back into the determination the reopen
         retracted, and episodic memory would re-derive the Verdict the analyst
-        reopened the Case to overturn. ``sampled_at`` is cleared so a later
-        agent dismissal can be drawn again. The cause is cleared with the
-        category. ``evidence_opened`` stays.
+        reopened the Case to overturn. The cause is cleared with the
+        category. ``evidence_opened`` stays, and so do the draw and its answer:
+        a run's error is not forgiven by a later run that gets it right (#7057).
 
         **A person's conclusion is kept** (#7004): its category, closer and
         standing reason stay on the open case unless a person reopening says
@@ -1218,8 +1241,6 @@ class CaseWorkflowService:
             closure.standing_reason_by = None
             closure.standing_reason_state = None
             closure.closure_category = ClosureCategory.UNSPECIFIED.value
-            # The draw does not outlive the determination it was taken from.
-            closure.sampled_at = None
             closure.false_positive_cause = None
         # One entry, with the reason beside the hash and any archived-team move.
         record_reopen(session, case_id, reason, kept=kept if stands else None)
@@ -1517,6 +1538,7 @@ class CaseWorkflowService:
         source_case_id: str,
         merged_by: str = "system",
         merger: Optional[User] = None,
+        reopen_reason: Optional[str] = None,
     ) -> Optional[int]:
         """Absorb ``source_case_id`` into ``target_case_id``.
 
@@ -1533,6 +1555,11 @@ class CaseWorkflowService:
         (``case_readers.merge_readers``); without one, a merge that widens a
         restricted case's readers is refused.
 
+        ``reopen_reason`` reopens a closed target in the same transaction, as a
+        status edit's reopen does (#7104); ignored for an open one. A closed
+        target merged away itself is refused (``CaseClosed`` naming where it
+        went), reason or not: it is never reopened by a merge.
+
         Runs in its own transaction — the whole merge must land or none of it,
         its trail entry included.
         """
@@ -1548,10 +1575,15 @@ class CaseWorkflowService:
             # Both through the gate, in case-id order, so a merge the other
             # way round waits rather than deadlocks, and a list addition to
             # either case lands before the merge reads it or after it commits.
-            # A closed target is sealed; a closed source merges as ever (#6967).
+            # A closed target is sealed unless this merge reopens it; a closed
+            # source merges as ever (#6967).
+            reopen_reason = (reopen_reason or "").strip() or None
+            target_write = OPEN if reopen_reason else EDIT
             taken = {
                 case_id: case_for_write(
-                    session, case_id, write=EDIT if case_id == target_case_id else OPEN
+                    session,
+                    case_id,
+                    write=target_write if case_id == target_case_id else OPEN,
                 )
                 for case_id in sorted({target_case_id, source_case_id})
             }
@@ -1561,6 +1593,15 @@ class CaseWorkflowService:
                 raise NotFoundError(f"Target case {target_case_id} not found")
             if not isinstance(source, Case):
                 raise NotFoundError(f"Source case {source_case_id} not found")
+            # A closed target merged away itself is never reopened (#7104).
+            if target.status == CLOSED and (
+                home := merged_home(session, target_case_id)
+            ):
+                raise closed_refusal(
+                    target_case_id,
+                    case_trail.standing_close(session, target_case_id),
+                    home,
+                )
             # The gate loads no findings; the merge moves them.
             session.expire(target, ["findings"])
             session.expire(source, ["findings"])
@@ -1585,6 +1626,19 @@ class CaseWorkflowService:
                 ),
                 "standing": "target",
             }
+            # The reopen a status edit makes, Record entry and all, after the
+            # conclusions are read; the merge below then lands on an open case,
+            # or with it nothing does.
+            if reopen_reason and target.status == CLOSED:
+                require_current_owner(session, target.assignee, is_open=True)
+                append_to_case(session, target_case_id, {}, write=OPEN, status="open")
+                record_status_change(
+                    session,
+                    target_case_id,
+                    StatusChange.REOPEN,
+                    closed_by=merged_by,
+                    reason=reopen_reason,
+                )
             source_open = source.status != "closed"
             owner = _carried_owner(session, source, target)
 

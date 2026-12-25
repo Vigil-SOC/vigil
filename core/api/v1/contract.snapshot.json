@@ -1595,6 +1595,17 @@
             "title": "Detail",
             "type": "string"
           },
+          "merged_into": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Into"
+          },
           "reopen": {
             "default": true,
             "title": "Reopen",
@@ -1783,6 +1794,39 @@
               }
             ],
             "title": "Root Cause"
+          },
+          "sample_answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Answer"
+          },
+          "sample_answered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Answered At"
+          },
+          "sample_answered_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Answered By"
           },
           "sampled_at": {
             "anyOf": [
@@ -4934,6 +4978,17 @@
             ],
             "title": "After Close"
           },
+          "merged_into": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Into"
+          },
           "reason_note": {
             "anyOf": [
               {
@@ -6940,6 +6995,17 @@
             "default": "system",
             "title": "Merged By",
             "type": "string"
+          },
+          "reopen_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reopen Reason"
           },
           "source_case_id": {
             "title": "Source Case Id",

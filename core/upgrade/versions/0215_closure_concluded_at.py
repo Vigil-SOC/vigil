@@ -1,12 +1,12 @@
 """A closure's conclusion has its own time, apart from when the case closed (#7079).
 
-Chains after ``0213_audit_trail_case_index``.
+Chains after ``0214_closure_draw_answer``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0214_closure_concluded_at"
-down_revision = "0213_audit_trail_case_index"
+revision = "0215_closure_concluded_at"
+down_revision = "0214_closure_draw_answer"
 
 
 def upgrade() -> None:

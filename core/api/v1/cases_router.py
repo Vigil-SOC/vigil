@@ -151,6 +151,7 @@ from core.storage.service import (
     OPEN,
     case_for_write,
     landed_after_close,
+    landed_merged_into,
 )
 from core.storage.unit_of_work import unit_of_work
 from core.time import utcnow
@@ -409,6 +410,9 @@ class MergeRequest(BaseModel):
 
     source_case_id: str
     merged_by: str = "system"
+    # Reopens a closed target in the same save, with this reason (#7104);
+    # ignored when the target is open. Without one a closed target is sealed.
+    reopen_reason: Optional[str] = None
 
 
 class SearchRequest(BaseModel):
@@ -1407,6 +1411,7 @@ def update_case(
     result: dict = {
         "success": True,
         "after_close": landed_after_close(session, case_id),
+        "merged_into": landed_merged_into(session, case_id),
         **kept,
     }
     if reason and not change:
@@ -2150,6 +2155,10 @@ def merge_cases(
     Moves all findings, timeline entries, activities, IOCs, evidence, tasks,
     and comments from the source case into the target. The source case is
     closed with a note and linked via a 'merged_into' relationship.
+
+    A closed target is reopened first, in the same save, when
+    ``reopen_reason`` is given; a target that was itself merged away is
+    refused, naming the case it went into.
     """
     if case_id == data.source_case_id:
         raise HTTPException(status_code=400, detail="Cannot merge a case into itself")
@@ -2159,7 +2168,11 @@ def merge_cases(
     # A missing case surfaces as NotFoundError, which the shared handler
     # renders as a 404 naming which of the two it was.
     moved_findings = CaseWorkflowService().merge_cases(
-        case_id, data.source_case_id, current_user.username, current_user
+        case_id,
+        data.source_case_id,
+        current_user.username,
+        current_user,
+        reopen_reason=data.reopen_reason,
     )
 
     result_case = _for(current_user, data_service.get_case(case_id))
