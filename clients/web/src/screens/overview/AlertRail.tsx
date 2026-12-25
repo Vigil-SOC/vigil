@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Icon, type IconName } from '../../shared/icons'
 import { InfoTip } from '../../shared/InfoTip'
 import { UtcTime } from '../../shared/UtcTime'
-import { stateWord } from '../../shared/findingState'
+import { OTHER_CLOSER_WORD, stateWord } from '../../shared/findingState'
 import { useSourceBadge } from '../../shared/useSourceBadge'
 import type { CountRange, OverviewFeedItem, OverviewPayload } from '../../services/api'
 import { rangeWhen, withRange } from '../../shared/countRange'
@@ -63,7 +63,7 @@ function AgentMark({ item }: { item: OverviewFeedItem }) {
   return null
 }
 
-function Row({ item, onOpen, openCase }: { item: OverviewFeedItem; onOpen: (id: string) => void; openCase: (id: string) => void }) {
+function Row({ item, onOpen, openCase, kindLink }: { item: OverviewFeedItem; onOpen: (id: string) => void; openCase: (id: string) => void; kindLink: (kind: string) => string | null }) {
   const badge = useSourceBadge()(item.data_source)
   const onKey = (e: KeyboardEvent) => {
     if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
@@ -72,7 +72,11 @@ function Row({ item, onOpen, openCase }: { item: OverviewFeedItem; onOpen: (id: 
   }
   const text = item.title || item.description || item.finding_id
   const full = item.title && item.description ? item.description : text
-  const word = stateWord(item.terminal_state, item.case_id, item.case_restricted)
+  // A close that was not a run's, a person's or Jira's names its exact closer kind, and opens Cases on it.
+  const kind = item.terminal_state === 'resolved_other' ? item.closer_kind ?? null : null
+  const named = kind ? OTHER_CLOSER_WORD[kind] : undefined
+  const word = named?.[0] ?? stateWord(item.terminal_state, item.case_id, item.case_restricted)
+  const kindHref = kind && named ? kindLink(kind) : null
   // Only a live case is a link; a closed one reads Resolved.
   const live = !!item.case_id && (item.terminal_state === 'working' || item.terminal_state === 'case_idle' || item.terminal_state === 'needs_you')
   return (
@@ -104,6 +108,16 @@ function Row({ item, onOpen, openCase }: { item: OverviewFeedItem; onOpen: (id: 
           >
             {word}
           </button>
+        ) : kindHref ? (
+          <Link
+            className="ov-pill"
+            to={kindHref}
+            title={`${named![1]}. Opens the cases closed this way`}
+            onClick={(e) => e.stopPropagation()} // the row opens the alert
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            {word}
+          </Link>
         ) : (
           <span className={`ov-pill ${pillTone(word)}`} title={word}>{word}</span>
         )}
@@ -129,6 +143,10 @@ export default function AlertRail({ data, range, paused, onTogglePause, onOpen, 
   const arrived = data.arrivals.reduce((n, a) => n + a.count, 0)
   const empty = data.empty && data.feed.length === 0 // rows win over the empty panel
   const tabLabel = TABS.find((t) => t.key === tab)!.label
+  const kindLink = (kind: string) => {
+    const href = `/cases?state=closed&closed_by=${kind}`
+    return opens(href) ? `${href}&team=all` : null
+  }
   return (
     <aside className="ov-rail" aria-label="Incoming alerts">
       <div className="ov-rail-h">
@@ -182,7 +200,7 @@ export default function AlertRail({ data, range, paused, onTogglePause, onOpen, 
         ) : rows.length === 0 ? (
           <p className="ov-rail-none">{tab === 'all' ? 'No alerts.' : `No ${tabLabel} alerts.`}</p>
         ) : (
-          rows.map((item) => <Row key={item.finding_id} item={item} onOpen={onOpen} openCase={openCase} />)
+          rows.map((item) => <Row key={item.finding_id} item={item} onOpen={onOpen} openCase={openCase} kindLink={kindLink} />)
         )}
       </div>
       {!empty && (
