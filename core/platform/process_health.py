@@ -33,9 +33,6 @@ READ_TIMEOUT_S = 1.0
 # Callers within this window share one answer, and at most one read is in
 # flight: the status line polls from every open console.
 CACHE_S = 5.0
-# Expire idle keep-alive sockets before agent-serve's 5 s Node keep-alive closes
-# them (matches app.state.agent_http in services/api/main.py).
-KEEPALIVE_EXPIRY_S = 2.0
 
 DaemonState = Literal["running", "unhealthy", "not_running", "unknown"]
 AgentLayerState = Literal[DaemonState, "no_token"]
@@ -72,7 +69,7 @@ class ProcessHealth:
         self._client = client or httpx.AsyncClient(
             timeout=READ_TIMEOUT_S,
             trust_env=False,
-            limits=httpx.Limits(keepalive_expiry=KEEPALIVE_EXPIRY_S),
+            limits=httpx.Limits(keepalive_expiry=2.0),
         )
         self._answer: Optional[Tuple[float, ProcessStates]] = None
         self._reading: Optional[asyncio.Task[ProcessStates]] = None
