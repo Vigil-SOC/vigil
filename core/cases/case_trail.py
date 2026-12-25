@@ -96,6 +96,9 @@ UNRESTRICT = "case.unrestrict"
 # ``after_close``, the time of the close it followed.
 ADDED = {COMMENT, EVIDENCE, CUSTODY, IOC, IOC_BULK, WATCHER_ADD, TASK, LINK}
 
+# The journal activity a run leaves when it delivers to a closed case (#6966).
+LATE_RUN_NOTE = "agent_run_after_close"
+
 # What a write of one field alone is. More than one field is an EDIT.
 _ALONE = {
     "status": STATUS,
@@ -360,6 +363,13 @@ def append_update(
             item = new[-1] if isinstance(new[-1], Mapping) else {}
             if action == JOURNAL:
                 fields["activity"] = len(old)
+                # A late run's note names its run and what it concluded, so the
+                # disagreements list reads it from the trail (#7074). Written only
+                # when the note is appended: a repeated delivery appends nothing.
+                if item.get("activity_type") == LATE_RUN_NOTE:
+                    details = item.get("details") or {}
+                    fields["late_run"] = details.get("run_id")
+                    fields["disposition"] = details.get("disposition")
             texts.append(str(item.get("description") or ""))
         else:
             action = EDIT

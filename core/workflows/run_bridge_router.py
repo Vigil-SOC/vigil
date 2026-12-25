@@ -1652,9 +1652,12 @@ def _closed(case_id: str, run_id: Optional[str] = None) -> bool:
 
 
 # What a person's conclusion says, as the closure vocabulary reads it: None when
-# the close was not made in the console or determined neither real nor not.
+# the close was not a person's or determined neither real nor not.
 def _person_says_real(closure: Any) -> Optional[bool]:
-    if closure.close_channel != CHANNEL_COOKIE:
+    # The list's own test of a person (the dev-mode account counts), not a second one.
+    from core.cases.disagreements import PERSON_CHANNELS
+
+    if closure.close_channel not in PERSON_CHANNELS:
         return None
     return closure_says_real(closure.closure_category)
 
