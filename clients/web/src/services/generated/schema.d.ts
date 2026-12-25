@@ -16141,6 +16141,8 @@ export interface components {
             held: components["schemas"]["HeldAction"][];
             /** Hold Crown Jewels */
             hold_crown_jewels: boolean;
+            /** Ot Roles */
+            ot_roles: number;
             /** Propose */
             propose: boolean;
             /** Read */
@@ -21928,6 +21930,8 @@ export interface components {
             held: components["schemas"]["HeldAction"][];
             /** Hold Crown Jewels */
             hold_crown_jewels: boolean;
+            /** Ot Roles */
+            ot_roles: number;
             /** Propose */
             propose: boolean;
             /** Read */
@@ -22274,6 +22278,8 @@ export interface components {
              * @default []
              */
             not_started: components["schemas"]["RestartedRun"][];
+            /** Ot Roles */
+            ot_roles: number;
             /** Propose */
             propose: boolean;
             /** Read */

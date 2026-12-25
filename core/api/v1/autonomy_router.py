@@ -133,10 +133,12 @@ class CeilingResponse(BaseModel):
     workflows: Dict[str, Dict[str, Any]] = {}
     # Approved outside actions a stop is holding, including after resume.
     held: List[HeldAction] = []
-    # On holds a model's act on a declared crown jewel for a person (#5227).
+    # On holds a model's act on a declared crown jewel or OT machine for a person (#5227, #7205).
     hold_crown_jewels: bool
     # Crown jewels in the applied site revision; 0 when none is declared.
     crown_jewels: int
+    # Declared roles whose name marks OT in the applied site revision (#7205).
+    ot_roles: int
     # Each on counts its factor in the step score (#5277); off leaves it out.
     confidence_precedent: bool
     confidence_blind_spots: bool
