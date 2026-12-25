@@ -1,12 +1,12 @@
 """Index a late run's note on the audit trail, for the disagreements list (#7074).
 
-Chains after ``0213_audit_trail_case_index``.
+Chains after ``0214_closure_draw_answer``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0214_audit_trail_late_run_index"
-down_revision = "0213_audit_trail_case_index"
+revision = "0215_audit_trail_late_run_index"
+down_revision = "0214_closure_draw_answer"
 
 
 def upgrade() -> None:

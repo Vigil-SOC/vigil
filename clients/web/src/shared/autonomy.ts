@@ -20,6 +20,11 @@ export interface WorkflowTier {
     answered: number
     wilson_low: number | null
     wilson_high: number | null
+    /** Absent on an entry stored before these were kept. */
+    agreed_unchecked?: number
+    agreed_unknown?: number
+    draws?: number
+    not_checked_yet?: number
   } | null
   /** a principal id, or "system" when Vigil lowered it */
   by: string
@@ -75,13 +80,28 @@ export function falseCloseText(
   return `30 days · ${asPct(row.false_close_rate)}% false close · ${row.answered} answered${range}`
 }
 
-/** Agreements given without opening the evidence, over those plus the ones that did. Null when neither was counted. */
-export function uncheckedText(row: Pick<WorkflowAgreement, 'agreed' | 'agreed_unchecked'> | null | undefined): string | null {
-  const agreed = row?.agreed ?? 0
+/** Agreements given without opening the evidence, over all agreements counted; Vigil's don't-know number beside it. Null when none. */
+export function uncheckedText(
+  row: Pick<WorkflowAgreement, 'agreed' | 'agreed_unchecked' | 'agreed_unknown'> | null | undefined,
+): string | null {
   const unchecked = row?.agreed_unchecked ?? 0
-  const total = agreed + unchecked
+  const unknown = row?.agreed_unknown ?? 0
+  const total = (row?.agreed ?? 0) + unchecked + unknown
   if (!row || total === 0) return null
-  return `${asPct(unchecked / total)}% agreed without the evidence`
+  const base = `${asPct(unchecked / total)}% agreed without the evidence`
+  return unknown ? `${base} · ${unknown} not known whether it was opened` : base
+}
+
+/** Draws no person has answered yet, on an open case or a closed one. Null when none. It is not a wait for a decision. */
+export function notCheckedText(row: Pick<AgreementTally, 'not_checked_yet'> | null | undefined): string | null {
+  const n = row?.not_checked_yet ?? 0
+  return n ? `${n} not checked yet` : null
+}
+
+/** "Sample: 1 error found · 25 answered of 31 drawn": the errors found among the answered draws, and the cases behind them. Null with no draws. */
+export function sampleText(row: Pick<AgreementTally, 'draws' | 'answered' | 'false_closes'> | null | undefined): string | null {
+  if (!row || !row.draws) return null
+  return `Sample: ${row.false_closes} ${row.false_closes === 1 ? 'error' : 'errors'} found · ${row.answered} answered of ${row.draws} drawn`
 }
 
 /** A workflow's per-model tallies, the model its tier is on first, then by most scored closes. */
