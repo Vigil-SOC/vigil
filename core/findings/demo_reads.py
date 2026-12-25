@@ -441,7 +441,10 @@ def demo_figure_ids(cases: list[dict], figure: str) -> set[str]:
             if isinstance(c.get("case_id"), str)
             and (c.get("status") == _CLOSED) is status_is_closed
         ]
-        key = lambda c: (parse_utc(c.get("created_at")) or datetime.max, c["case_id"])
+
+        def key(c: dict) -> tuple:
+            return (parse_utc(c.get("created_at")) or datetime.max, c["case_id"])
+
         return sorted(rows, key=key)[:1]
 
     sampled, overruled = oldest(True), oldest(False)
