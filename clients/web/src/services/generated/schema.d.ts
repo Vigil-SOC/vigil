@@ -1693,6 +1693,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/me/landing-screen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Landing Screen
+         * @description Set the screen ``/`` sends this account to, or clear it with ``null``.
+         *
+         *     ``landing_screen`` on ``GET /me`` (and the sign-in payload) reads it back.
+         *     The console uses it only when the person may open that screen. When
+         *     ``user_id`` is supplied, the write is refused if the signed-in session now
+         *     belongs to another account.
+         */
+        put: operations["put_api_auth_me_landing-screen"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/me/setup-guide-seen": {
         parameters: {
             query?: never;
@@ -7185,8 +7210,8 @@ export interface paths {
         post: operations["post_api_ingest_sample-alerts"];
         /**
          * Clear Sample Alerts
-         * @description Delete the sample alerts and the cases that held only them, and the
-         *     example site when it is the one applied.
+         * @description Delete the sample alerts and the cases that held only them, what
+         *     practice wrote to memory, and the example site when it is the one applied.
          */
         delete: operations["delete_api_ingest_sample-alerts"];
         options?: never;
@@ -15287,6 +15312,7 @@ export interface components {
             offered: boolean;
             /** Pattern */
             pattern?: string | null;
+            sighting?: components["schemas"]["IndicatorSighting"] | null;
             /** Source */
             source: string;
             /** Stix Id */
@@ -19136,6 +19162,23 @@ export interface components {
             no_time: number;
         };
         /**
+         * IndicatorSighting
+         * @description Whether Vigil's sighting of the indicator is in OpenCTI (core/cases/opencti_sightings.py).
+         */
+        IndicatorSighting: {
+            /** Count */
+            count?: number | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "written" | "not_written" | "pending";
+            /** Written At */
+            written_at?: string | null;
+        };
+        /**
          * IngestionJobStatus
          * @description Snapshot of a background ingestion job.
          */
@@ -20180,6 +20223,13 @@ export interface components {
             statements?: {
                 [key: string]: string;
             } | null;
+        };
+        /** LandingScreenRequest */
+        LandingScreenRequest: {
+            /** Screen */
+            screen?: ("sitemap" | "home" | "overview") | null;
+            /** User Id */
+            user_id?: string | null;
         };
         /** LastWindow */
         LastWindow: {
@@ -23364,6 +23414,18 @@ export interface components {
             /** Findings Deleted */
             findings_deleted: number;
             /**
+             * Learned Deleted
+             * @default 0
+             */
+            learned_deleted: number;
+            /**
+             * Memory Deleted
+             * @default {}
+             */
+            memory_deleted: {
+                [key: string]: number;
+            };
+            /**
              * Restricted Cases Kept
              * @default 0
              */
@@ -23378,6 +23440,11 @@ export interface components {
              * @default []
              */
             kinds: ("office" | "plant")[];
+            /**
+             * Learned
+             * @default 0
+             */
+            learned: number;
             /** Loaded */
             loaded: number;
             /** Site Applied */
@@ -23399,6 +23466,11 @@ export interface components {
              * @default []
              */
             kinds: ("office" | "plant")[];
+            /**
+             * Learned
+             * @default 0
+             */
+            learned: number;
             /** Loaded */
             loaded: number;
             /** Total */
@@ -29822,6 +29894,39 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["ConsoleTourSeenRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "put_api_auth_me_landing-screen": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LandingScreenRequest"];
             };
         };
         responses: {

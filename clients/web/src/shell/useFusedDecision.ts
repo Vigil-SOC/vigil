@@ -1,5 +1,6 @@
 import { useCallback } from 'react'
 import { approvalsApi } from '../services/api'
+import { approvedText } from '../shared/practice'
 import { useToast } from './toast'
 
 type DecisionTarget = { source_id: string; title: string }
@@ -16,7 +17,7 @@ export function useFusedDecision(failText: (err: unknown, sourceId: string) => s
   const { notifyUndoable } = useToast()
 
   const fuse = useCallback(
-    (item: DecisionTarget, noun: string, past: string, commit: () => Promise<unknown>, after?: After) =>
+    (item: DecisionTarget, noun: string, past: string | ((res: unknown) => string), commit: () => Promise<unknown>, after?: After) =>
       notifyUndoable({
         key: item.source_id,
         // Nothing is sent until the countdown ends: say so, so it never reads as done
@@ -24,7 +25,7 @@ export function useFusedDecision(failText: (err: unknown, sourceId: string) => s
         onDone: after?.done,
         onFail: after?.fail,
         commit,
-        doneText: `${past}: ${item.title}`,
+        doneText: typeof past === 'string' ? `${past}: ${item.title}` : past,
         failText: (err) => failText(err, item.source_id),
       }),
     [notifyUndoable, failText],
@@ -32,7 +33,7 @@ export function useFusedDecision(failText: (err: unknown, sourceId: string) => s
 
   const approve = useCallback(
     (item: DecisionTarget, candidate?: string, after?: After) =>
-      fuse(item, 'Approval', 'Approved', () => approvalsApi.approve(item.source_id, candidate), after),
+      fuse(item, 'Approval', (res) => approvedText(item.title, res), () => approvalsApi.approve(item.source_id, candidate), after),
     [fuse],
   )
 

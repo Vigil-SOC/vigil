@@ -1,9 +1,11 @@
 """Client for the OpenCTI GraphQL API (``POST {url}/graphql``).
 
-The one place Vigil calls OpenCTI: Settings' check, the MCP tool server and the
-case send all go through ``OpenCTIService``. Lookups are queries; the only
-mutations are the case send's (#6959), made only with ``write_as`` set: the
-organization, new indicators, and the report Vigil itself created.
+The one place Vigil calls OpenCTI: Settings' check, the MCP tool server, the
+case send and the sighting writer all go through ``OpenCTIService``. Lookups are
+queries. Mutations are made only with ``write_as`` set: the case send's (#6959)
+organization, new indicators and the report Vigil itself created; and the
+sighting writer's (#7247) sightings from a confirmed indicator to that
+organization, which it creates, patches and deletes.
 """
 
 import logging
@@ -87,9 +89,18 @@ _REFUSED = {
 class OpenCTIError(Exception):
     """A failed OpenCTI call, with a message safe to show (never the token)."""
 
-    def __init__(self, message: str, *, status_code: Optional[int] = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        error_kind: Optional[str] = None,
+    ):
         super().__init__(message)
         self.status_code = status_code
+        # Read by kind_of: a refusal OpenCTI answers in the body, not the status.
+        if error_kind:
+            self.error_kind = error_kind
 
 
 def _limit(value: Any) -> int:
@@ -230,11 +241,13 @@ class OpenCTIService:
         if errors:
             first = errors[0] if isinstance(errors[0], dict) else {}
             message = first.get("message", "query failed")
-            if "must be authenticated" in message.lower() or (
-                (first.get("extensions") or {}).get("code") == "AUTH_REQUIRED"
-            ):
-                raise OpenCTIError("OpenCTI rejected the API token")
-            raise OpenCTIError(f"{_QUERY_FAILED} {message}")
+            code = (first.get("extensions") or {}).get("code")
+            if "must be authenticated" in message.lower() or code == "AUTH_REQUIRED":
+                raise OpenCTIError("OpenCTI rejected the API token", error_kind="auth")
+            raise OpenCTIError(
+                f"{_QUERY_FAILED} {message}",
+                error_kind="auth" if code == "FORBIDDEN_ACCESS" else None,
+            )
         data = body.get("data") if isinstance(body, dict) else None
         return data if isinstance(data, dict) else {}
 
@@ -514,9 +527,13 @@ class OpenCTIService:
         nodes = _nodes(data.get(field))
         return nodes[0]["id"] if nodes else None
 
+    async def organization_id(self, name: str) -> Optional[str]:
+        """The organization's id, or None when OpenCTI has none by that name."""
+        return await self._first_id("organizations", "name", name)
+
     async def organization(self, name: str) -> str:
         """The organization's id, created when OpenCTI has none by that name."""
-        found = await self._first_id("organizations", "name", name)
+        found = await self.organization_id(name)
         if found:
             return found
         data = await self._query(
@@ -603,6 +620,74 @@ class OpenCTIService:
             },
         )
         return data["reportAdd"]["id"]
+
+    # --- The sighting writer (#7247): only sightings from an indicator to the
+    # write_as organization are read or touched, found with both ends fixed.
+
+    async def indicator_id(self, stix_id: str) -> Optional[str]:
+        """The internal id of the indicator with this STIX id, or None."""
+        data = await self._query(
+            "query($id: String!) { indicator(id: $id) { id } }", {"id": stix_id}
+        )
+        return (data.get("indicator") or {}).get("id")
+
+    async def sighting(self, indicator: str, organization: str) -> Optional[str]:
+        """The id of the sighting from ``indicator`` to ``organization`` that the
+        organization created, or None. Another author's is never taken."""
+        data = await self._query(
+            "query($f: StixRef, $t: StixRef) {"
+            f" stixSightingRelationships(fromId: $f, toId: $t, first: {MAX_LIMIT})"
+            " { edges { node { id createdBy { id } } } } }",
+            {"f": indicator, "t": organization},
+        )
+        for node in _nodes(data.get("stixSightingRelationships")):
+            if (node.get("createdBy") or {}).get("id") == organization:
+                return node["id"]
+        return None
+
+    async def add_sighting(
+        self, indicator: str, organization: str, count: int, first: str, last: str
+    ) -> Tuple[str, Optional[int]]:
+        """Create the sighting, ``createdBy`` the organization. OpenCTI may merge
+        it into one it holds; returns its id and the count it now carries."""
+        data = await self._query(
+            "mutation($i: StixSightingRelationshipAddInput!) {"
+            " stixSightingRelationshipAdd(input: $i) { id attribute_count } }",
+            {
+                "i": {
+                    "fromId": indicator,
+                    "toId": organization,
+                    "createdBy": organization,
+                    "attribute_count": count,
+                    "first_seen": first,
+                    "last_seen": last,
+                }
+            },
+        )
+        added = data["stixSightingRelationshipAdd"]
+        return added["id"], added.get("attribute_count")
+
+    async def patch_sighting(
+        self, sighting: str, count: int, first: str, last: str
+    ) -> None:
+        await self._query(
+            "mutation($id: ID!, $p: [EditInput]!) { stixSightingRelationshipEdit(id: $id)"
+            " { fieldPatch(input: $p) { id } } }",
+            {
+                "id": sighting,
+                "p": [
+                    {"key": "attribute_count", "value": [str(count)]},
+                    {"key": "first_seen", "value": [first]},
+                    {"key": "last_seen", "value": [last]},
+                ],
+            },
+        )
+
+    async def delete_sighting(self, sighting: str) -> None:
+        await self._query(
+            "mutation($id: ID!) { stixSightingRelationshipEdit(id: $id) { delete } }",
+            {"id": sighting},
+        )
 
     def report_url(self, report_id: str) -> str:
         return f"{self.url}/dashboard/analyses/reports/{report_id}"

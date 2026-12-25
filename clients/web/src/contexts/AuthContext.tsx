@@ -63,6 +63,10 @@ interface User {
   console_tour_seen?: boolean;
   /** True once this account has closed the setup guide; the console opens it by itself only before that. */
   setup_guide_seen?: boolean;
+  /** The screen this person chose to land on; absent or null follows the rule (#7209). */
+  landing_screen?: 'sitemap' | 'home' | 'overview' | null;
+  /** A zone in the applied site declares a Purdue level: `/` lands on the Site map. */
+  site_has_levels?: boolean;
 }
 
 /** A key's answer to the sign-in challenge, sent beside the password on the second call. */

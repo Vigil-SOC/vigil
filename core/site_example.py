@@ -194,7 +194,10 @@ def sample_db():
 
 
 def sample_status(db) -> Dict[str, Any]:
-    """How many sample alerts are stored, which sets, and the example site applied."""
+    """How many sample alerts are stored, which sets, the example site applied,
+    and how many memory rows practice wrote."""
+    from core.memory.practice_sweep import learned
+
     ids = db.finding_ids_from_source(SAMPLE_DATA_SOURCE)
     kinds = [k for k in SAMPLE_KINDS if ids & set(sample_ids(k))]
     row = applied_site(fresh=True)
@@ -205,6 +208,7 @@ def sample_status(db) -> Dict[str, Any]:
         "example_site": (
             row["revision"].removeprefix(EXAMPLE_PREFIX) if is_example(row) else None
         ),
+        "learned": learned(SAMPLE_DATA_SOURCE),
     }
 
 
@@ -230,13 +234,15 @@ def load_example(kind: str, user: User, via: Optional[str] = None) -> Dict[str, 
 
 
 def clear_example_data(user: User, via: Optional[str] = None) -> Dict[str, Any]:
-    """Delete the sample alerts and the cases that held only them, and the
-    example site when it is the one applied, as ``user``. Refused while a
-    sample case has a live investigation."""
+    """Delete the sample alerts and the cases that held only them, what
+    practice wrote to memory, and the example site when it is the one applied,
+    as ``user``. Refused while a sample case has a live investigation."""
+    from core.memory.practice_sweep import sweep_cleared_cases
     from core.storage.config_service import get_config_service
 
     db = sample_db()
-    result = db.delete_findings_from_source(SAMPLE_DATA_SOURCE)
+    # Also removes what practice taught memory, in the same transaction.
+    result = db.delete_findings_from_source(SAMPLE_DATA_SOURCE, sweep_cleared_cases)
     live = result["live"]
     if live:
         plural = "s" if len(live) != 1 else ""
@@ -249,7 +255,11 @@ def clear_example_data(user: User, via: Optional[str] = None) -> Dict[str, Any]:
         config_type="findings",
         config_key=SAMPLE_DATA_SOURCE,
         action="delete",
-        old_value={"findings": result["findings"], "cases": result["cases"]},
+        old_value={
+            "findings": result["findings"],
+            "cases": result["cases"],
+            "memory": result["swept"],
+        },
         new_value=None,
         change_reason=f"Sample alerts cleared via {via or 'API'}",
         via=via,
@@ -259,4 +269,6 @@ def clear_example_data(user: User, via: Optional[str] = None) -> Dict[str, Any]:
         "cases_deleted": result["cases"],
         "restricted_cases_kept": result["kept"],
         "example_site_cleared": clear_example(user.username, via=via),
+        "memory_deleted": result["swept"],
+        "learned_deleted": sum(result["swept"].values()),
     }

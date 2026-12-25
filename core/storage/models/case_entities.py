@@ -513,6 +513,25 @@ class CaseIndicatorConfirmation(Base):
     )
 
 
+class OpenCTISighting(Base):
+    """The sighting Vigil keeps in OpenCTI for one confirmed indicator (#7247):
+    what it last wrote, as which organization, and the last attempt's error kind.
+    Written only by ``core/cases/opencti_sightings.py``."""
+
+    __tablename__ = "opencti_sightings"
+
+    stix_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    organization: Mapped[str] = mapped_column(String(255), nullable=False)
+    sighting_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # As figures() answered them when written; compared as stored.
+    count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    first_seen: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    last_seen: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    written_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # A kind_of() kind, "missing" or "unrecorded"; null when the last attempt took.
+    error: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+
+
 class CaseTask(Base):
     """
     Case Task - Tasks and sub-tasks for case investigations.

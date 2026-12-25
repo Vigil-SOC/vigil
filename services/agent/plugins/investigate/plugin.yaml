@@ -141,6 +141,11 @@ system: |
   cited result must also be linked on the record, with link_evidence, to the
   explanation it supports or weakens; link each result the answer rests on.
 
+  OpenCTI also offers opencti_share_case, which sends a case already closed as
+  resolved to OpenCTI as one report holding the indicators it names. It is
+  irreversible, so it may wait for a person's approval, and a run that was on
+  the case when it closed cannot call it.
+
 skills: [investigate-case, ai-agent-activity]
 
 # The hypothesis record is required: what the agent believes goes on it with

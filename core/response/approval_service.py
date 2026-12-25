@@ -94,6 +94,9 @@ FIX_TOOL_BEFORE = "read_failing_controls"
 CONTAINMENT_TYPES = frozenset(DONE_STATE)
 # execution_result.state while the call is out: claimed, so it runs once.
 RUNNING = "running"
+# execution_result.state of an act on practice data, recorded and not run (#7216).
+PRACTICE = "practice"
+PRACTICE_WORDS = "not carried out: practice data"
 # A claim this old outlived its process: the row may be approved again.
 _STALE_RUN = timedelta(minutes=15)
 # Failed-step items (#7013): a release owed this long, and an act the tool never
@@ -1297,7 +1300,10 @@ class ApprovalService:
                         operator_text=reason,
                         via=via,
                     )
-                    if row.action_type in CONTAINMENT_TYPES:
+                    if practice_action(_row_to_pending(row), session):
+                        # Stamped as decided: the SQL test reads it (#7216).
+                        row.parameters = {**(row.parameters or {}), "practice": True}
+                    elif row.action_type in CONTAINMENT_TYPES:
                         from core.response.reversals import write_reversal_note
 
                         # A person's rejection is remembered and holds the target (#5273).
@@ -1433,6 +1439,21 @@ class ApprovalService:
         except SQLAlchemyError as e:
             logger.error("DB error marking action %s executed: %s", action_id, e)
             return None
+
+    def mark_practice(self, action_id: str, result: Dict) -> Optional[PendingAction]:
+        """End an approved act on practice data as accepted, nothing run (#7216):
+        ``result`` says what Vigil would have run. Accepted keeps it out of every
+        confirm, re-check, review and undo sweep, which read executed rows."""
+        db = get_db_manager()
+        with db.session_scope() as session:
+            row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+            if row is None or row.status != ActionStatus.APPROVED.value:
+                return None
+            row.status = ActionStatus.ACCEPTED.value
+            row.executed_at = utcnow()
+            row.execution_result = {**result, "state": PRACTICE}
+            session.flush()
+            return _row_to_pending(row)
 
     def mark_failed(
         self,
@@ -2228,6 +2249,25 @@ def case_ids_for(action: PendingAction) -> List[str]:
     """One action's cases, resolved as ``needs_you`` resolves them."""
     lookups = _case_lookups([action])
     return _case_ids_for_action(action, *lookups[:3])
+
+
+def practice_action(action: PendingAction, session: Any = None) -> bool:
+    """Whether ``action`` is on practice data (#7216): decided as any act, never
+    carried out, and its decision teaches nothing. Reads in ``session`` when given."""
+    from core.ingestion.sample_alerts import is_practice_action
+
+    scope = (
+        nullcontext(session)
+        if session is not None
+        else get_db_manager().session_scope()
+    )
+    params = action.parameters if isinstance(action.parameters, dict) else {}
+    run_id = action.workflow_run_id or _text_id(params.get("run_id"))
+    with scope as session:
+        runs, investigations, evidence_cases = _case_lookups([action], session)[:3]
+        cases = _case_ids_for_action(action, runs, investigations, evidence_cases)
+        run = session.get(WorkflowRun, run_id) if run_id else None
+        return is_practice_action(session, cases, run.trigger_context if run else None)
 
 
 def on_case(actions: List[PendingAction], case_id: str) -> List[PendingAction]:

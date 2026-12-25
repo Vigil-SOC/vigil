@@ -2,7 +2,8 @@
 
 Observable, indicator and entity lookups over the GraphQL API, and the TAXII 2.1
 collections the threat feed poller pulls into threat_indicators. With ``write_as``
-set, a person may send a closed case to OpenCTI as one report (#6959).
+set, a person may send a closed case to OpenCTI as one report (#6959), and each
+confirmed indicator's sighting is kept equal to Vigil's totals (#7247).
 """
 
 from typing import Any, Dict, Optional
@@ -68,7 +69,9 @@ OPENCTI = register_descriptor(
                     "From your OpenCTI profile. The user's role needs Access knowledge "
                     "(KNOWLEDGE) and Allow token usage (APIACCESS_USETOKEN); add Access "
                     "connectors (MODULES) to show the ingest backlog. With Write As set, the "
-                    "role also needs Create / Update knowledge (KNOWLEDGE_KNUPDATE)."
+                    "role also needs Create / Update knowledge (KNOWLEDGE_KNUPDATE), and Delete "
+                    "knowledge (KNOWLEDGE_KNUPDATE_KNDELETE) to remove a sighting Vigil "
+                    "wrote once its count falls to zero."
                 ),
             ),
             # Unset verifies: skipping it sends the API token to whoever answers.
@@ -102,7 +105,8 @@ OPENCTI = register_descriptor(
                 label="Write As (Organization)",
                 placeholder="Vigil SOC",
                 help=(
-                    "The OpenCTI organization reports Vigil sends are created by; "
+                    "The OpenCTI organization Vigil writes as: the reports it sends and "
+                    "the sightings of indicators confirmed on cases are created by it. "
                     "Vigil creates it if missing. Leave blank and Vigil never writes."
                 ),
             ),
@@ -113,8 +117,9 @@ OPENCTI = register_descriptor(
             "Lookups in OpenCTI: observables and their indicators, threat actors, "
             "intrusion sets, malware, attack patterns and the relationships "
             "between them. Optionally pulls TAXII collections into Vigil's "
-            "indicator feed. With Write As set, a closed case can be sent as "
-            "one report; blank, Vigil never writes."
+            "indicator feed. With Write As set, Vigil also writes: a closed case "
+            "can be sent as one report, and each indicator confirmed as seen on a "
+            "case gets a sighting with Vigil's count. Blank, Vigil never writes."
         ),
         functionality_type="Data Enrichment",
         docs_url="https://docs.opencti.io/latest/reference/api/",

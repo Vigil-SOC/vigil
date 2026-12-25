@@ -479,6 +479,8 @@ class SampleAlertsStatus(BaseModel):
     kinds: List[SampleKind] = []
     # site.applied holds Vigil's example site (revision example:<kind>).
     example_site: Optional[SampleKind] = None
+    # Memory rows practice wrote, which a clear removes (epic #7196).
+    learned: int = 0
 
 
 class SampleAlertsLoaded(SampleAlertsStatus):
@@ -494,6 +496,9 @@ class SampleAlertsCleared(BaseModel):
     restricted_cases_kept: int = 0
     # site.applied held an example site and was cleared.
     example_site_cleared: bool = False
+    # Memory rows practice wrote, removed, by table, and their total.
+    memory_deleted: Dict[str, int] = {}
+    learned_deleted: int = 0
 
 
 # Clearing deletes the cases that held only sample alerts.
@@ -542,8 +547,8 @@ async def load_sample_alerts(
 async def clear_sample_alerts(
     current_user: User = Depends(get_current_user),
 ):
-    """Delete the sample alerts and the cases that held only them, and the
-    example site when it is the one applied."""
+    """Delete the sample alerts and the cases that held only them, what
+    practice wrote to memory, and the example site when it is the one applied."""
     try:
         return SampleAlertsCleared(
             **await run_in_threadpool(clear_example_data, current_user)

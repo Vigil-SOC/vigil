@@ -30,6 +30,24 @@ function Figures({ item, restricted }: { item: Item; restricted: boolean }) {
   )
 }
 
+/** Whether Vigil's sighting is in OpenCTI. Sent only while Vigil writes there (Write As set). */
+function Sighting({ item }: { item: Item }) {
+  const s = item.sighting
+  if (!s) return null
+  if (s.state === 'not_written') {
+    return <div className="side-meta" style={{ color: 'var(--high)' }}>Sighting not written to OpenCTI: {s.reason}</div>
+  }
+  return (
+    <div className="side-meta">
+      {s.state === 'written' ? (
+        <>Sighting in OpenCTI: count {s.count ?? 0} · written <UtcTime at={s.written_at} utc /></>
+      ) : (
+        'Sighting not yet written to OpenCTI'
+      )}
+    </div>
+  )
+}
+
 /** The OpenCTI indicators a case matched, each with an unticked "really seen" box.
  *  On the case page and in the close dialog; renders nothing when the case matched none.
  *  A tick is its own act, written at once: closing the case confirms nothing. */
@@ -104,6 +122,7 @@ export function FeedIndicators({ caseId, variant, onWritten, refresh = 0 }: {
               {[(i.indicator_type || '').toUpperCase(), 'OpenCTI', i.offered ? '' : 'No longer matched on this case', i.confirmed ? `Confirmed by ${i.confirmed_by}${i.confirmed_by_kind === 'agent' ? ' (agent)' : ''}` : ''].filter(Boolean).join(' · ')}
             </div>
             <Figures item={i} restricted={!!data?.restricted} />
+            <Sighting item={i} />
           </li>
         ))}
       </ul>

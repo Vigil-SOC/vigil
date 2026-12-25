@@ -3974,6 +3974,8 @@ export const authApi = {
   /** Records on the account that its person closed the setup guide, so the console does not open it by itself again. */
   markSetupGuideSeen: (userId?: string) =>
     api.post<void>('/auth/me/setup-guide-seen', userId ? { user_id: userId } : undefined),
+  /** The screen `/` sends this account to; null follows the console's rule. */
+  setLandingScreen: (body: Schema<'LandingScreenRequest'>) => api.put<void>('/auth/me/landing-screen', body),
 }
 
 // Confirm it's you: opens the window the privileged changes read.
