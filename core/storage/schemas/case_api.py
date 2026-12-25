@@ -634,6 +634,17 @@ class IndicatorFigures(BaseModel):
     no_time: int
 
 
+class IndicatorSighting(BaseModel):
+    """Whether Vigil's sighting of the indicator is in OpenCTI (core/cases/opencti_sightings.py)."""
+
+    state: Literal["written", "not_written", "pending"]
+    # written: the count last written, and when.
+    count: Optional[int] = None
+    written_at: Optional[str] = None
+    # not_written: why, in plain words.
+    reason: Optional[str] = None
+
+
 class CaseIndicatorConfirmationItem(BaseModel):
     stix_id: str
     source: str
@@ -648,6 +659,8 @@ class CaseIndicatorConfirmationItem(BaseModel):
     confirmed_at: Optional[str] = None
     # Set only while confirmed.
     figures: Optional[IndicatorFigures] = None
+    # Set only while Vigil writes to OpenCTI (write_as) and there is something to say.
+    sighting: Optional[IndicatorSighting] = None
 
 
 class CaseIndicatorConfirmationsResponse(BaseModel):

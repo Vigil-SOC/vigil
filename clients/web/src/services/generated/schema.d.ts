@@ -15265,6 +15265,7 @@ export interface components {
             offered: boolean;
             /** Pattern */
             pattern?: string | null;
+            sighting?: components["schemas"]["IndicatorSighting"] | null;
             /** Source */
             source: string;
             /** Stix Id */
@@ -19112,6 +19113,23 @@ export interface components {
             last_seen?: string | null;
             /** No Time */
             no_time: number;
+        };
+        /**
+         * IndicatorSighting
+         * @description Whether Vigil's sighting of the indicator is in OpenCTI (core/cases/opencti_sightings.py).
+         */
+        IndicatorSighting: {
+            /** Count */
+            count?: number | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "written" | "not_written" | "pending";
+            /** Written At */
+            written_at?: string | null;
         };
         /**
          * IngestionJobStatus

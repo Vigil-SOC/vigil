@@ -4871,6 +4871,46 @@
   "nullable": true,
   "type": "character varying(50)"
  },
+ "column opencti_sightings.count": {
+  "default": null,
+  "nullable": true,
+  "type": "integer"
+ },
+ "column opencti_sightings.error": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(32)"
+ },
+ "column opencti_sightings.first_seen": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column opencti_sightings.last_seen": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column opencti_sightings.organization": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(255)"
+ },
+ "column opencti_sightings.sighting_id": {
+  "default": null,
+  "nullable": true,
+  "type": "character varying(255)"
+ },
+ "column opencti_sightings.stix_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(255)"
+ },
+ "column opencti_sightings.written_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
  "column principals.created_at": {
   "default": "now()",
   "nullable": false,
@@ -6538,6 +6578,7 @@
  "constraint oauth_pending.oauth_pending_code_hash_key": "UNIQUE (code_hash)",
  "constraint oauth_pending.oauth_pending_pkey": "PRIMARY KEY (request_hash)",
  "constraint oauth_pending.oauth_pending_user_id_fkey": "FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE",
+ "constraint opencti_sightings.opencti_sightings_pkey": "PRIMARY KEY (stix_id)",
  "constraint principals.principals_kind_check": "CHECK (((kind)::text = ANY ((ARRAY['person'::character varying, 'service_account'::character varying, 'agent'::character varying, 'system'::character varying])::text[])))",
  "constraint principals.principals_pkey": "PRIMARY KEY (principal_id)",
  "constraint roles.roles_name_key": "UNIQUE (name)",
@@ -7040,6 +7081,7 @@
  "index oauth_clients_pkey": "CREATE UNIQUE INDEX oauth_clients_pkey ON public.oauth_clients USING btree (client_id)",
  "index oauth_pending_code_hash_key": "CREATE UNIQUE INDEX oauth_pending_code_hash_key ON public.oauth_pending USING btree (code_hash)",
  "index oauth_pending_pkey": "CREATE UNIQUE INDEX oauth_pending_pkey ON public.oauth_pending USING btree (request_hash)",
+ "index opencti_sightings_pkey": "CREATE UNIQUE INDEX opencti_sightings_pkey ON public.opencti_sightings USING btree (stix_id)",
  "index principals_pkey": "CREATE UNIQUE INDEX principals_pkey ON public.principals USING btree (principal_id)",
  "index roles_name_key": "CREATE UNIQUE INDEX roles_name_key ON public.roles USING btree (name)",
  "index roles_pkey": "CREATE UNIQUE INDEX roles_pkey ON public.roles USING btree (role_id)",
@@ -9539,6 +9581,28 @@
   "sequence": null
  },
  "relation oauth_pending": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation opencti_sightings": {
   "acl": [
    "app:DELETE",
    "app:INSERT",
