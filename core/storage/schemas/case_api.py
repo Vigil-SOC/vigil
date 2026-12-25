@@ -455,6 +455,22 @@ class CaseJiraTicket(BaseModel):
     kept_open: Optional[CaseJiraKeptOpen] = None
 
 
+class CaseOpenCTIReport(BaseModel):
+    """The case's one OpenCTI report (#6959); ``url`` is set once OpenCTI answered."""
+
+    name: str
+    published: Optional[str] = None
+    url: Optional[str] = None
+
+
+class CaseOpenCTI(BaseModel):
+    """Whether Send to OpenCTI is offered (write_as set, the case closed as
+    resolved and not restricted), and the report once there is one."""
+
+    sendable: bool = False
+    report: Optional[CaseOpenCTIReport] = None
+
+
 class CaseKeepOpenResponse(BaseModel):
     success: bool
     # The issue keys whose resolution this answers.
@@ -493,6 +509,7 @@ class CaseDetailResponse(CaseSchema):
     carried_challenges: List[CarriedChallenge] = []
     # The case's Jira issues; empty when it has none.
     jira: list[CaseJiraTicket] = []
+    opencti: CaseOpenCTI = CaseOpenCTI()
 
 
 class CaseRuleCard(BaseModel):

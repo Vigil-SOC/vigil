@@ -174,11 +174,19 @@ def do_not_share(row: Optional[Dict[str, Any]] = None) -> List[str]:
     return [s for item in items for s in item.get("selectors") or []]
 
 
-def _listed(selectors: List[str], text: Any, ioc_type: Optional[str] = None) -> bool:
+def listed_keys(
+    selectors: List[str], text: Any, ioc_type: Optional[str] = None
+) -> List[str]:
+    """The Entity Keys of ``text`` the do-not-share list matches, so a refusal
+    can say which value it found."""
     from core.site import selector_matches
 
     keys = share_keys(text, ioc_type)
-    return any(selector_matches(s, k) for s in selectors for k in keys)
+    return [k for k in keys if any(selector_matches(s, k) for s in selectors)]
+
+
+def _listed(selectors: List[str], text: Any, ioc_type: Optional[str] = None) -> bool:
+    return bool(listed_keys(selectors, text, ioc_type))
 
 
 def withhold(
@@ -599,7 +607,7 @@ class CaseIOCService:
         return {f"{t}:{v}" for t, v in rows}
 
     def _export_rows(
-        self, case_id: str, session: Session
+        self, case_id: str, session: Session, selectors: Optional[List[str]] = None
     ) -> Tuple[List[Dict[str, Any]], int]:
         """Each recorded IOC as a plain row with its false-positive mark (any
         spelling or IP role), after the do-not-share list; and how many it left out."""
@@ -607,22 +615,25 @@ class CaseIOCService:
         marked = marked_keys(session, [case_id]).get(case_id, set())
         iso = lambda d: d.isoformat() if d else None  # noqa: E731
         return withhold(
-            {
-                "ioc_id": i.ioc_id,
-                "type": i.ioc_type,
-                "value": i.value,
-                "threat_level": i.threat_level,
-                "confidence": i.confidence,
-                "source": i.source,
-                "first_seen": iso(i.first_seen),
-                "last_seen": iso(i.last_seen),
-                "tags": i.tags,
-                "context": i.context,
-                "is_false_positive": mark_key(i.ioc_type, i.value) in marked,
-                "created_at": iso(i.created_at),
-                "updated_at": iso(i.updated_at),
-            }
-            for i in iocs
+            (
+                {
+                    "ioc_id": i.ioc_id,
+                    "type": i.ioc_type,
+                    "value": i.value,
+                    "threat_level": i.threat_level,
+                    "confidence": i.confidence,
+                    "source": i.source,
+                    "first_seen": iso(i.first_seen),
+                    "last_seen": iso(i.last_seen),
+                    "tags": i.tags,
+                    "context": i.context,
+                    "is_false_positive": mark_key(i.ioc_type, i.value) in marked,
+                    "created_at": iso(i.created_at),
+                    "updated_at": iso(i.updated_at),
+                }
+                for i in iocs
+            ),
+            selectors,
         )
 
     def export_iocs_json(

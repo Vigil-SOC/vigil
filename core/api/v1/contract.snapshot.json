@@ -2193,6 +2193,12 @@
             "title": "Notes",
             "type": "array"
           },
+          "opencti": {
+            "$ref": "#/components/schemas/CaseOpenCTI",
+            "default": {
+              "sendable": false
+            }
+          },
           "opened_from": {
             "anyOf": [
               {
@@ -3559,6 +3565,64 @@
           "critical_cases"
         ],
         "title": "CaseMetricsSummaryResponse",
+        "type": "object"
+      },
+      "CaseOpenCTI": {
+        "description": "Whether Send to OpenCTI is offered (write_as set, the case closed as\nresolved and not restricted), and the report once there is one.",
+        "properties": {
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseOpenCTIReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sendable": {
+            "default": false,
+            "title": "Sendable",
+            "type": "boolean"
+          }
+        },
+        "title": "CaseOpenCTI",
+        "type": "object"
+      },
+      "CaseOpenCTIReport": {
+        "description": "The case's one OpenCTI report (#6959); ``url`` is set once OpenCTI answered.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "published": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CaseOpenCTIReport",
         "type": "object"
       },
       "CaseOwner": {
@@ -7863,6 +7927,211 @@
           "reason"
         ],
         "title": "NeedsYouUnsettled",
+        "type": "object"
+      },
+      "OpenCTIListedValue": {
+        "description": "A do-not-share value found in the title or summary.",
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "value"
+        ],
+        "title": "OpenCTIListedValue",
+        "type": "object"
+      },
+      "OpenCTIReport": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "published": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "OpenCTIReport",
+        "type": "object"
+      },
+      "OpenCTIReviewRequest": {
+        "properties": {
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "OpenCTIReviewRequest",
+        "type": "object"
+      },
+      "OpenCTIReviewResponse": {
+        "properties": {
+          "default_marking": {
+            "default": "TLP:AMBER",
+            "title": "Default Marking",
+            "type": "string"
+          },
+          "listed": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/OpenCTIListedValue"
+            },
+            "title": "Listed",
+            "type": "array"
+          },
+          "markings": {
+            "default": [
+              "TLP:CLEAR",
+              "TLP:GREEN",
+              "TLP:AMBER",
+              "TLP:AMBER+STRICT",
+              "TLP:RED"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Markings",
+            "type": "array"
+          },
+          "offered_ioc_ids": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "title": "Offered Ioc Ids",
+            "type": "array"
+          },
+          "refused": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refused"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenCTIReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "withheld": {
+            "default": 0,
+            "title": "Withheld",
+            "type": "integer"
+          }
+        },
+        "title": "OpenCTIReviewResponse",
+        "type": "object"
+      },
+      "OpenCTISendRequest": {
+        "properties": {
+          "ioc_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Ioc Ids",
+            "type": "array"
+          },
+          "marking": {
+            "default": "TLP:AMBER",
+            "title": "Marking",
+            "type": "string"
+          },
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "OpenCTISendRequest",
+        "type": "object"
+      },
+      "OpenCTISendResponse": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "published": {
+            "title": "Published",
+            "type": "string"
+          },
+          "referenced": {
+            "title": "Referenced",
+            "type": "integer"
+          },
+          "report_id": {
+            "title": "Report Id",
+            "type": "string"
+          },
+          "sent": {
+            "title": "Sent",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "report_id",
+          "name",
+          "published",
+          "url",
+          "sent",
+          "referenced"
+        ],
+        "title": "OpenCTISendResponse",
         "type": "object"
       },
       "OutsideAnswer": {
@@ -14126,6 +14395,142 @@
         "summary": "Add Evidence",
         "tags": [
           "cases"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/export/opencti": {
+      "post": {
+        "operationId": "post_api_v1_cases_case_id_export_opencti",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenCTISendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenCTISendResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Send Case To Opencti",
+        "tags": [
+          "opencti-export"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/export/opencti/review": {
+      "post": {
+        "operationId": "post_api_v1_cases_case_id_export_opencti_review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenCTIReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenCTIReviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Review Opencti Send",
+        "tags": [
+          "opencti-export"
         ]
       }
     },

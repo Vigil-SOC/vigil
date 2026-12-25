@@ -550,6 +550,8 @@ export const ROUTE_PERMISSIONS: Record<string, readonly (readonly string[])[]> =
   "post /api/v1/cases/{case_id}/close": [["cases.close"], ["cases.read"], ["cases.write"]],
   "post /api/v1/cases/{case_id}/close/keep-open": [["cases.read"], ["cases.write"]],
   "post /api/v1/cases/{case_id}/evidence": [["cases.read"], ["cases.write"]],
+  "post /api/v1/cases/{case_id}/export/opencti": [["cases.export"], ["cases.read"]],
+  "post /api/v1/cases/{case_id}/export/opencti/review": [["cases.export"], ["cases.read"]],
   "post /api/v1/cases/{case_id}/findings/{finding_id}": [["cases.read"], ["cases.write"], ["findings.read"]],
   "post /api/v1/cases/{case_id}/iocs": [["cases.read"], ["cases.write"]],
   "post /api/v1/cases/{case_id}/iocs/bulk": [["cases.read"], ["cases.write"]],
