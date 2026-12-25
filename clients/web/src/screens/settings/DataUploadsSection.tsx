@@ -25,6 +25,7 @@ export default function DataUploadsSection({ notify }: SectionProps) {
       <div id="history-imports" className="data-anchor">
         <HistoryImportCard notify={notify} />
       </div>
+      <DemoDataClear notify={notify} />
       <SampleAlertsCard notify={notify} />
       <StreamsCard notify={notify} />
       <div id="kev" className="data-anchor">
@@ -33,7 +34,6 @@ export default function DataUploadsSection({ notify }: SectionProps) {
       <div id="rule-sources" className="data-anchor">
         <DetectionRulesPanel notify={notify} />
       </div>
-      <DemoDataClear notify={notify} />
       <SettingsCard title="Retention" desc="How long Vigil keeps the data you bring in.">
         <NotMeasured tip={RETENTION_NOTE} />
       </SettingsCard>

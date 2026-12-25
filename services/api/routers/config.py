@@ -22,7 +22,7 @@ from typing import (
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from sqlalchemy import exists, select, text
@@ -938,8 +938,11 @@ def build_setup_steps(
     tools_done: Optional[bool] = None,
     survey_shape: Optional[str] = None,
     survey_kept: bool = False,
+    route_out: bool = True,
 ) -> dict:
     """Five to seven setup steps from config that already exists. No ranking, no dismissal.
+
+    ``route_out`` False (the site has no route to the internet) leaves out notify: Slack and PagerDuty can't be reached.
 
     ``survey_shape`` (compose, helm or native) serves the Run the Deployment Survey step: the caller decides who sees it. It is optional work, never counted as readiness.
 
@@ -1026,6 +1029,8 @@ def build_setup_steps(
             "/settings?section=ai-config&tab=assignment",
         ),
     ]
+    if not route_out:
+        steps = [s for s in steps if s["id"] != "notify"]
     if skills_root_set:
         steps.append(
             _step(
@@ -1114,6 +1119,7 @@ async def get_setup_steps(
         # Any kept survey counts, an old one too: an upgrade does not reopen the step.
         survey_kept=survey_shape is not None
         and deployment_survey.stored(session) is not None,
+        route_out=_route_out(get_config_service().get_system_config(ROUTE_OUT_KEY)),
     )
     not_needed = set(
         _not_needed_ids(get_config_service().get_system_config(SETUP_NOT_NEEDED_KEY))
@@ -1198,6 +1204,101 @@ def put_setup_not_needed(
         logger.exception("setup not-needed steps were not saved")
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None
     return SetupNotNeeded(not_needed=ids)
+
+
+# Whether the site reaches the internet: a statement an admin makes, not a
+# probe. No row means it does, so an upgrade changes nothing.
+ROUTE_OUT_KEY = "site.route_out"
+ROUTE_OUT_LOCK = 48753
+
+
+def _route_out(raw: Any) -> bool:
+    return not (isinstance(raw, dict) and raw.get("route_out") is False)
+
+
+class RouteOut(BaseModel):
+    route_out: bool
+    # Who stated it and when; None while nobody has.
+    updated_by_name: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class RouteOutUpdate(BaseModel):
+    route_out: bool
+
+
+def _route_out_view(session: Session, row: Optional[SystemConfig]) -> RouteOut:
+    if row is None:
+        return RouteOut(route_out=True)
+    editor = row.updated_by and session.get(User, row.updated_by)
+    return RouteOut(
+        route_out=_route_out(row.value),
+        updated_by_name=(editor.full_name or editor.username) if editor else None,
+        updated_at=_iso_utc(row.updated_at),
+    )
+
+
+@router.get("/route-out", response_model=RouteOut, dependencies=_PLATFORM_READ)
+def get_route_out(session: UnitOfWorkSession):
+    """Whether the site has a route to the internet, and who said so when."""
+    return _route_out_view(
+        session,
+        session.query(SystemConfig).filter_by(key=ROUTE_OUT_KEY).one_or_none(),
+    )
+
+
+@router.put("/route-out", response_model=RouteOut, dependencies=_PLATFORM_WRITE)
+def put_route_out(
+    update: RouteOutUpdate,
+    current_user: User = Depends(get_current_active_user),
+):
+    """State whether the site has a route out. Same permission both ways: it
+    describes the site, it is not a security control."""
+    try:
+        with unit_of_work() as session:
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"), {"key": ROUTE_OUT_LOCK}
+            )
+            row = session.query(SystemConfig).filter_by(key=ROUTE_OUT_KEY).one_or_none()
+            raw = row.value if row is not None else None
+            if _route_out(raw) == update.route_out:
+                return _route_out_view(session, row)
+            payload = {"route_out": update.route_out}
+            if row is None:
+                row = SystemConfig(
+                    key=ROUTE_OUT_KEY,
+                    value=payload,
+                    description="Whether this site has a route to the internet",
+                    config_type="site",
+                    updated_by=str(current_user.user_id),
+                )
+                session.add(row)
+                action = "create"
+            else:
+                row.value = payload
+                row.updated_by = str(current_user.user_id)
+                action = "update"
+            _for_user(current_user)._create_audit_log(
+                session,
+                config_type="site",
+                config_key=ROUTE_OUT_KEY,
+                action=action,
+                old_value={"route_out": _route_out(raw)},
+                new_value=payload,
+                change_reason=(
+                    "site has a route out"
+                    if update.route_out
+                    else "site has no route out"
+                ),
+            )
+            session.flush()
+            session.refresh(row)  # the stored updated_at, not the in-memory one
+            return _route_out_view(session, row)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("route out was not saved")
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from None
 
 
 # The setup wizard's place, kept for the install rather than one browser, so a
@@ -2885,6 +2986,8 @@ class SiteZone(BaseModel):
     name: str
     selectors: list[str]
     description: Optional[str] = None
+    # Purdue level (#7206): "0" ... "5", "3.5" the industrial DMZ; None when not declared.
+    level: Optional[str] = None
     file: str
     line: int
     # The owners whose selectors overlap this zone's.
@@ -2969,6 +3072,8 @@ class SiteLink(BaseModel):
     to: str
     # A port, an admin-type service name, or "any".
     service: Union[int, str]
+    # False when people say the link should not be there (#7206); absent means expected.
+    expected: bool = True
     file: str
     line: int
 
@@ -3202,6 +3307,155 @@ def get_site_context(
     except Exception as exc:  # noqa: BLE001 - the answers still show, unlinked
         logger.error("site proposal answers not linked: %s", type(exc).__name__)
     return view
+
+
+# --- The Site map read (#7207) ------------------------------------------------
+
+
+class SiteMapCount(BaseModel):
+    """A number, or None with why it is not shown (never 0 for an unread count)."""
+
+    count: Optional[int] = None
+    # "not shown: needs cases.read", or "not read: ..." when the read failed.
+    not_shown: Optional[str] = None
+
+
+class SiteMapCounts(BaseModel):
+    open_cases: SiteMapCount
+    waiting_alerts: SiteMapCount
+    contained_machines: SiteMapCount
+
+
+class SiteMapCase(BaseModel):
+    case_id: str
+    title: str
+    priority: Optional[str] = None
+
+
+class SiteMapBlindSpot(BaseModel):
+    what: Optional[str] = None
+    file: Optional[str] = None
+    line: Optional[int] = None
+
+
+class SiteMapLineSource(BaseModel):
+    """One source's tally of a line over the window: no address, no machine name."""
+
+    source: str
+    days: int
+    connections: int
+    # The highest single day on each end, never a sum of days.
+    from_machines: int
+    to_machines: int
+    change: str
+    first_kept: Optional[str] = None
+    first_day: Optional[str] = None
+    other_ports: Optional[int] = None
+    first_seen: Optional[str] = None
+    last_seen: Optional[str] = None
+
+
+class SiteMapLine(BaseModel):
+    """One (from, to, service) line of the kept totals, as the Day 1 Report
+    classifies it, with the skip-level mark."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: str = Field(alias="from")
+    to: str
+    service: str
+    # declared (a crown jewel's administrators), expected, not_expected, undeclared
+    state: Literal["declared", "expected", "not_expected", "undeclared"]
+    admin: bool = False
+    direction_known: bool = True
+    sources: list[SiteMapLineSource] = Field(default_factory=list)
+    may_overlap: bool = False
+    change: Optional[str] = None
+    blind_spots: list[str] = Field(default_factory=list)
+    fails: Optional[bool] = None
+    why: Optional[str] = None
+    # A blocked connection: attempted, refused.
+    blocked: bool = False
+    # Ends more than one band apart, or crossing 3.5 without ending in it.
+    skips_level: bool = False
+
+
+class SiteMapZone(BaseModel):
+    name: str
+    # "0" ... "5", "3.5" the industrial DMZ; None when not declared.
+    level: Optional[str] = None
+    description: Optional[str] = None
+    file: Optional[str] = None
+    line: Optional[int] = None
+    owners: list[SiteOwnerRef] = Field(default_factory=list)
+    # Roles whose selectors overlap the zone's.
+    roles: list[str] = Field(default_factory=list)
+    crown_jewels: list[str] = Field(default_factory=list)
+    blind_spots: list[SiteMapBlindSpot] = Field(default_factory=list)
+    counts: SiteMapCounts
+    cases: list[SiteMapCase] = Field(default_factory=list)
+    cases_left_out: int = 0
+    alert_ids: list[str] = Field(default_factory=list)
+    alerts_left_out: int = 0
+    # Lines to or from a crown jewel in this zone, or its administrators.
+    jewel_links: list[SiteMapLine] = Field(default_factory=list)
+
+
+class SiteMapSourceDay(BaseModel):
+    day: str
+    # read, first_pass_only, not_read (with its reason), or no_read_yet
+    state: str
+    reason: Optional[str] = None
+
+
+class SiteMapSource(BaseModel):
+    source: str
+    read: int
+    of: int
+    first_pass_only: int
+    # Days not read in the window, by reason.
+    not_read: Dict[str, int] = Field(default_factory=dict)
+    by_day: list[SiteMapSourceDay] = Field(default_factory=list)
+
+
+class SiteMapWindow(BaseModel):
+    first: str
+    last: str
+    days: int
+    capped_from: Optional[int] = None
+    # Closed days the totals hold (at most 90), and the window choices from them.
+    kept_days: int
+    choices: list[int] = Field(default_factory=list)
+    last_read_at: Optional[str] = None
+
+
+class SiteMapResponse(BaseModel):
+    declared: bool
+    revision: Optional[str] = None
+    zones: list[SiteMapZone] = Field(default_factory=list)
+    links: list[SiteMapLine] = Field(default_factory=list)
+    blocked: list[SiteMapLine] = Field(default_factory=list)
+    # Lines to a crown jewel that declares no zone.
+    unzoned_jewel_links: list[SiteMapLine] = Field(default_factory=list)
+    window: Optional[SiteMapWindow] = None
+    sources: list[SiteMapSource] = Field(default_factory=list)
+    traffic_not_checked: Optional[str] = None
+    checked_at: str
+
+
+@router.get("/site/map", response_model=SiteMapResponse, dependencies=_PLATFORM_READ)
+def get_site_map(
+    days: int = Query(7, ge=1, le=90),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """What the Site map draws: each zone with its level, owners, roles, crown
+    jewels, blind spots and what is open in it (open cases, waiting alerts,
+    contained machines), and every line of the kept site traffic in the last
+    ``days`` closed days with its state and skip-level mark. A count the caller
+    may not read says so; it is never 0. Informs only."""
+    from services.api.site_map_read import site_map
+
+    return site_map(current_user.user_id, days)
 
 
 @router.get(

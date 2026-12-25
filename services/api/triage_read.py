@@ -26,6 +26,7 @@ from sqlalchemy import (
     cast,
     distinct,
     exists,
+    false,
     func,
     literal,
     null,
@@ -53,6 +54,7 @@ from core.findings.arrival_counts import (
 )
 from core.findings.source_evidence import project_finding_source_evidence_for_list
 from core.findings.source_link import resolve_source_link
+from core.site import zone_findings
 from core.storage.connection import get_db_manager
 from core.storage.models import (
     Case,
@@ -451,7 +453,13 @@ def _filtered(
     drawn: Optional[date] = None,
     by: Optional[str] = None,
     window: Window = None,
+    finding_ids: Optional[set[str]] = None,
 ):
+    if finding_ids is not None:
+        # A zone's alerts (#7207); an empty set keeps none.
+        query = query.filter(
+            rows.c.finding_id.in_(sorted(finding_ids)) if finding_ids else false()
+        )
     if by:
         query = query.filter(
             rows.c.kind == "detection", _dismissed_by(rows, by, window)
@@ -495,6 +503,7 @@ def _page_keys(
     drawn: Optional[date] = None,
     by: Optional[str] = None,
     window: Window = None,
+    finding_ids: Optional[set[str]] = None,
 ) -> tuple[list[RowKey], int]:
     """``(intake_id, finding_id, state)`` of the rows shown, in order, and how many rows match."""
     # The filters are equalities on the grouped columns, so the grouped counts
@@ -508,8 +517,8 @@ def _page_keys(
     ]
     matched = sum(n for _, n in matching)
     scoped = drawn is not None or bool(by)
-    if scoped:
-        # The sample and who dismissed it are not grouped columns, so count directly.
+    if scoped or finding_ids is not None:
+        # The sample, who dismissed it and the zone are not grouped columns, so count directly.
         matched = _filtered(
             session.query(func.count()).select_from(rows),
             rows,
@@ -519,6 +528,7 @@ def _page_keys(
             drawn,
             by,
             window,
+            finding_ids,
         ).scalar()
     if drawn is not None:
         # Few rows: one query, the unchecked dismissals first, then newest first.
@@ -537,6 +547,7 @@ def _page_keys(
                 drawn,
                 by,
                 window,
+                finding_ids,
             )
             .order_by(
                 unchecked.desc(),
@@ -566,6 +577,7 @@ def _page_keys(
             None,
             by,
             window,
+            finding_ids,
         ).order_by(rows.c.intake_id)
         if scoped or any(row_state == "queued" for row_state, _ in matching)
         else ()
@@ -620,6 +632,7 @@ def _page_keys(
                 None,
                 by,
                 window,
+                finding_ids,
             )
             .order_by(
                 rows.c.order_at.desc().nullslast(),
@@ -1201,6 +1214,7 @@ def _demo_triage(
     now: datetime,
     drawn: Optional[date] = None,
     by: Optional[str] = None,
+    finding_ids: Optional[set[str]] = None,
 ) -> dict:
     """One detection row per demo finding, in Overview's groups: dismissed, a linked case counts as launched, else not picked up.
 
@@ -1322,6 +1336,7 @@ def _demo_triage(
         and (not state or row["state"] == state)
         and (not source or row["source"] == source)
         and (not scoped or _demo_kept(row))
+        and (finding_ids is None or row["finding_id"] in finding_ids)
     ]
     queued = [row for row in selected if row["state"] == "queued"]
     queued.sort(
@@ -1524,6 +1539,7 @@ def triage_payload(
     range: str = "today",
     drawn: Optional[date] = None,
     by: Optional[str] = None,
+    zone: Optional[str] = None,
 ) -> dict:
     """Queued rows by ``rank_intake_row``, then decided rows newest first.
 
@@ -1536,6 +1552,10 @@ def triage_payload(
     day, whenever the alert arrived. ``by`` (``agents`` or ``people``) keeps the alerts
     now dismissed by them; the period then bounds when they were dismissed, not when
     they arrived. The strip and counts keep counting by arrival.
+
+    ``zone`` keeps the alerts whose finding the declared site places in that
+    zone (``core.site.place``, #7207), narrowing the rows as kind, source and
+    state do; ``core.site.UnknownZone`` when no zone has that name.
     """
     if now is None:
         now = utcnow()
@@ -1561,6 +1581,16 @@ def triage_payload(
             now=now,
             drawn=drawn,
             by=by,
+            finding_ids=(
+                None
+                if zone is None
+                else zone_findings(
+                    zone,
+                    lambda: [
+                        (f.get("finding_id"), f.get("entity_context")) for f in findings
+                    ],
+                )
+            ),
         )
     config = OrchestratorConfig()
     with get_db_manager().session_scope() as session:
@@ -1581,9 +1611,20 @@ def triage_payload(
                     DismissalSample.drawn_at >= start, DismissalSample.drawn_at < end
                 )
             )
+        scoped_rows = _rows(session, None, only) if scoped else rows
+        zone_ids = (
+            None
+            if zone is None
+            else zone_findings(
+                zone,
+                lambda: session.query(Finding.finding_id, Finding.entity_context)
+                .filter(Finding.finding_id.in_(select(scoped_rows.c.finding_id)))
+                .all(),
+            )
+        )
         keys, matched = _page_keys(
             session,
-            _rows(session, None, only) if scoped else rows,
+            scoped_rows,
             kind,
             source,
             state,
@@ -1593,6 +1634,7 @@ def triage_payload(
             drawn,
             by,
             window,
+            zone_ids,
         )
         shown, findings, workflows, case_ids = _load(session, keys)
         for fid, sample in _samples(session, set(findings)).items():

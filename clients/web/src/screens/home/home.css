@@ -705,6 +705,22 @@
   border-radius: 14px;
 }
 
+/* one offer: its button, and the one sentence saying what it does */
+.home-screen .home-notready-offer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+}
+
+.home-screen .home-notready-offer > .btn {
+  flex: 0 0 auto;
+}
+
+.home-screen .home-notready-offer > p {
+  flex: 1 1 200px;
+}
+
 .home-screen .home-notready-actions {
   display: flex;
   flex-wrap: wrap;

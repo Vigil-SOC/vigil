@@ -705,6 +705,11 @@ export const DEMO_MODE_CHANGED = 'vigil:demo-mode-changed'
 /** Tells the shell's demo banner to re-read, e.g. after demo data is turned off. */
 export const notifyDemoModeChanged = () => window.dispatchEvent(new Event(DEMO_MODE_CHANGED))
 
+export const EXAMPLE_CHANGED = 'vigil:example-changed'
+
+/** Tells the shell's example banner to re-read, after the example is loaded or cleared. */
+export const notifyExampleChanged = () => window.dispatchEvent(new Event(EXAMPLE_CHANGED))
+
 export function useCeiling() {
   const [ceiling, setCeiling] = useState<Ceiling | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')

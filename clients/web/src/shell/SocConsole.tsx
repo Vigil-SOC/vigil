@@ -31,6 +31,7 @@ import ConsoleTour, { type TourStopId } from './ConsoleTour'
 import { markConsoleTourSeen, readConsoleTourSeen } from './consoleTourSeen'
 import ErrorBoundary from './ErrorBoundary'
 import { ToastProvider } from './toast'
+import { ExampleBanner } from './ExampleBanner'
 import SignInWatch from './SignInWatch'
 import { useDesktopNotifications } from './useDesktopNotifications'
 import { useNavPrefs, writeNavPrefs } from './navPrefs'
@@ -58,6 +59,7 @@ import {
 import SettingsScreen from '../screens/settings/SettingsScreen'
 import { AUTONOMY_CHANGED, DEMO_MODE_CHANGED } from '../screens/settings/useSettings'
 import { ROUTABILITY_CHANGED } from '../screens/settings/routabilityChanged'
+import { ROUTE_OUT_CHANGED, useNoRouteOut } from '../shared/routeOut'
 import { openCasesText, refreshOpenCases, resetOpenCases, useOpenCases } from '../shared/openCases'
 import NotFoundScreen from '../screens/notfound/NotFoundScreen'
 import OverviewScreen from '../screens/overview/OverviewScreen'
@@ -111,6 +113,8 @@ const NAV_TOP_MAX = 600
 
 const setupTip = (left: number) =>
   `Finish setting up Vigil: ${left === 1 ? '1 step is' : `${left} steps are`} left. Opens the setup steps on Home.`
+
+const NO_ROUTE_TIP = 'No route out: an admin stated this site has no route to the internet'
 
 export default function SocConsole() {
   return (
@@ -251,6 +255,8 @@ function SocConsoleInner() {
     setTourIndex(0)
   }
   const [demoOn, setDemoOn] = useState(false)
+  // re-read on each screen change and after Settings changes it; a refused read shows nothing
+  const noRoute = useNoRouteOut(current)
   // the stored choice yields to a narrow window and to the open dock, without being rewritten
   const vertical = navPrefs.layout === 'vertical' && viewportWidth > NAV_TOP_MAX && !wallMode
   const navCollapseForced = chatOpen || viewportWidth < NAV_COLLAPSE_BELOW
@@ -411,9 +417,12 @@ function SocConsoleInner() {
     setSetupHidden(readSetupHidden())
     void read()
     window.addEventListener(SETUP_NOT_NEEDED_CHANGED, read)
+    // no route out leaves the notify step out
+    window.addEventListener(ROUTE_OUT_CHANGED, read)
     return () => {
       live = false
       window.removeEventListener(SETUP_NOT_NEEDED_CHANGED, read)
+      window.removeEventListener(ROUTE_OUT_CHANGED, read)
     }
   }, [current])
 
@@ -540,7 +549,7 @@ function SocConsoleInner() {
   // open. Home never folds; the vertical bar scrolls instead.
   const foldable = bar.map((item) => item[2]).filter((key) => key !== 'home').reverse()
   // On the top bar the status chip yields first, to its dot, never a cut-off sentence
-  const statusStep = status && !vertical ? 1 : 0
+  const statusStep = (status || noRoute) && !vertical ? 1 : 0
   const statusDot = statusStep === 1 && folded > 0
   const foldedKeys = new Set(vertical ? [] : foldable.slice(0, Math.max(0, folded - statusStep)))
   const barShown = bar.filter((item) => !foldedKeys.has(item[2]))
@@ -569,7 +578,7 @@ function SocConsoleInner() {
     const over = box.right - (window.innerWidth - 12)
     if (!vertical && over > 0) menu.style.left = `${-over}px`
   }, [moreOpen, vertical, folded])
-  const barKey = `${bar.map((item) => item[2]).join()}|${iconsOnly}|${status?.sentence ?? ''}`
+  const barKey = `${bar.map((item) => item[2]).join()}|${iconsOnly}|${status?.sentence ?? ''}|${noRoute}`
   // A width change can make room again: start over and refold. The window
   // can also change width while the wall hides the bar, so refold on return,
   // and a change to what the bar holds or the status says refolds too.
@@ -793,6 +802,17 @@ function SocConsoleInner() {
                 <span className="vg-status-text">{status.sentence}</span>
               </div>
             )}
+            {/* a stated fact beside the status, not a fault inside it */}
+            {noRoute && (
+              <div
+                className={`vg-status-chip vg-route-chip${statusDot ? ' is-dot' : ''}`}
+                aria-label={NO_ROUTE_TIP}
+                title={NO_ROUTE_TIP}
+              >
+                <Icon name="globe" size={13} />
+                <span className="vg-status-text">No route out</span>
+              </div>
+            )}
             {setupLeft !== null && setupLeft > 0 && (
               <Link
                 to={HOME_SETUP_HREF}
@@ -828,6 +848,8 @@ function SocConsoleInner() {
               The data on screen is demo data.
             </div>
           )}
+          {/* the server answers 409 while demo mode is on, so the two never show together */}
+          {!demoOn && <ExampleBanner screen={current} />}
           <main className="view" style={{ overflowY: viewFull ? 'hidden' : 'auto' }}>
             <div className="screen" style={viewFull ? { height: '100%' } : undefined}>
               {showHeading && (

@@ -535,10 +535,6 @@ export const casesApi = {
   answerChallenge: (id: string, data: Schema<'ChallengeAnswerRequest'>) =>
     api.post<Schema<'ChallengeAnswerResponse'>>(`/cases/${encodeURIComponent(id)}/challenge/answer`, data),
 
-  /** The runs a close of the case would stop now: the read the close itself makes. */
-  closeStops: (id: string) =>
-    api.get<Schema<'CaseCloseStopsResponse'>>(`/cases/${encodeURIComponent(id)}/close-stops`),
-
   /** The disposition block a close now would append. Read-only; not a reason. */
   closureDispositions: (id: string) =>
     api.get<Schema<'ClosureDispositionsResponse'>>(`/cases/${encodeURIComponent(id)}/closure-dispositions`),
@@ -559,6 +555,12 @@ export const casesApi = {
       source_case_id: sourceCaseId,
       merged_by: 'user',
     }),
+
+  /** What a send to OpenCTI would carry, and any do-not-share value in the title or summary (#6959). */
+  reviewOpenCTI: (id: string, data: Schema<'OpenCTIReviewRequest'>) =>
+    api.post<Schema<'OpenCTIReviewResponse'>>(`/v1/cases/${encodeURIComponent(id)}/export/opencti/review`, data),
+  sendOpenCTI: (id: string, data: Schema<'OpenCTISendRequest'>) =>
+    api.post<Schema<'OpenCTISendResponse'>>(`/v1/cases/${encodeURIComponent(id)}/export/opencti`, data, { timeout: 0 }),
 
   /** Exports the case to a Jira issue and returns the note to show; a refused export throws its error. */
   exportJira: async (id: string, projectKey: string): Promise<string> => {
@@ -957,6 +959,11 @@ export const configApi = {
   
   getDemoMode: () => api.get('/config/demo-mode'),
   setDemoMode: (enabled: boolean) => api.post('/config/demo-mode', { enabled }),
+  /** Whether the site has a route to the internet, as an admin stated it (platform.read). */
+  getRouteOut: () => coalesce('route-out', () => api.get<Schema<'RouteOut'>>('/config/route-out')),
+  putRouteOut: (routeOut: boolean) =>
+    // the answer changes Home's setup steps too, so a read already in flight is not reused
+    afterWrite('setup-steps', afterWrite('route-out', api.put<Schema<'RouteOut'>>('/config/route-out', { route_out: routeOut }))),
   getSetupSteps: () =>
     coalesce('setup-steps', () => api.get<Schema<'SetupStepsResponse'>>('/config/setup-steps')),
   /** Marks setup steps Not needed for the whole install, or brings them back (platform.write). */
@@ -1349,12 +1356,15 @@ export const ingestionApi = {
   getJob: (jobId: string) => api.get<IngestionJob>(`/ingest/jobs/${jobId}`),
   // a fixed set of example alerts, stored as findings the daemon triages
   sampleAlerts: () => api.get<SampleAlertsStatus>('/ingest/sample-alerts'),
-  loadSampleAlerts: () => api.post<SampleAlertsStatus>('/ingest/sample-alerts'),
+  loadSampleAlerts: (kind: SampleKind = 'office') =>
+    api.post<SampleAlertsLoaded>('/ingest/sample-alerts', undefined, { params: { kind } }),
   clearSampleAlerts: () => api.delete<SampleAlertsCleared>('/ingest/sample-alerts'),
 }
 
 export type ConnectedHistorySource = Schema<'ConnectedHistoryRequest'>['source']
 export type SampleAlertsStatus = Schema<'SampleAlertsStatus'>
+export type SampleAlertsLoaded = Schema<'SampleAlertsLoaded'>
+export type SampleKind = NonNullable<SampleAlertsStatus['example_site']>
 export type SampleAlertsCleared = Schema<'SampleAlertsCleared'>
 
 export interface BudgetSettings {
@@ -1521,6 +1531,8 @@ export interface AnalyticsPayload {
 }
 
 export const analyticsApi = {
+  /** GET /analytics/close-counts: agent closes held, and closes over open work, in the last 30 days (#7153). */
+  getCloseCounts: () => api.get<Schema<'CloseCountsResponse'>>('/analytics/close-counts'),
   getAnalytics: (timeRange: AnalyticsRange, signal?: AbortSignal) =>
     api.get<AnalyticsPayload>('/analytics', { params: { time_range: timeRange }, signal }),
   /** GET /analytics/agreement; the route returns an untyped dict, so the block is typed here. */
