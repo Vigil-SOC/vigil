@@ -371,6 +371,9 @@ class PersistentServerSession:
         self.mcp_session_id: Optional[str] = None
         # Digest of the saved settings it was started with (MCPClient._settings_digest).
         self.settings: Optional[str] = None
+        # Set when a POST carrying our session id got a 404: the server no longer
+        # knows the session and never handled the request (MCP session management).
+        self.session_lost = False
 
     @property
     def url(self) -> Optional[str]:
@@ -416,6 +419,15 @@ class PersistentServerSession:
         self.mcp_session_id = None
 
         async def note_session(response) -> None:
+            # Not the GET stream, nor an initialize POST (no session id yet).
+            request = response.request
+            if (
+                response.status_code == 404
+                and request.method == "POST"
+                and self.mcp_session_id
+                and request.headers.get("mcp-session-id") == self.mcp_session_id
+            ):
+                self.session_lost = True
             if sid := response.headers.get("mcp-session-id"):
                 self.mcp_session_id = sid
 
@@ -503,8 +515,25 @@ class PersistentServerSession:
             # Read now: a reconnect above has a new session id.
             _annotate_span(span, self.url, self.mcp_session_id)
             try:
-                with _current(span):
-                    result = await self.session.call_tool(tool_name, arguments)
+                self.session_lost = False
+                try:
+                    with _current(span):
+                        result = await self.session.call_tool(tool_name, arguments)
+                except Exception as e:
+                    if not self.session_lost:
+                        raise
+                    # 404 for our session: the tool never ran, so send it once
+                    # more on a new session. A second failure is raised as is.
+                    logger.warning(
+                        f"Session for {self.server_name} expired ({e}); reconnecting to retry {tool_name}"
+                    )
+                    if not await self._reconnect_internal():
+                        raise ConnectionError(
+                            f"Failed to connect to {self.server_name}"
+                        ) from e
+                    _annotate_span(span, self.url, self.mcp_session_id)
+                    with _current(span):
+                        result = await self.session.call_tool(tool_name, arguments)
 
                 # Convert result to dictionary
                 content_list = []
