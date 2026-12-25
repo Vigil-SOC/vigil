@@ -226,6 +226,13 @@ class ApprovalAttempt(BaseModel):
         default=None, description="When the attempt with no recorded answer started."
     )
     unanswered_by: Optional[str] = None
+    timed_out: bool = Field(
+        default=False,
+        description=(
+            "The attempt with no recorded answer timed out: the tool did not answer "
+            "within the act timeout, so it may have acted."
+        ),
+    )
 
 
 class ApprovalInForce(BaseModel):

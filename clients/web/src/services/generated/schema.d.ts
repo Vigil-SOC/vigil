@@ -13778,6 +13778,12 @@ export interface components {
              */
             started: boolean;
             /**
+             * Timed Out
+             * @description The attempt with no recorded answer timed out: the tool did not answer within the act timeout, so it may have acted.
+             * @default false
+             */
+            timed_out: boolean;
+            /**
              * Unanswered At
              * @description When the attempt with no recorded answer started.
              */

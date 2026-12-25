@@ -2079,7 +2079,8 @@ def list_approval_actions(
     ``attempt`` is null unless the row is a containment Vigil sends to a tool: then
     ``attempt.interrupted`` is true for an approved one with no recorded outcome 15
     minutes after it was set going (``started`` says whether a call may have reached
-    the tool; its outcome is unknown, not "approved and done").
+    the tool; its outcome is unknown, not "approved and done", and ``timed_out``
+    that the tool did not answer that call within the act timeout).
     ``confidence`` is the step score's value and ``step_score`` the score an
     investigation filed with its containment (band, lowest factor, what would
     raise it, factors); both are null on a row without one. ``review`` is how

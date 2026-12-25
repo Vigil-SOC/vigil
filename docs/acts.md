@@ -236,6 +236,15 @@ Vigil marks an approved act `running` before it calls the tool, and records the
 answer after. If the answer is never recorded (the backend stopped while the call
 was out, or the database refused the write) the act would say "Running" for good.
 
+A call the tool does not answer within the act timeout (30 seconds) is the same:
+the tool may have isolated the host or disabled the account, so Vigil records no
+outcome. The act stays approved with its running mark, which keeps `why:
+timed_out`, and reads Running, then Interrupted, like any lost answer; its
+`attempt.timed_out` is true and the case's history says the call timed out and
+its outcome is not known. This holds for a call a person approved and for one a
+run no person started made directly. A refusal, an error and a denial still read
+Failed, and so does an undo that times out: an undo is never sent again.
+
 An approved act that is not held and has no recorded outcome 15 minutes after it
 was set going reads **Interrupted**. "Set going" is the latest of its start, its
 release from a stop and its approval; a release does not restart the clock of an
@@ -245,7 +254,7 @@ the approval time, and is never stored: the status stays `approved`, no job mark
 anything, and acts already stuck read Interrupted with nothing to do. It is the
 `attempt` field of an approval (`GET /api/v1/approvals`, the single read and the
 agents' `list_approval_actions` and `get_approval_action`): `interrupted`,
-`started`, `set_going_at`, `unanswered_at`, `unanswered_by`. An undo, a drafted
+`started`, `set_going_at`, `unanswered_at`, `unanswered_by`, `timed_out`. An undo, a drafted
 fix, and a containment Vigil does not send (no tool, or a run's checkpoint,
 `carried_by` `nobody` or `run`) never read Interrupted.
 
