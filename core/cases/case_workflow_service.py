@@ -2,6 +2,7 @@
 
 import logging
 import secrets
+from datetime import datetime
 from typing import List, Optional
 
 from sqlalchemy import select
@@ -1400,4 +1401,50 @@ class CaseWorkflowService:
                     "findings_moved": moved_findings,
                 },
             )
-            return moved_findings
+        # After the commit, and never undoing it: each run the merge moved is told.
+        _tell_moved_runs(source_case_id, target_case_id, merged_by)
+        return moved_findings
+
+
+def _tell_moved_runs(source_case_id: str, target_case_id: str, merged_by: str) -> None:
+    """One ``note`` to each live run this merge moved onto the target (#7105). The
+    run carries on, on the target; a note that fails is logged, the merge stands."""
+    from core.agents.directives import enqueue_directive
+    from core.storage import case_merges as merges
+    from core.storage.models import WorkflowRun
+    from core.workflows.run_status import LIVE_RUN_STATUSES
+
+    try:
+        with unit_of_work() as session:
+            edges = merges.edges(session)
+            run_case = WorkflowRun.trigger_context["case_id"].astext
+            rows = session.query(
+                WorkflowRun.run_id, run_case, WorkflowRun.started_at
+            ).filter(
+                run_case.in_(
+                    {source_case_id} | merges.merged_into(edges, source_case_id)
+                ),
+                WorkflowRun.status.in_(list(LIVE_RUN_STATUSES)),
+                WorkflowRun.deleted_at.is_(None),
+            )
+            moved = []
+            for run_id, origin, started in rows:
+                hops, home = merges.follow(
+                    edges, origin, merges.naive(started) or datetime.min
+                )
+                if home == target_case_id and hops and hops[-1][0] == source_case_id:
+                    moved.append(run_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("runs moved by merging %s were not told", source_case_id)
+        return
+    note = (
+        f"Case {source_case_id} was merged into {target_case_id} by {merged_by}. "
+        f"Carry on: this run now works {target_case_id}, and a call naming "
+        f"{source_case_id} reaches {target_case_id}."
+    )
+    for run_id in moved:
+        try:
+            with unit_of_work() as session:
+                enqueue_directive(session, run_id, "note", note, "system")
+        except Exception:  # noqa: BLE001 — the merge stands either way
+            logger.exception("run %s was not told of the merge", run_id)

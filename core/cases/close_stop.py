@@ -22,6 +22,8 @@ from typing import Iterable, Optional
 from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
+from core.storage import case_merges as merges
+
 logger = logging.getLogger(__name__)
 
 _PENDING = "case_close_stops"
@@ -50,12 +52,34 @@ _PARENT = text(
     " AND payload->'parent'->>'run_id' IS NOT NULL LIMIT 1"
 )
 
-# Each case with a live run, and its oldest live run's start.
-_LIVE_CASES = text("""
-    SELECT trigger_context->>'case_id', min(started_at) FROM workflow_runs
+# Each live run's origin case and start; ``_live_cases`` takes them to their case.
+_LIVE_RUNS = text("""
+    SELECT trigger_context->>'case_id', started_at FROM workflow_runs
     WHERE status = ANY(:live) AND trigger_context->>'case_id' IS NOT NULL
-    GROUP BY 1
     """)
+
+
+def arrival(
+    edges: merges.Edges, origin: str, started: Optional[datetime]
+) -> tuple[str, datetime]:
+    """``(case, since)``: the case a run started on ``origin`` works now, a merge
+    followed (#7105), and since when: its start, or the merge that moved it there.
+    A close of that case from before then was not this run's."""
+    hops, home = merges.follow(edges, origin, merges.naive(started) or datetime.min)
+    return home, hops[-1][2] if hops else (merges.naive(started) or datetime.min)
+
+
+def _live_cases(session) -> dict[str, datetime]:
+    """Each case a live run works now, and when its earliest one arrived there."""
+    from core.workflows.run_status import LIVE_RUN_STATUSES
+
+    rows = session.execute(_LIVE_RUNS, {"live": list(LIVE_RUN_STATUSES)}).all()
+    edges = merges.edges(session) if rows else {}
+    live: dict[str, datetime] = {}
+    for origin, started in rows:
+        case_id, since = arrival(edges, origin, started)
+        live[case_id] = min(live.get(case_id, since), since)
+    return live
 
 
 def _closes(session, case_ids: Iterable[str]) -> dict[str, tuple]:
@@ -95,17 +119,19 @@ def _root(session, run_id: str) -> Optional[tuple[str, Optional[str], datetime]]
 
 
 def before_close(run_id: str) -> Optional[tuple[str, datetime]]:
-    """``(case id, close time)`` when this run started before its case's last
-    close, else None. Holds after a reopen: a new run passes, an old one doesn't."""
+    """``(case id, close time)`` when this run was on the case it works now (a
+    merge followed) before that case's last close, else None. Holds after a
+    reopen: a new run passes, an old one doesn't."""
     from core.storage.connection import get_db_session
 
     with get_db_session() as session:
         found = _root(session, run_id)
         if found is None or not found[1] or found[2] is None:
             return None
-        _, case_id, started_at = found
+        # The case it works now: a run a merge moved meets its new case's close.
+        case_id, since = arrival(merges.edges(session), found[1], found[2])
         close = _closes(session, [case_id]).get(case_id)
-    if close is None or not started_at < close[0]:
+    if close is None or not since < close[0]:
         return None
     return case_id, close[0]
 
@@ -216,15 +242,12 @@ def sweep() -> int:
     upgrade stops them as ``system`` and says so; later ones name the closer."""
     from core.audit.trail import in_use
     from core.storage.connection import get_db_session
-    from core.workflows.run_status import LIVE_RUN_STATUSES
 
     with get_db_session() as session:
         if not in_use(session):
             return 0
         first = not _first_sweep_done(session)
-        live = dict(
-            session.execute(_LIVE_CASES, {"live": list(LIVE_RUN_STATUSES)}).all()
-        )
+        live = _live_cases(session)
         closes = _closes(session, live)
     pending = []
     for case_id, (closed_at, run_id, principal, actor_text) in closes.items():

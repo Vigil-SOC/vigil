@@ -2104,7 +2104,8 @@ def direct_act_refusal(tool: str, run_id: Optional[str]) -> Optional[str]:
 
 
 def _run_case_priority(run_id: Optional[str]) -> Optional[str]:
-    """The priority of the case the run was started on; None (unrated) without one."""
+    """The priority of the case the run works now, a merge followed (#7105); None
+    (unrated) without one."""
     from core.cases.case_access import run_case_id
     from core.storage.models import Case
 

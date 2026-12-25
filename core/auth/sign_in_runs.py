@@ -42,16 +42,38 @@ def live_runs(sign_in_ids: Iterable[str]) -> dict[str, str]:
 
 
 def case_runs(case_id: str, before: Optional[datetime] = None) -> dict[str, str]:
-    """As ``live_runs``, for the runs filed under this case, minus the ones already
+    """As ``live_runs``, for the runs working this case, minus the ones already
     asked to stop (an ``abort`` directive is queued; ``escalate_overdue`` makes sure).
-    ``before``: only runs started earlier (naive UTC), with their child runs.
+    A run a merge moved here from a case merged into this one is this case's
+    (#7105), by ``case_merges.follow``.
+    ``before``: only runs on this case earlier (naive UTC): started, or moved here
+    by a merge (``close_stop.arrival``). Their child runs with them.
     """
-    seed = "trigger_context->>'case_id' = :case_id AND "
-    params: dict = {"case_id": case_id}
-    if before is not None:
-        seed += "started_at < :before AND "
-        params["before"] = before
-    runs = _tree(seed, params)
+    from core.cases.close_stop import arrival
+    from core.storage import case_merges as merges
+    from core.storage.connection import get_db_session
+
+    with get_db_session() as session:
+        edges = merges.edges(session)
+        rows = session.execute(
+            text(
+                "SELECT CAST(run_id AS text), trigger_context->>'case_id', started_at"
+                " FROM workflow_runs WHERE trigger_context->>'case_id' = ANY(:ids)"
+                " AND status = ANY(:live)"
+            ),
+            {
+                "ids": [case_id, *merges.merged_into(edges, case_id)],
+                "live": list(LIVE_RUN_STATUSES),
+            },
+        ).all()
+    roots = []
+    for run_id, origin, started in rows:
+        home, since = arrival(edges, origin, started)
+        if home == case_id and (before is None or since < before):
+            roots.append(run_id)
+    if not roots:
+        return {}
+    runs = _tree("CAST(run_id AS text) = ANY(:roots) AND ", {"roots": roots})
     if not runs:
         return runs
     from core.storage.connection import get_db_session

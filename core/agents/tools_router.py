@@ -38,7 +38,7 @@ from core.auth import sign_ins, tool_principal
 from core.auth.permissions import permission_refusal
 from core.auth.principals import SYSTEM_PRINCIPAL_ID
 from core.auth.tool_principal import SYSTEM_UNDO, Claims
-from core.cases.case_access import lost_reader
+from core.cases.case_access import lost_reader, run_case
 from core.deps import provide_mcp_registry
 from core.exceptions import CaseClosed
 from core.integrations import bindings
@@ -593,6 +593,40 @@ def _outcome(claims: Claims, tool: str, args: Dict[str, Any], outcome: str) -> N
         logger.exception("tool %s outcome was not recorded", tool)
 
 
+def _case_key(key: str) -> bool:
+    return key in ("case_id", "case_ids") or key.endswith(("_case_id", "_case_ids"))
+
+
+def _moved_case_args(run_id: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    """A run a merge moved that names a case it was moved from gets the case it
+    works now (#7105), to read or to write. Any other case it names is untouched."""
+    if not any(_case_key(key) for key in args):
+        return args
+    from core.storage.unit_of_work import unit_of_work
+
+    try:
+        with unit_of_work() as session:
+            found = run_case(session, run_id)
+    except Exception:  # noqa: BLE001 — unread: the call goes as the model made it
+        logger.exception("could not read the case of run %s", run_id)
+        return args
+    if found is None or not found.hops:
+        return args
+    gone = set(found.moved_from)
+
+    def swap(value: Any) -> Any:
+        return found.current if isinstance(value, str) and value in gone else value
+
+    return {
+        key: (
+            ([swap(one) for one in value] if isinstance(value, list) else swap(value))
+            if _case_key(key)
+            else value
+        )
+        for key, value in args.items()
+    }
+
+
 # Backend tools first, then the MCP servers. One ceiling governs both, so a tool
 # does not get a second timeout by virtue of living on the other side.
 #
@@ -614,6 +648,10 @@ async def _run(
         SOURCE_SYSTEM if tool in MANIFEST else _source_system(tool, registry)
     )
     claims = current_claims()
+    # Before every check, so each reads the case the run works now. An approved
+    # row's carry-out runs the arguments it was approved with.
+    if claims is not None and claims.run_id and body.action_id is None:
+        raw = await asyncio.to_thread(_moved_case_args, claims.run_id, raw)
     # A tool bound as an emulator is held to the host list before anything
     # leaves; read past the cache, so a binding made elsewhere holds at once.
     emulator = await asyncio.to_thread(bindings.is_emulator, tool, fresh=True)

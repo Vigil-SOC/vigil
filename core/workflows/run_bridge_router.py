@@ -541,9 +541,9 @@ def _deliver(
     if update.outcome == "completed":
         step("proven", _mark_proven, run_id, run_service)
 
-    # The case the run was started from, so its report reaches the case rather than
-    # living only in the run row. One an operator deleted is not recreated.
-    origin = _origin_case(run_id, run_service)
+    # The case the run belongs to now (a merge followed), so its report reaches it
+    # rather than living only in the run row. One an operator deleted is not recreated.
+    origin = _current_case(run_id, run_service)
     try:
         gone = bool(origin) and _case_missing(origin)
     except (
@@ -658,7 +658,7 @@ def _deliver(
                 _process_handoff,
                 run_id,
                 handoff,
-                _origin_case(run_id, run_service),
+                _current_case(run_id, run_service),
                 start_rca,
                 run_service,
                 registry,
@@ -671,7 +671,7 @@ def _deliver(
     if update.summary and keys and not gone:
         resolved = resolve_cases(
             update.summary,
-            filed_cases(run_id, keys, _origin_case(run_id, run_service) or None),
+            filed_cases(run_id, keys, _current_case(run_id, run_service) or None),
         )
         if resolved != update.summary:
             run_service.set_result_summary(run_id, resolved)
@@ -736,7 +736,7 @@ def record_handoff(
     authorise_run(
         "run handoff", run_id, x_vigil_run_principal, authorization=authorization
     )
-    origin = _origin_case(run_id, run_service)
+    origin = _current_case(run_id, run_service)
     _process_handoff(
         run_id, handoff, origin, _source_is_hunt(run_id), run_service, registry
     )
@@ -758,7 +758,7 @@ def record_findings(
     authorise_run(
         "run findings", run_id, x_vigil_run_principal, authorization=authorization
     )
-    case_id = _origin_case(run_id, run_service)
+    case_id = _current_case(run_id, run_service)
     if case_id:
         _link_findings(case_id, run_id, cited.finding_ids)
 
@@ -913,10 +913,15 @@ def _root_cause_unserved(registry: Optional[MCPRegistry]) -> List[str]:
     return list(capabilities(registry, ROOT_CAUSE_CAPABILITIES)["unbound"])
 
 
-def _origin_case(run_id: str, run_service: WorkflowRunService) -> str:
-    run = run_service.get_run(run_id) or {}
-    case_id = (run.get("trigger_context") or {}).get("case_id")
-    return str(case_id) if case_id else ""
+def _current_case(run_id: str, run_service: WorkflowRunService) -> str:
+    """The case the run belongs to at this moment: the one it was started on, or the
+    one a merge moved it to (#7105). Read at each write, so a merge mid-run moves
+    what follows."""
+    from core.cases.case_access import run_case_id
+    from core.storage.unit_of_work import unit_of_work
+
+    with unit_of_work() as session:
+        return run_case_id(session, run_id) or ""
 
 
 # Appended rather than written over: a case accumulates what was done to it, and the
