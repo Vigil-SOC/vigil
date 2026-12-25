@@ -136,7 +136,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
   private nudged = false;
   private nudge: string | null = null;
   // A submit call that did not match the schema: the emission turn starts from its correction.
-  private refusedSubmit: { content: string; parsed: unknown; reason: string } | null = null;
+  private refusedSubmit: { content: string; parsed: unknown; reason: string; cut: Cut | undefined } | null = null;
   private readonly folder: Folder<Kinds>;
   // The install-wide personal-data setting, read once as the turn starts so every part of
   // its input is masked alike.
@@ -484,7 +484,8 @@ class Run<T, Kinds extends Record<string, unknown>> {
     if (held !== undefined && held.problems.length === 0) return this.done("completed", held.value as T, "the role answered");
     const reason = held === undefined ? "the response was not valid JSON" : refusalOf(held);
     this.rejected.push(`${reason}: ${call.args.slice(0, 400)}`);
-    this.refusedSubmit = { content: call.args, parsed, reason };
+    // The turn's cut rides along: emit() has no turn of its own to read it from.
+    this.refusedSubmit = { content: call.args, parsed, reason, cut: this.cut };
     return null;
   }
 
@@ -657,15 +658,17 @@ class Run<T, Kinds extends Record<string, unknown>> {
     // attempt, so they are re-rendered rather than written into the transcript.
     const refused = this.refusedSubmit;
     // A run the cap stopped answers over its open record, told what it spent and that searching is over.
-    let tail = refused === null ? EMIT_ASK : corrected(refused.content, refused.reason, refused.parsed === undefined && cutOff(refused.content));
+    let tail = refused === null ? EMIT_ASK : corrected(refused.content, refused.reason, stopOf(refused.cut, refused.content, refused.parsed));
     // The schema is shown masked; the answer is still held to the schema as written.
     const shown = mask(schema, this.personal);
 
     // The last attempt's emission when it parsed but missed the schema: a caller may keep what in it is sound.
     let rejectedValue: unknown;
-    let cut = false;
+    // Why the last attempt stopped short, when it did: the failed outcome's cause comes from it.
+    let cut: Cut | null = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       rejectedValue = undefined;
+      cut = null;
       const refusal = await this.harness.budget.beginCall();
       if (refusal !== null) return this.exhausted(refusal);
 
@@ -702,11 +705,17 @@ class Run<T, Kinds extends Record<string, unknown>> {
       // and asks for an answer just as long, so the ceiling is hit again. That is
       // what the ladder already exists for, so a cut-off emission folds and is
       // told what to do differently rather than shown itself.
-      cut = parsed === undefined && cutOff(turn.content);
-      if (cut) {
+      cut = stopOf(turn.cut, turn.content, parsed);
+      // A filter stop is not a length problem: no fold, no ask for shorter fields. Asked once more, plainly.
+      if (cut === "content_filter") {
+        this.rejected.push("the provider's content filter stopped the emission before it finished");
+        tail = corrected("", "", cut);
+        continue;
+      }
+      if (cut === "length") {
         const tighter = FOLD_LADDER[this.folds];
         this.rejected.push("the emission ran past the output ceiling and was cut off mid-JSON; asked again for a shorter answer");
-        tail = corrected("", "", true);
+        tail = corrected("", "", cut);
         if (tighter !== undefined) {
           this.tightened = tighter;
           this.folds += 1;
@@ -724,7 +733,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       this.rejected.push(called ? reason : `${reason}: ${turn.content.slice(0, 400)}`);
       // The rejected emission goes back as the assistant turn it was, or the model
       // is asked to correct something it cannot see.
-      tail = corrected(turn.content, reason, false);
+      tail = corrected(turn.content, reason, null);
     }
 
     const outcome = this.done("failed", null, `the role never emitted a valid answer: ${this.rejected.join(" | ")}`);
@@ -732,7 +741,7 @@ class Run<T, Kinds extends Record<string, unknown>> {
       ...outcome,
       emission_rejected: true,
       ...(rejectedValue === undefined ? {} : { rejected_value: rejectedValue }),
-      ...(cut ? { stop_cause: "output_truncated" as const } : {}),
+      ...(cut === null ? {} : { stop_cause: CUT_CAUSE[cut] }),
     };
   }
 
@@ -937,8 +946,11 @@ const EMIT_ASK = "Emit your answer now as JSON matching the schema.";
 // What an emission is told when it follows a failed one. The rejected body goes back as the
 // assistant turn it was, or the model is asked to correct something it cannot see. A cut-off
 // one is not pasted: that makes the retry's input larger and asks for an answer just as long.
-function corrected(body: string, reason: string, cut: boolean): string {
-  if (cut) {
+function corrected(body: string, reason: string, cut: Cut | null): string {
+  if (cut === "content_filter") {
+    return [EMIT_ASK, "Your previous emission was stopped by the provider's content filter before it finished."].join("\n\n");
+  }
+  if (cut === "length") {
     return [
       EMIT_ASK,
       "Your previous emission was cut off mid-JSON because it ran past the output ceiling.",
@@ -946,6 +958,13 @@ function corrected(body: string, reason: string, cut: boolean): string {
     ].join("\n\n");
   }
   return [EMIT_ASK, body, `That emission was rejected -- ${reason}. Emit a valid answer.`].join("\n\n");
+}
+
+// Why a structured answer that did not hold stopped short. The provider's word on a filter stop
+// wins; otherwise an unclosed JSON body is read as the output ceiling, as it always was.
+function stopOf(cut: Cut | undefined, content: string, parsed: unknown): Cut | null {
+  if (cut === "content_filter") return cut;
+  return parsed === undefined && cutOff(content) ? "length" : null;
 }
 
 // Not every throw is a turn that failed: an exhausted gateway cannot serve the next
