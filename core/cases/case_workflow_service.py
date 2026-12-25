@@ -1539,6 +1539,7 @@ class CaseWorkflowService:
         merged_by: str = "system",
         merger: Optional[User] = None,
         reopen_reason: Optional[str] = None,
+        source_threads: Optional[list] = None,
     ) -> Optional[int]:
         """Absorb ``source_case_id`` into ``target_case_id``.
 
@@ -1559,6 +1560,9 @@ class CaseWorkflowService:
         status edit's reopen does (#7104); ignored for an open one. A closed
         target merged away itself is refused (``CaseClosed`` naming where it
         went), reason or not: it is never reopened by a merge.
+
+        The source's Slack threads move to the target; ``source_threads``, when
+        given, is filled with the refs it had, for the notice after the commit.
 
         Runs in its own transaction — the whole merge must land or none of it,
         its trail entry included.
@@ -1720,6 +1724,12 @@ class CaseWorkflowService:
             with _moving("indicator confirmations"):
                 move_confirmations(session, source_case_id, target_case_id)
                 session.flush()
+            # Its Slack threads follow, whoever holds the case; Jira stays (#6942).
+            from core.cases import slack_thread
+
+            threads = slack_thread.move_threads(
+                session, source_case_id, target_case_id
+            )
 
             _carry_leftovers(session, source, target, owner, merged_activity)
 
@@ -1813,4 +1823,6 @@ class CaseWorkflowService:
             )
         # After the commit, so a run told of the merge finds it made (#7105).
         _tell_moved_runs(source_case_id, target_case_id, merged_by)
+        if source_threads is not None:
+            source_threads.extend(threads)
         return moved_findings

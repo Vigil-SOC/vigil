@@ -19,7 +19,7 @@ from dataclasses import asdict
 from datetime import date, datetime, timezone
 from typing import Dict, List, Literal, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -2150,6 +2150,7 @@ def keep_close_open(
 def merge_cases(
     case_id: str,
     data: MergeRequest,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
 ):
     """Merge source case into target case.
@@ -2169,13 +2170,19 @@ def merge_cases(
 
     # A missing case surfaces as NotFoundError, which the shared handler
     # renders as a 404 naming which of the two it was.
+    threads: List[str] = []
     moved_findings = CaseWorkflowService().merge_cases(
         case_id,
         data.source_case_id,
         current_user.username,
         current_user,
         reopen_reason=data.reopen_reason,
+        source_threads=threads,
     )
+    # After the commit, on the app's loop; a failure never reaches the merge.
+    from core.cases import slack_thread
+
+    background_tasks.add_task(slack_thread.announce_merge, threads, case_id)
 
     result_case = _for(current_user, data_service.get_case(case_id))
     return {
