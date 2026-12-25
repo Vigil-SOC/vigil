@@ -10,9 +10,9 @@ import { casesApi } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
 import { Icon } from '../../shared/icons'
 import { EmptyState } from '../../shared/ui'
-import { OwnerFix, PersonPicker, isOwnerNotCurrent } from '../../shared/people'
+import { NOT_CURRENT, OwnerFix, PersonPicker, isOwnerNotCurrent } from '../../shared/people'
 import { useAuth } from '../../contexts/AuthContext'
-import { errorDetail } from './caseFormat'
+import { errorDetail, refusedText } from './caseFormat'
 import { ClosedRefusal, refusedBy, type Refused } from './ClosedRefusal'
 import type { Phase } from './useCases'
 
@@ -96,6 +96,10 @@ function MiniLoading({ title, icon = 'info', table = false }: { title: string; i
   return <EmptyState loading compact table={table} icon={icon} title={title} />
 }
 
+/** The one line a case card shows when the person may read it but not change it. */
+export const EDIT_ACCESS = 'Changing this needs access to edit cases.'
+const ReadOnly = () => <p className="muted">{EDIT_ACCESS}</p>
+
 function AddBtn({ on, onClick }: { on: boolean; onClick: () => void }) {
   return (
     <button className="btn ghost icon" title={on ? 'Cancel' : 'Add'} onClick={onClick}>
@@ -115,6 +119,8 @@ export function EvidenceCard({ caseId, title = 'Evidence', onWritten }: { caseId
   const [form, setForm] = useState({ name: '', evidence_type: 'file', description: '', file_path: '' })
   const [writeError, setWriteError] = useState<string | null>(null)
   const [refused, setRefused] = useState<Refused | null>(null)
+  const { can, refreshUser } = useAuth()
+  const canAdd = can('post /api/cases/{case_id}/evidence')
   const items = data || []
 
   const submit = async () => {
@@ -131,7 +137,7 @@ export function EvidenceCard({ caseId, title = 'Evidence', onWritten }: { caseId
     } catch (e) {
       const shut = refusedBy(e)
       if (shut) setRefused(shut)
-      else setWriteError(errorDetail(e, 'Couldn’t add the evidence'))
+      else setWriteError(refusedText(e, 'Couldn’t add the evidence', refreshUser))
       return
     }
     setForm({ name: '', evidence_type: 'file', description: '', file_path: '' })
@@ -144,9 +150,10 @@ export function EvidenceCard({ caseId, title = 'Evidence', onWritten }: { caseId
     <SectionCard
       title={title}
       count={phase === 'ready' ? `${items.length} item${items.length === 1 ? '' : 's'}` : undefined}
-      action={<AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
+      action={canAdd && <AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
     >
-      {adding && (
+      {!canAdd && <ReadOnly />}
+      {canAdd && adding && (
         <div className="py-3 grid grid-cols-1 gap-2.5">
           <input className={inputCls} placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           <select className={inputCls} value={form.evidence_type} onChange={(e) => setForm({ ...form, evidence_type: e.target.value })}>
@@ -161,7 +168,7 @@ export function EvidenceCard({ caseId, title = 'Evidence', onWritten }: { caseId
       {writeError && <p role="alert" className="text-crit">{writeError}</p>}
       {phase === 'loading' && <MiniLoading icon="doc" title="Loading evidence…" />}
       {phase === 'error' && <p className="muted">Couldn’t load evidence: {error}</p>}
-      {phase === 'ready' && items.length === 0 && <MiniEmpty icon="doc" title="No evidence attached" body="Add screenshots, URLs, logs, or files that support this case." />}
+      {phase === 'ready' && items.length === 0 && <MiniEmpty icon="doc" title="No evidence attached" body={canAdd ? 'Add screenshots, URLs, logs, or files that support this case.' : undefined} />}
       {items.length > 0 && (
         <ul className="side-rows">
           {items.map((e) => {
@@ -194,7 +201,9 @@ export function useTasks(caseId: string) {
 const taskDone = (status?: string | null) => status === 'completed' || status === 'cancelled'
 
 export function TasksView({ caseId, resource: { data, phase, error, reload }, onWritten }: { caseId: string; resource: Resource<CaseTask[]>; onWritten?: () => void }) {
-  const canWrite = useAuth().hasPermission('cases.write')
+  const { can, refreshUser } = useAuth()
+  const canAdd = can('post /api/cases/{case_id}/tasks')
+  const canUpdate = can('put /api/cases/{case_id}/tasks/{task_id}')
   const [adding, setAdding] = useState(false)
   const [form, setForm] = useState({ title: '', priority: 'medium', assignee: '', due_date: '' })
   const [writeError, setWriteError] = useState<string | null>(null)
@@ -224,7 +233,7 @@ export function TasksView({ caseId, resource: { data, phase, error, reload }, on
       } else if (isOwnerNotCurrent(e) && update.status) {
         setFix({ taskId: t.task_id, owner: t.assignee || '', assignee: '' })
       } else {
-        setWriteError(errorDetail(e, fallback))
+        setWriteError(refusedText(e, fallback, refreshUser))
       }
       return
     }
@@ -250,7 +259,7 @@ export function TasksView({ caseId, resource: { data, phase, error, reload }, on
     } catch (e) {
       const shut = refusedBy(e)
       if (shut) setRefused({ ...shut, adding: true })
-      else setWriteError(errorDetail(e, 'Couldn’t add the task'))
+      else setWriteError(refusedText(e, 'Couldn’t add the task', refreshUser))
       return
     }
     setForm({ title: '', priority: 'medium', assignee: '', due_date: '' })
@@ -263,39 +272,46 @@ export function TasksView({ caseId, resource: { data, phase, error, reload }, on
     <SectionCard
       title="Tasks"
       count={phase === 'ready' ? `${done}/${tasks.length} done` : undefined}
-      action={<AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
+      action={canAdd && <AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
     >
       <div className="pt-2">
         <div className="h-1.5 bg-bg-3 rounded-full overflow-hidden">
           <div className="h-full bg-accent transition-all" style={{ width: `${pct}%` }} />
         </div>
       </div>
-      {adding && (
+      {canAdd && adding && (
         <div className="py-2 grid grid-cols-2 gap-2.5">
           <input className={`${inputCls} col-span-2`} placeholder="Task title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
           <select className={inputCls} value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>
             {['critical', 'high', 'medium', 'low'].map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
-          <PersonPicker label="Assignee" value={form.assignee} onSelect={(assignee) => setForm({ ...form, assignee })} disabled={!canWrite} />
+          <PersonPicker label="Assignee" value={form.assignee} onSelect={(assignee) => setForm({ ...form, assignee })} />
           <input className={inputCls} type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} />
           <button className="btn primary" onClick={submit}>Add task</button>
         </div>
       )}
       <div className="pt-2 flex flex-col gap-2.5">
         {refused && <ClosedRefusal refused={refused} again={refused.adding ? () => void submit() : undefined} onDismiss={() => setRefused(null)} />}
+        {!canUpdate && <ReadOnly />}
         {writeError && <p role="alert" className="text-crit">{writeError}</p>}
         {phase === 'loading' && <MiniLoading icon="note" title="Loading tasks…" />}
         {phase === 'error' && <p className="muted">Couldn’t load tasks: {error}</p>}
-        {phase === 'ready' && tasks.length === 0 && <MiniEmpty icon="note" title="No tasks yet" body="Add tasks to assign containment, validation, or follow-up work." />}
+        {phase === 'ready' && tasks.length === 0 && <MiniEmpty icon="note" title="No tasks yet" body={canAdd ? 'Add tasks to assign containment, validation, or follow-up work.' : undefined} />}
         {tasks.map((t) => {
           const isDone = taskDone(t.status)
           const overdue = t.due_date && !isDone && new Date(t.due_date).getTime() < Date.now()
           const fixing = fix && fix.taskId === t.task_id ? fix : null
           return (
             <div key={t.task_id ?? t.title} className="flex items-start gap-2.5">
-              <button className={`mt-[1px] text-tx-3 hover:text-accent${isDone ? ' opacity-60' : ''}`} onClick={() => toggle(t)} title={isDone ? 'Mark not done' : 'Mark done'}>
-                <Icon name={isDone ? 'lock' : 'note'} size={15} />
-              </button>
+              {canUpdate ? (
+                <button className={`mt-[1px] text-tx-3 hover:text-accent${isDone ? ' opacity-60' : ''}`} onClick={() => toggle(t)} title={isDone ? 'Mark not done' : 'Mark done'}>
+                  <Icon name={isDone ? 'lock' : 'note'} size={15} />
+                </button>
+              ) : (
+                <span className={`mt-[1px] text-tx-3${isDone ? ' opacity-60' : ''}`} title={isDone ? 'Done' : 'Not done'}>
+                  <Icon name={isDone ? 'lock' : 'note'} size={15} />
+                </span>
+              )}
               <div className="min-w-0 flex-1">
                 <div className={`flex items-center gap-2${isDone ? ' opacity-60' : ''}`}>
                   <span className={`text-[13px] ${isDone ? 'line-through text-tx-3' : 'text-tx'}`}>{t.title}</span>
@@ -303,20 +319,23 @@ export function TasksView({ caseId, resource: { data, phase, error, reload }, on
                 </div>
                 {t.description && <div className="text-xs text-tx-3 mt-[2px]">{t.description}</div>}
                 <div className="task-meta">
-                  <PersonPicker
-                    label={`Assignee of ${t.title}`}
-                    value={t.assignee || ''}
-                    state={t.owner_state}
-                    onSelect={(assignee) => {
-                      if (assignee !== (t.assignee || '')) void write(t, { assignee }, 'Couldn’t reassign the task')
-                    }}
-                    disabled={!canWrite}
-                    commitTyped
-                  />
+                  {canUpdate ? (
+                    <PersonPicker
+                      label={`Assignee of ${t.title}`}
+                      value={t.assignee || ''}
+                      state={t.owner_state}
+                      onSelect={(assignee) => {
+                        if (assignee !== (t.assignee || '')) void write(t, { assignee }, 'Couldn’t reassign the task')
+                      }}
+                      commitTyped
+                    />
+                  ) : (
+                    <span>{t.assignee ? (t.owner_state === 'not_current' ? `${t.assignee} · ${NOT_CURRENT}` : t.assignee) : 'Unassigned'}</span>
+                  )}
                   {t.due_date && <span className={overdue ? 'text-crit' : ''}>Due {fmtD(t.due_date)}</span>}
                 </div>
                 {fixing && (
-                  <OwnerFix owner={fixing.owner} canChange={canWrite}>
+                  <OwnerFix owner={fixing.owner} canChange={canUpdate}>
                     <div className="owner-fix-row">
                       <PersonPicker label="New assignee" value={fixing.assignee} onSelect={(assignee) => setFix({ ...fixing, assignee })} />
                       <button className="btn" onClick={() => void write(t, { ...toggleUpdate(t), assignee: fixing.assignee }, 'Couldn’t update the task')}>Save</button>
@@ -381,7 +400,7 @@ function buildTree(list: Comment[]): Comment[] {
   return roots
 }
 const SOURCE_NAMES: Record<string, string> = { jira: 'Jira', slack: 'Slack' }
-function CommentNode({ c, onReply }: { c: Comment; onReply: (id: string) => void }) {
+function CommentNode({ c, onReply }: { c: Comment; onReply?: (id: string) => void }) {
   return (
     <div>
       <div className="flex gap-2.5">
@@ -397,7 +416,7 @@ function CommentNode({ c, onReply }: { c: Comment; onReply: (id: string) => void
             {c.afterClose && <span className="after-close" title={`Added after the case closed at ${fmtDT(c.afterClose)}`}>After close</span>}
           </div>
           <div className="text-[13px] text-tx-2 whitespace-pre-wrap mt-[2px]">{c.content}</div>
-          {!c.parent_comment_id && (
+          {onReply && !c.parent_comment_id && (
             <button className="text-xs bg-transparent text-accent-2 mt-1 hover:underline" onClick={() => onReply(c.id)}>Reply</button>
           )}
         </div>
@@ -436,6 +455,8 @@ export function CommentsView({ caseId, resource: { data, phase, error, reload },
   const [replyTo, setReplyTo] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
   const [writeError, setWriteError] = useState<string | null>(null)
+  const { can, refreshUser } = useAuth()
+  const canPost = can('post /api/cases/{case_id}/comments')
   // newest thread first; collapsed view shows only the most recent one
   const tree = buildTree(data?.list || []).sort(
     (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime(),
@@ -449,7 +470,8 @@ export function CommentsView({ caseId, resource: { data, phase, error, reload },
     try {
       await casesApi.addComment(caseId, { content: text, ...(replyTo ? { parent_comment_id: Number(replyTo) } : {}) })
     } catch (e) {
-      setWriteError(errorDetail(e, 'Couldn’t post the comment'))
+      // what was typed stays in the box
+      setWriteError(refusedText(e, 'Couldn’t post the comment', refreshUser))
       return
     }
     setText('')
@@ -463,8 +485,8 @@ export function CommentsView({ caseId, resource: { data, phase, error, reload },
       <div className="pt-2 flex flex-col gap-4">
         {phase === 'loading' && <MiniLoading icon="note" title="Loading comments…" />}
         {phase === 'error' && <p className="muted">Couldn’t load comments: {error}</p>}
-        {phase === 'ready' && total === 0 && <MiniEmpty icon="note" title="No comments yet" body="Record what the team knows about this case, such as why activity is expected or who owns the asset." />}
-        {visible.map((c) => <CommentNode key={c.id} c={c} onReply={setReplyTo} />)}
+        {phase === 'ready' && total === 0 && <MiniEmpty icon="note" title="No comments yet" body={canPost ? 'Record what the team knows about this case, such as why activity is expected or who owns the asset.' : undefined} />}
+        {visible.map((c) => <CommentNode key={c.id} c={c} onReply={canPost ? setReplyTo : undefined} />)}
         {tree.length > 1 && (
           <button
             className="text-xs bg-transparent text-accent-2 hover:underline self-start"
@@ -473,7 +495,8 @@ export function CommentsView({ caseId, resource: { data, phase, error, reload },
             {showAll ? 'Show less' : `Show all ${tree.length} comments`}
           </button>
         )}
-        <div className="border-t border-line-soft pt-3">
+        {!canPost && <ReadOnly />}
+        {canPost && <div className="border-t border-line-soft pt-3">
           {replyTo && (
             <div className="text-xs text-tx-3 mb-1.5 flex items-center gap-2">
               Replying to a comment
@@ -492,7 +515,10 @@ export function CommentsView({ caseId, resource: { data, phase, error, reload },
             <button className="btn primary" onClick={submit}><Icon name="send" size={13} /> {replyTo ? 'Reply' : 'Post'}</button>
           </div>
           {writeError && <p role="alert" className="text-crit mt-1.5">{writeError}</p>}
-        </div>
+        </div>}
+        {!canPost && writeError && <p role="alert" className="text-crit">{writeError}</p>}
+        {/* what was typed before access went, to copy elsewhere */}
+        {!canPost && text.trim() && <p className="muted whitespace-pre-wrap select-text">Not posted: {text}</p>}
       </div>
     </SectionCard>
   )
@@ -523,7 +549,9 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
   const [form, setForm] = useState({ ioc_type: 'ip', value: '', context: '', source: '' })
   const [writeError, setWriteError] = useState<string | null>(null)
   const [refused, setRefused] = useState<(Refused & { adding?: boolean }) | null>(null)
-  const canWrite = useAuth().hasPermission('cases.write')
+  const { can, refreshUser } = useAuth()
+  const canAdd = can('post /api/cases/{case_id}/iocs')
+  const canMark = can('put /api/cases/{case_id}/iocs/false-positive')
   const iocs = data || []
 
   // Named by type and value: an indicator a linked alert names has no id.
@@ -539,7 +567,7 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
     } catch (e) {
       const shut = refusedBy(e, () => void mark(i))
       if (shut) setRefused(shut)
-      else setWriteError(errorDetail(e, 'Couldn’t update the IOC'))
+      else setWriteError(refusedText(e, 'Couldn’t update the IOC', refreshUser))
       return
     }
     reload()
@@ -560,7 +588,7 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
     } catch (e) {
       const shut = refusedBy(e)
       if (shut) setRefused({ ...shut, adding: true })
-      else setWriteError(errorDetail(e, 'Couldn’t add the IOC'))
+      else setWriteError(refusedText(e, 'Couldn’t add the IOC', refreshUser))
       return
     }
     setForm({ ioc_type: 'ip', value: '', context: '', source: '' })
@@ -573,9 +601,10 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
     <SectionCard
       title="Indicators of Compromise"
       count={phase === 'ready' ? `${iocs.length}` : undefined}
-      action={<AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
+      action={canAdd && <AddBtn on={adding} onClick={() => setAdding((v) => !v)} />}
     >
-      {adding && (
+      {!canAdd && !canMark && <ReadOnly />}
+      {canAdd && adding && (
         <div className="py-3 grid grid-cols-1 gap-2.5">
           <select className={inputCls} value={form.ioc_type} onChange={(e) => setForm({ ...form, ioc_type: e.target.value })}>
             {['ip', 'domain', 'hash', 'url', 'email', 'other'].map((t) => <option key={t} value={t}>{t}</option>)}
@@ -591,7 +620,7 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
       {iocs.some((i) => i.linked === false) && <p className="muted">New alerts won’t join this Case on indicators marked “Not linked yet” until the index catches up.</p>}
       {phase === 'loading' && <MiniLoading icon="alert" title="Loading IOCs…" />}
       {phase === 'error' && <p className="muted">Couldn’t load IOCs: {error}</p>}
-      {phase === 'ready' && iocs.length === 0 && <MiniEmpty icon="alert" title="No IOCs recorded" body="Add IPs, domains, hashes, URLs, or emails observed during investigation." />}
+      {phase === 'ready' && iocs.length === 0 && <MiniEmpty icon="alert" title="No IOCs recorded" body={canAdd ? 'Add IPs, domains, hashes, URLs, or emails observed during investigation.' : undefined} />}
       {iocs.length > 0 && (
         <ul className="side-rows">
           {iocs.map((i) => {
@@ -601,7 +630,7 @@ export function IOCsCard({ caseId, onWritten }: { caseId: string; onWritten?: ()
               <li key={i.ioc_id ?? value} title={i.context || undefined}>
                 <div className="side-row-main mono" title={value}>{value}</div>
                 <div className="side-meta">{meta}</div>
-                {canWrite && (
+                {canMark && (
                   <button
                     className="btn ghost mt-1.5"
                     title={i.is_false_positive ? 'Clear the mark: alerts may join or link to this Case on it again, and its Verdict in memory may list the value again' : 'No alert will join or link to this Case on this value. Unless the Case is closed as a false positive, its Verdict in memory won’t list this value, and hunts count it as already checked for a time'}
