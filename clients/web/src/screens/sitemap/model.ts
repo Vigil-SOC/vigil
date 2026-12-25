@@ -69,24 +69,12 @@ export interface Model {
   pairs: Pair[]
   pairOf: Map<string, Pair>
   drawnPairs: Pair[]
-  /** lines that skip a level: the read's mark, and the crown jewel lines drawn between zones */
+  /** lines that skip a level: the read's mark alone */
   skipping: Set<string>
-}
-
-const LEVELS = ['0', '1', '2', '3', '3.5', '4', '5']
-/** The read's skip rule (site_map_read.skips_level), for crown jewel lines the read leaves unmarked
- *  but the map draws to the jewel's zone: more than one band apart, or across 3.5 without ending in it. */
-function skips(a?: string | null, b?: string | null): boolean {
-  const i = LEVELS.indexOf(a ?? '')
-  const j = LEVELS.indexOf(b ?? '')
-  if (i < 0 || j < 0) return false
-  const [lo, hi] = i < j ? [i, j] : [j, i]
-  return hi - lo > 1 || (lo < 4 && 4 < hi)
 }
 
 export function buildModel(map: SiteMap): Model {
   const zones = map.zones ?? []
-  const levelOf = new Map(zones.map((z) => [`zone:${z.name}`, z.level]))
   const jewelZone = new Map<string, string>()
   for (const z of zones) for (const j of z.crown_jewels ?? []) jewelZone.set(j, z.name)
   // a crown jewel's line draws to the jewel's zone; administrators have no place on the map
@@ -125,8 +113,7 @@ export function buildModel(map: SiteMap): Model {
       pairOf.set(key, p)
     }
     p.lines.push(l)
-    const jewel = l.from.startsWith('crown_jewel:') || l.to.startsWith('crown_jewel:')
-    const skip = l.skips_level || (jewel && !!na && !!nb && skips(levelOf.get(na), levelOf.get(nb)))
+    const skip = l.skips_level
     if (skip) skipping.add(lineKey(l))
     if (!l.blocked) {
       if (!live.has(key) || RANK[l.state] > RANK[p.state]) p.state = l.state
