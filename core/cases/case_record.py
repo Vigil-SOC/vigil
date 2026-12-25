@@ -19,7 +19,20 @@ from typing import Any, Dict, Mapping, Optional, Sequence
 
 from core.auth import principals
 from core.call_view_frozen import rows_in
-from core.cases.closure import CHANNEL_JIRA, closed_by_person, trust_word
+from core.cases.closure import (
+    AGENT_KINDS,
+    CHANNEL_AGENT,
+    CHANNEL_JIRA,
+    KIND_API_TOKEN,
+    KIND_CHAT,
+    KIND_JIRA,
+    KIND_LOCAL,
+    KIND_MCP,
+    KIND_PERSON,
+    KIND_RUN,
+    KIND_UNRECORDED,
+    closer_kind,
+)
 from core.cases.run_reports import withhold_reports
 from core.shared_facts import GAP_PROVENANCES, HYPOTHESIS_STATUSES
 from core.storage.models import CaseAuditLog
@@ -625,6 +638,48 @@ def _authority(payload: Mapping[str, Any]) -> Optional[str]:
     return f"Allowed by the fleet's setting to act on reversible steps{run}"
 
 
+# A replaced close's closer (#7154): beside a name, and as the whole subject.
+# ``agent`` is an older entry's agent channel, which recorded no run: it may
+# well have been one, so it is not called unrecorded.
+_LEGACY_AGENT = "agent"
+_REPLACED_TAG = {
+    KIND_PERSON: "analyst",
+    KIND_RUN: "run",
+    KIND_CHAT: "chat",
+    KIND_API_TOKEN: "API token",
+    KIND_MCP: "outside MCP client",
+    KIND_JIRA: "jira",
+    KIND_LOCAL: "local account",
+    KIND_UNRECORDED: "closer not recorded",
+    _LEGACY_AGENT: "agent",
+}
+_REPLACED_WHO = {
+    KIND_PERSON: "Replaced a person's {}",
+    KIND_RUN: "Replaced a run's {}",
+    KIND_CHAT: "Replaced the {} made from chat",
+    KIND_API_TOKEN: "Replaced the {} made with an API token",
+    KIND_MCP: "Replaced the {} made by an outside MCP client",
+    KIND_JIRA: "Replaced Jira's {}",
+    KIND_LOCAL: "Replaced the {} made by the local account",
+    KIND_UNRECORDED: "Replaced the {} (closer not recorded)",
+    _LEGACY_AGENT: "Replaced an agent's {}",
+}
+# How a close itself came in, when its actor alone does not say.
+_CLOSED_HOW = {
+    KIND_CHAT: "From chat",
+    KIND_API_TOKEN: "With an API token",
+    KIND_MCP: "By an outside MCP client",
+    KIND_LOCAL: "By the local account",
+}
+
+
+def _replaced_kind(was: Mapping[str, Any]) -> str:
+    channel = was.get("channel")
+    if channel == CHANNEL_AGENT and "closed_by_run_id" not in was:
+        return _LEGACY_AGENT
+    return closer_kind(channel, was.get("closed_by_run_id"))
+
+
 def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
     """A close or reopen with its reason, the authority, and what it replaced.
 
@@ -645,16 +700,11 @@ def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
     if payload.get("action") == "case.close" and isinstance(was, Mapping):
         category = str(was.get("category") or "close").replace("_", " ")
         name = entry.get("replaced_label")
+        kind = _replaced_kind(was)
         if name:
-            # The case page's trust word, from the stored channel.
-            replaced = (
-                f"Replaced {name}'s {category} ({trust_word(was.get('channel'))})"
-            )
+            replaced = f"Replaced {name}'s {category} ({_REPLACED_TAG[kind]})"
         else:
-            who = {"analyst": "a person", "jira": "Jira"}.get(
-                trust_word(was.get("channel")), "an agent"
-            )
-            replaced = f"Replaced {who}'s {category}"
+            replaced = _REPLACED_WHO[kind].format(category)
     # #7004: a person's conclusion kept through a close or a reopen.
     stood = payload.get("stood")
     if isinstance(stood, Mapping):
@@ -664,7 +714,11 @@ def _closing_detail(entry: Mapping[str, Any], text: str) -> str:
         replaced = "A person's conclusion was kept"
     elif payload.get("conclusion_kept") is False:
         replaced = "A person's conclusion no longer holds"
-    return _join(text, reason, _authority(payload), replaced)
+    how = None
+    # The sentence already says "(local account)" when the payload marks it.
+    if payload.get("action") == "case.close" and not payload.get("local_account"):
+        how = _CLOSED_HOW.get(closer_kind(payload.get("channel") or CHANNEL_AGENT))
+    return _join(text, how, reason, _authority(payload), replaced)
 
 
 def _detail(entry: Mapping[str, Any], text: str) -> str:
@@ -835,10 +889,13 @@ def merge_record(
         )
         # A close or reopen reads who by its stored channel, as the case page does.
         # A Jira close keeps the kind above: a person outside Vigil, not an agent.
+        # Chat, a token, an outside client and the local account keep their
+        # principal's kind: none of them is an agent's run (#7154).
         if payload.get("action") in _CLOSING and payload.get("channel"):
-            if closed_by_person(payload["channel"]):
+            closer = closer_kind(payload["channel"], payload.get("run_id"))
+            if closer == KIND_PERSON:
                 kind = principals.PERSON
-            elif payload["channel"] != CHANNEL_JIRA:
+            elif closer in AGENT_KINDS:
                 kind = "agent"
         index = _journaled(entry, activities)
         mark = payload.get("after_close")

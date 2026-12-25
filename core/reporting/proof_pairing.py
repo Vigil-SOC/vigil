@@ -35,7 +35,7 @@ from core.audit import trail
 from core.auth.permissions import case_reader_for, may_read_case, missing_permission
 from core.call_view_frozen import BODY
 from core.cases.close_time import closed_at
-from core.cases.closure import closed_by_agent, closure_says_real
+from core.cases.closure import KIND_RUN, closer_kind, closure_says_real
 from core.detections.inventory.accurate import MIN_JUDGED
 from core.integrations._base.ids import EXTERNAL_ID_MAX, fit_id
 from core.integrations.bindings import merged
@@ -94,7 +94,9 @@ _TRIAGE_POOL = (
 )
 _CASE_POOL = (
     "Alerts on a Case Vigil closed alone",
-    "Vigil's close is the Case's close, when no person closed it. A Case with no closure record counts as Vigil's.",
+    "Vigil's close is the Case's close, when one of Vigil's own workflow runs made it."
+    " A close by a person, Jira, chat, an API token, an outside MCP client or the local"
+    " account is not Vigil's alone, nor is one whose closer was not recorded.",
 )
 _RATIO_DEF = (
     " The analysts' close is a ticket close with a known time, never an approximate one."
@@ -789,22 +791,25 @@ def _vigil_closes(
             )
         ):
             triage[fid] = marked
-        for fid, when, channel in session.execute(
+        for fid, when, channel, run_id in session.execute(
             select(
-                case_findings.c.finding_id, closed_at(), CaseClosureInfo.close_channel
+                case_findings.c.finding_id,
+                closed_at(),
+                CaseClosureInfo.close_channel,
+                CaseClosureInfo.closed_by_run_id,
             )
             .select_from(case_findings)
             .join(Case, Case.case_id == case_findings.c.case_id)
             .outerjoin(CaseClosureInfo, CaseClosureInfo.case_id == Case.case_id)
             .where(case_findings.c.finding_id.in_(chunk), Case.status == "closed")
         ):
-            cases[fid].append((when, not closed_by_agent(channel)))
-    # A Case a person closed, in Jira or on the console, means a person touched
-    # the alert: not Vigil's alone.
+            cases[fid].append((when, closer_kind(channel, run_id) != KIND_RUN))
+    # Only a Case one of Vigil's own runs closed is Vigil's alone (#7154): a
+    # person's, Jira's, chat's or a token's close means someone else did it.
     alone = {
         fid: min(w for w, _ in held)
         for fid, held in cases.items()
-        if not any(person for _, person in held)
+        if not any(other for _, other in held)
     }
     inside = lambda held: {f: w for f, w in held.items() if w <= bound}  # noqa: E731
     return inside(triage), inside(alone)

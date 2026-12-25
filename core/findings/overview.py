@@ -11,10 +11,12 @@ from sqlalchemy.orm import noload
 
 from core.auth.permissions import case_read_clause
 from core.findings.alert_outcomes import (
+    OTHER_CLOSERS,
+    OTHER_INFO,
     TERMINAL_LABELS,
     alertless_case_exists,
     alertless_cases,
-    finding_states,
+    finding_reads,
     terminal_state_counts_today,
     unreadable_cases,
 )
@@ -132,6 +134,7 @@ _LIVE_ORDER = (
     "resolved_auto",
     "resolved_person",
     "resolved_jira",
+    "resolved_other",
     "working",
     "case_idle",
     "needs_you",
@@ -173,6 +176,7 @@ _CASE_STATES = frozenset(
         "resolved_auto",
         "resolved_person",
         "resolved_jira",
+        "resolved_other",
     }
 )
 
@@ -186,6 +190,33 @@ def _case_arrivals(rows: list[dict]) -> dict:
     ]
     origins.sort(key=lambda o: (-o["count"], o["label"]))
     return {"count": len(rows), "origins": origins, "info": CASE_ARRIVAL_INFO}
+
+
+def _closers(states: list[dict], alertless: list[dict], hidden: set[str]) -> list[dict]:
+    """``resolved_other`` by exact closer kind, each a Cases ``closed_by`` value (#7154)."""
+    # A closed case on the needs-you list is counted there, not here.
+    mine = lambda rows: [
+        r for r in rows if r["terminal_state"] == "resolved_other"
+    ]  # noqa: E731
+    states, alertless = mine(states), mine(alertless)
+    out = []
+    for kind, label in OTHER_CLOSERS.items():
+        alerts = [r for r in states if r.get("closer") == kind]
+        cases = {
+            r["case_id"]
+            for r in alerts
+            if r.get("case_id") and r["case_id"] not in hidden
+        } | {r["case_id"] for r in alertless if r.get("closer") == kind}
+        if alerts or cases:
+            out.append(
+                {
+                    "kind": kind,
+                    "label": label,
+                    "count": len(alerts),
+                    "case_count": len(cases),
+                }
+            )
+    return out
 
 
 def _outcome_nodes(
@@ -218,6 +249,11 @@ def _outcome_nodes(
     nodes = []
     for state in _LIVE_ORDER:
         shows_expired = state == "waiting" and expired > 0
+        info = (
+            EXPIRED_INFO
+            if shows_expired
+            else CASE_NODE_INFO if state in _CASE_STATES else None
+        )
         nodes.append(
             {
                 "state": state,
@@ -225,12 +261,13 @@ def _outcome_nodes(
                 "count": counts.get(state, 0),
                 "case_count": len(cases[state]) if state in _CASE_STATES else None,
                 "expired_count": expired if shows_expired else None,
-                "info": (
-                    EXPIRED_INFO
-                    if shows_expired
-                    else CASE_NODE_INFO if state in _CASE_STATES else None
-                ),
+                "info": (f"{OTHER_INFO} {info}" if state == "resolved_other" else info),
                 "unmeasured_text": None,
+                "closers": (
+                    _closers(states, alertless or [], hidden)
+                    if state == "resolved_other"
+                    else None
+                ),
             }
         )
     for state, label, info in _UNMEASURED:
@@ -243,6 +280,7 @@ def _outcome_nodes(
                 "expired_count": None,
                 "info": info,
                 "unmeasured_text": UNMEASURED_TEXT,
+                "closers": None,
             }
         )
     return nodes
@@ -406,14 +444,14 @@ def _feed_items(load) -> list[dict]:
                     "noise_marked": finding.noise_marked_at is not None,
                 }
             )
-    states = finding_states([row["finding_id"] for row in staged])
-    hidden = unreadable_cases(case_id for _, case_id in states.values())
+    states = finding_reads([row["finding_id"] for row in staged])
+    hidden = unreadable_cases(case_id for _, case_id, _closer in states.values())
     link_configs: dict[str, dict[str, str]] = {}
     items = []
     for row in staged:
         external_id = row.pop("external_id")
         evidence_links = row.pop("evidence_links")
-        state, case_id = states[row["finding_id"]]
+        state, case_id, closer = states[row["finding_id"]]
         items.append(
             {
                 **row,
@@ -428,6 +466,8 @@ def _feed_items(load) -> list[dict]:
                 "case_id": None if case_id in hidden else case_id,
                 "case_restricted": case_id in hidden,
                 "terminal_state": state,
+                # The exact closer kind behind ``resolved_other``, for its pill.
+                "closer": closer if state == "resolved_other" else None,
             }
         )
     return items

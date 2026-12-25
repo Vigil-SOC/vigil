@@ -70,8 +70,18 @@ _GROUPS = (
     ("dismissed", "Dismissed", "Marked as noise."),
     ("needs_you", "Needs you", "On a case that needs a person."),
     ("resolved_person", "Resolved by a person", "On a case a person closed."),
-    ("resolved_auto", "Resolved automatically", "On a case closed without a person."),
+    (
+        "resolved_auto",
+        "Resolved automatically",
+        "On a case one of Vigil's own workflow runs closed.",
+    ),
     ("resolved_jira", "Closed from Jira", "On a case closed from Jira."),
+    (
+        "resolved_other",
+        "Closed by another caller",
+        "On a case closed from chat, with an API token, by an outside MCP client,"
+        " by the local account, or with the closer not recorded.",
+    ),
     ("case_idle", "Idle", "On an open case no agent is working."),
     ("working", "Working", "On a case an agent is working."),
     ("excluded", "Excluded", "Names an excluded address, so triage is skipped."),

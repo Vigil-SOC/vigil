@@ -677,6 +677,7 @@ def _seal(session, case_id: str, status, write: str, standing) -> None:
         case_id,
         closed_by=close.get("closed_by") or None,
         closed_by_kind=close.get("closed_by_kind"),
+        closer_kind=close.get("closer_kind"),
         closed_at=after_close_mark(_parsed(close.get("closed_at"))),
     )
 

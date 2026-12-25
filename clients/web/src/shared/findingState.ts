@@ -11,11 +11,21 @@ export type TerminalState =
   | 'resolved_auto'
   | 'resolved_person'
   | 'resolved_jira'
+  | 'resolved_other'
   | 'dismissed'
   | 'excluded'
 
+// resolved_other's exact closer (#7154), when the read carries it.
+const OTHER_CLOSER: Record<string, string> = {
+  chat: 'Closed from chat',
+  api_token: 'Closed by API token',
+  mcp: 'Closed by MCP client',
+  local: 'Closed by local account',
+  unrecorded: 'Closer not recorded',
+}
+
 /** The board's word; a live case reads as its id, or "a restricted case" when the reader can't see it. */
-export function stateWord(state: string | null | undefined, caseId?: string | null, restricted?: boolean): string {
+export function stateWord(state: string | null | undefined, caseId?: string | null, restricted?: boolean, closer?: string | null): string {
   switch (state) {
     case 'waiting':
       return 'New'
@@ -30,6 +40,8 @@ export function stateWord(state: string | null | undefined, caseId?: string | nu
       return 'Resolved'
     case 'resolved_jira':
       return 'Closed from Jira'
+    case 'resolved_other':
+      return (closer && OTHER_CLOSER[closer]) || 'Resolved'
     case 'dismissed':
       return 'Dropped'
     case 'excluded':
@@ -49,6 +61,7 @@ export const STATE_RANK: Record<TerminalState, number> = {
   resolved_auto: 3,
   resolved_person: 3,
   resolved_jira: 3,
+  resolved_other: 3,
   dismissed: 4,
   excluded: 4,
 }

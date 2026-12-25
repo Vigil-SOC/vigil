@@ -3657,6 +3657,8 @@ export interface OverviewOutcome {
   expired_count: number | null
   info: string | null
   unmeasured_text: string | null
+  // resolved_other by exact closer kind, each a Cases closed_by value; null on the other nodes
+  closers?: { kind: string; label: string; count: number; case_count: number }[] | null
 }
 
 export interface OverviewAgent {
@@ -3689,6 +3691,8 @@ export interface OverviewFeedItem {
   /** in a restricted case the reader can't see: case_id is withheld */
   case_restricted?: boolean
   noise_marked: boolean
+  /** resolved_other's exact closer kind (chat, api_token, mcp, local, unrecorded); null otherwise */
+  closer?: string | null
 }
 
 /** The span Overview and Triage count over: the last 24 hours, the UTC day, or every row. */

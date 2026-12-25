@@ -47,6 +47,8 @@ class CaseClosedResponse(BaseModel):
     closed_by: Optional[str] = None
     # person, agent, jira, ... as the closure banner names it.
     closed_by_kind: Optional[str] = None
+    # The closer in full, as ``CaseClosureView.closer_kind`` (#7154).
+    closer_kind: Optional[str] = None
     closed_at: Optional[str] = None
     reopen: bool = True
     trace_id: Optional[str] = None
@@ -189,7 +191,11 @@ class CaseClosureView(BaseModel):
     outcome: Optional[str] = None
     false_positive_cause: Optional[str] = None
     closed_by: str
+    # analyst, agent or jira, as before; ``closer_kind`` says who in full (#7154).
     closed_by_kind: str
+    # person, run, chat, api_token, mcp, jira, local or unrecorded: only ``run``
+    # is one of Vigil's own workflow runs.
+    closer_kind: Optional[str] = None
     closed_at: Optional[str] = None
     verdict: str = ""
     # Who gave it, and ``given``, ``none`` or ``before`` (may be from an earlier close).

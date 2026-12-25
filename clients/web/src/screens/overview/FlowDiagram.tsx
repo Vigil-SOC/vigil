@@ -33,12 +33,19 @@ const ENGINE_R = 52
 const ENGINE_MAX = 1.6 // the engine grows with the diagram's height, up to this scale
 
 // The nodes that open Cases: Overview counts alerts there, Cases lists cases, so the sub-line says how many.
-const CASE_NODES = new Set(['resolved_auto', 'resolved_person', 'resolved_jira', 'working', 'case_idle', 'needs_you'])
+const CASE_NODES = new Set(['resolved_auto', 'resolved_person', 'resolved_jira', 'resolved_other', 'working', 'case_idle', 'needs_you'])
+// The other closers' node lists each exact kind under its case line, two to a line; the title says it in full.
+const CLOSER_H = 15
+const CLOSER_WORD: Record<string, string> = { chat: 'chat', api_token: 'API token', mcp: 'MCP client', local: 'local account', unrecorded: 'not recorded' }
+const closersOf = (o: OverviewOutcome) => (o.state === 'resolved_other' ? o.closers ?? [] : [])
+const closerLines = (o: OverviewOutcome) => Math.ceil(closersOf(o).length / 2)
+const closerHref = (kind: string) => `/cases?state=closed&closed_by=${kind}`
 const cases = (n: number) => `in ${n.toLocaleString('en-US')} case${n === 1 ? '' : 's'}`
 const OUTCOME_COLOR: Record<string, string> = {
   resolved_auto: 'var(--good)',
   resolved_person: 'var(--vio)',
   resolved_jira: 'var(--fair)',
+  resolved_other: 'var(--tx2)',
   working: 'var(--ac)',
   case_idle: 'var(--fair)',
   needs_you: 'var(--poor)',
@@ -50,7 +57,7 @@ const OUTCOME_COLOR: Record<string, string> = {
 // OV-P1: where a populated outcome's count opens, and what it opens. Outcomes in a case open
 // Cases on the matching chip; the others open the Triage queue on the matching state.
 const OUTCOME_LINK: Record<string, [string, string]> = {
-  resolved_auto: ['/cases?state=closed&closed_by=agent', 'Opens the cases closed without a person'],
+  resolved_auto: ['/cases?state=closed&closed_by=run', "Opens the cases Vigil's own runs closed"],
   resolved_person: ['/cases?state=closed&closed_by=person', 'Opens the cases a person closed'],
   resolved_jira: ['/cases?state=closed&closed_by=jira', 'Opens the cases closed from Jira'],
   working: ['/cases?working=1', 'Opens the cases with a run assigned or executing'],
@@ -180,7 +187,9 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
   // The diagram fills the height Overview leaves it, never below the floor; the engine scales with it.
   // 490 leaves the taller automatic-resolution row its slot when the canvas is at its shortest.
   // The engine still treats 400 as scale 1, as it did before that row grew.
-  const floor = wall ? 600 : empty ? 400 : 490
+  // The other closers' lines add to it the same way.
+  const extra = CLOSER_H * Math.max(0, ...data.outcomes.map(closerLines))
+  const floor = (wall ? 600 : empty ? 400 : 490) + (empty ? 0 : extra)
   const H = Math.max(floor, measuredH)
   const s = Math.min(ENGINE_MAX, H / (wall ? 600 : 400))
   const cx = W / 2
@@ -242,7 +251,7 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
   const lay = layoutOutcomes(
     measured.map((o) => o.count),
     H,
-    measured.map((o) => (o.state === 'resolved_auto' ? RATE_SLOT : 44)),
+    measured.map((o) => (o.state === 'resolved_auto' ? RATE_SLOT : 44 + CLOSER_H * closerLines(o))),
   )
   let top = cy - lay.th.reduce((n, t) => n + t, 0) / 2
   const bands = measured.map((o, j) => {
@@ -478,7 +487,15 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                   </div>
                 ))
             : bands.map((b) => {
-                const outcome = OUTCOME_LINK[b.o.state]
+                const closers = closersOf(b.o)
+                const lines = closerLines(b.o)
+                // Cases filters one closer kind at a time: the node opens it when it holds only one.
+                const outcome =
+                  b.o.state === 'resolved_other'
+                    ? closers.length === 1
+                      ? ([closerHref(closers[0].kind), 'Opens these cases'] as [string, string])
+                      : undefined
+                    : OUTCOME_LINK[b.o.state]
                 const link = (b.o.count > 0 || (b.o.case_count ?? 0) > 0) && outcome && opens(outcome[0]) ? outcome : undefined
                 const rated = b.o.state === 'resolved_auto'
                 const close = rated && fleetClose !== undefined ? falseCloseText(fleetClose) : null
@@ -502,7 +519,12 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                     // a linked count takes the focus itself
                     tabIndex={link ? undefined : 0}
                     aria-label={b.o.label}
-                    style={{ left: x2 + 14, top: b.y - (rated ? RATE_H / 2 : 19), opacity: outDim(b.o.state) }}
+                    style={{
+                      left: x2 + 14,
+                      top: b.y - (rated ? RATE_H / 2 : 19 + (CLOSER_H * lines) / 2),
+                      height: rated ? undefined : 38 + CLOSER_H * lines,
+                      opacity: outDim(b.o.state),
+                    }}
                     onMouseEnter={() => setHover({ kind: 'out', key: b.o.state })}
                     onMouseLeave={leave}
                     onFocus={() => setHover({ kind: 'out', key: b.o.state })}
@@ -519,6 +541,22 @@ export default function FlowDiagram({ data, wall, onToggleWall, range, onRange }
                       <span className="ov-out-s">
                         {sub}
                         {b.o.info && <InfoTip label={b.o.info} text={b.o.info} />}
+                      </span>
+                    )}
+                    {lines > 0 && (
+                      <span className="ov-out-ks">
+                        {closers.map((c) => {
+                          const words = `${fmt(c.count)} ${CLOSER_WORD[c.kind] ?? c.kind}`
+                          const href = closerHref(c.kind)
+                          const title = `${alerts(c.count)}, ${c.label}, ${cases(c.case_count)}.`
+                          return opens(href) ? (
+                            <Link key={c.kind} to={linkTo(href)} className="ov-out-k" title={`${title} Opens these cases`}>
+                              {words}
+                            </Link>
+                          ) : (
+                            <span key={c.kind} className="ov-out-k" title={title}>{words}</span>
+                          )
+                        })}
                       </span>
                     )}
                     {rated && fleetHidden && <span className="ov-out-fc">30-day false close not shown</span>}

@@ -1896,7 +1896,7 @@ export function CasePage({
   }, [closed])
   const workflowAgreement = latest ? agreement.find((row) => row.workflow_id === latest.workflow_id) : undefined
   // Agree and Disagree re-close through the close route: cases.close.
-  const reviewable = canClose && closure?.closed_by_kind === 'agent' && !assessed
+  const reviewable = canClose && closure?.closer_kind === 'run' && !assessed
   const pill = combinedState || (phase === 'loading' ? '…' : c?.status || '—')
 
   // Every run on the case, the primary first, then the rest newest first. Each is read by its own
@@ -2505,7 +2505,7 @@ export function CasePage({
       .map((one) => reads[one.ref.run_id]?.stepScore)
       .find((score) => checks.includes(String(score?.check))) ?? null
   // The run that closed the case, while an agent is still its closer; a held one while it stays open.
-  const closedScore = closed && closure?.closed_by_kind === 'agent' ? dismissal(['closed']) : null
+  const closedScore = closed && closure?.closer_kind === 'run' ? dismissal(['closed']) : null
   const heldScore = closed ? null : dismissal(['held', 'held_by_bar', 'held_by_cap'])
   // A waiting close is said in the header, not as a close held for a person (#7152).
   const heldForPerson = heldScore && !waitingScore(heldScore) ? heldScore : null

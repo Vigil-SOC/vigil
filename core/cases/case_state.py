@@ -15,9 +15,11 @@ from sqlalchemy.orm import object_session
 from core.agents.projections import run_id_for
 from core.cases.case_record import headline
 from core.cases.closure import (
+    AGENT_KINDS,
     CHANNEL_AGENT,
     REASON_NONE,
     api_category,
+    closer_kind,
     exact_outcome,
     person_concluded,
     trust_word,
@@ -138,7 +140,10 @@ def closure_view(closure: Optional[CaseClosureInfo]) -> Optional[dict]:
             shown = _run_name(session, closure.case_id, closure.closed_by) or (
                 "agent" if _is_uuid(closure.closed_by) else shown  # never the raw id
             )
-    kind = trust_word(getattr(closure, "close_channel", None))
+    channel = getattr(closure, "close_channel", None)
+    kind = trust_word(channel)
+    # Who closed it, in full (#7154); ``closed_by_kind`` keeps its three words.
+    closer = closer_kind(channel, getattr(closure, "closed_by_run_id", None))
     # The one text every reader starts from: the standing close's own reason.
     verdict = (closure.standing_reason or "").strip()
     return {
@@ -147,9 +152,10 @@ def closure_view(closure: Optional[CaseClosureInfo]) -> Optional[dict]:
         "false_positive_cause": closure.false_positive_cause,
         "closed_by": shown or closure.closed_by or "",
         "closed_by_kind": kind,
+        "closer_kind": closer,
         "closed_at": closure.closed_at.isoformat() if closure.closed_at else None,
-        # An agent's note is its whole report, shown below; the banner gets its first sentence.
-        "verdict": headline(verdict) if kind == "agent" else verdict,
+        # A run's note is its whole report, shown below; the banner gets its first sentence.
+        "verdict": headline(verdict) if closer in AGENT_KINDS else verdict,
         "verdict_by": _reason_giver(closure) if verdict else "",
         # given | none | before: "before" is text that may be from an earlier close.
         "verdict_state": closure.standing_reason_state or REASON_NONE,

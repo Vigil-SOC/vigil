@@ -362,7 +362,8 @@ def _matches(
     # Idle is open and not needs-you; every open demo case needs you, so none.
     if idle and (status == _CLOSED or case_id in needs_you_ids):
         return False
-    if closed_by not in (None, "agent"):
+    # Overview's "Resolved automatically" opens ``run`` for these (#7154).
+    if closed_by not in (None, "agent", "run"):
         return False
     if alerts_from_ids is not None and not alerts_from_ids.intersection(
         _ids(case.get("finding_ids"))
@@ -870,6 +871,7 @@ def demo_challenge(case_id: str, cases: list[dict]) -> Optional[dict]:
         "false_positive_cause": None,
         "closed_by": "Triage agent",
         "closed_by_kind": "agent",
+        "closer_kind": "run",
         "closed_at": at,
         "verdict": "The sign-ins matched the account's usual automation.",
         "verdict_by": "Triage agent",

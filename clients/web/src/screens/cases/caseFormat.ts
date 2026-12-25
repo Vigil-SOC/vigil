@@ -73,7 +73,22 @@ export function closedByLine(refusal: CaseClosed): string {
     const name = (refusal.closed_by ?? '').replace(/^jira:/, '')
     return `Closed from Jira${name ? ` by ${name}` : ''}${at ? ` at ${at}` : ''}`
   }
-  if (refusal.closed_by) return `Closed by ${refusal.closed_by}${at ? ` at ${at}` : ''}`
+  const when = at ? ` at ${at}` : ''
+  const who = refusal.closed_by ? ` by ${refusal.closed_by}` : ''
+  // How a close neither a person nor a run made came in (#7154).
+  switch (refusal.closer_kind) {
+    case 'chat':
+      return `Closed from chat${who}${when}`
+    case 'api_token':
+      return `Closed${who} with an API token${when}`
+    case 'mcp':
+      return `Closed by an outside MCP client${refusal.closed_by ? ` (${refusal.closed_by})` : ''}${when}`
+    case 'local':
+      return `Closed by the local account${when}`
+    case 'unrecorded':
+      return `Closed${who}${when}, closer not recorded`
+  }
+  if (refusal.closed_by) return `Closed${who}${when}`
   return at ? `Closed at ${at}` : 'This case is closed'
 }
 

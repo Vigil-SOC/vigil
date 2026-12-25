@@ -1586,6 +1586,17 @@
             ],
             "title": "Closed By Kind"
           },
+          "closer_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closer Kind"
+          },
           "code": {
             "const": "CASE_CLOSED",
             "title": "Code",
@@ -1863,6 +1874,17 @@
           "closed_by_kind": {
             "title": "Closed By Kind",
             "type": "string"
+          },
+          "closer_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closer Kind"
           },
           "closure_category": {
             "title": "Closure Category",

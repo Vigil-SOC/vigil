@@ -66,13 +66,16 @@ def closed_by_clause(closed_by: str) -> ColumnElement:
 
     A kind's own value keeps that kind. ``agent`` keeps what ``closed_by_agent_alone``
     would have counted before kinds: a run's close, an agent-channel close that names
-    no run, and a case with no closure row; chat, token, outside-MCP, Jira and local
+    no run, and a case with no closure row (``unrecorded`` keeps the last two); chat, token, outside-MCP, Jira and local
     closes are not in it. ``draw`` is a sampled dismissal still on the agent channel
     (a run's, or an older one that names no run); answering it moves the row onto
     a person, so the case leaves.
     """
     if closed_by == "agent":
         return ~_closed(~closure_is(*AGENT_KINDS))
+    # ``closer_kind`` reads a case with no closure row as unrecorded too (#7154).
+    if closed_by == KIND_UNRECORDED:
+        return ~_closed(~closure_is(KIND_UNRECORDED))
     if closed_by == "draw":
         return _closed(CaseClosureInfo.sampled_at.isnot(None), closure_is(*AGENT_KINDS))
     return _closed(closure_is(closed_by))

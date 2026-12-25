@@ -520,6 +520,32 @@ a.ov-out-l:focus-visible span {
   height: 18px;
 }
 
+/* the other closers' node: each exact closer kind, two to a line, each opening its cases */
+.ov-out-ks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 8px;
+}
+
+.ov-out-k {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--tx2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+a.ov-out-k {
+  text-decoration: none;
+}
+
+a.ov-out-k:hover,
+a.ov-out-k:focus-visible {
+  color: var(--tx0);
+  text-decoration: underline;
+}
+
 /* automatic resolution: the alert count and case line, then the fleet's 30-day false-close rate */
 .ov-out-rated {
   height: 84px;

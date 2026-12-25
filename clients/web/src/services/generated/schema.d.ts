@@ -14759,6 +14759,8 @@ export interface components {
             closed_by?: string | null;
             /** Closed By Kind */
             closed_by_kind?: string | null;
+            /** Closer Kind */
+            closer_kind?: string | null;
             /**
              * Code
              * @constant
@@ -14832,6 +14834,8 @@ export interface components {
             closed_by: string;
             /** Closed By Kind */
             closed_by_kind: string;
+            /** Closer Kind */
+            closer_kind?: string | null;
             /** Closure Category */
             closure_category: string;
             /** False Positive Cause */
