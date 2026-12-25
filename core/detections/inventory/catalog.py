@@ -1508,11 +1508,12 @@ def _results(checks: Dict[str, Any]) -> List[Any]:
 
 
 def _by_siem(listed: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
-    """Per SIEM, its enabled copies: how many can't fire, have no Runs or Sees
-    result yet, and the rest."""
+    """Per SIEM or provider inventory, its enabled copies: how many can't fire,
+    have no Runs or Sees pass or fail yet, and the rest. Providers are never
+    checked, so theirs all count as not checked."""
     out = {
         tool: {"rules": 0, "cant_fire": 0, "not_checked": 0, "can_fire": 0}
-        for tool in LISTING_SIEMS
+        for tool in (*LISTING_SIEMS, *PROVIDER_SOURCES)
         if any(r["tool"] == tool for r in listed)
     }
     for row in listed:
@@ -1522,7 +1523,11 @@ def _by_siem(listed: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
         entry["rules"] += 1
         if row["health"] in CANT_FIRE:
             entry["cant_fire"] += 1
-        elif not row["runs"] and not row["sees"]:
+        # A stored check with no pass or fail (an "unknown" Sees) is no result.
+        elif not any(
+            isinstance(c, dict) and c.get("result") in ("pass", "fail")
+            for c in (row["runs"], row["sees"])
+        ):
             entry["not_checked"] += 1
         else:
             entry["can_fire"] += 1
