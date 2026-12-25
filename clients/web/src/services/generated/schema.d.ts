@@ -1693,6 +1693,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/me/setup-guide-seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Setup Guide Seen
+         * @description Record that this account has closed the setup guide, so the console
+         *     does not open it by itself again. ``setup_guide_seen`` on ``GET /me``
+         *     reads it back. ``user_id`` is checked as for the console tour.
+         */
+        post: operations["post_api_auth_me_setup-guide-seen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/mfa": {
         parameters: {
             query?: never;
@@ -29789,6 +29811,39 @@ export interface operations {
         };
     };
     "post_api_auth_me_console-tour-seen": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ConsoleTourSeenRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_auth_me_setup-guide-seen": {
         parameters: {
             query?: never;
             header?: {

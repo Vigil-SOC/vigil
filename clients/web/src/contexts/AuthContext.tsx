@@ -61,6 +61,8 @@ interface User {
   /** True once this account has been shown the console tour, on any browser.
    *  Logout clears this browser's storage, so the local flag alone can't hold it. */
   console_tour_seen?: boolean;
+  /** True once this account has closed the setup guide; the console opens it by itself only before that. */
+  setup_guide_seen?: boolean;
 }
 
 /** A key's answer to the sign-in challenge, sent beside the password on the second call. */

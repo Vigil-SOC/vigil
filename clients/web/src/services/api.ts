@@ -3971,6 +3971,9 @@ export const authApi = {
   /** Records on the account that its person has seen the console tour, so a sign-in elsewhere skips it. */
   markConsoleTourSeen: (userId?: string) =>
     api.post<void>('/auth/me/console-tour-seen', userId ? { user_id: userId } : undefined),
+  /** Records on the account that its person closed the setup guide, so the console does not open it by itself again. */
+  markSetupGuideSeen: (userId?: string) =>
+    api.post<void>('/auth/me/setup-guide-seen', userId ? { user_id: userId } : undefined),
 }
 
 // Confirm it's you: opens the window the privileged changes read.

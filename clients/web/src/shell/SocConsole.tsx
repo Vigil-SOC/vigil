@@ -28,7 +28,8 @@ import ConfirmItHost from './ConfirmItDialog'
 import RuleHealthBell from './RuleHealthBell'
 import { HOME_PERM } from './landing'
 import ConsoleTour, { type TourStopId } from './ConsoleTour'
-import { markConsoleTourSeen, readConsoleTourSeen } from './consoleTourSeen'
+import { SETUP_GUIDE_SEEN_KEY, markConsoleTourSeen, readConsoleTourSeen } from './consoleTourSeen'
+import { SETUP_GUIDE } from '../shared/setupGuide'
 import ErrorBoundary from './ErrorBoundary'
 import { ToastProvider } from './toast'
 import { ExampleBanner } from './ExampleBanner'
@@ -103,6 +104,9 @@ const SCREENS: Record<ConsoleScreenKey, (props: ConsoleScreenProps) => JSX.Eleme
   review: ReviewScreen,
   settings: SettingsScreen,
 }
+
+// The first question the setup guide answers when it opens by itself, so it speaks first.
+const GUIDE_OPENER = 'What is set up so far, and what should I do next?'
 
 /** What a widened dock leaves of the page beside it. */
 const PAGE_MIN = 320
@@ -268,15 +272,26 @@ function SocConsoleInner() {
   const [needsYou, setNeedsYou] = useState(0)
   const openCases = useOpenCases()
 
+  // the dock's conversation is the setup guide's: closing it marks the guide seen
+  const guideShown = useRef(false)
   const openChat = useCallback((prompt?: string, options?: { document?: SeedDocument; agent?: ChatAgent; conversationId?: string }) => {
     setChatOpen(true)
     const { document, agent, conversationId } = options ?? {}
-    if (prompt || document || agent || conversationId) setChatSeed({ text: prompt ?? '', document, agent, conversationId })
+    if (prompt || document || agent || conversationId) {
+      // kept once shown, so an ask in the dock afterwards still lets closing mark it seen
+      if (agent?.id === SETUP_GUIDE.id) guideShown.current = true
+      setChatSeed({ text: prompt ?? '', document, agent, conversationId })
+    }
   }, [])
   const closeChat = useCallback(() => {
     setChatOpen(false)
     setDockFull(false)
-  }, [])
+    if (guideShown.current) {
+      guideShown.current = false
+      markConsoleTourSeen(userId, SETUP_GUIDE_SEEN_KEY)
+      void authApi.markSetupGuideSeen(userId).catch(() => {})
+    }
+  }, [userId])
   // the open case: the drawer wins over the full page's ?case= param
   const pageCase = current === 'cases' && allowed ? new URLSearchParams(location.search).get('case') : null
   const openCaseId = drawerCase ?? pageCase
@@ -351,6 +366,22 @@ function SocConsoleInner() {
     if (!tourOn) return
     prepareStop(tourIndex)
   }, [tourOn, tourIndex, prepareStop, wallMode, chatOpen, viewFull])
+
+  // The setup guide opens by itself once: for a platform.write holder whose wizard
+  // is finished and who has not closed it, after the tour when the tour is due.
+  const guideDue =
+    canChat && hasPermission('platform.write') && user?.setup_guide_seen !== true && !readConsoleTourSeen(userId, SETUP_GUIDE_SEEN_KEY)
+  const guideTried = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!guideDue || tourOn || !userId || guideTried.current === userId) return
+    guideTried.current = userId
+    configApi
+      .getSetupState()
+      .then(({ data }) => {
+        if (data.finished && guideTried.current === userId) openChat(GUIDE_OPENER, { agent: SETUP_GUIDE })
+      })
+      .catch(() => {})
+  }, [guideDue, tourOn, userId, openChat])
 
   // a change of screen clears full-bleed and wall mode during render, before the new screen mounts,
   // so the screen's own effect re-asserting them always lands after the reset (#2559)

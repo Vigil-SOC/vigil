@@ -4,6 +4,7 @@ import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { pollWhileVisible } from '../../shared/pollWhileVisible'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import type { ConsoleScreenProps } from '../../shared/types'
+import { SETUP_GUIDE } from '../../shared/setupGuide'
 import { ContainmentReview } from '../../shared/ContainmentReview'
 import { approvalsApi, casesApi, configApi, day1Api, parallelRunApi, productionReportApi, productionStartApi, triageApi, type CountRange, type NeedsYouItem } from '../../services/api'
 import type { Schema } from '../../services/apiTypes'
@@ -1004,6 +1005,11 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
           <p>{setup?.line || 'Tick steps off as you go.'}</p>
         </div>
         <div className="home-head-actions">
+          {canChat && (
+            <button type="button" className="btn" onClick={() => openChat?.(undefined, { agent: SETUP_GUIDE })}>
+              Open the setup guide
+            </button>
+          )}
           {/* with no alerts the checklist keeps rendering (ON-P2); with alerts, Hide setup drops the block */}
           {anyHidden ? showHiddenButton : (openSteps.length > 0 || (!noAlerts && boardSteps.length > 0)) && hideSetupButton}
           {bringBackButton}

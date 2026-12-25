@@ -4,21 +4,24 @@
 // menu starts the tour again without clearing it.
 export const CONSOLE_TOUR_SEEN_KEY = 'vigil.consoleTourSeen'
 
-function tourKey(userId?: string): string {
-  return userId ? `${CONSOLE_TOUR_SEEN_KEY}.${userId}` : CONSOLE_TOUR_SEEN_KEY
+// The setup guide's own flag, kept the same way: it opens by itself once.
+export const SETUP_GUIDE_SEEN_KEY = 'vigil.setupGuideSeen'
+
+function tourKey(userId?: string, key = CONSOLE_TOUR_SEEN_KEY): string {
+  return userId ? `${key}.${userId}` : key
 }
 
-export function readConsoleTourSeen(userId?: string): boolean {
+export function readConsoleTourSeen(userId?: string, key?: string): boolean {
   try {
-    return localStorage.getItem(tourKey(userId)) === '1'
+    return localStorage.getItem(tourKey(userId, key)) === '1'
   } catch {
     return false
   }
 }
 
-export function markConsoleTourSeen(userId?: string): void {
+export function markConsoleTourSeen(userId?: string, key?: string): void {
   try {
-    localStorage.setItem(tourKey(userId), '1')
+    localStorage.setItem(tourKey(userId, key), '1')
   } catch {
     /* private mode */
   }
