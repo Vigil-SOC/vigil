@@ -47,6 +47,9 @@ export interface StructuredConclusion {
   // ProposedAction. Carried onto the terminal, where the backend files them as
   // pending approvals on the case the run was started from.
   proposals_field?: string;
+  // Which field lists the pending steps agents proposed that the run's close drops,
+  // each a DroppedSuggestion. Carried onto the terminal (#7149).
+  dropped_field?: string;
 }
 
 // The run ends on prose: whatever the agent said last, once it stopped calling tools.

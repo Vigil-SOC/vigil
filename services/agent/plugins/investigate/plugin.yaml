@@ -164,6 +164,9 @@ conclusion:
   # A completed run's list goes to the backend on the terminal, which files each as a
   # pending approval on the case (run_bridge_router.py). The run takes none of them.
   proposals_field: proposed_actions
+  # Pending steps agents proposed that a closing answer drops, each with why: the
+  # backend marks them Not taken, so they do not hold the case's close (#7149).
+  dropped_field: dropped_suggestions
   schema:
     type: object
     additionalProperties: false
@@ -230,6 +233,19 @@ conclusion:
               enum: [isolate_host, block_ip, block_domain, quarantine_file, disable_user, revoke_session, block_agent, slow_agent, block_tool, revoke_grant, custom]
             target: { type: string, description: "The host, IP, domain, file or account the action acts on: a bare value, no URL scheme or placeholder. For isolate_host, the host name or device id the evidence names, never an address. For block_agent and slow_agent, the agent's Entity Key with its prefix (agent:<name>), never a pattern. For block_tool, tool:<server>/<tool> for one MCP tool or tool:<server>/* for every tool on that server, optionally followed by @agent:<name> to deny it to that declared agent only; <server> is the MCP server or gateway target name and <tool> the tool's own name, case kept. Behind a gateway with several targets the agent sees <target>_<tool>: write tool:<target>/<tool>. For revoke_grant, grant:<identity>/<grant>: the application identity as the Finding names it, then one grant exactly as its fact read writes it (<resource>: <permission>, <resource>: <scope> (admin|<upn>), or Entra ID: <role>), e.g. grant:payroll-sync/Microsoft Graph: Mail.Read (admin)." }
             reason: { type: string, description: Why the evidence calls for it. }
+      dropped_suggestions:
+        type: array
+        description: >-
+          Only with benign, false_positive or blocked_attempt: steps still proposed on this case by an agent that
+          your conclusion makes unnecessary, by their approval id, each with why. Omit when there are none. A
+          person's own step, and containment for a confirmed attack, are never dropped: they still hold the close.
+        items:
+          type: object
+          additionalProperties: false
+          required: [action_id, reason]
+          properties:
+            action_id: { type: string }
+            reason: { type: string, description: Why your conclusion makes the step unnecessary. }
 
 # Dismissing a case is cheap to say and expensive to say wrongly: a run that
 # found nothing, or was talked out of what it found, reads as benign. Closing
