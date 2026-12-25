@@ -158,9 +158,11 @@ _MARKED_VERDICTS = frozenset(
 # too, so a write that failed before the mark does not hide the Case.
 #
 # A closed Case whose conclusion is under an open challenge (``open_challenge``:
-# an object with no truthy ``answered``) holds no Verdict, so it is offered only
-# while it still has a marker to withdraw. Once answered, the missing marker
-# offers it again; the challenge never moves the date a Verdict records.
+# an object with neither a truthy ``answered`` nor a truthy ``ended``) holds no
+# Verdict, so it is offered only while it still has a marker to withdraw. Once
+# answered or ended, the missing marker offers it again; the challenge never
+# moves the date a Verdict records. Both branches must test the same predicate,
+# or a Case is offered on every tick or never.
 _CANDIDATES = text("""
     SELECT c.case_id AS case_id
     FROM cases c
@@ -182,6 +184,8 @@ _CANDIDATES = text("""
           AND jsonb_typeof(i.challenge) = 'object'
           AND COALESCE(i.challenge->'answered', 'null'::jsonb)
               IN ('null'::jsonb, 'false'::jsonb)
+          AND COALESCE(i.challenge->'ended', 'null'::jsonb)
+              IN ('null'::jsonb, 'false'::jsonb)
           AND m.investigation_id IS NOT NULL
         )
         OR (
@@ -189,6 +193,8 @@ _CANDIDATES = text("""
           AND NOT COALESCE(
             jsonb_typeof(i.challenge) = 'object'
             AND COALESCE(i.challenge->'answered', 'null'::jsonb)
+                IN ('null'::jsonb, 'false'::jsonb)
+            AND COALESCE(i.challenge->'ended', 'null'::jsonb)
                 IN ('null'::jsonb, 'false'::jsonb),
             false
           )
