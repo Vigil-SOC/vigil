@@ -5,7 +5,8 @@ import { spanText } from '../../shared/duration'
 import { Link } from 'react-router-dom'
 import { CopyButton } from '../../shared/CopyButton'
 import { analyticsApi, approvalsApi, auditApi, autonomyApi, casesApi, orchestratorApi, workflowApi, type CaseRecordRow, type Ceiling, type NeedsYouItem, type WorkflowAgreement } from '../../services/api'
-import { actsByDefault, agreementText, falseCloseText, uncheckedText, workflowTier } from '../../shared/autonomy'
+import { actsByDefault, agreementText, falseCloseText, sameWayHref, uncheckedText, workflowTier } from '../../shared/autonomy'
+import { FigureLink } from '../../shared/FigureLink'
 import { AUTONOMY_CHANGED, notifyAutonomyChanged } from '../settings/useSettings'
 import { FilterChip } from '../../shared/FilterChip'
 import { InfoTip } from '../../shared/InfoTip'
@@ -146,18 +147,20 @@ function TrustStrip({ row, ceiling, workflowId }: { row: WorkflowAgreement | und
   const unchecked = uncheckedText(row)
   const floor = workflowTier(ceiling, workflowId)?.floor
   const tone = floor && row?.agreement_rate != null ? (row.agreement_rate * 100 >= floor ? ' good' : ' poor') : ''
+  // each figure opens the cases it counted, for this workflow
+  const link = (figure: string, text: string) => (workflowId ? <FigureLink figure={figure} workflow={workflowId}>{text}</FigureLink> : text)
   return (
     <span className="case-trust case-trust-on">
       {shown ? (
         <span className="case-trust-agree">
           <span className={`case-trust-bar${tone}`} aria-hidden><span style={{ width: `${shown.pct}%` }} /></span>
-          {shown.text}
+          {link('scored', shown.text)}
         </span>
       ) : (
         <NotMeasured />
       )}
-      {falseClose ? <span>{falseClose}</span> : <NotMeasured label="30 days" />}
-      {unchecked ? <span>{unchecked}</span> : <NotMeasured label="Without evidence" />}
+      {falseClose ? <span>{link('false_closes', falseClose)}</span> : <NotMeasured label="30 days" />}
+      {unchecked ? <span>{link('agreed_unchecked', unchecked)}</span> : <NotMeasured label="Without evidence" />}
       {acts}
       <InfoTip
         label="How this is measured"
@@ -2781,6 +2784,9 @@ export function CasePage({
                   </span>
                   <p className="case-closed-verdict">{closure?.verdict || 'No reason given'}</p>
                   {closure?.verdict && reasonSource(closure) && <span className="case-closed-line">{reasonSource(closure)}</span>}
+                  {closure?.closed_by_kind === 'agent' && closure.closed_at && (
+                    <Link className="case-closed-late" to={sameWayHref(id, closure.closed_at)}>What else went the same way</Link>
+                  )}
                   {lateCount > 0 && (
                     <button type="button" className="case-closed-late" onClick={() => chooseTab('Record')}>
                       {lateCount} {lateCount === 1 ? 'entry' : 'entries'} added after close

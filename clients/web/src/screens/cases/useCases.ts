@@ -122,15 +122,40 @@ export interface CaseLinkedFinding {
 export const CASE_PAGE_LIMIT = 100
 
 // `agent` is a run's close, an agent-channel close that names no run, and a case with no closure row.
-// The rest are one kind each (core/cases/closer_filter.py).
+// The rest are one kind each (core/cases/closer_filter.py). The server still takes `draw`; an old link or saved
+// view with it opens the sampled-not-checked-yet list (see readCaseFilters).
 export const CLOSED_BY_VALUES = [
-  'agent', 'person', 'jira', 'draw', 'run', 'chat', 'api_token', 'mcp', 'local', 'unrecorded',
+  'agent', 'person', 'jira', 'run', 'chat', 'api_token', 'mcp', 'local', 'unrecorded',
 ] as const
 export type ClosedByFilter = (typeof CLOSED_BY_VALUES)[number]
 
 export function isClosedBy(value: string | null): value is ClosedByFilter {
   return value !== null && (CLOSED_BY_VALUES as readonly string[]).includes(value)
 }
+
+/** The figures about agents whose cases the list opens (core/cases/figure_lists.py), in the order the Figure menu offers them. */
+export const FIGURE_LABELS = {
+  closed_by_agent_alone: 'Closed by an agent alone',
+  not_checked_yet: 'Sampled closes not checked yet',
+  answered: 'Sampled closes answered',
+  false_closes: 'False closes',
+  draws: 'Sampled closes',
+  scored: 'Closed by a person after an agent concluded',
+  agreed: 'Person agreed with the agent',
+  disagreed: 'Person overruled the agent',
+  agreed_unchecked: 'Agreed without opening the evidence',
+  agreed_unknown: 'Agreed, evidence not known to be opened',
+  unattributed: 'Closes under no single model',
+  same_way: 'What else went the same way',
+} as const
+export type CaseFigure = keyof typeof FIGURE_LABELS
+
+export function isFigure(value: string | null): value is CaseFigure {
+  return value !== null && Object.prototype.hasOwnProperty.call(FIGURE_LABELS, value)
+}
+
+/** The model value for closes whose run used more than one model, or none. */
+export const UNKNOWN_MODEL = '(unknown)'
 
 export interface CaseFilters {
   query: string
@@ -156,6 +181,11 @@ export interface CaseFilters {
   dataSource: string
   // a declared site zone (#7208): cases holding a finding placed in it
   zone: string
+  // the cases a figure about agents counted (#7058), in the period; workflow and model scope it
+  figure: '' | CaseFigure
+  model: string
+  // the agent close that what-else-went-the-same-way matches
+  like: string
   // the disagreements view (#7060): where a person overruled an agent, by when they did
   view: '' | 'disagreements'
   period: '24h' | '7d' | '30d' | 'dates'
@@ -183,6 +213,9 @@ export const INITIAL_CASE_FILTERS: CaseFilters = {
   workflow: '',
   dataSource: '',
   zone: '',
+  figure: '',
+  model: '',
+  like: '',
   view: '',
   period: '7d',
   since: '',
@@ -234,6 +267,17 @@ function toParams(f: CaseFilters, teamIds: string[]) {
   if (f.dataSource.trim()) params.data_source = f.dataSource.trim()
   if (f.query.trim()) params.query = f.query.trim()
   if (f.zone) params.zone = f.zone
+  if (f.figure) {
+    params.figure = f.figure
+    if (f.model) params.model = f.model
+    if (f.like) params.like = f.like
+    // 'dates' with no dates is all time
+    if (f.period !== 'dates') params.period = f.period
+    else {
+      if (f.since) params.since = f.since
+      if (f.until) params.until = f.until
+    }
+  }
   if (teamIds.length) params.team = teamIds
   return params
 }
@@ -285,6 +329,8 @@ export function useCases(filters: CaseFilters, teamIds: string[] | null) {
   const [total, setTotal] = useState(0)
   // restricted cases matching the filters that this reader can't see
   const [hidden, setHidden] = useState(0)
+  // what a figure's list was read for; the close's own workflow and model for what else went the same way
+  const [figure, setFigure] = useState<Schema<'CaseFigureInfo'> | null>(null)
   const [strip, setStrip] = useState<CaseStrip>(EMPTY_STRIP)
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
@@ -314,18 +360,20 @@ export function useCases(filters: CaseFilters, teamIds: string[] | null) {
         setRows(cases.map((c) => mapQueueCase(c)))
         setTotal(data.total ?? cases.length)
         setHidden(data.restricted_not_counted ?? 0)
+        setFigure(data.figure ?? null)
         setStrip(data.strip ?? EMPTY_STRIP)
         setPhase('ready')
       })
       .catch((e) => {
         if (controller.signal.aborted) return
-        setError((e as { message?: string })?.message || 'Failed to load cases')
+        // a figure's list says why it can't be read, in the server's words
+        setError(filters.figure ? errorText(e, 'Failed to load this list') : (e as { message?: string })?.message || 'Failed to load cases')
         setPhase('error')
       })
     return () => controller.abort()
   }, [filters, teamIds, reloadKey])
 
-  return { rows, total, hidden, strip, phase, error, reload }
+  return { rows, total, hidden, figure, strip, phase, error, reload }
 }
 
 function asInvestigations(raw: unknown): CaseInvestigationRef[] {
