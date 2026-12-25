@@ -30,7 +30,6 @@ from core.cases.closure import (
     ANSWER_NO_LONGER_HOLDS,
     CAUSE_CATEGORIES,
     CHANNEL_AGENT,
-    CHANNEL_COOKIE,
     CHANNEL_JIRA,
     REASON_GIVEN,
     REASON_NONE,
@@ -624,14 +623,21 @@ class CaseWorkflowService:
             )
             if determining and take_ownership and not reopens:
                 self._take_on_close(session, case)
-        # The console's close stops the runs working the case, once this commits.
-        # Not a merge's close, nor Jira's or an agent's.
+        # Every close stops the runs working the case once this commits (#7150),
+        # but the one that closed it, which finishes its report. Not a merge's.
         if reopens:
             return closure
-        if on_trail and channel == CHANNEL_COOKIE and (person := closing_person()):
+        if on_trail:
             from core.cases import close_stop
+            from core.cases.agent_closure import run_agent, stop_actor
 
-            close_stop.queue(session, case_id, person, principal)
+            close_stop.queue(
+                session,
+                case_id,
+                stop_actor(run_id),
+                principal,
+                closing_run=run_id or run_agent()[1],
+            )
         from core.response.approval_service import settle_for_close
 
         # Its unanswered asks end with it, not taken, in this transaction (#5107).

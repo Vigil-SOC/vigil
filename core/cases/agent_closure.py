@@ -189,6 +189,21 @@ def closing_person() -> Optional[str]:
     return None
 
 
+def stop_actor(run_id: Optional[str] = None) -> str:
+    """Who a close's stop of the case's runs names (#7150): the person, the
+    closing run, an API token's user, else ``system``."""
+    person = closing_person()
+    if person:
+        return person
+    run = run_id or run_agent()[1]
+    if run:
+        return run
+    actor = _http.get()
+    if actor is not None and actor.username:
+        return actor.username
+    return "system"
+
+
 def run_agent() -> tuple[Optional[str], Optional[str]]:
     """``(agent principal, run id)`` of the run whose signed claims are bound.
 

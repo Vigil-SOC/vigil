@@ -622,7 +622,7 @@ To roll back, restore as for any revision. The `review_at` and `review_answers` 
 
 ## One in 20 of an agent's dismissals is kept for a person to check
 
-Revision `0207_dismissal_samples` adds the `dismissal_samples` table: one row per alert, drawn one in 20 when an agent dismisses it (triage's "dismiss" that stood, or a workflow run's `dismiss_finding`). It holds when it was drawn, whether triage or a run dismissed it, the run, the reason as it stood, and the answer a signed-in person gives (`real` or `noise`, empty until then), with who and when. Nothing is filled, so no alert already dismissed is in it. Undoing a dismissal, rescuing the alert, marking it again and reopening a case never delete or clear a row.
+Revision `0208_dismissal_samples` adds the `dismissal_samples` table: one row per alert, drawn one in 20 when an agent dismisses it (triage's "dismiss" that stood, or a workflow run's `dismiss_finding`). It holds when it was drawn, whether triage or a run dismissed it, the run, the reason as it stood, and the answer a signed-in person gives (`real` or `noise`, empty until then), with who and when. Nothing is filled, so no alert already dismissed is in it. Undoing a dismissal, rescuing the alert, marking it again and reopening a case never delete or clear a row.
 
 The row is its own record, not a noise mark, so `finding_precedent` never reads it, and it feeds no false-close rate and changes no autonomy. A run's `dismiss_finding` now writes a `finding.dismiss` entry to the audit trail. Rescuing or undoing a dismissal an agent made says whose it was.
 

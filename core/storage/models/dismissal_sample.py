@@ -1,6 +1,6 @@
 """The one-in-20 check of an agent's dismissals (#7061).
 
-The DDL is ``core/upgrade/versions/0207_dismissal_samples.sql``. One row per
+The DDL is ``core/upgrade/versions/0208_dismissal_samples.sql``. One row per
 finding, drawn when an agent dismissed it. Undo, rescue, a new mark and a case
 reopen leave it alone; only a signed-in person's answer is written to it.
 """

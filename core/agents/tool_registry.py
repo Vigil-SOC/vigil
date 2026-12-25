@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Optional, Tuple
 
 from core.agents.attribution import current_claims
 from core.agents.mcp_tools import MCPFailure
@@ -185,6 +185,26 @@ def required_permission(tool: str) -> Optional[str]:
     from core.integrations.mcp import in_process
 
     return in_process.required_permission(tool)
+
+
+# Those of names a call to which only reads: Vigil's own gated by a read permission, an
+# outside tool classed a read. What a try may take (#5674), all a Slack turn gets (#7103).
+def read_tools(names: Iterable[str]) -> frozenset[str]:
+    from core.response.ceiling import is_read, own_tool_names, tool_classes
+
+    names = list(names)
+    own = own_tool_names()
+    classes = tool_classes(names)
+    return frozenset(
+        n
+        for n in names
+        if (
+            (required_permission(n) or "").endswith(".read")
+            and n not in READ_PERMISSION_WRITES
+            if n in own
+            else is_read(classes.get(n))
+        )
+    )
 
 
 # A page of findings is what a hunt groups alerts by, so each carries the hosts,
