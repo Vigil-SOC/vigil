@@ -120,6 +120,8 @@ export interface CaseRow {
   ownerCannotRead?: boolean | null
   /** Restricted: only ``readers`` (principal ids) and members of ``readerTeams`` (team ids) open it. */
   restricted: boolean
+  /** Every alert on it is practice data (#7217); never set in demo mode. */
+  practice?: boolean
   readers: string[]
   readerTeams: string[]
   teamId?: string

@@ -15004,6 +15004,11 @@ export interface components {
             owner_on_team?: boolean | null;
             /** Owner State */
             owner_state: ("current" | "not_current") | null;
+            /**
+             * Practice
+             * @default false
+             */
+            practice: boolean;
             /** Primary Basis */
             primary_basis?: string | null;
             /** Priority */
@@ -15629,6 +15634,11 @@ export interface components {
             owner_on_team?: boolean | null;
             /** Owner State */
             owner_state: ("current" | "not_current") | null;
+            /**
+             * Practice
+             * @default false
+             */
+            practice: boolean;
             /** Priority */
             priority?: string | null;
             /**

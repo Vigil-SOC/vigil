@@ -43,6 +43,7 @@ import { Markdown } from '../../shared/Markdown'
 import { useAuth } from '../../contexts/AuthContext'
 import type { CaseRecord } from '../../data/data'
 import { RestrictedMark, useReaderNames } from './RestrictCase'
+import { PracticeMark } from '../../shared/PracticeMark'
 import { OwnerFix, PersonPicker, isOwnerNotCurrent } from '../../shared/people'
 import { REOPEN_REASON_REQUIRED } from '../../shared/demoMode'
 import type { ChatSeed } from '../../shared/types'
@@ -2712,6 +2713,7 @@ export function CasePage({
                 </>
               )}
               {c.ownerCannotRead && <span className="owner-note">{OWNER_CANNOT_READ_NOTE}</span>}
+              {c.practice && <PracticeMark />}
               {c.restricted && <RestrictedMark names={readerNames(c.readers, c.readerTeams)} />}
             </div>
             <div className="dh-meta">

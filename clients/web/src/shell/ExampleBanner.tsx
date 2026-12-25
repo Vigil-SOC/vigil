@@ -2,7 +2,15 @@ import { useState } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { ingestionApi } from '../services/api'
 import { ConfirmDialog } from '../shared/ui'
-import { EXAMPLE_CLEAR_BODY, SAMPLE_CLEAR_NEEDS, clearedText, errorDetail, examplesLoaded, useExampleStatus } from '../screens/settings/example'
+import {
+  PRACTICE_SENTENCE,
+  SAMPLE_CLEAR_NEEDS,
+  clearedText,
+  errorDetail,
+  exampleClearBody,
+  examplesLoaded,
+  useExampleStatus,
+} from '../screens/settings/example'
 import { notifyExampleChanged } from '../screens/settings/useSettings'
 import { useToast } from './toast'
 
@@ -37,7 +45,7 @@ export function ExampleBanner({ screen }: { screen: string }) {
   return (
     <div className="example-banner" role="status">
       <span>
-        {examplesLoaded(status.kinds)}, {site}.
+        {examplesLoaded(status.kinds)}, {site}. {PRACTICE_SENTENCE}
       </span>
       {can('delete /api/ingest/sample-alerts') ? (
         <button type="button" className="example-banner-clear" onClick={() => setConfirm(true)} disabled={busy}>
@@ -49,7 +57,7 @@ export function ExampleBanner({ screen }: { screen: string }) {
       <ConfirmDialog
         open={confirm}
         title="Clear the example"
-        body={EXAMPLE_CLEAR_BODY}
+        body={exampleClearBody(status.learned)}
         confirmLabel="Clear"
         busy={busy}
         onConfirm={clear}

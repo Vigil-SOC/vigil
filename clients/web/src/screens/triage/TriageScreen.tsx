@@ -18,6 +18,8 @@ import { EmulationMark } from '../../shared/EmulationMark'
 import { findingsApi, triageApi, type TriagePayload, type TriageQuery, type TriageRow, type TriageRaisedBy, type TriageSource, type TriageVerdict, type ThreatIntelCheck, type DismissPrecedent } from '../../services/api'
 import { SeverityMark } from '../../shared/SeverityMark'
 import FindingDetails from '../../shared/FindingDetails'
+import { PracticeMark } from '../../shared/PracticeMark'
+import { isPracticeSource } from '../../shared/practice'
 import { IntakeBanners } from '../../shared/AutoOpsOffBanner'
 import { useAutoOpsOff } from '../../shared/useAutoOpsOff'
 import { RangeToggle } from '../../shared/RangeToggle'
@@ -661,6 +663,7 @@ const TriageScreen: (props: ConsoleScreenProps) => JSX.Element = ({ openCase, se
         return (
           <>
             <span className="tq-alert" title={full === BLANK ? undefined : full}>{text}</span>
+            {row.kind === 'detection' && isPracticeSource(row.source) && <PracticeMark />}
             {row.emulation && <EmulationMark mark={row.emulation} />}
           </>
         )

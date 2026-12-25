@@ -35,6 +35,7 @@ import { useToast } from '../../shell/toast'
 import { inputCls } from './CaseSections'
 import { CasePage } from './CasePage'
 import { MoveCaseDialog, type MoveTeam } from './MoveCaseDialog'
+import { PracticeMark } from '../../shared/PracticeMark'
 import { ReaderPicker, RestrictCaseDialog, RestrictHelp, RestrictedMark, useNamedTeams, useReaderNames } from './RestrictCase'
 import { CASE_PRIO_OPTIONS, CASE_STATUS_OPTIONS, CaseConflicts, conflictValue, statusWord } from './CaseConflicts'
 import { ClosedRefusal, closeRefused, refusedBy, type Refused } from './ClosedRefusal'
@@ -812,6 +813,7 @@ function CasesTable({
                         </span>
                       )}
                       <span className="cg-sub">
+                        {c.practice && <><PracticeMark />{' · '}</>}
                         {c.restricted && <><RestrictedMark names={readerNames(c.readers, c.readerTeams)} limit={2} />{' · '}</>}
                         {metaLine(c)}
                       </span>

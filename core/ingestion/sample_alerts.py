@@ -53,7 +53,7 @@ def practice_case_sql(case_id: str) -> str:
     )
 
 
-def _practice_case(session: Any, case_id: Any) -> bool:
+def is_practice_case(session: Any, case_id: Any) -> bool:
     from sqlalchemy import text
 
     return bool(
@@ -71,7 +71,7 @@ def is_practice_run(session: Any, trigger_context: Optional[Dict[str, Any]]) -> 
     if ctx.get("practice") is True:
         return True
     case_id = ctx.get("case_id")
-    return bool(case_id) and _practice_case(session, case_id)
+    return bool(case_id) and is_practice_case(session, case_id)
 
 
 def is_practice_action(
@@ -84,7 +84,7 @@ def is_practice_action(
     if ctx.get("practice") is True:
         return True
     if case_ids:
-        return all(_practice_case(session, c) for c in case_ids)
+        return all(is_practice_case(session, c) for c in case_ids)
     return is_practice_run(session, ctx)
 
 

@@ -6,10 +6,13 @@ import { NO_CONFIDENCE } from '../data/data'
 import { rankTechniques } from '../data/mappers'
 import { techniqueName } from '../data/mitre'
 import { RuleGuide } from './RuleGuide'
+import { PracticeMark } from './PracticeMark'
+import { isPracticeSource } from './practice'
 import { ruleGuideOf } from './ruleGuideOf'
 
 interface FullFinding {
   finding_id: string
+  data_source?: string | null
   entity_context?: Record<string, unknown> | null
   mitre_predictions?: Record<string, unknown> | null
   ai_enrichment?: { enrichment?: { threat_indicators?: Record<string, FeedHit> | null } | null } | null
@@ -174,10 +177,17 @@ const FindingDetails = ({ findingId }: { findingId: string }) => {
   const guide = ruleGuideOf(finding.entity_context?.rule_guide)
   const feedHits = Object.entries(finding.ai_enrichment?.enrichment?.threat_indicators ?? {})
     .filter(([k, h]) => k.includes(':') && h && typeof h === 'object')
-  if (techniques.length === 0 && entities.length === 0 && !guide && feedHits.length === 0) return null
+  const practice = isPracticeSource(finding.data_source)
+  if (!practice && techniques.length === 0 && entities.length === 0 && !guide && feedHits.length === 0) return null
 
   return (
     <div className="fd">
+      {practice && (
+        <p className="fd-practice">
+          <PracticeMark />
+          <span>Practice data. Vigil does not learn from it.</span>
+        </p>
+      )}
       {techniques.length > 0 && (
         <section className="fd-sec">
           <h4>ATT&amp;CK</h4>

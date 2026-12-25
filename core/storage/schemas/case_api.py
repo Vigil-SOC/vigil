@@ -327,6 +327,8 @@ class CaseQueueItem(BaseModel):
     restricted: bool = False
     readers: list[str] = []
     reader_teams: list[str] = []
+    # Every alert on it is practice data: Vigil learns nothing from it (#7196).
+    practice: bool = False
 
 
 class CaseQueueStrip(BaseModel):
@@ -515,6 +517,8 @@ class CaseDetailResponse(CaseSchema):
     can_move: Optional[bool] = None
     can_merge_across: Optional[bool] = None
     can_claim: Optional[bool] = None
+    # Every alert on it is practice data (#7196); false in demo mode, which the banner covers.
+    practice: bool = False
 
 
 class CaseRuleCard(BaseModel):

@@ -1183,13 +1183,11 @@ def build_setup_milestones(
 
 
 def _practice():
-    """Practice findings: the sample alerts and the probe. One place, as
-    ``step_confidence._title_counts`` reads them."""
-    from core.ingestion.sample_alerts import SAMPLE_DATA_SOURCE
-    from core.reporting.production_tuning import PROBE
+    """Practice findings: the sample alerts and the probe (the one definition)."""
+    from core.ingestion.sample_alerts import PRACTICE_SOURCES
     from core.storage.models import Finding
 
-    return Finding.data_source.in_((SAMPLE_DATA_SOURCE, PROBE))
+    return Finding.data_source.in_(PRACTICE_SOURCES)
 
 
 def _seeing(session: Session) -> Tuple[str, Optional[str]]:

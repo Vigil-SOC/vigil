@@ -37,6 +37,7 @@ import {
   ExampleLoadDialog,
   LOOK_AROUND,
   LOOK_AROUND_TEXT,
+  PRACTICE_SENTENCE,
   SAMPLE_CLEAR_NEEDS,
   WATCH_VIGIL_WORK,
   WATCH_VIGIL_WORK_TEXT,
@@ -1239,7 +1240,7 @@ export default function HomeScreen({ openCase, startTour, fillCommand, onCommand
                       {WATCH_VIGIL_WORK}
                     </button>
                     <p>
-                      {WATCH_VIGIL_WORK_TEXT}
+                      {WATCH_VIGIL_WORK_TEXT} {PRACTICE_SENTENCE}
                       {!canClearSamples && ` ${SAMPLE_CLEAR_NEEDS}`}
                     </p>
                   </div>

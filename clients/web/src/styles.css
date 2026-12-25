@@ -7757,6 +7757,24 @@
       color: var(--tx1);
    }
 
+   /* Practice data (#7217): a pill in the example banner's accent tint, on alert and case rows and headers */
+   .practice-mark {
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+      align-self: center;
+      padding: 1px 7px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      background: var(--ac-bg);
+      color: var(--ac);
+      font-size: 11px;
+      font-weight: 650;
+      line-height: 16px;
+      white-space: nowrap;
+      vertical-align: middle;
+   }
+
    .tq-score {
       display: inline-flex;
       align-items: center;
@@ -8865,6 +8883,7 @@
 
 /* FindingDetails: what a finding is about, under its source evidence */
 .fd { display: grid; gap: 12px; margin-top: 10px; }
+.fd-practice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 12.5px; color: var(--tx2); }
 .fd-sec h4 { margin: 0 0 4px; font-size: 11px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--tx-3); }
 .fd-sec p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--tx); }
 .fd-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }

@@ -20,6 +20,7 @@ from sqlalchemy import (
     exists,
     false,
     func,
+    literal_column,
     or_,
     select,
     union_all,
@@ -27,6 +28,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import array as pg_array
 from sqlalchemy.orm import Session, selectinload
 
+from core.ingestion.sample_alerts import practice_case_sql
 from core.shared_facts import RUN_STATUS_PROPS
 from core.storage.case_read_hook import read_clause as case_read_clause
 from core.storage.case_read_hook import reader_principal_id
@@ -503,6 +505,8 @@ class CaseQueueRow:
     readers: Tuple[str, ...] = ()
     reader_teams: Tuple[str, ...] = ()
     restricted: bool = False
+    # Every finding on it is practice data (epic #7196).
+    practice: bool = False
 
 
 @dataclass(frozen=True)
@@ -937,6 +941,7 @@ class CaseRepository:
                 last_activity.label("last_activity"),
                 Case.reader_principal_ids,
                 Case.reader_team_ids,
+                literal_column(practice_case_sql("cases.case_id")).label("practice"),
             )
             .select_from(Case)
             .outerjoin(Team, Team.team_id == Case.team_id)
@@ -1067,6 +1072,7 @@ class CaseRepository:
                     restricted=bool(
                         record["reader_principal_ids"] or record["reader_team_ids"]
                     ),
+                    practice=bool(record["practice"]),
                 )
             )
         return rows, int(total), self.hidden_count()

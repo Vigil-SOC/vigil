@@ -14,15 +14,32 @@ export const LOOK_AROUND = 'Look around'
 export const LOOK_AROUND_TEXT = 'Demo mode fills every screen with generated data, with no setup, and Vigil does no work on it.'
 export const WATCH_VIGIL_WORK = 'Watch Vigil work'
 export const WATCH_VIGIL_WORK_TEXT =
-  'Stores a few sample alerts from an example office or plant at this install, and Vigil triages them like your own.'
+  'Stores a few sample alerts from an example office or plant at this install, so you can watch Vigil triage them.'
 
-export const SAMPLE_TRIAGE_NOTE = 'The daemon triages them like any other alert, within about five minutes.'
+// Epic #7196's rule, as written, wherever samples are offered or stored.
+export const PRACTICE_SENTENCE =
+  'Practice data that ships with Vigil. Vigil does not learn from it. Vigil learns from your own alerts, uploads, cases and decisions.'
+export const PRACTICE_DOC = 'https://github.com/Vigil-SOC/vigil/blob/main/docs/practice-data.md'
+
+export const SAMPLE_TRIAGE_NOTE = 'The daemon triages them within about five minutes.'
 
 // Said to someone whose role loads samples but can't remove them again.
 export const SAMPLE_CLEAR_NEEDS = 'Removing sample alerts takes access to delete cases, so someone with it has to clear them.'
 
 export const EXAMPLE_CLEAR_BODY =
   "Deletes the example's alerts, any case that holds only them, and the example site if it is applied. Your real alerts, cases and site are not touched."
+
+const rows = (n: number) => `${n} row${n === 1 ? '' : 's'}`
+
+/** What practice left in memory, which a clear removes. */
+export const learnedText = (learned: number) => `${rows(learned)} practice left in Vigil's memory`
+
+/** The clear's confirm body, naming the memory rows it removes too; with no sample stored, only those. */
+export function exampleClearBody(learned = 0, loaded = 1): string {
+  if (!learned) return EXAMPLE_CLEAR_BODY
+  if (!loaded) return `Removes the ${learnedText(learned)}. Your real alerts, cases and site are not touched.`
+  return `${EXAMPLE_CLEAR_BODY} It also removes the ${learnedText(learned)}.`
+}
 
 const KINDS: { kind: SampleKind; title: string; body: string }[] = [
   { kind: 'office', title: 'An office', body: 'A small office network with laptops, servers and backups.' },
@@ -48,12 +65,17 @@ export function loadedText(d: SampleAlertsLoaded): string {
 export function clearedText(d: SampleAlertsCleared): string {
   const cases = d.cases_deleted
   const kept = d.restricted_cases_kept ?? 0
+  const learned = d.learned_deleted ?? 0
   return (
-    `Removed ${d.findings_deleted} example alerts` +
-    (cases ? ` and ${cases} case${cases === 1 ? '' : 's'} made from them.` : '.') +
+    // a clear with only memory left says only that
+    (d.findings_deleted || cases || !learned
+      ? `Removed ${d.findings_deleted} example alerts` +
+        (cases ? ` and ${cases} case${cases === 1 ? '' : 's'} made from them.` : '.')
+      : '') +
     (kept ? ` ${kept} restricted case${kept === 1 ? '' : 's'} kept.` : '') +
-    (d.example_site_cleared ? ' The example site is cleared.' : '')
-  )
+    (d.example_site_cleared ? ' The example site is cleared.' : '') +
+    (learned ? ` Removed ${rows(learned)} practice left in Vigil's memory.` : '')
+  ).trim()
 }
 
 /**
