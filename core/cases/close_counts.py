@@ -124,7 +124,6 @@ def demo_close_counts(cases: List[Dict[str, Any]]) -> Dict[str, Any]:
     was held; a closed sample case went over its alerts, which no run read
     (``close_check.demo_unsettled``)."""
     from core.cases.close_check import demo_unsettled
-
     from core.findings.demo_reads import parse_utc
 
     since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
