@@ -1805,8 +1805,9 @@ export function CasePage({
     void loadNeeds()
     return pollWhileVisible(() => void loadNeeds(), NEEDS_POLL_MS)
   }, [loadNeeds])
-  // A claim, an acknowledgement or a new owner changes the alarm: read Needs you again at once.
-  const alarmKey = `${c?.alarm?.state}:${c?.alarm?.owes}:${c?.alarm?.holder}`
+  // A claim, an acknowledgement or a new owner changes the alarm, and a reopen can end a question
+  // (#7172): read Needs you again at once.
+  const alarmKey = `${c?.alarm?.state}:${c?.alarm?.owes}:${c?.alarm?.holder}:${c?.status}`
   useEffect(() => {
     void loadNeeds()
   }, [alarmKey, loadNeeds])
