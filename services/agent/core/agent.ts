@@ -9,6 +9,7 @@ import type {
   ConclusionPayload,
   DirectivePayload,
   NewEvent,
+  DroppedSuggestion,
   ProposedAction,
   ReviewPayload,
   RunKind,
@@ -402,6 +403,7 @@ export async function* streamAgent(harness: Harness<Kinds>, given: AgentOptions)
   const outcome = blind ? "data_starved" : "completed";
   return end(ctx, outcome, summaryOf(options.plugin, conclusion, review), {
     proposed: proposalsOf(options.plugin, conclusion),
+    dropped: droppedOf(options.plugin, conclusion),
     ...(why === null || review.guarded === undefined ? {} : { asked: review.guarded.asked, held_because: why }),
     // An upheld review is stored only when the run completed and the guard left the call standing.
     ...(outcome === "completed" && review.guarded !== undefined && why === null ? { review: "upheld" } : {}),
@@ -1752,6 +1754,17 @@ export function proposalsOf(plugin: PluginManifest, conclusion: ConclusionPayloa
   return Array.isArray(listed) ? (listed.filter((one) => typeof one === "object" && one !== null) as ProposedAction[]) : [];
 }
 
+// The pending steps the answer says its close drops: each an id and a reason, the rest left out.
+export function droppedOf(plugin: PluginManifest, conclusion: ConclusionPayload): DroppedSuggestion[] {
+  const field = isStructured(plugin.conclusion) ? plugin.conclusion.dropped_field : undefined;
+  const listed = field === undefined ? undefined : conclusion.value[field];
+  if (!Array.isArray(listed)) return [];
+  return listed.filter(
+    (one): one is DroppedSuggestion =>
+      typeof one === "object" && one !== null && typeof (one as DroppedSuggestion).action_id === "string" && typeof (one as DroppedSuggestion).reason === "string",
+  );
+}
+
 // Why the guard moved the answer off what was asked; null when it did not.
 export function heldBecause(review: ReviewPayload): string | null {
   const guarded = review.guarded;
@@ -1869,6 +1882,7 @@ interface EndFields {
   summary?: string | null | undefined;
   handoffs?: readonly TerminalHandoff[] | undefined;
   proposed?: readonly ProposedAction[] | undefined;
+  dropped?: readonly DroppedSuggestion[] | undefined;
   disposition?: string | undefined;
   title?: string | undefined;
   confidence?: Confidence | undefined;
@@ -1883,7 +1897,7 @@ async function end(
   ctx: PluginContext,
   outcome: RunOutcome,
   reason: string,
-  { summary, handoffs, proposed = [], disposition, title, confidence, stop_cause, asked, held_because, review, stopped_by }: EndFields = {},
+  { summary, handoffs, proposed = [], dropped = [], disposition, title, confidence, stop_cause, asked, held_because, review, stopped_by }: EndFields = {},
 ): Promise<AgentReport> {
   // Something outside the run may have ended it while a call was in flight. Its
   // terminal stands; a second would give the run two endings.
@@ -1912,6 +1926,7 @@ async function end(
     ...(deliver === undefined ? {} : { summary: deliver }),
     ...(handoffs === undefined ? {} : { handoffs: [...handoffs] }),
     ...(proposed.length === 0 ? {} : { proposed_actions: [...proposed] }),
+    ...(dropped.length === 0 ? {} : { dropped_suggestions: [...dropped] }),
     ...(finished_at === undefined ? {} : { finished_at }),
     ...(disposition === undefined ? {} : { disposition }),
     ...(title === undefined ? {} : { title }),

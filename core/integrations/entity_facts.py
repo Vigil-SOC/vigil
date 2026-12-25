@@ -1265,6 +1265,7 @@ _DECLARED_KIND = {
     "agents": "agent",
     "roles": "role",
     "repositories": "repository",
+    "do_not_share": "do not share",
 }
 
 
@@ -1332,6 +1333,8 @@ def declared_rows(pairs: List[Tuple[str, str]]) -> List[Fact]:
                 "also": ", ".join(m.get("also") or []),
                 "mission": m.get("mission"),
                 "what": m.get("what"),
+                # Why a do-not-share value stays in Vigil (#6958).
+                "why": m.get("why") if kind == "do_not_share" else None,
                 "zone": ", ".join(dict.fromkeys(where)),
                 "owner": ", ".join(dict.fromkeys(who)),
                 # What a declared agent may act as and call (#5660).

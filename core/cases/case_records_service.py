@@ -297,38 +297,28 @@ def _merged_in_finding_ids(session: Session, case_id: str, since: datetime) -> S
     return ids
 
 
-def alerts_since_last_run(
-    session: Session, case_id: str, arriving: Iterable[str] = ()
-) -> int:
-    """Alerts that joined a case after its newest run started, so that run did not read them.
-
-    Two ways in: the intake ledger (an alert the matcher merged in) and a case
-    merge (the findings it moved onto this case, recorded on the merge's
-    ``case_merged`` activity). Read from those records rather than kept as a
-    count, so a restart or a merge during a live run needs no bookkeeping. A case
-    with no run has no last run and reads 0. Noise-marked alerts do not count. An
-    alert that arrived both ways, or twice, counts once. A person-started run has
-    a ``WorkflowRun`` and no ``Investigation``, and it counts as the case's last
-    run all the same. ``arriving``: alerts joining now, whose ledger row is not
-    ``merged`` yet.
-    """
+def last_completed_run(session: Session, case_id: str) -> Optional[datetime]:
+    """When the case's newest completed run started: a completed ``WorkflowRun``
+    or ``Investigation``. None when no run on the case has completed."""
     starts = [
         session.query(func.max(Investigation.created_at))
-        .filter(Investigation.case_id == case_id)
+        .filter(Investigation.case_id == case_id, Investigation.status == "completed")
         .scalar(),
         session.query(func.max(WorkflowRun.started_at))
         .filter(
             WorkflowRun.trigger_context["case_id"].astext == case_id,
             WorkflowRun.deleted_at.is_(None),
+            WorkflowRun.status == "completed",
         )
         .scalar(),
     ]
-    starts = [at for at in starts if at is not None]
-    if not starts:
-        return 0
-    since = max(starts)
+    return max((at for at in starts if at is not None), default=None)
+
+
+def arrived_since(session: Session, case_id: str, since: datetime) -> Set[str]:
+    """Alerts that joined the case after ``since``: merged in by the matcher (the
+    intake ledger) or moved onto it by a case merge."""
     arrived = _merged_in_finding_ids(session, case_id, since)
-    arrived.update(arriving)
     arrived.update(
         row[0]
         for row in session.query(IntakeTrigger.finding_id).filter(
@@ -337,18 +327,53 @@ def alerts_since_last_run(
             IntakeTrigger.decided_at > since,
         )
     )
-    if not arrived:
-        return 0
-    return (
-        session.query(func.count(distinct(Finding.finding_id)))
+    return arrived
+
+
+def unread_alerts(
+    session: Session,
+    case_id: str,
+    arriving: Iterable[str] = (),
+    reading: Optional[str] = None,
+) -> List[str]:
+    """Alerts on the case no completed run has read: those that joined after its
+    newest completed run started, or every one when no run has completed (#7149).
+
+    Read from the intake ledger and the merge's ``case_merged`` activities rather
+    than kept as a count, so a restart or a merge during a live run needs no
+    bookkeeping. A failed or stopped run reads nothing. Noise-marked alerts do not
+    count, and one that arrived both ways, or twice, counts once. ``arriving``:
+    alerts joining now, whose ledger row is not ``merged`` yet. ``reading``: a
+    run closing the case, read as completed: what it was started on it has read.
+    """
+    query = (
+        session.query(Finding.finding_id)
         .join(case_findings, case_findings.c.finding_id == Finding.finding_id)
-        .filter(
-            case_findings.c.case_id == case_id,
-            Finding.finding_id.in_(arrived),
-            Finding.noise_marked_at.is_(None),
-        )
-        .scalar()
+        .filter(case_findings.c.case_id == case_id, Finding.noise_marked_at.is_(None))
+        .distinct()
     )
+    since = last_completed_run(session, case_id)
+    if reading:
+        started = (
+            session.query(WorkflowRun.started_at)
+            .filter(WorkflowRun.run_id == reading)
+            .scalar()
+        )
+        since = max((at for at in (since, started) if at is not None), default=None)
+    if since is not None:
+        arrived = arrived_since(session, case_id, since)
+        arrived.update(arriving)
+        if not arrived:
+            return []
+        query = query.filter(Finding.finding_id.in_(arrived))
+    return sorted(row[0] for row in query)
+
+
+def alerts_since_last_run(
+    session: Session, case_id: str, arriving: Iterable[str] = ()
+) -> int:
+    """How many alerts on the case no completed run has read (``unread_alerts``)."""
+    return len(unread_alerts(session, case_id, arriving))
 
 
 def review_volume_due(

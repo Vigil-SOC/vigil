@@ -267,8 +267,22 @@ subjects:                           # keys naming one subject (#6581)
     selectors: ["host:dc01", "host:dc01.corp.example", "ip:10.1.2.4"]
     not: ["ip:10.1.2.99"]           # optional: no stated link joins these
     why: One domain controller      # optional
+do_not_share:                       # values that never leave Vigil (#6958)
+  - selectors: ["cidr:203.0.113.0/24", "domain:corp.example"]
+    why: Our own addresses          # required
 ---
 ```
+
+A `do_not_share` item names values that must never leave Vigil. The case
+indicator exports (JSON, CSV and STIX) leave out an indicator whose value
+matches a selector, and say how many they left out (`withheld`). A value is
+tested as itself, its URL's host, its email's domain, and every address and
+dotted name in it with each of its parent domains, so `domain:corp.example`
+covers `vpn.corp.example` and `http://vpn.corp.example/x`. A match in an
+indicator's context, source, tags or threat level empties that field and the
+indicator stays. Alerting, Jira, Slack/Teams and lookups are unaffected. A
+site proposal that adds, changes or removes one rests only on a person's
+answer.
 
 A subject links its selectors to each other as **Entity Links**
 ([Entity facts](docs/entity-facts.md#entity-links)). Selectors and `not` are

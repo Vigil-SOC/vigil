@@ -591,7 +591,11 @@ class CaseIOCBulkResponse(BaseModel):
 class CaseIOCExportResponse(BaseModel):
     format: str
     content: Any
-    # STIX only: values left out for having no valid pattern (false positives not counted).
+    # Indicators left out by the site's do_not_share list (#6958).
+    withheld: int = 0
+    # STIX only: indicators left out as marked false positive.
+    false_positives: Optional[int] = None
+    # STIX only: values left out for having no valid pattern.
     skipped: Optional[int] = None
 
 
