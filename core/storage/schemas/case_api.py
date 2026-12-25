@@ -465,15 +465,16 @@ class DisagreementConclusion(BaseModel):
 
 class DisagreementAgent(DisagreementConclusion):
     """What the agent concluded: a run's close, an investigation's verdict where no run
-    closed, or a run that delivered after a person closed the case (``late_run``)."""
+    closed, a run that delivered after a person closed the case (``late_run``), or a run
+    whose close a person's standing conclusion refused (``refused``)."""
 
-    kind: Literal["close", "verdict", "late_run"]
+    kind: Literal["close", "verdict", "late_run", "refused"]
     at: datetime
     run_id: Optional[str] = None
     workflow_id: Optional[str] = None
-    # What permitted the close; "not recorded" when none is stored, None for a late run.
+    # What permitted the close; "not recorded" when none is stored, None for a late or refused run.
     authority: Optional[str] = None
-    # What a late run concluded, as it delivered it (``malicious``, ``benign``, ...).
+    # What a late or refused run concluded, as it delivered it (``malicious``, ``benign``, ...).
     disposition: Optional[str] = None
 
 
@@ -497,8 +498,8 @@ class DisagreementRow(BaseModel):
     # The case was deleted: no link.
     deleted: bool = False
     source: str
-    # reopened, concluded, agreed, no_side or closed_again; stands for a late run
-    # whose person's close nobody has acted on since.
+    # reopened, concluded, agreed, no_side or closed_again; stands for a late or
+    # refused run whose person's conclusion nobody has acted on since.
     stage: str
     # For closed_again: who closed it (run, chat, api_token, ...).
     ended_by: Optional[str] = None
@@ -749,6 +750,9 @@ class CaseRecordRow(BaseModel):
     # A merge row's moved item ids: ``source_case_id``, ``finding_ids``, ``ioc_ids``,
     # ``evidence_ids``, ``task_ids``, ``comment_ids`` and ``notes_moved``.
     merged: Optional[dict[str, Any]] = None
+    # The closure text a close or reopen replaced, per field; ``text`` is null
+    # once erased. Absent on an entry that names no replaced fields.
+    replaced_text: Optional[list[dict[str, Optional[str]]]] = None
 
 
 class CaseRecordResponse(BaseModel):

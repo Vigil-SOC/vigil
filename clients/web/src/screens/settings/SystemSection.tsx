@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Icon } from '../../shared/icons'
 import { Field, PasswordInput, Select, SettingsCard, TextInput, ToggleRow } from '../../shared/ui'
 import { usePlatformDatabase, type ProxyType } from './useSettings'
+import HiddenIdentitiesCard from './HiddenIdentitiesCard'
 import type { SectionProps } from './types'
 
 const PROXY_OPTIONS = [
@@ -11,6 +12,15 @@ const PROXY_OPTIONS = [
 ]
 
 export default function SystemSection({ notify }: SectionProps) {
+  return (
+    <>
+      <PlatformProxyCard notify={notify} />
+      <HiddenIdentitiesCard notify={notify} />
+    </>
+  )
+}
+
+function PlatformProxyCard({ notify }: SectionProps) {
   const { form, setForm, hasPassword, hasPassphrase, phase, error, reload, save } =
     usePlatformDatabase()
   const [saving, setSaving] = useState(false)

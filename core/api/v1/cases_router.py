@@ -793,12 +793,13 @@ def get_disagreements(
 ):
     """Where a person overruled an agent, newest first, read from the case trail (#7060).
 
-    Three kinds: a person reopened a Vigil run's close, a person closed a case on
-    the other side of what an agent concluded, and a run delivered after a person
-    closed the case the other way (the close stands until a person acts). Each is
+    Four kinds: a person reopened a Vigil run's close, a person closed a case on
+    the other side of what an agent concluded, a run delivered after a person
+    closed the case the other way, and a run's close was refused by a person's
+    standing conclusion (the conclusion stands until a person acts). Each is
     one row at its latest stage.
     The period (``period``, default 7 days, or ``since`` and ``until`` as dates, UTC)
-    goes by when the person disagreed, or when the late run finished. Nothing is guessed: an entry that cannot say
+    goes by when the person disagreed, when the late run finished, or when the close was refused. Nothing is guessed: an entry that cannot say
     who acted makes no row, and ``history_starts`` is the trail's oldest entry.
     Restricted cases the caller may not read are left out of the rows and the total;
     ``left_out`` says how many. There is no figure by person.

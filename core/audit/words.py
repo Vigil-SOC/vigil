@@ -431,6 +431,18 @@ def _close_held(p: Mapping[str, Any]) -> str:
     return "Waiting to close" + (f": held by {said}" if said else "")
 
 
+def _close_refused(p: Mapping[str, Any]) -> str:
+    """A run's close refused by a person's conclusion (#7115)."""
+    stood = p.get("stood") if isinstance(p.get("stood"), Mapping) else {}
+    was = _word(stood.get("category")) or "conclusion"
+    over = (
+        f"a challenge to a person's {was} is open"
+        if p.get("challenge")
+        else f"a person's {was} stood"
+    )
+    return f"Wanted to close as {_word(p.get('wanted')) or 'another'}, but {over}"
+
+
 def _challenge(p: Mapping[str, Any]) -> str:
     """An agent's challenge to a person's conclusion (#7005); its evidence is beside the hash."""
     would = _word(str(p.get("conclusion") or "")) or "otherwise"
@@ -1030,6 +1042,7 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "case.reopen": _reopen_team,
     "case.challenge": _challenge,
     "case.close.held": _close_held,
+    "case.close.refused": _close_refused,
     # A person's answer to a waiting close (#7152).
     "case.close.keep_open": "Kept the case open: an agent's close now waits for a "
     "person until a new alert arrives",

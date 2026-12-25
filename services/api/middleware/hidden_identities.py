@@ -23,6 +23,8 @@ from core.cases.case_brief import linked_values
 
 logger = logging.getLogger(__name__)
 
+HIDDEN_HEADER = b"X-Vigil-Identities-Hidden"
+
 
 def _hidden_body(
     body: bytes, content_type: str, known: list, case_id: Optional[str]
@@ -94,6 +96,8 @@ class HiddenIdentitiesMiddleware:
                 status, body = 500, json.dumps({"detail": UNCHECKED}).encode()
                 headers = [(k, v) for k, v in headers if k.lower() != b"content-type"]
                 headers.append((b"content-type", b"application/json"))
+            # An integration can tell from the reply that it holds pseudonyms.
+            headers.append((HIDDEN_HEADER, b"true"))
             headers.append((b"content-length", str(len(body)).encode()))
             await send({**start, "status": status, "headers": headers})
             await send({"type": "http.response.body", "body": body})

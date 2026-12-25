@@ -290,6 +290,7 @@ def _append(
     case_id: str,
     *,
     operator_text: Optional[str] = None,
+    personal: Optional[dict] = None,
     previous: Optional[str] = None,
     new: Optional[str] = None,
     owner_changed: bool = False,
@@ -310,6 +311,7 @@ def _append(
         action,
         case_id,
         operator_text=operator_text,
+        personal=personal,
         holders=holders if owner_changed else None,
         **fields,
     )
@@ -835,6 +837,7 @@ def record_reopen(
     reason: Optional[str],
     *,
     kept: Optional[bool] = None,
+    cleared: Optional[dict] = None,
 ) -> None:
     """The reopen's one ``case.reopen`` entry, naming the reopener (#7003).
 
@@ -842,7 +845,9 @@ def record_reopen(
     and the channel it came through. A case whose team is archived lands on the
     default team, owner kept, in this same entry (``team_archived``): the only
     team change nobody chose. ``kept`` is whether a person's conclusion that
-    stood was kept through the reopen (#7004); None when none stood.
+    stood was kept through the reopen (#7004); None when none stood. ``cleared``
+    is the text the reopen cleared, by field: the payload names the fields, the
+    text sits beside the hash in ``personal``.
     """
     reason = (reason or "").strip() or None
     moved: dict = {}
@@ -871,6 +876,8 @@ def record_reopen(
         case_trail.REOPEN,
         case_id,
         operator_text=reason,
+        personal={"replaced": cleared} if cleared else None,
+        replaced_fields=list(cleared) if cleared else None,
         reason_given=reason is not None,
         channel=close_channel(),
         **({"conclusion_kept": kept} if kept is not None else {}),

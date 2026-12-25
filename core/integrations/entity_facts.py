@@ -1550,7 +1550,6 @@ def _finish(
 # cache, no history. Calls and failure pauses are counted under the source's own
 # "#at" key, so a slow address read never spends or pauses triage's calls.
 
-_SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")  # carrier-grade NAT
 _NOT_SET_UP = ("not_configured", "not_enabled", "no_client")
 _NO_SOURCE = "no connected source can answer which host held an address at a time"
 
@@ -1588,7 +1587,9 @@ def _address_scope(value: str) -> Tuple[str, str]:
             else "link-local" if ip.is_link_local else "unspecified"
         )
         return "refused", f"refused: a {kind} address does not identify a machine"
-    if ip.is_private or (ip.version == 4 and ip in _SHARED_SPACE):
+    from core.memory.entity_keys import is_internal_address
+
+    if is_internal_address(ip):
         return "internal", ""
     from core import site
     from core.memory.entity_keys import normalise_key
