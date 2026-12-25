@@ -334,6 +334,12 @@
             "title": "Started",
             "type": "boolean"
           },
+          "timed_out": {
+            "default": false,
+            "description": "The attempt with no recorded answer timed out: the tool did not answer within the act timeout, so it may have acted.",
+            "title": "Timed Out",
+            "type": "boolean"
+          },
           "unanswered_at": {
             "anyOf": [
               {

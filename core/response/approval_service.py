@@ -114,6 +114,11 @@ LEFT_RELEASED = "left_released"
 CONTAIN_AGAIN = "contain_again"
 
 
+# Why a running mark has no answer, kept on the mark (``why``): the tool did not
+# answer within the act timeout (#7169). Nothing else is written there.
+TIMED_OUT = "timed_out"
+
+
 def _stale_run(row: ApprovalActionRow) -> bool:
     result = row.execution_result if isinstance(row.execution_result, dict) else {}
     if result.get("state") != RUNNING:
@@ -139,7 +144,8 @@ def unanswered_start(result: Any) -> Optional[Dict[str, Any]]:
     the running mark itself, else the one a later attempt carried forward."""
     result = result if isinstance(result, dict) else {}
     if result.get("state") == RUNNING:
-        return {"started_at": result.get("started_at"), "by": result.get("by")}
+        why = {"why": result["why"]} if result.get("why") else {}
+        return {"started_at": result.get("started_at"), "by": result.get("by"), **why}
     earlier = result.get("unanswered")
     return earlier if isinstance(earlier, dict) else None
 
@@ -172,7 +178,8 @@ def attempt_of(row: Any) -> Optional[Dict[str, Any]]:
     start, its release from a stop and its approval, with no recorded outcome. A
     release does not restart the clock of an act with an unanswered start.
     ``started``: an attempt was marked running and has no recorded answer
-    (``unanswered_at``, ``unanswered_by``). ``carried_by`` says who sends it: Vigil,
+    (``unanswered_at``, ``unanswered_by``); ``timed_out`` when its call got no
+    answer within the act timeout. ``carried_by`` says who sends it: Vigil,
     the run that asked (a checkpoint), or nobody (no tool). None for what is no
     containment, an undo, or an act with nothing to say."""
     params = row.parameters if isinstance(row.parameters, dict) else {}
@@ -197,6 +204,7 @@ def attempt_of(row: Any) -> Optional[Dict[str, Any]]:
         "started": unanswered is not None,
         "unanswered_at": unanswered.get("started_at") if unanswered else None,
         "unanswered_by": unanswered.get("by") if unanswered else None,
+        "timed_out": (unanswered or {}).get("why") == TIMED_OUT,
         "set_going_at": None,
     }
     if approved:
@@ -220,8 +228,9 @@ def _interruption_note(row: Any, _now: datetime) -> str:
     if reading.get("started"):
         return (
             f"{row.title}: the attempt set going at {reading['unanswered_at']}"
-            f" by {reading.get('unanswered_by') or 'unknown'} has no recorded answer;"
-            " Vigil cannot tell whether it took effect"
+            f" by {reading.get('unanswered_by') or 'unknown'}"
+            f"{' timed out and' if reading.get('timed_out') else ''} has no recorded"
+            " answer; Vigil cannot tell whether it took effect"
         )
     return (
         f"{row.title}: set going at {reading.get('set_going_at')}"
@@ -1886,6 +1895,25 @@ class ApprovalService:
                 "started_at": utcnow().isoformat(),
                 **({"unanswered": earlier} if earlier else {}),
             }
+            session.flush()
+            return _row_to_pending(row)
+
+    def mark_unanswered(self, action_id: str, why: str) -> Optional[PendingAction]:
+        """Note on a row's running mark why it has no answer, leaving it approved
+        and running, so it reads started and then interrupted (#7169). None when
+        the row is no longer approved and running."""
+        db = get_db_manager()
+        with db.session_scope() as session:
+            row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+            old = row.execution_result if row is not None else None
+            if (
+                row is None
+                or row.status != ActionStatus.APPROVED.value
+                or not isinstance(old, dict)
+                or old.get("state") != RUNNING
+            ):
+                return None
+            row.execution_result = {**old, "why": why}
             session.flush()
             return _row_to_pending(row)
 
