@@ -1700,6 +1700,16 @@ def closure_dispositions(
     from core.audit.words import CLOSED_OVER, held_words
     from core.cases import close_check
 
+    if data_service.is_demo_mode():
+        # A sample case lives in demo data, not the case table.
+        if (demo := data_service.get_case(case_id)) is None:
+            raise HTTPException(status_code=404, detail="Case not found")
+        items = close_check.demo_unsettled(demo)
+        return {
+            "text": "",
+            "unsettled": items if demo.get("status") != CLOSED else [],
+            "unsettled_fingerprint": close_check.fingerprint(items),
+        }
     case = session.get(Case, case_id)
     if case is None or not may_read_case(case):
         raise HTTPException(status_code=404, detail="Case not found")

@@ -213,6 +213,10 @@ def _alerts(case_id: str, closing_run: Optional[str]) -> List[Dict[str, Any]]:
 
     with service_session() as session:
         ids = unread_alerts(session, case_id, reading=closing_run)
+    return _alerts_item(ids)
+
+
+def _alerts_item(ids: List[str]) -> List[Dict[str, Any]]:
     if not ids:
         return []
     n = len(ids)
@@ -223,6 +227,12 @@ def _alerts(case_id: str, closing_run: Optional[str]) -> List[Dict[str, Any]]:
             "reason": f"{n} alert{'' if n == 1 else 's'} no completed run has read",
         }
     ]
+
+
+def demo_unsettled(case: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A sample case's list: demo data keeps no runs or steps, so no run has
+    read its alerts."""
+    return _alerts_item(list(case.get("finding_ids") or []))
 
 
 def kept_open_at(case_id: str) -> Optional[datetime]:
