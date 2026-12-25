@@ -438,6 +438,12 @@ export const casesApi = {
   getById: (id: string, signal?: AbortSignal) =>
     api.get<Schema<'CaseDetailResponse'>>(`/cases/${id}`, { signal }),
 
+  /** Where a person overruled an agent (#7060): a named period back from now, or two UTC dates. */
+  getDisagreements: (
+    params: { period?: '24h' | '7d' | '30d'; since?: string; until?: string; limit?: number; offset?: number },
+    signal?: AbortSignal,
+  ) => api.get<Schema<'DisagreementListResponse'>>('/cases/disagreements', { params, signal }),
+
   /** The owner filter's values: owners stored on readable cases, with their state. */
   getOwners: () => api.get<Schema<'CaseOwnersResponse'>>('/cases/owners'),
 

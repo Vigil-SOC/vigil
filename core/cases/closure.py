@@ -376,6 +376,17 @@ class ChallengeOpen(ConclusionStands):
         )
 
 
+class MergeHeld(Exception):
+    """A close by one of Vigil's runs refused after a merge (#7078): ``why`` says
+    which rule (``merge_refusal.refusal``). A person's close is never refused."""
+
+    code = "merge_holds_close"
+
+    def __init__(self, why: str):
+        self.why = why
+        super().__init__(f"Not closed: {why}. Nothing was changed.")
+
+
 class ChallengeRefused(Exception):
     """A challenge refused before anything is written, with what to do instead."""
 
@@ -468,6 +479,7 @@ __all__: Sequence[str] = (
     "same_conclusion",
     "ConclusionStands",
     "FalsePositiveCause",
+    "MergeHeld",
     "PERSON_CHANNELS",
     "closed_by_agent",
     "closed_by_person",

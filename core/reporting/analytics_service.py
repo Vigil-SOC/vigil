@@ -1065,7 +1065,7 @@ _CLOSURE_VERDICTS = text(f"""
       )
     """)
 
-# The system_config key the upgrade stores its time under (migration 0213).
+# The system_config key the upgrade stores its time under (migration 0214).
 RULES_FROM_KEY = "autonomy.agreement_rules_from"
 
 # 95% two-sided Wilson interval. z is the standard normal 0.975 quantile.
@@ -1288,6 +1288,8 @@ def step_score_tally(
         if check == "closed":
             tally["passed_bar"] += score.get("bar") is not None
             continue
+        if check == "held_by_merge":
+            continue  # a merge's hold (#7078) is neither a bar's, a cap's nor autonomy's
         kind = {"held_by_bar": "bar", "held_by_cap": "cap"}.get(check, "autonomy")
         tally[f"held_by_{kind}"] += 1
         if status != "closed":

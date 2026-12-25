@@ -1,0 +1,505 @@
+"""Where a person overruled an agent, read from the case trail (#7060).
+
+No table of its own: each row is worked out from a case's ``case.close`` and
+``case.reopen`` entries in seq order, and from an investigation's verdict where
+the run never closed. A kind is one source function, so a later kind (#7074,
+#7115, #7140) is one more entry in ``SOURCES``, not a rewrite.
+
+Who closed is read only through ``closer_kind``, and a side only through
+``closure_says_real``. Nothing is guessed: an entry that cannot say who closed
+or reopened (older than #7087's ``channel``), or a run that is not a row in
+``workflow_runs``, makes no row.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
+
+from sqlalchemy import text
+
+from core.agents.run_record import FIRST_TERMINAL
+from core.cases.agent_closure import CALLER_UNAUTHENTICATED
+from core.cases.closure import (
+    CHANNEL_AGENT,
+    CHANNEL_COOKIE,
+    CHANNEL_LOCAL,
+    KIND_RUN,
+    api_category,
+    closer_kind,
+    closure_says_real,
+    exact_outcome,
+)
+
+CLOSE = "case.close"
+REOPEN = "case.reopen"
+# The channels whose close or reopen is a person's here (dev mode's local account
+# is labelled as such on the row).
+PERSON_CHANNELS = (CHANNEL_COOKIE, CHANNEL_LOCAL)
+PERIODS = {
+    "24h": timedelta(hours=24),
+    "7d": timedelta(days=7),
+    "30d": timedelta(days=30),
+}
+
+# How a disagreement stands now: its latest stage.
+REOPENED = "reopened"  # reopened, the person has not concluded yet
+CONCLUDED = "concluded"  # a person closed on the other side
+AGREED = "agreed"  # reopened, then a person closed on the same side
+NO_SIDE = "no_side"  # reopened, then closed with a conclusion that takes no side
+CLOSED_AGAIN = "closed_again"  # reopened, then someone else closed it again
+
+_UUID = (
+    "'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'"
+)
+
+
+@dataclass
+class Entry:
+    """One ``case.close`` or ``case.reopen`` entry, with who it names."""
+
+    seq: int
+    at: datetime
+    action: str
+    payload: Mapping[str, Any]
+    actor_text: Optional[str]
+    operator_text: Optional[str]
+    # Set for a run's close once ``workflow_runs`` says the run exists.
+    run_id: Optional[str] = None
+
+    @property
+    def kind(self) -> Optional[str]:
+        """``closer_kind`` of this entry; None when the entry cannot say (no channel)."""
+        channel = self.payload.get("channel")
+        return closer_kind(channel, self.run_id) if channel else None
+
+    @property
+    def by_person(self) -> bool:
+        return self.payload.get("channel") in PERSON_CHANNELS
+
+    @property
+    def side(self) -> Optional[bool]:
+        return closure_says_real(self.payload.get("category"))
+
+
+@dataclass
+class Row:
+    """One disagreement at its latest stage."""
+
+    source: str
+    case_id: str
+    stage: str
+    agent: Dict[str, Any]
+    person: Dict[str, Any]
+    disagreed_at: datetime
+    latest_at: datetime
+    reopened_at: Optional[datetime] = None
+    ended_by: Optional[str] = None
+    extra: Dict[str, Any] = field(default_factory=dict)
+
+
+def _conclusion(category: Optional[str]) -> Dict[str, Any]:
+    """A stored category as the API carries it: the old word, plus the exact outcome."""
+    return {
+        "closure_category": api_category(category),
+        "outcome": exact_outcome(category),
+        "side": {True: "attack", False: "no_attack", None: None}[
+            closure_says_real(category)
+        ],
+    }
+
+
+def _reason(entry: Entry) -> Dict[str, Any]:
+    """The reason beside the hash: given, none given, erased, or not recorded."""
+    given = entry.payload.get("reason_given")
+    if given is None:
+        # A reopen from before #7003 kept its reason beside the hash without the flag.
+        if entry.action == REOPEN and entry.operator_text:
+            return {"reason": entry.operator_text, "reason_state": "given"}
+        return {"reason": None, "reason_state": "not_recorded"}
+    if not given:
+        return {"reason": None, "reason_state": "none"}
+    if entry.operator_text:
+        return {"reason": entry.operator_text, "reason_state": "given"}
+    return {"reason": None, "reason_state": "erased"}
+
+
+def _authority(payload: Mapping[str, Any]) -> str:
+    """What permitted a model's close; "not recorded" when none is stored."""
+    from core.cases.case_record import authority_text
+
+    said = payload.get("authority")
+    return authority_text(said) if isinstance(said, Mapping) else "not recorded"
+
+
+def _run_side(entry: Entry, workflows: Mapping[str, str]) -> Dict[str, Any]:
+    """The agent's conclusion when a run closed the case."""
+    return {
+        "kind": "close",
+        "at": entry.at,
+        "run_id": entry.run_id,
+        "workflow_id": workflows.get(entry.run_id or ""),
+        "authority": _authority(entry.payload),
+        **_conclusion(entry.payload.get("category")),
+    }
+
+
+def _person_side(entry: Entry) -> Dict[str, Any]:
+    name = (entry.actor_text or "").strip()
+    return {
+        # A reopen by dev mode's account carries the unauthenticated sentinel, not a name.
+        "name": name if name and name != CALLER_UNAUTHENTICATED else None,
+        "at": entry.at,
+        "local_account": entry.payload.get("channel") == CHANNEL_LOCAL,
+        **_reason(entry),
+    }
+
+
+@dataclass
+class Walk:
+    """One case's entries in order, and what the sources read from them."""
+
+    case_id: str
+    entries: List[Entry]
+    workflows: Mapping[str, str]
+    # Newest investigation verdicts, oldest first: (time, run, workflow, side).
+    verdicts: List[tuple]
+
+
+# A source reads one case's walk and yields rows; see SOURCES.
+Source = Callable[[Walk], Iterable[Row]]
+
+
+def reopened_agent_close(walk: Walk) -> Iterable[Row]:
+    """A person reopened a run's close; ended by what happened to the case next.
+
+    A reopen names no close, so it pairs with the case.close before it in seq order.
+    """
+    standing: Optional[Entry] = None
+    reopened: Optional[Entry] = None  # the run's close a person reopened
+    row: Optional[Row] = None
+    for e in walk.entries:
+        if e.action == CLOSE:
+            if row is not None:
+                if e.by_person:
+                    row.stage = (
+                        NO_SIDE
+                        if e.side is None or reopened.side is None
+                        else AGREED if e.side == reopened.side else CONCLUDED
+                    )
+                    row.person = {
+                        **_person_side(e),
+                        "reopen_reason": row.person["reason"],
+                    }
+                else:
+                    # Someone else's close: the person stays the one who reopened.
+                    row.stage, row.ended_by = CLOSED_AGAIN, e.kind
+                row.latest_at = e.at
+                row.extra["closed"] = _conclusion(e.payload.get("category"))
+                yield row
+                row = None
+            standing = e
+        elif e.action == REOPEN and e.by_person and standing is not None:
+            if standing.kind == KIND_RUN:
+                reopened = standing
+                row = Row(
+                    source="reopened",
+                    case_id=walk.case_id,
+                    stage=REOPENED,
+                    agent=_run_side(standing, walk.workflows),
+                    person=_person_side(e),
+                    disagreed_at=e.at,
+                    latest_at=e.at,
+                    reopened_at=e.at,
+                )
+            standing = None  # a close is reopened once
+    if row is not None:
+        yield row
+
+
+def concluded_over_agent(walk: Walk) -> Iterable[Row]:
+    """A person closed on the other side of what an agent concluded.
+
+    The agent's conclusion is the run's close that stood before, or, where no
+    close came before, the newest investigation verdict before the person's
+    close. A close right after a person reopened a run's close is the same row
+    ``reopened_agent_close`` yields, so it is not repeated here.
+    """
+    standing: Optional[Entry] = None
+    after_reopen = False
+    for e in walk.entries:
+        if e.action == REOPEN:
+            after_reopen = after_reopen or (
+                e.by_person and standing is not None and standing.kind == KIND_RUN
+            )
+            continue
+        agent = None
+        if e.by_person and e.side is not None and not after_reopen:
+            if standing is not None:
+                if standing.kind == KIND_RUN and standing.side == (not e.side):
+                    agent = _run_side(standing, walk.workflows)
+            else:
+                # No close before: the run never concluded, so its newest verdict does.
+                said = [v for v in walk.verdicts if v[0] <= e.at]
+                if said and said[-1][3] == (not e.side):
+                    at, run_id, workflow_id, side = said[-1]
+                    agent = {
+                        "kind": "verdict",
+                        "at": at,
+                        "run_id": run_id,
+                        "workflow_id": workflow_id,
+                        "authority": "not recorded",
+                        "closure_category": None,
+                        "outcome": None,
+                        "side": "attack" if side else "no_attack",
+                    }
+        if agent is not None:
+            yield Row(
+                source="concluded",
+                case_id=walk.case_id,
+                stage=CONCLUDED,
+                agent=agent,
+                person=_person_side(e),
+                disagreed_at=e.at,
+                latest_at=e.at,
+                extra={"closed": _conclusion(e.payload.get("category"))},
+            )
+        standing, after_reopen = e, False
+
+
+# Each kind of disagreement is one source.
+SOURCES: tuple[Source, ...] = (reopened_agent_close, concluded_over_agent)
+
+
+def _candidates(session, since: datetime, until: datetime) -> List[str]:
+    """Cases with a person's close or reopen in the period, from the partial time index."""
+    return [
+        r[0]
+        for r in session.execute(
+            text(
+                "SELECT DISTINCT payload->>'case_id' FROM audit_trail"
+                " WHERE occurred_at >= :since AND occurred_at < :until"
+                " AND payload->>'action' IN ('case.close', 'case.reopen')"
+                " AND payload->>'channel' = ANY(:channels)"
+                " AND payload->>'case_id' IS NOT NULL"
+            ),
+            {"since": since, "until": until, "channels": list(PERSON_CHANNELS)},
+        )
+    ]
+
+
+def _entries(session, case_ids: List[str]) -> Dict[str, List[Entry]]:
+    """Each case's closes and reopens in seq order, from the case index."""
+    out: Dict[str, List[Entry]] = {c: [] for c in case_ids}
+    for r in session.execute(
+        text(
+            "SELECT payload->>'case_id', seq, occurred_at, payload, actor_text, operator_text"
+            " FROM audit_trail WHERE payload->>'case_id' = ANY(:ids)"
+            " AND payload->>'action' IN ('case.close', 'case.reopen') ORDER BY seq"
+        ),
+        {"ids": case_ids},
+    ):
+        out[r[0]].append(Entry(r[1], r[2], r[3]["action"], r[3], r[4], r[5]))
+    return out
+
+
+def _establish(session, walks: Dict[str, List[Entry]]) -> Dict[str, str]:
+    """Set ``run_id`` on a close only where the id is a real workflow run.
+
+    A close from before #7203 stored chat, token and MCP closes on the agent
+    channel, and could carry a run id (chat's claims have one). Only a run that
+    exists is a Vigil run, which is the test migration 0212 used. Returns
+    ``{run_id: workflow_id}``.
+    """
+    close_runs = {
+        e.payload.get("run_id")
+        for entries in walks.values()
+        for e in entries
+        if e.action == CLOSE
+        and e.payload.get("channel") == CHANNEL_AGENT
+        and e.payload.get("run_id")
+    }
+    if not close_runs:
+        return {}
+    found = dict(
+        session.execute(
+            text(
+                "SELECT run_id, workflow_id FROM workflow_runs WHERE run_id = ANY(:ids)"
+            ),
+            {"ids": sorted(close_runs)},
+        ).all()
+    )
+    for entries in walks.values():
+        for e in entries:
+            run = e.payload.get("run_id")
+            if (
+                e.action == CLOSE
+                and e.payload.get("channel") == CHANNEL_AGENT
+                and run in found
+            ):
+                e.run_id = run
+    return found
+
+
+def _verdicts(session, case_ids: List[str]) -> Dict[str, List[tuple]]:
+    """Each case's investigation verdicts, oldest first, with the side the agreement
+    figure gives them (``_REAL``, ``_NOT_REAL``); None when a verdict took none."""
+    from core.reporting.analytics_service import _NOT_REAL, _REAL
+
+    out: Dict[str, List[tuple]] = {c: [] for c in case_ids}
+    rows = session.execute(
+        text(
+            "SELECT r.trigger_context->>'case_id', r.run_id, r.workflow_id, e.ts,"
+            " e.payload->>'disposition'"
+            " FROM workflow_runs r JOIN agent_events e ON e.run_id ="
+            f" CAST(substring(r.run_id FROM {_UUID}) AS uuid)"
+            " WHERE r.trigger_context->>'case_id' = ANY(:ids) AND r.deleted_at IS NULL"
+            f" AND {FIRST_TERMINAL} AND e.run_kind = 'investigate'"
+            " AND coalesce(e.payload->>'disposition', '') <> ''"
+            # A case opened from a re-check is left out, as the agreement figure leaves it.
+            " AND NOT EXISTS (SELECT 1 FROM cases c WHERE c.case_id ="
+            " r.trigger_context->>'case_id' AND c.recheck_mark IS NOT NULL)"
+            " ORDER BY e.ts, e.seq"
+        ),
+        {"ids": case_ids},
+    )
+    for case_id, run_id, workflow_id, ts, disposition in rows:
+        # Any other disposition is the newest verdict, taking no side.
+        side = disposition in _REAL if disposition in _REAL | _NOT_REAL else None
+        out[case_id].append((ts, run_id, workflow_id, side))
+    return out
+
+
+def history_start(session) -> Optional[datetime]:
+    """When the trail's oldest entry was made: the audit retention's start."""
+    return session.execute(
+        text("SELECT occurred_at FROM audit_trail ORDER BY seq LIMIT 1")
+    ).scalar()
+
+
+def disagreements(
+    session, since: datetime, until: datetime
+) -> tuple[List[Row], Optional[datetime]]:
+    """Every disagreement whose person disagreed in ``[since, until)``, newest
+    first, and where the history starts."""
+    if not session.execute(text("SELECT to_regclass('audit_trail')")).scalar():
+        return [], None
+    started = history_start(session)
+    case_ids = _candidates(session, since, until)
+    if not case_ids:
+        return [], started
+    entries = _entries(session, case_ids)
+    workflows = _establish(session, entries)
+    verdicts = _verdicts(session, case_ids)
+    rows: List[Row] = []
+    for case_id in case_ids:
+        walk = Walk(case_id, entries[case_id], workflows, verdicts[case_id])
+        for source in SOURCES:
+            rows.extend(r for r in source(walk) if since <= r.disagreed_at < until)
+    rows.sort(key=lambda r: (r.disagreed_at, r.case_id), reverse=True)
+    return rows, started
+
+
+def period_bounds(
+    period: Optional[str],
+    since: Optional[datetime],
+    until: Optional[datetime],
+    now: Optional[datetime] = None,
+) -> tuple[datetime, datetime]:
+    """The list's window: a named period back from now, or two dates (``until`` is
+    the end of its day)."""
+    now = now or datetime.now(timezone.utc)
+    if since is not None or until is not None:
+        end = (until + timedelta(days=1)) if until else now + timedelta(seconds=1)
+        return (since or datetime(1970, 1, 1, tzinfo=timezone.utc)), end
+    return now - PERIODS[period or "7d"], now + timedelta(seconds=1)
+
+
+def _restricted_when_deleted(session, case_ids: List[str]) -> set:
+    """Deleted cases whose trail last said restricted: nobody can say who could
+    read them, so their rows are left out for everyone."""
+    return {
+        r[0]
+        for r in session.execute(
+            text(
+                "SELECT DISTINCT ON (payload->>'case_id') payload->>'case_id',"
+                " payload->>'action' FROM audit_trail"
+                " WHERE payload->>'case_id' = ANY(:ids)"
+                " AND payload->>'action' IN ('case.restrict', 'case.unrestrict')"
+                " ORDER BY payload->>'case_id', seq DESC"
+            ),
+            {"ids": case_ids},
+        )
+        if r[1] == "case.restrict"
+    }
+
+
+def _item(row: Row, title: Optional[str], deleted: bool) -> Dict[str, Any]:
+    return {
+        "case_id": row.case_id,
+        "title": title,
+        "deleted": deleted,
+        "source": row.source,
+        "stage": row.stage,
+        "ended_by": row.ended_by,
+        "agent": row.agent,
+        "person": row.person,
+        "closed": row.extra.get("closed"),
+        "disagreed_at": row.disagreed_at,
+        "reopened_at": row.reopened_at,
+        "latest_at": row.latest_at,
+    }
+
+
+def listing(
+    session,
+    *,
+    period: Optional[str],
+    since: Optional[datetime],
+    until: Optional[datetime],
+    limit: int,
+    offset: int,
+) -> Dict[str, Any]:
+    """One page of the list for the caller. A case the caller may not read is left
+    out of the rows and the total, and counted in ``left_out``."""
+    from sqlalchemy import select
+
+    from core.auth.permissions import may_read_case
+    from core.storage.models import Case
+
+    start, end = period_bounds(period, since, until)
+    found, started = disagreements(session, start, end)
+    ids = sorted({r.case_id for r in found})
+    cases = (
+        {
+            c.case_id: c
+            for c in session.execute(
+                select(Case).where(Case.case_id.in_(ids))
+            ).scalars()
+        }
+        if ids
+        else {}
+    )
+    gone = [i for i in ids if i not in cases]
+    secret = _restricted_when_deleted(session, gone) if gone else set()
+    kept, left_out = [], 0
+    for r in found:
+        case = cases.get(r.case_id)
+        if case is None and r.case_id not in secret:
+            kept.append(_item(r, None, True))
+        elif case is not None and may_read_case(case):
+            kept.append(_item(r, case.title or "", False))
+        else:
+            left_out += 1
+    return {
+        "rows": kept[offset : offset + limit],
+        "total": len(kept),
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + limit < len(kept),
+        "left_out": left_out,
+        "history_starts": started,
+        "since": start,
+        "until": end,
+    }

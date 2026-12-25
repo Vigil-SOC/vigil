@@ -61,8 +61,9 @@ type Base = { id: string | null; doc: Doc | null; reason: string | null }
 type Check = { refusals: string[]; notes: string[] } | 'unavailable' | null
 
 /** Find a capability or tool by name, server or description, under what serves it.
- *  Groups start folded; a search unfolds every group with a match, and Enter adds the first. */
-function ToolFinder({ catalog, onAdd }: { catalog: CatalogTool[] | null; onAdd: (tool: string) => void }) {
+ *  Groups start folded; a search unfolds every group with a match, and Enter adds the first.
+ *  "Select all" adds every match, or one group's; a lone match is just its own Add. */
+function ToolFinder({ catalog, onAdd }: { catalog: CatalogTool[] | null; onAdd: (tools: string[]) => void }) {
   const [query, setQuery] = useState('')
   const [unfolded, setUnfolded] = useState<Set<string>>(new Set())
   const needle = query.trim().toLowerCase()
@@ -76,6 +77,9 @@ function ToolFinder({ catalog, onAdd }: { catalog: CatalogTool[] | null; onAdd: 
     return [...out]
   }, [catalog, needle])
   const first = groups[0]?.[1][0]
+  // a name can sit in more than one group: count it once
+  const names = (tools: CatalogTool[]) => [...new Set(tools.map((t) => t.name))]
+  const matches = names(groups.flatMap(([, tools]) => tools))
   const fold = (server: string) => setUnfolded((s) => {
     const next = new Set(s)
     if (!next.delete(server)) next.add(server)
@@ -84,30 +88,50 @@ function ToolFinder({ catalog, onAdd }: { catalog: CatalogTool[] | null; onAdd: 
 
   return (
     <div className="vg-side-finder">
-      <input
-        className="vg-side-input"
-        aria-label="Find a capability or tool"
-        value={query}
-        autoComplete="off"
-        disabled={!catalog?.length}
-        placeholder={catalog === null ? 'Add a tool…' : catalog.length ? `Add another: find a capability or tool among ${catalog.length}` : 'Nothing more to add'}
-        onChange={(e) => setQuery(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' && needle && first) { onAdd(first.name); setQuery('') } }}
-      />
+      <div className="vg-side-finder-top">
+        <input
+          className="vg-side-input"
+          aria-label="Find a capability or tool"
+          value={query}
+          autoComplete="off"
+          disabled={!catalog?.length}
+          placeholder={catalog === null ? 'Add a tool…' : catalog.length ? `Add another: find a capability or tool among ${catalog.length}` : 'Nothing more to add'}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && needle && first) { onAdd([first.name]); setQuery('') } }}
+        />
+        {matches.length > 1 && (
+          <button type="button" className="vg-side-btn line" onClick={() => onAdd(matches)}
+            aria-label={needle ? `Select all ${matches.length} matches for ${query.trim()}` : `Select all ${matches.length} remaining tools`}>
+            {needle ? `Select all ${matches.length} matches` : `Select all ${matches.length} remaining`}
+          </button>
+        )}
+      </div>
+      {!!catalog?.length && <span className="vg-side-hint">You can uncheck individual tools in the table above before saving.</span>}
       {!!catalog?.length && (
         <div className="vg-side-finder-list" role="list" aria-label="Tools to add">
           {groups.length === 0 && <span className="vg-side-hint">Nothing matches “{query.trim()}”.</span>}
           {groups.map(([server, tools]) => {
             const open = needle !== '' || unfolded.has(server)
+            const label = server === 'vigil' ? 'Vigil' : server
+            const all = names(tools)
             return (
               <div key={server} role="listitem">
-                <button type="button" className="vg-side-finder-group" aria-expanded={open} onClick={() => fold(server)}>
-                  <span style={{ transform: open ? 'rotate(90deg)' : 'none', display: 'inline-flex' }}><Icon name="chevR" size={12} /></span>
-                  {server === 'vigil' ? 'Vigil' : server}
-                  <span className="vg-side-finder-n">{tools.length}</span>
-                </button>
+                {/* the fold and the group's select are siblings: a button can't hold a button */}
+                <div className="vg-side-finder-row">
+                  <button type="button" className="vg-side-finder-group" aria-expanded={open} onClick={() => fold(server)}>
+                    <span style={{ transform: open ? 'rotate(90deg)' : 'none', display: 'inline-flex' }}><Icon name="chevR" size={12} /></span>
+                    {label}
+                    <span className="vg-side-finder-n">{tools.length}</span>
+                  </button>
+                  {open && all.length > 1 && (
+                    <button type="button" className="vg-side-btn line small" onClick={() => onAdd(all)}
+                      aria-label={needle ? `Select ${all.length} matches in ${label}` : `Select all ${all.length} in ${label}`}>
+                      {needle ? `Select ${all.length} matches` : `Select all ${all.length}`}
+                    </button>
+                  )}
+                </div>
                 {open && tools.map((t) => (
-                  <button key={t.name} type="button" className="vg-side-finder-tool" title={t.description || t.name} aria-label={`Add ${t.name}`} onClick={() => onAdd(t.name)}>
+                  <button key={t.name} type="button" className="vg-side-finder-tool" title={t.description || t.name} aria-label={`Add ${t.name}`} onClick={() => onAdd([t.name])}>
                     <span className="vg-side-finder-main">
                       <span className="mono">{t.name}</span>
                       {t.description && <span className="vg-side-finder-desc">{t.description}</span>}
@@ -847,7 +871,12 @@ export function AgentBuilder({ agentId, from, imported = null, intent, toolChang
               {readOnly && ` ${RO_LINE}`}
             </span>
           </div>
-          {!readOnly && <ToolFinder catalog={addable} onAdd={(tool) => set('needs', [...needs, tool])} />}
+          {!readOnly && <ToolFinder catalog={addable} onAdd={(tools) => setText((t) => {
+            // read needs from the latest text; add only what is new, and leave optional as it is
+            const current = asList(readText(t).doc?.needs)
+            const additions = [...new Set(tools)].filter((tool) => !current.includes(tool))
+            return additions.length ? withKey(t, 'needs', [...current, ...additions]) : t
+          })} />}
         </>
       )
     }

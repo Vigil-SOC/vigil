@@ -1,11 +1,11 @@
-"""A drawn close keeps its answer, and the upgrade's time is stored once (#7057).
+"""Index the audit trail by case, so a list across cases reads it without a scan (#7060).
 
 Chains after ``0212_closer_kind``.
 """
 
 from core.upgrade.revision import run_sql
 
-revision = "0213_closure_draw_answer"
+revision = "0213_audit_trail_case_index"
 down_revision = "0212_closer_kind"
 
 
