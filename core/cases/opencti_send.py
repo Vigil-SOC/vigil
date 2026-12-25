@@ -1,7 +1,8 @@
 """Send a closed case to OpenCTI as one report (#6959, epic #6949 decisions 4-9).
 
-The one function a person's send (``opencti_router``) and, later, an agent's tool
-call. Every check runs here, whatever the caller already showed:
+The one function a person's send (``opencti_router``) and an agent's
+``opencti_share_case`` tool call (#6960) both go through. Every check runs here,
+whatever the caller already showed:
 
 - ``write_as`` on the OpenCTI integration is set (blank: Vigil never writes);
 - the case is closed as ``resolved`` (an outcome that found the activity real)

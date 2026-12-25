@@ -1,8 +1,11 @@
 """OpenCTI MCP tool server.
 
-Read-only lookups over the OpenCTI GraphQL API: observables and their
-indicators, one indicator's detail, named entities (actors, malware, reports,
-...) and an entity's relationships, or the objects a report names.
+Lookups over the OpenCTI GraphQL API: observables and their indicators, one
+indicator's detail, named entities (actors, malware, reports, ...) and an
+entity's relationships, or the objects a report names. One write,
+``opencti_share_case``, sends a resolved case as one report through
+``core.cases.opencti_send.send`` (#6960), which makes every check; it is classed
+irreversible, so the approval and ceiling rules decide whether it waits.
 """
 
 import sys
@@ -20,6 +23,8 @@ import logging
 
 import mcp.types as types
 
+from core.cases import opencti_send
+from core.cases.opencti_send import DEFAULT_MARKING, MARKINGS
 from core.integrations._base.stdio import serve_stdio, tool_server
 from core.integrations.opencti.client import (
     ENTITY_QUERIES,
@@ -124,7 +129,68 @@ async def handle_list_tools():
                 "required": ["entity_id"],
             },
         ),
+        types.Tool(
+            name="opencti_share_case",
+            description=(
+                "Send a case closed as resolved to OpenCTI as one report, created by the "
+                "Write As organization, holding the named indicators (ioc_ids from the "
+                "case's recorded indicators: addresses, domains, URLs, hashes, not false "
+                "positives). A later send adds to the same report, whose title is fixed "
+                "at the first send (default: the case title). The do-not-share list "
+                "applies. Irreversible: it may wait for a person's approval."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "case_id": {"type": "string"},
+                    "ioc_ids": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 1,
+                    },
+                    "title": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "marking": {
+                        "type": "string",
+                        "enum": list(MARKINGS),
+                        "default": DEFAULT_MARKING,
+                    },
+                },
+                "required": ["case_id", "ioc_ids"],
+            },
+        ),
     ]
+
+
+async def share_case(args: dict) -> dict:
+    """opencti_share_case: send() makes every check; its refusals and failures
+    come back as plain reasons."""
+    from core.storage.models import Case
+    from core.storage.unit_of_work import unit_of_work
+
+    case_id = args.get("case_id")
+    if not case_id:
+        return {"error": "case_id required"}
+    try:
+        ioc_ids = [int(i) for i in args.get("ioc_ids") or []]
+    except (TypeError, ValueError):
+        return {"error": "ioc_ids must be indicator ids (integers)"}
+    try:
+        with unit_of_work() as session:
+            case = session.get(Case, case_id)
+            if case is None:
+                return {"error": f"case {case_id} not found"}
+            return await opencti_send.send(
+                session,
+                case_id,
+                title=args.get("title") or case.title or "",
+                summary=args.get("summary") or "",
+                marking=args.get("marking") or DEFAULT_MARKING,
+                ioc_ids=ioc_ids,
+                username=None,  # the backend gate's entries name the run's principal
+            )
+    except (opencti_send.Refused, opencti_send.Failed) as exc:
+        return {"error": str(exc)}
 
 
 async def handle_call_tool(name: str, arguments: dict | None):
@@ -133,6 +199,8 @@ async def handle_call_tool(name: str, arguments: dict | None):
         return result({"error": f"OpenCTI not configured: missing {', '.join(absent)}"})
     args = arguments or {}
     try:
+        if name == "opencti_share_case":
+            return result(await share_case(args))
         if name == "opencti_search_observable":
             if not args.get("value"):
                 return result({"error": "value required"})
