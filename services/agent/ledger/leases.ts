@@ -53,8 +53,12 @@ export class LeaseRepository implements Leases {
     );
   }
 
-  async finish(runId: string): Promise<void> {
-    await this.pool.query("DELETE FROM agent_run_leases WHERE run_id = $1", [runId]);
+  async finish(runId: string, owner?: string): Promise<void> {
+    if (owner === undefined) {
+      await this.pool.query("DELETE FROM agent_run_leases WHERE run_id = $1", [runId]);
+      return;
+    }
+    await this.pool.query("DELETE FROM agent_run_leases WHERE run_id = $1 AND owner = $2", [runId, owner]);
   }
 
   // Discovery and reservation in one statement, and SKIP LOCKED so N replicas are

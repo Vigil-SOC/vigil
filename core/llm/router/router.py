@@ -51,8 +51,9 @@ def _reasoning_fields(
 
     The thinking flag is Ollama's ``reasoning_effort``: omitted, a reasoning model
     may think implicitly and spend the reply's budget, so the caller's choice is
-    always sent. An effort placement is not an OpenAI field, so it rides in
-    ``extra_body``; an unset or unrecognised effort sends nothing.
+    always sent. The ``reasoning_effort`` placement is that same top-level OpenAI
+    field carrying the assigned level; the other placements are not OpenAI fields,
+    so they ride in ``extra_body``. An unset or unrecognised effort sends nothing.
     """
     fields: Dict[str, Any] = {}
     if profile["thinking_flag"]["value"]:
@@ -62,6 +63,8 @@ def _reasoning_fields(
         fields["extra_body"] = {"reasoning": {"effort": effort}}
     elif effort in EFFORT_LEVELS and placement == "output_config":
         fields["extra_body"] = {"output_config": {"effort": effort}}
+    elif effort in EFFORT_LEVELS and placement == "reasoning_effort":
+        fields["reasoning_effort"] = effort
     return fields
 
 

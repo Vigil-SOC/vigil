@@ -803,9 +803,11 @@ def list_cases(
 
 
 def get_case(*, case_id: str) -> Any:
+    from core.cases.run_reports import case_for_caller
+
     case = _reached().get_case(case_id)
     if case:
-        return _with_owner_state([dict(case)])[0]
+        return case_for_caller(_with_owner_state([dict(case)])[0])
     # get_case answers None for a read that failed too. Absent and withheld are one answer.
     raise case_gone(case_id)
 

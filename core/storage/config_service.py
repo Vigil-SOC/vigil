@@ -469,6 +469,7 @@ class ConfigService:
         old_value: Optional[Dict[str, Any]],
         new_value: Optional[Dict[str, Any]],
         change_reason: Optional[str] = None,
+        via: Optional[str] = None,
     ) -> None:
         """Write a standalone audit entry (no SystemConfig row touched)."""
         with get_session() as session:
@@ -480,6 +481,7 @@ class ConfigService:
                 old_value,
                 new_value,
                 change_reason,
+                via=via,
             )
 
 

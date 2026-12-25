@@ -23,7 +23,6 @@ from starlette.concurrency import run_in_threadpool
 
 from core.auth.current_user import get_current_user
 from core.auth.permissions import deny_unless, permission_gate
-from core.config import is_demo_mode
 from core.ingestion.ingestion_jobs import (
     CONNECTED_HISTORY_SOURCES,
     HISTORY,
@@ -35,14 +34,7 @@ from core.ingestion.ingestion_jobs import (
     summarize_stats,
 )
 from core.ingestion.ingestion_service import IngestionService
-from core.ingestion.sample_alerts import (
-    SAMPLE_DATA_SOURCE,
-    SAMPLE_KINDS,
-    SampleKind,
-    build_sample_alerts,
-    sample_count,
-    sample_ids,
-)
+from core.ingestion.sample_alerts import SampleKind
 from core.ingestion.triage_signal import signal_new_findings
 from core.ingestion.upload_spool import (
     EXTENSION_FORMATS,
@@ -52,6 +44,13 @@ from core.ingestion.upload_spool import (
 )
 from core.memory.imported_history import release_import_lock, take_import_lock
 from core.routing import Auth, RouterMeta
+from core.site_example import (
+    SampleRefused,
+    clear_example_data,
+    load_example,
+    sample_db,
+    sample_status,
+)
 from core.storage.models import User
 from core.storage.s3_service import S3_LIST_ERRORS, describe_s3_error
 
@@ -506,44 +505,19 @@ class SampleAlertsCleared(BaseModel):
 _SAMPLE_CLEAR = [*_FINDINGS_WRITE, permission_gate("cases.delete")]
 
 
-def _sample_db():
-    """The database the sample alerts live in. Demo mode reads its own
-    in-memory set, so stored samples would never show up there."""
-    if is_demo_mode():
-        raise HTTPException(
-            status_code=409,
-            detail="Turn demo mode off first. Sample alerts are stored in your database.",
-        )
-    from core.storage.service import DatabaseService
-
-    return DatabaseService()
-
-
-def _sample_status(db) -> Dict:
-    from core.memory.practice_sweep import learned
-    from core.site import applied_site
-    from core.site_example import EXAMPLE_PREFIX, is_example
-
-    ids = db.finding_ids_from_source(SAMPLE_DATA_SOURCE)
-    kinds = [k for k in SAMPLE_KINDS if ids & set(sample_ids(k))]
-    row = applied_site(fresh=True)
-    return {
-        "loaded": len(ids),
-        "total": sum(sample_count(k) for k in kinds or ["office"]),
-        "kinds": kinds,
-        "example_site": (
-            row["revision"].removeprefix(EXAMPLE_PREFIX) if is_example(row) else None
-        ),
-        "learned": learned(SAMPLE_DATA_SOURCE),
-    }
+def _refused(e: SampleRefused) -> HTTPException:
+    return HTTPException(status_code=e.status, detail=e.detail)
 
 
 @router.get("/sample-alerts", response_model=SampleAlertsStatus)
 async def sample_alerts_status():
     """How many sample alerts are stored, which sets, and whether the example
     site is applied."""
-    db = _sample_db()
-    return SampleAlertsStatus(**await run_in_threadpool(_sample_status, db))
+    try:
+        db = sample_db()
+    except SampleRefused as e:
+        raise _refused(e) from None
+    return SampleAlertsStatus(**await run_in_threadpool(sample_status, db))
 
 
 @router.post(
@@ -557,26 +531,12 @@ async def load_sample_alerts(
     matching example site when no site is applied and no directory is
     declared. The daemon triages them like any other alert. Loading again
     while they are there adds nothing."""
-    from core.site_example import apply_example
-
-    db = _sample_db()
-
-    def _load():
-        alerts = build_sample_alerts(kind)
-        result = db.bulk_create_findings(alerts)
-        if result.get("errors"):
-            raise HTTPException(
-                status_code=503,
-                detail=result.get("first_error") or "Sample alerts could not be saved",
-            )
-        if result.get("imported"):
-            signal_new_findings(a["finding_id"] for a in alerts)
-        applied, why = apply_example(kind, current_user.username)
+    try:
         return SampleAlertsLoaded(
-            **_sample_status(db), site_applied=applied, site_not_applied_reason=why
+            **await run_in_threadpool(load_example, kind, current_user)
         )
-
-    return await run_in_threadpool(_load)
+    except SampleRefused as e:
+        raise _refused(e) from None
 
 
 @router.delete(
@@ -589,43 +549,9 @@ async def clear_sample_alerts(
 ):
     """Delete the sample alerts and the cases that held only them, what
     practice wrote to memory, and the example site when it is the one applied."""
-    from core.memory.practice_sweep import sweep_cleared_cases
-    from core.site_example import clear_example
-    from core.storage.config_service import get_config_service
-
-    db = _sample_db()
-    # Also removes what practice taught memory, in the same transaction.
-    result = await run_in_threadpool(
-        db.delete_findings_from_source, SAMPLE_DATA_SOURCE, sweep_cleared_cases
-    )
-    live = result["live"]
-    if live:
-        plural = "s" if len(live) != 1 else ""
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"a sample case has {len(live)} live investigation{plural} "
-                f"({', '.join(live)}); kill or finish them first"
-            ),
+    try:
+        return SampleAlertsCleared(
+            **await run_in_threadpool(clear_example_data, current_user)
         )
-    get_config_service(user_id=str(current_user.user_id)).record_audit(
-        config_type="findings",
-        config_key=SAMPLE_DATA_SOURCE,
-        action="delete",
-        old_value={
-            "findings": result["findings"],
-            "cases": result["cases"],
-            "memory": result["swept"],
-        },
-        new_value=None,
-        change_reason="Sample alerts cleared via API",
-    )
-    cleared = await run_in_threadpool(clear_example, current_user.username)
-    return SampleAlertsCleared(
-        findings_deleted=result["findings"],
-        cases_deleted=result["cases"],
-        restricted_cases_kept=result["kept"],
-        example_site_cleared=cleared,
-        memory_deleted=result["swept"],
-        learned_deleted=sum(result["swept"].values()),
-    )
+    except SampleRefused as e:
+        raise _refused(e) from None
