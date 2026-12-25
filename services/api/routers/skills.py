@@ -22,7 +22,12 @@ from core.llm.oneshot import NoProviderConfigured, ReplyCutShort
 from core.llm.providers.registry import get_registry
 from core.llm.router.router import LLMRouter, get_provider_spec
 from core.llm.security import PromptInjectionBlocked
-from core.llm.target import component_fallback, fallback_route, model_for
+from core.llm.target import (
+    NO_PROVIDER_DETAIL,
+    component_fallback,
+    fallback_route,
+    model_for,
+)
 from core.routing import Auth, RouterMeta
 from core.skills import skill_sources
 from core.skills.skill_ai_generator import SkillDraft, generate_skill_draft
@@ -61,7 +66,6 @@ from core.skills.skill_usage import skill_usage
 from core.storage.config_service import audited_change, write_config_audit
 from core.storage.unit_of_work import unit_of_work
 from services.api import skill_sweep
-from services.api.routers.claude import NO_PROVIDER_DETAIL
 
 logger = logging.getLogger(__name__)
 

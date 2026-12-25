@@ -728,6 +728,8 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     "autonomy.tool_pinned": lambda p: f"Pinned {p.get('tool') or 'a tool'} to the "
     "definition its server lists now",
     "autonomy.tool_bound": _tool_bound,
+    "autonomy.notice_failed": lambda p: "The notice that Vigil lowered "
+    f"{p.get('workflow_id') or 'a workflow'} to Assist was not sent to every SOC lead",
     "autonomy.tool_withdrawn": lambda p: f"Withdrew {p.get('tool') or 'a tool'}: its "
     "definition no longer matches the one classified",
     "tools.classified": "Classed outside tools on upgrade",
@@ -933,6 +935,8 @@ _SAID: dict[str, str | Callable[[Mapping[str, Any]], str]] = {
     + (f": {_word(p['outcome'])}" if p.get("outcome") else ""),
     "agent.directive": lambda p: "Gave a run a directive"
     + (f" ({_word(p['kind'])})" if p.get("kind") else ""),
+    "agent.close_sweep": lambda p: f"Stopped {p.get('stopped', 0)} runs left"
+    " going on cases closed before the upgrade",
     # The trail itself (core/audit/)
     trail.ACTION_CHECKPOINT: _checkpoint,
     trail.ACTION_EXPORT: "Exported the trail",
