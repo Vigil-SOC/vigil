@@ -1,3 +1,4 @@
+import { DO_NOT_SHARE_NOTE } from '../../shared/doNotShare'
 import { reportStamp } from './stamp'
 
 /** The site module's stored body: sources read and each declared item's state. No host is kept. */
@@ -83,7 +84,16 @@ type Traffic = {
   nothing_to_compare?: boolean
   no_expected?: boolean
 }
-type Body = { not_checked?: string; checked_at?: string; sources?: Source[]; items?: Item[]; traffic?: Traffic }
+/** A declared do-not-share entry (#6958): never observed, only listed. */
+type DoNotShare = { selectors: string[]; why: string; file?: string; line?: number }
+type Body = {
+  not_checked?: string
+  checked_at?: string
+  sources?: Source[]
+  items?: Item[]
+  traffic?: Traffic
+  do_not_share?: DoNotShare[]
+}
 
 const KIND_WORD: Record<Item['kind'], string> = {
   zone: 'Zone',
@@ -326,6 +336,7 @@ export function SiteItems({ evidence }: { evidence: unknown }) {
   const body = evidence as Body
   const sources = body.sources ?? []
   const items = body.items ?? []
+  const doNotShare = body.do_not_share ?? []
   return (
     <>
       {body.not_checked && <p className="d1-quiet">{body.not_checked}.</p>}
@@ -350,6 +361,24 @@ export function SiteItems({ evidence }: { evidence: unknown }) {
                   {item.name ? ` ${item.name}` : ''}
                 </p>
                 <p className="d1-facts">{itemFacts(item)}</p>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      {doNotShare.length > 0 && (
+        <>
+          <p className="d1-sub">Do not share</p>
+          <p className="d1-facts">{DO_NOT_SHARE_NOTE}</p>
+          <div className="d1-rows">
+            {doNotShare.map((d) => (
+              <div className="d1-row" key={`${d.file}-${d.line}`}>
+                <p>
+                  <b>{d.why}</b>
+                </p>
+                <p className="d1-facts">
+                  {[d.selectors.join(', '), d.file ? `${d.file}:${d.line ?? ''}` : ''].filter(Boolean).join(' · ')}
+                </p>
               </div>
             ))}
           </div>

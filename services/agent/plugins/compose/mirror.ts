@@ -1,4 +1,4 @@
-import type { ProposedAction, ResolutionPayload, RunOutcome, StopCause, TerminalHandoff } from "../../contracts/events.js";
+import type { DroppedSuggestion, ProposedAction, ResolutionPayload, RunOutcome, StopCause, TerminalHandoff } from "../../contracts/events.js";
 import { httpAnswers } from "../../core/answers.js";
 import { errorFields, logger } from "../../core/log.js";
 import { bridgeHeaders, RunRefused } from "../../core/principal.js";
@@ -39,6 +39,7 @@ export interface TerminalResult {
   finished_at?: string;
   handoffs?: TerminalHandoff[];
   proposed_actions?: ProposedAction[];
+  dropped_suggestions?: DroppedSuggestion[];
   disposition?: string;
   // What the report stands on, from the terminal; absent where the run did not say.
   capped?: boolean;

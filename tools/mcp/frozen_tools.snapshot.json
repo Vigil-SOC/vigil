@@ -1036,6 +1036,19 @@
         "default": null,
         "title": "Description"
       },
+      "dropped_suggestions": {
+        "anyOf": [
+          {
+            "items": {},
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Dropped Suggestions"
+      },
       "priority": {
         "anyOf": [
           {

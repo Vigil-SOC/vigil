@@ -544,13 +544,21 @@ def update_case(
     assignee: Optional[str] = None,
     add_note: Optional[str] = None,
     reason: Optional[str] = None,
+    dropped_suggestions: Optional[list] = None,
 ) -> str:
     """Update a case. Closing or reopening records the closure row.
 
     When you close or reopen it, say why in ``reason``: it goes on the case's
     Record. A reason sent without a status is refused. Where a person's
     conclusion stands, Vigil's own agent may not reopen the case, and any other
-    caller's reopen keeps the conclusion, named in ``standing_conclusion``."""
+    caller's reopen keeps the conclusion, named in ``standing_conclusion``.
+
+    A run's close over open work (other live runs, steps proposed or accepted
+    and not carried out, alerts no completed run has read) is Waiting to close
+    and closes by itself once nothing is left. ``dropped_suggestions``: pending
+    steps agents proposed that your close drops, each ``{action_id, reason}``;
+    they become Not taken with your reason. A person's own steps, and
+    containment for a confirmed attack, still hold the close."""
     return _call(
         tool_registry.update_case,
         case_id=case_id,
@@ -561,6 +569,7 @@ def update_case(
         assignee=assignee,
         add_note=add_note,
         reason=reason,
+        dropped_suggestions=dropped_suggestions,
     )
 
 

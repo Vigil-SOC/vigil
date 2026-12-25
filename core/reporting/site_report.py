@@ -669,6 +669,11 @@ def _evaluate(
         "checked_at": stamp,
         "sources": read_sources + records,
         "items": listed,
+        # Declared, never observed (#6958): what the case indicator exports leave out.
+        "do_not_share": [
+            {k: d.get(k) for k in ("selectors", "why", "file", "line")}
+            for d in items.get("do_not_share") or []
+        ],
     }
     return checks, evidence
 

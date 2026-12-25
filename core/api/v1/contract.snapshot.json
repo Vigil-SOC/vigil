@@ -2733,6 +2733,17 @@
           "content": {
             "title": "Content"
           },
+          "false_positives": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "False Positives"
+          },
           "format": {
             "title": "Format",
             "type": "string"
@@ -2747,6 +2758,11 @@
               }
             ],
             "title": "Skipped"
+          },
+          "withheld": {
+            "default": 0,
+            "title": "Withheld",
+            "type": "integer"
           }
         },
         "required": [

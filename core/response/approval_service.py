@@ -4050,7 +4050,6 @@ _LOOK_NOT_STARTED = "No agent has looked yet: the queued look has not started"
 
 def _jira_entries(
     wanted: Optional[str],
-    outstanding: set[str],
     every: List["_GroupedRun"],
     blocked: Iterable[str],
 ) -> tuple[List[Dict[str, Any]], set[str]]:
@@ -4065,13 +4064,12 @@ def _jira_entries(
     A resolution a person kept open, or reopened the case after, adds nothing.
     """
     from core.cases import jira_readback
-    from core.cases.case_records_service import alerts_since_last_run
+    from core.cases.close_check import unsettled
     from core.integrations._base.config import resolve
     from core.integrations.jira import resolution_map
     from core.integrations.jira.descriptor import JIRA
     from core.response.ceiling import close_held, finding_keys
     from core.storage.models import CaseExternalLink, IntakeTrigger
-    from core.workflows.run_bridge_router import _outstanding_response
 
     with get_db_manager().session_scope() as session:
         query = (
@@ -4170,25 +4168,10 @@ def _jira_entries(
         if case_id in hidden:
             unreadable.add(case_id)
             continue
-        with get_db_manager().session_scope() as session:
-            unread = alerts_since_last_run(session, case_id)
-        going = sum(
-            1
-            for r in every
-            if r.case_id == case_id and r.status in LIVE_RUN_STATUSES and not r.origin
-        )
-        unsettled = [f"{going} run{'' if going == 1 else 's'} still going"] * bool(
-            going
-        )
-        if case_id in outstanding and (said := _outstanding_response(case_id)):
-            unsettled.append(said[0].upper() + said[1:])
-        unsettled += [
-            f"Containment in force: {t}" for t in held_in_force.get(case_id, [])
-        ]
-        if unread:
-            unsettled.append(
-                f"{unread} alert{'' if unread == 1 else 's'} since the last run"
-            )
+        # The one check every close asks (#7149); containment stays here until #7194.
+        unsettled_ = [
+            i["reason"][0].upper() + i["reason"][1:] for i in unsettled(case_id)
+        ] + [f"Containment in force: {t}" for t in held_in_force.get(case_id, [])]
         ticks = [jira_readback.when(c.get("resolved_at")) for _k, c in standing]
         started = max((t for t in ticks if t), default=None)
         created = _iso_utc(started) if started else ""
@@ -4218,7 +4201,7 @@ def _jira_entries(
                 "jira": {
                     "issues": [jira_readback.ticket_view(k, c) for k, c in links],
                     "prepared": _prepared_close(links, mapping),
-                    "unsettled": unsettled,
+                    "unsettled": unsettled_,
                     "look": why_no_look,
                 },
                 "_ord": (_JIRA_RANK, created or "\uffff", case_id),
@@ -4912,7 +4895,7 @@ def _waiting_rows() -> tuple[List[PendingAction], List[PendingAction]]:
     """Pending asks, and every pending or approved row, from one read.
 
     The second list is response work still open: a pending ask or an approved
-    action not yet carried out. Same test as ``_outstanding_response``.
+    action not yet carried out. Same test as ``close_check``'s steps.
     """
     db = get_db_manager()
     with db.session_scope() as session:
@@ -5101,7 +5084,7 @@ def needs_you(case_id: Optional[str] = None) -> Dict[str, Any]:
     entries, hidden_entries = _group_entries(outstanding, wanted, blocked, every)
     items.extend(entries)
     # A resolved Jira issue on an open case, a close prepared for a person (#6942).
-    resolved, hidden_jira = _jira_entries(wanted, outstanding, every, blocked)
+    resolved, hidden_jira = _jira_entries(wanted, every, blocked)
     items.extend(resolved)
     hidden_entries |= hidden_jira
     # A containment with no end time that is due for review, on any case (#7015).
@@ -5647,6 +5630,75 @@ def settle_for_close(
     if settled:
         logger.info("Closing %s settled %d unanswered asks", case_id, settled)
     return settled
+
+
+# Why an agent's close may not drop a step it named, by code (#7149).
+_NOT_DROPPABLE = {
+    "unknown": "no pending step with this id is on the case",
+    "person": "a person proposed it; only a person settles it",
+    "confirmed_attack": "it is containment for a confirmed attack",
+    "no_reason": "a dropped step needs the reason it is dropped",
+}
+
+
+def drop_suggestions(
+    case_id: str, items: Iterable[Any], closer: str, principal: Optional[str] = None
+) -> tuple[List[str], List[Dict[str, str]]]:
+    """Mark Not taken, with the agent's reason, each pending step on ``case_id``
+    that an agent proposed and the closing agent says it drops. A person's step,
+    and containment on a case with a confirmed attack's alarm (#7017, #7019),
+    are refused. ``items``: ``{action_id, reason}``. Returns the ids dropped and
+    the refusals, each ``{action_id, reason}``. Its own transaction."""
+    wanted: Dict[str, str] = {}
+    refused: List[Dict[str, str]] = []
+    for raw in items or []:
+        if not isinstance(raw, dict) or not isinstance(raw.get("action_id"), str):
+            continue
+        why = str(raw.get("reason") or "").strip()[:500]
+        if why:
+            wanted[raw["action_id"]] = why
+        else:
+            refused.append(
+                {"action_id": raw["action_id"], "reason": _NOT_DROPPABLE["no_reason"]}
+            )
+    if not wanted:
+        return [], refused
+    dropped: List[str] = []
+    with get_db_manager().session_scope() as session:
+        alarmed = (
+            session.query(Case.alarm).filter(Case.case_id == case_id).scalar()
+            is not None
+        )
+        for action_id in wanted:
+            row = session.get(ApprovalActionRow, action_id, with_for_update=True)
+            cases = (
+                _resolved_cases(session, _row_to_pending(row))
+                if row is not None and row.status == ActionStatus.PENDING.value
+                else []
+            )
+            if case_id not in cases or _not_the_cases_ask(row):
+                code = "unknown"
+            elif not (
+                (row.created_by_principal_id or "").startswith("agent:")
+                or row.created_by == "agent"
+            ):
+                code = "person"
+            elif alarmed and row.action_type in CONTAINMENT_TYPES:
+                code = "confirmed_attack"
+            else:
+                _mark_not_taken(
+                    session,
+                    row,
+                    cases,
+                    reason=f"dropped by {closer}: {wanted[action_id]}",
+                    actor=closer,
+                    principal=principal,
+                    said=f"dropped at the close: {wanted[action_id]}",
+                )
+                dropped.append(action_id)
+                continue
+            refused.append({"action_id": action_id, "reason": _NOT_DROPPABLE[code]})
+    return dropped, refused
 
 
 def settle_run_asks(
