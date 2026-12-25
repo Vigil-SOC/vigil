@@ -135,11 +135,25 @@ def _describe(e: BaseException, server_name: Optional[str] = None) -> str:
     """A connect failure as Settings shows it: the runner's own words, else the
     first error inside a task group (the HTTP transports raise one), by type,
     with the HTTP status a remote server refused it with."""
+<<<<<<< HEAD
     while isinstance(e, BaseExceptionGroup) and e.exceptions:
         e = e.exceptions[0]
+=======
+    from core.integrations.mcp.oauth_client import GrantHeld
+    from core.platform.log_redaction import safe_summary
+
+    while isinstance(e, BaseExceptionGroup) and e.exceptions:
+        e = e.exceptions[0]
+    if isinstance(e, GrantHeld):
+        if server_name:
+            _remote_refusals.pop(server_name, None)
+        return safe_summary(str(e))
+>>>>>>> 9075ef521 (Keep MCP connect errors to one line with URLs stripped of credentials and queries (#7287))
     msg = str(e) if isinstance(e, RunnerError) else f"{type(e).__name__}: {e}"
     status = _remote_refusals.pop(server_name, None) if server_name else None
-    return f"{msg} (HTTP {status})" if status else msg
+    # The status stays visible however long the message is.
+    suffix = f" (HTTP {status})" if status else ""
+    return safe_summary(msg, 240 - len(suffix)) + suffix
 
 
 # Declared source -> the last failure this process wrote to its health, so a
@@ -346,7 +360,9 @@ class PersistentServerSession:
             except Exception as e:
                 # The runner's own words, so Settings shows why it refused.
                 self.last_error = _describe(e, self.server_name)
-                logger.error(f"Failed to connect to {self.server_name}: {e}")
+                logger.error(
+                    f"Failed to connect to {self.server_name}: {self.last_error}"
+                )
                 await self._cleanup()
                 return False
 
@@ -751,7 +767,9 @@ class MCPClient:
             # mcp", "missing env var GITHUB_TOKEN") instead of a
             # generic "Failed to connect".
             self.last_errors[server_name] = _describe(e, server_name)
-            logger.error(f"Failed to connect to {server_name}: {e}")
+            logger.error(
+                f"Failed to connect to {server_name}: {self.last_errors[server_name]}"
+            )
             return False
 
     def _runner_for(self, server_name: str) -> Optional[RunnerServer]:

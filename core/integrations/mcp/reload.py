@@ -17,6 +17,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.integrations.mcp.registry import MCPRegistry, deactivate, register_connected
+from core.platform.log_redaction import safe_summary
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +121,7 @@ async def apply_catalog(
                 else:
                     failed[name] = "disconnect failed"
             except Exception as exc:  # noqa: BLE001 - one server must not stop the rest
-                failed[name] = f"{type(exc).__name__}: {exc}"
+                failed[name] = safe_summary(f"{type(exc).__name__}: {exc}")
             _withdraw(registry, name)
 
         # In place: MCPClient and the runner closures hold this same dict.
@@ -152,7 +153,7 @@ async def apply_catalog(
                     continue
                 failed[name] = mcp_client.get_last_error(name) or "connect failed"
             except Exception as exc:  # noqa: BLE001 - one server must not stop the rest
-                failed[name] = f"{type(exc).__name__}: {exc}"
+                failed[name] = safe_summary(f"{type(exc).__name__}: {exc}")
             _withdraw(registry, name)
 
         connected = await _connect_sources(svc, mcp_client, registry, failed)
@@ -244,7 +245,7 @@ async def _connect_sources(
             failed[name] = f"no answer within {_CONNECT_TIMEOUT:.0f}s"
             await _abandon(mcp_client, name, failed[name])
         except Exception as exc:  # noqa: BLE001 - one source must not stop the rest
-            ok, failed[name] = False, f"{type(exc).__name__}: {exc}"
+            ok, failed[name] = False, safe_summary(f"{type(exc).__name__}: {exc}")
         if ok:
             _backoff.pop(name, None)
             # Switched off while connecting: the disable route has withdrawn it.
