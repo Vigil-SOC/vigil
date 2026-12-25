@@ -153,6 +153,12 @@ export interface CaseFilters {
   dataSource: string
   // a declared site zone (#7208): cases holding a finding placed in it
   zone: string
+  // the disagreements view (#7060): where a person overruled an agent, by when they did
+  view: '' | 'disagreements'
+  period: '24h' | '7d' | '30d' | 'dates'
+  // the two UTC dates (YYYY-MM-DD) of period 'dates'; either may be empty
+  since: string
+  until: string
   limit: number
   offset: number
 }
@@ -174,6 +180,10 @@ export const INITIAL_CASE_FILTERS: CaseFilters = {
   workflow: '',
   dataSource: '',
   zone: '',
+  view: '',
+  period: '7d',
+  since: '',
+  until: '',
   limit: CASE_PAGE_LIMIT,
   offset: 0,
 }
@@ -229,6 +239,43 @@ export const CASES_CHANGED = 'vigil:cases-changed'
 
 /** Tells any mounted case list to reload, e.g. after an edit made in the drawer over it. */
 export const notifyCasesChanged = () => window.dispatchEvent(new Event(CASES_CHANGED))
+
+/** The disagreements list for the view's period; mounted only while the view is on. */
+export function useDisagreements(filters: CaseFilters) {
+  const [data, setData] = useState<Schema<'DisagreementListResponse'> | null>(null)
+  const [phase, setPhase] = useState<Phase>('loading')
+  const [error, setError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const reload = useCallback(() => setReloadKey((k) => k + 1), [])
+  const { period, since, until, limit, offset } = filters
+
+  useEffect(() => {
+    window.addEventListener(CASES_CHANGED, reload)
+    return () => window.removeEventListener(CASES_CHANGED, reload)
+  }, [reload])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setPhase('loading')
+    setError(null)
+    const span = period === 'dates' ? { since: since || undefined, until: until || undefined } : { period }
+    casesApi
+      .getDisagreements({ ...span, limit, offset }, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return
+        setData(res.data)
+        setPhase('ready')
+      })
+      .catch((e) => {
+        if (controller.signal.aborted) return
+        setError(errorText(e, 'Failed to load the disagreements'))
+        setPhase('error')
+      })
+    return () => controller.abort()
+  }, [period, since, until, limit, offset, reloadKey])
+
+  return { data, phase, error, reload }
+}
 
 export function useCases(filters: CaseFilters, teamIds: string[] | null) {
   const [rows, setRows] = useState<CaseRow[]>([])
