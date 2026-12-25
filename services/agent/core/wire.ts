@@ -337,13 +337,14 @@ function tally(): Tally {
 }
 
 // Where a component's reasoning effort rides, as the route's profile places it: OpenRouter's
-// `reasoning` object or Anthropic's `output_config`. Nothing when unplaced or unset, so the
-// model keeps its own default. Python reads the same placement (core/llm/router/router.py).
+// `reasoning` object, Anthropic's `output_config`, or OpenAI's top-level `reasoning_effort`.
+// Nothing when unplaced or unset, so the model keeps its own default. Python reads the same placement (core/llm/router/router.py).
 function effortOf(profile: Profile | undefined, effort: Effort | undefined): object {
   if (effort === undefined) return {};
   const placement = profile?.["effort"]?.value;
   if (placement === "reasoning") return { reasoning: { effort } };
   if (placement === "output_config") return { output_config: { effort } };
+  if (placement === "reasoning_effort") return { reasoning_effort: effort };
   return {};
 }
 
