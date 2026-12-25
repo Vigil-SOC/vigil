@@ -14809,6 +14809,12 @@ export interface components {
             recurrence_prevention?: string | null;
             /** Root Cause */
             root_cause?: string | null;
+            /** Sample Answer */
+            sample_answer?: string | null;
+            /** Sample Answered At */
+            sample_answered_at?: string | null;
+            /** Sample Answered By */
+            sample_answered_by?: string | null;
             /** Sampled At */
             sampled_at?: string | null;
             /** Standing Reason */
