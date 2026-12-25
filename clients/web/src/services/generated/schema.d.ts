@@ -3170,6 +3170,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cases/{case_id}/close/keep-open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Close Open
+         * @description A person's answer to an agent's waiting close: keep the case open (#7152).
+         *
+         *     Drops the waiting close, with its activity, and holds any later agent close
+         *     for a person until a new alert arrives (``close_check.kept_open_at``). Refused
+         *     with 409 when the case has no waiting close.
+         */
+        post: operations["post_api_cases_case_id_close_keep-open"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/closure-dispositions": {
         parameters: {
             query?: never;
@@ -6743,6 +6767,29 @@ export interface paths {
          *         Updated finding
          */
         patch: operations["patch_api_findings_finding_id"];
+        trace?: never;
+    };
+    "/api/findings/{finding_id}/agree-noise": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Agree Noise
+         * @description Say the agent was right to dismiss this alert, which was drawn for a check.
+         *
+         *     Answers the sample ``noise``. It is not a noise mark: no noise field is
+         *     written, and the precedent never sees it. Only a signed-in person answers.
+         */
+        post: operations["post_api_findings_finding_id_agree-noise"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/findings/{finding_id}/feed-links": {
@@ -11989,6 +12036,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/close/keep-open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Close Open
+         * @description A person's answer to an agent's waiting close: keep the case open (#7152).
+         *
+         *     Drops the waiting close, with its activity, and holds any later agent close
+         *     for a person until a new alert arrives (``close_check.kept_open_at``). Refused
+         *     with 409 when the case has no waiting close.
+         */
+        post: operations["post_api_v1_cases_case_id_close_keep-open"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/closure-dispositions": {
         parameters: {
             query?: never;
@@ -13736,6 +13807,18 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** AgreeNoiseResponse */
+        AgreeNoiseResponse: {
+            /** Answer */
+            answer: string;
+            /**
+             * Answered At
+             * Format: date-time
+             */
+            answered_at: string;
+            /** Finding Id */
+            finding_id: string;
+        };
         /** AlertOut */
         AlertOut: {
             /** Description */
@@ -13785,6 +13868,12 @@ export interface components {
              * @description An attempt was marked running and no answer was recorded for it, so Vigil cannot tell whether it took effect. False: nothing was sent.
              */
             started: boolean;
+            /**
+             * Timed Out
+             * @description The attempt with no recorded answer timed out: the tool did not answer within the act timeout, so it may have acted.
+             * @default false
+             */
+            timed_out: boolean;
             /**
              * Unanswered At
              * @description When the attempt with no recorded answer started.
@@ -14441,6 +14530,13 @@ export interface components {
             outcome?: string | null;
             /** Summary */
             summary?: string | null;
+        };
+        /** CaseCloseKeepOpenResponse */
+        CaseCloseKeepOpenResponse: {
+            /** Run Ids */
+            run_ids: string[];
+            /** Success */
+            success: boolean;
         };
         /** CaseCloseResponse */
         CaseCloseResponse: {
@@ -20460,9 +20556,9 @@ export interface components {
             finding_id?: string | null;
             /**
              * Group
-             * @description Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, an agent's open challenge to a person's conclusion, or a Jira issue of the case resolved. Absent on an ask, a demo case and a restricted placeholder.
+             * @description Which wait an open_case is: an alarm, a run that did not settle, a held dismissal, an agent's open challenge to a person's conclusion, a Jira issue of the case resolved, or an agent's close waiting on a person (ready_to_close). Absent on an ask, a demo case and a restricted placeholder.
              */
-            group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge" | "jira_resolution") | null;
+            group?: ("alarm" | "not_settled" | "held_dismissal" | "challenge" | "jira_resolution" | "ready_to_close") | null;
             /**
              * Hypotheses
              * @description A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.
@@ -20483,7 +20579,7 @@ export interface components {
             jira?: components["schemas"]["NeedsYouJira"] | null;
             /**
              * Kind
-             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject. containment_review: a containment carried out with no end time, due for review; its source_id is the action id. Answered with POST /approvals/{action_id}/review: can_approve says whether the caller may.failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with). released_outside: a confirmed containment the tool shows released that Vigil did not release, or that the tool no longer has by its own ID; its source_id is the act. Answered with Leave it released or Contain it again (POST /approvals/{source_id}/released-outside).
+             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. blocked: a run whose last call was refused (autonomy, Stop, a hold, a role), waiting on a person to lift it; answered with Stop on its case, not Keep going. Its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id (a ready_to_close one's is the waiting run's id). It offers no approve or reject. containment_review: a containment carried out with no end time, due for review; its source_id is the action id. Answered with POST /approvals/{action_id}/review: can_approve says whether the caller may.failed_step: a containment or drafted fix that failed, a release owed for an hour, or an act the tool never confirmed for a day; its source_id is the action. Answered with Run again (run_again_id) or Mark dealt with (POST /approvals/{source_id}/dealt-with). released_outside: a confirmed containment the tool shows released that Vigil did not release, or that the tool no longer has by its own ID; its source_id is the act. Answered with Leave it released or Contain it again (POST /approvals/{source_id}/released-outside).
              * @enum {string}
              */
             kind: "approval" | "checkpoint" | "recommendation" | "parked" | "blocked" | "open_case" | "containment_review" | "failed_step" | "released_outside";
@@ -20492,6 +20588,8 @@ export interface components {
              * @description released_outside: a person's proposal to contain it again that still waits; Contain it again is not offered while it does.
              */
             proposed_again_id?: string | null;
+            /** @description A ready_to_close open_case: the agent's waiting close, what only a person can settle and what Vigil still is. Close posts prepared when person is empty; Keep open is POST /cases/{case_id}/close/keep-open. */
+            ready_to_close?: components["schemas"]["NeedsYouReadyToClose"] | null;
             /** Reason */
             reason: string;
             /**
@@ -20601,12 +20699,86 @@ export interface components {
              */
             unreadable_since?: string | null;
         };
+        /** NeedsYouReadyClose */
+        NeedsYouReadyClose: {
+            /**
+             * Category
+             * @description The closure category the agent's close records.
+             */
+            category: string;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** NeedsYouReadyToClose */
+        NeedsYouReadyToClose: {
+            /**
+             * Can Keep Open
+             * @description False in demo mode, which stores no answer.
+             * @default true
+             */
+            can_keep_open: boolean;
+            /**
+             * Conclusion
+             * @description The agent's conclusion, in words.
+             */
+            conclusion: string;
+            /**
+             * Disposition
+             * @description What the agent concluded; null when it stated none.
+             */
+            disposition?: string | null;
+            /** Held At */
+            held_at?: string | null;
+            /**
+             * Person
+             * @description What only a person can settle.
+             */
+            person?: components["schemas"]["NeedsYouUnsettled"][];
+            prepared: components["schemas"]["NeedsYouReadyClose"];
+            /**
+             * Run Id
+             * @description The run whose close waits.
+             */
+            run_id: string;
+            /**
+             * Steps
+             * @description The case's items about the held steps, answered here rather than listed on their own.
+             */
+            steps?: components["schemas"]["NeedsYouItem"][];
+            /** Summary */
+            summary?: string | null;
+            /**
+             * Vigil
+             * @description What Vigil is still settling.
+             */
+            vigil?: components["schemas"]["NeedsYouUnsettled"][];
+        };
         /** NeedsYouResponse */
         NeedsYouResponse: {
             /** Count */
             count: number;
             /** Items */
             items?: components["schemas"]["NeedsYouItem"][];
+        };
+        /** NeedsYouUnsettled */
+        NeedsYouUnsettled: {
+            /** Action Id */
+            action_id?: string | null;
+            /** Finding Ids */
+            finding_ids?: string[] | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "run" | "step" | "alerts" | "keep_open" | "unchecked";
+            /** Part */
+            part?: string | null;
+            /** Reason */
+            reason: string;
+            /** Run Id */
+            run_id?: string | null;
+            /** Status */
+            status?: string | null;
         };
         /** NoiseMarkRequest */
         NoiseMarkRequest: {
@@ -31320,6 +31492,39 @@ export interface operations {
             };
         };
     };
+    "post_api_cases_case_id_close_keep-open": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseCloseKeepOpenResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "get_api_cases_case_id_closure-dispositions": {
         parameters: {
             query?: never;
@@ -37972,6 +38177,39 @@ export interface operations {
             };
         };
     };
+    "post_api_findings_finding_id_agree-noise": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                finding_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgreeNoiseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "get_api_findings_finding_id_feed-links": {
         parameters: {
             query: {
@@ -43887,6 +44125,8 @@ export interface operations {
                 source?: string | null;
                 state?: string | null;
                 range?: "today" | "24h" | "all";
+                /** @description Only alerts whose dismissal was drawn for a check on this UTC day (#7061). */
+                drawn?: string | null;
             };
             header?: {
                 authorization?: string | null;
@@ -47342,6 +47582,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseCloseStopsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "post_api_v1_cases_case_id_close_keep-open": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseCloseKeepOpenResponse"];
                 };
             };
             /** @description Validation Error */

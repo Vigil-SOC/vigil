@@ -52,7 +52,7 @@ import { RunNotes, RunTag } from './RunTag'
 import { BlindSpots, CheckedList, blindSpotsOf } from './RunChecks'
 import { EvidenceCard, IOCsCard } from './CaseSections'
 import { FeedIndicators } from './FeedIndicators'
-import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, type ClosureCategory } from './ClosureFields'
+import { CarriedChallengeCard, ChallengeCard, CloseCaseDialog, closurePayload, type ClosureCategory } from './ClosureFields'
 import { CaseSide, SlaValue, type Sla } from './CaseSide'
 import { caseCitations, evidenceInNote } from './caseCitations'
 import { GuideCard } from './GuideCard'
@@ -340,6 +340,8 @@ function CaseNeeds({
   alarmAction,
   onJiraClose,
   onKeepOpen,
+  onReadyClose,
+  onReadyKeepOpen,
 }: {
   items: NeedsYouItem[]
   /** A failed step was run again or dealt with: read the case's items again. */
@@ -351,6 +353,9 @@ function CaseNeeds({
   /** Close (prepared from Jira's resolution) and Keep open, on a Jira entry. */
   onJiraClose: (prepared: Schema<'NeedsYouJiraClose'>) => void
   onKeepOpen: () => Promise<void>
+  /** Close (the agent's stored conclusion, or the dialog) and Keep open, on a waiting close. */
+  onReadyClose: (ready: Schema<'NeedsYouReadyToClose'>) => Promise<void>
+  onReadyKeepOpen: () => Promise<void>
   /** The run's explanations, to say which one an approval tests against when the queue does not. */
   board: HypothesisRow[]
   onApprove: (item: NeedsYouItem, candidate?: string) => void
@@ -379,8 +384,14 @@ function CaseNeeds({
   const rows = fullCards.length > 0 ? rest : rest.slice(1)
   const visible = showAll ? rows : rows.slice(0, ROWS_SHOWN)
   const openFirst = items[0]?.kind === 'open_case'
+  const stepCard = (item: NeedsYouItem) =>
+    item.kind === 'failed_step' || item.kind === 'released_outside' ? (
+      <FailedStepNeed key={item.source_id} item={item} onChanged={onChanged} />
+    ) : (
+      <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
+    )
   const openBlock = openCases.map((item) => (
-    <OpenCaseNeed key={item.source_id} item={item} action={item.group === 'alarm' ? alarmAction : undefined} onJiraClose={onJiraClose} onKeepOpen={onKeepOpen} />
+    <OpenCaseNeed key={item.source_id} item={item} action={item.group === 'alarm' ? alarmAction : undefined} onJiraClose={onJiraClose} onKeepOpen={onKeepOpen} onReadyClose={onReadyClose} onReadyKeepOpen={onReadyKeepOpen} stepCard={stepCard} />
   ))
   const decisionBlock = lead.map((item) => (
     <CaseNeed key={item.source_id} item={item} busy={busy} board={board} onApprove={onApprove} onReject={onReject} foldOf={foldOf} onTab={onTab} />
@@ -555,17 +566,88 @@ function JiraNeed({ jira, onClose, onKeepOpen }: {
   )
 }
 
+/** A run's stored score that is a waiting close (#7149's `_waiting`). */
+const waitingScore = (score?: Record<string, unknown> | null): score is Record<string, unknown> =>
+  !!score && score.check === 'held' && (score.awaiting === 'close' || (score.awaiting === 'response' && score.step === 'blocked_attempt'))
+
+/** One list of what a waiting close waits for, as a facts row. */
+function unsettledRow(term: string, items: Schema<'NeedsYouUnsettled'>[]) {
+  if (items.length === 0) return null
+  return (
+    <>
+      <dt>{term}</dt>
+      <dd>
+        <ul className="needs-list">
+          {items.map((one, i) => (
+            <li key={`${one.kind}-${i}`}>
+              {one.reason.charAt(0).toUpperCase() + one.reason.slice(1)}
+              {(one.finding_ids ?? []).length > 0 && <>: <span className="mono">{(one.finding_ids ?? []).join(', ')}</span></>}
+            </li>
+          ))}
+        </ul>
+      </dd>
+    </>
+  )
+}
+
+/** An agent's waiting close (#7152): its conclusion, what only a person can settle, what Vigil still is, and Close or Keep open. */
+function ReadyNeed({ ready, onClose, onKeepOpen, stepCard }: {
+  ready: Schema<'NeedsYouReadyToClose'>
+  onClose?: () => Promise<void>
+  onKeepOpen?: () => Promise<void>
+  /** A held step's own card, answered here rather than listed on its own. */
+  stepCard?: (item: NeedsYouItem) => ReactNode
+}) {
+  const [busy, setBusy] = useState(false)
+  const act = async (fn?: () => Promise<void>) => {
+    setBusy(true)
+    try {
+      await fn?.()
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <dl className="needs-facts">
+        <dt>Agent’s conclusion</dt>
+        <dd>{ready.conclusion}</dd>
+        {ready.summary && (
+          <>
+            <dt>Summary</dt>
+            <dd className="clamp2" title={ready.summary}>{ready.summary}</dd>
+          </>
+        )}
+        {unsettledRow('Only you can settle', ready.person ?? [])}
+        {unsettledRow('Vigil is settling', ready.vigil ?? [])}
+      </dl>
+      {stepCard && (ready.steps ?? []).length > 0 && <div className="needs-ready-steps">{(ready.steps ?? []).map(stepCard)}</div>}
+      {(onClose || onKeepOpen) && (
+        <div className="needs-actions">
+          {onClose && <button type="button" className="btn primary" disabled={busy} onClick={() => void act(onClose)}>Close</button>}
+          {onKeepOpen && <button type="button" className="btn neutral" disabled={busy} onClick={() => void act(onKeepOpen)}>Keep open</button>}
+        </div>
+      )}
+    </>
+  )
+}
+
 /** Why this case waits. Nothing to approve: opening it is the answer. A demo case has no group. */
-function OpenCaseNeed({ item, action, onJiraClose, onKeepOpen }: {
+function OpenCaseNeed({ item, action, onJiraClose, onKeepOpen, onReadyClose, onReadyKeepOpen, stepCard }: {
   item: NeedsYouItem
   action?: ReactNode
   onJiraClose?: (prepared: Schema<'NeedsYouJiraClose'>) => void
   onKeepOpen?: () => Promise<void>
+  onReadyClose?: (ready: Schema<'NeedsYouReadyToClose'>) => Promise<void>
+  onReadyKeepOpen?: () => Promise<void>
+  stepCard?: (item: NeedsYouItem) => ReactNode
 }) {
   const { can } = useAuth()
   const [again, setAgain] = useState<{ busy: boolean; said: string }>({ busy: false, said: '' })
   const group = isNeedsYouGroup(item.group) ? item.group : null
-  const reason = item.reason || item.title
+  const ready = item.ready_to_close ?? null
+  // A waiting close says it all in its facts.
+  const reason = ready ? '' : item.reason || item.title
   // A run the emergency Stop interrupted is started again here, as you (#7021).
   const investigation = item.interrupted ? item.investigation_id : null
   const canAgain = !!investigation && can('post /api/orchestrator/investigations/{investigation_id}/wake')
@@ -597,6 +679,14 @@ function OpenCaseNeed({ item, action, onJiraClose, onKeepOpen }: {
           jira={item.jira}
           onClose={can('post /api/v1/cases/{case_id}/close') ? onJiraClose : undefined}
           onKeepOpen={can('post /api/v1/cases/{case_id}/jira/keep-open') ? onKeepOpen : undefined}
+        />
+      )}
+      {ready && (
+        <ReadyNeed
+          ready={ready}
+          onClose={onReadyClose && can('post /api/v1/cases/{case_id}/close') ? () => onReadyClose(ready) : undefined}
+          onKeepOpen={ready.can_keep_open !== false && can('post /api/v1/cases/{case_id}/close/keep-open') ? onReadyKeepOpen : undefined}
+          stepCard={stepCard}
         />
       )}
       {(action || canAgain) && (
@@ -2156,6 +2246,39 @@ export function CasePage({
     }
   }
 
+  // A waiting close (#7152): with nothing left for a person, Close posts the agent's
+  // conclusion; otherwise it opens the Close dialog with it, which closes in one press.
+  const readyClose = async (ready: Schema<'NeedsYouReadyToClose'>) => {
+    const category = closureCategoryOf(ready.prepared.category)
+    if ((ready.person ?? []).length > 0 || !category) {
+      setPrepared({ category: ready.prepared.category, reason: ready.prepared.reason ?? null, note: null })
+      setClosing(true)
+      return
+    }
+    try {
+      await casesApi.closeCase(id, {
+        ...closurePayload(category, ready.prepared.reason ?? '', ''),
+        ...(evidenceOpened === undefined ? {} : { evidence_opened: evidenceOpened }),
+        ...(c ? { expected: { status: c.stored.status } } : {}),
+      })
+      await loadNeeds()
+      afterClose()
+      onChanged()
+    } catch (e) {
+      notify('err', errorDetail(e, 'Couldn’t close the case'))
+      onChanged()
+    }
+  }
+  const readyKeepOpen = async () => {
+    try {
+      await casesApi.keepCloseOpen(id)
+      await loadNeeds()
+      onChanged()
+    } catch (e) {
+      notify('err', errorDetail(e, 'Couldn’t keep the case open'))
+    }
+  }
+
   const handBack = async () => {
     if (!storedOwner || busy) return
     setBusy(true)
@@ -2353,6 +2476,8 @@ export function CasePage({
   // The run that closed the case, while an agent is still its closer; a held one while it stays open.
   const closedScore = closed && closure?.closed_by_kind === 'agent' ? dismissal(['closed']) : null
   const heldScore = closed ? null : dismissal(['held', 'held_by_bar', 'held_by_cap'])
+  // A waiting close is said in the header, not as a close held for a person (#7152).
+  const heldForPerson = heldScore && !waitingScore(heldScore) ? heldScore : null
   const pillState = closed ? 'closed' : answeredHere ? (answer === 'reject' ? 'stopped' : 'executing') : stopped?.state ?? pill
   // Full page only: the drawer has its own Escape handler. Escape leaves the page unless something
   // else took the key (a menu or dialog is showing, or a text field has focus). A closed dialog that
@@ -2381,6 +2506,18 @@ export function CasePage({
   // Reason after the pill: the ask, where a live run stands (its directive is in the Now card), or who closed it.
   const reason =
     tone === 'needs' ? needsAsk(waiting) : answeredHere ? '' : tone === 'live' ? runSentence(fold) : closed ? closedLine(closure) : stopped ? '' : ended?.reason ?? ''
+  // An agent's waiting close (#7152): what its Ready to close item says, else what the hold stored.
+  const readyItem = needsItems.find((it) => it.ready_to_close)?.ready_to_close ?? null
+  const hold = runs.map((one) => reads[one.ref.run_id]?.stepScore).find((score) => waitingScore(score)) ?? null
+  const waitingFor = closed
+    ? null
+    : readyItem
+      ? [...(readyItem.person ?? []), ...(readyItem.vigil ?? [])].map((one) => one.reason).join('; ')
+      : hold
+        ? String(hold.reason ?? '')
+        : null
+  // The Ready to close item's own words are already said beside Waiting to close.
+  const sameAsWaiting = !!readyItem && reason === needsItems.find((it) => it.ready_to_close)?.reason
   // Why root cause did not run, in the activity's own words (rows are newest first).
   const rootCauseNotStarted = rows.find((row) => row.source === 'case_activities' && row.kind === 'agent_run_root_cause_not_started') ?? null
   // Newest run first, which is not `runs` order (primary first).
@@ -2414,6 +2551,8 @@ export function CasePage({
       alarmAction={alarmAction}
       onJiraClose={(prepared) => { setPrepared(prepared); setClosing(true) }}
       onKeepOpen={keepOpen}
+      onReadyClose={readyClose}
+      onReadyKeepOpen={readyKeepOpen}
     />
   )
   // What was approved on this case and where it stands: Release, Enable or Run again (#5060).
@@ -2525,7 +2664,16 @@ export function CasePage({
             <div className="case-state-line">
               <SeverityMark level={c.prio} />
               <StatePill state={pillState} needs={needsShown > 0} label={stopped?.word} />
-              {reason && <span className="case-reason clamp2" title={reason}>{reason}</span>}
+              {reason && !sameAsWaiting && <span className="case-reason clamp2" title={reason}>{reason}</span>}
+              {waitingFor !== null && (
+                <>
+                  <span className="state-pill fair">
+                    <span className="state-dot" aria-hidden="true" />
+                    Waiting to close
+                  </span>
+                  {waitingFor && <span className="case-reason clamp2" title={`Waiting for: ${waitingFor}`}>Waiting for: {waitingFor}</span>}
+                </>
+              )}
               {c.ownerCannotRead && <span className="owner-note">{OWNER_CANNOT_READ_NOTE}</span>}
               {c.restricted && <RestrictedMark names={readerNames(c.readers, c.readerTeams)} />}
             </div>
@@ -2684,10 +2832,10 @@ export function CasePage({
                   />
                 )}
                 {ended && <OutcomeCard ended={ended} watch={watch} onAsk={(text) => setAskSeed({ id, seed: { text } })} />}
-                {heldScore && (
+                {heldForPerson && (
                   <section className="case-stopped" aria-label="Left open">
                     <div className="stopped-line"><b>Left open</b></div>
-                    <DismissalScore score={heldScore} />
+                    <DismissalScore score={heldForPerson} />
                   </section>
                 )}
                 {report && <ReportCard key={runId} report={report} />}

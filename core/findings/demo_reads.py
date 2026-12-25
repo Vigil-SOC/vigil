@@ -726,6 +726,38 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
                     "can_answer": False,
                 },
             )
+    # The third, an agent's close waiting on a person's own step (#7152). Demo mode
+    # stores no Keep open; Close changes only the demo data.
+    for item in items:
+        if len(open_ids) > 2 and item["case_id"] == open_ids[2]:
+            step = "Reset password for j.rivera (person) is proposed"
+            item.update(
+                group="ready_to_close",
+                reason="Ready to close: the investigation concluded benign. "
+                f"Waiting on you for: {step}",
+                ready_to_close={
+                    "run_id": f"demo-run-{item['case_id']}",
+                    "disposition": "benign",
+                    "conclusion": "The investigation concluded benign",
+                    "summary": "The sign-ins came from the user's new laptop on the "
+                    "corporate VPN: the device is enrolled and the MFA prompts match.",
+                    "held_at": item["created_at"] or None,
+                    "person": [{"kind": "step", "status": "pending", "reason": step}],
+                    "vigil": [
+                        {
+                            "kind": "alerts",
+                            "finding_ids": [],
+                            "reason": "1 alert no completed run has read",
+                        }
+                    ],
+                    "prepared": {
+                        "category": "expected_activity",
+                        "reason": "Closed as expected activity: the investigation "
+                        "concluded benign",
+                    },
+                    "can_keep_open": False,
+                },
+            )
     if items:
         # One failed step, on the newest open case: the sample's own, no row behind it.
         case = items[-1]

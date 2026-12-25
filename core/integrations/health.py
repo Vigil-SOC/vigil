@@ -176,6 +176,15 @@ def judge(
         return _state(
             FAILING_ONCE, rec.get("last_error") or "last attempt failed", attempt
         )
+    if (
+        kind == "integration"
+        and has_check
+        and not rec.get("last_check_at")
+        and not rec.get("last_success_at")
+    ):
+        # Only a tool-server start was recorded (e.g. before this integration
+        # had a check): nothing has read with the credential yet.
+        return _state(REQUIRES_TEST, "credentials not checked yet: run Test", attempt)
     confirmed = max(
         (
             t

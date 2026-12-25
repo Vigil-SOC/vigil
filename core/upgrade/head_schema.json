@@ -2761,6 +2761,46 @@
   "nullable": false,
   "type": "text"
  },
+ "column dismissal_samples.answer": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column dismissal_samples.answered_at": {
+  "default": null,
+  "nullable": true,
+  "type": "timestamp without time zone"
+ },
+ "column dismissal_samples.answered_by": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column dismissal_samples.drawn_at": {
+  "default": "now()",
+  "nullable": false,
+  "type": "timestamp without time zone"
+ },
+ "column dismissal_samples.finding_id": {
+  "default": null,
+  "nullable": false,
+  "type": "character varying(50)"
+ },
+ "column dismissal_samples.kind": {
+  "default": null,
+  "nullable": false,
+  "type": "text"
+ },
+ "column dismissal_samples.reason": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
+ "column dismissal_samples.run_id": {
+  "default": null,
+  "nullable": true,
+  "type": "text"
+ },
  "column enabled_integrations.config": {
   "default": null,
   "nullable": true,
@@ -6394,6 +6434,10 @@
  "constraint directory_group_members.directory_group_members_principal_id_fkey": "FOREIGN KEY (principal_id) REFERENCES principals(principal_id) ON DELETE RESTRICT",
  "constraint directory_groups.directory_groups_pkey": "PRIMARY KEY (group_id)",
  "constraint directory_pending.directory_pending_pkey": "PRIMARY KEY (pending_id)",
+ "constraint dismissal_samples.dismissal_samples_answer_check": "CHECK (((answer IS NULL) OR (answer = ANY (ARRAY['real'::text, 'noise'::text]))))",
+ "constraint dismissal_samples.dismissal_samples_finding_id_fkey": "FOREIGN KEY (finding_id) REFERENCES findings(finding_id) ON DELETE CASCADE",
+ "constraint dismissal_samples.dismissal_samples_kind_check": "CHECK ((kind = ANY (ARRAY['triage'::text, 'run'::text])))",
+ "constraint dismissal_samples.dismissal_samples_pkey": "PRIMARY KEY (finding_id)",
  "constraint entity_facts.entity_facts_case_id_fkey": "FOREIGN KEY (case_id) REFERENCES cases(case_id) ON DELETE CASCADE",
  "constraint entity_facts.entity_facts_pkey": "PRIMARY KEY (id)",
  "constraint entity_links.entity_links_pkey": "PRIMARY KEY (id)",
@@ -6747,6 +6791,7 @@
  "index directory_group_members_pkey": "CREATE UNIQUE INDEX directory_group_members_pkey ON public.directory_group_members USING btree (group_id, principal_id)",
  "index directory_groups_pkey": "CREATE UNIQUE INDEX directory_groups_pkey ON public.directory_groups USING btree (group_id)",
  "index directory_pending_pkey": "CREATE UNIQUE INDEX directory_pending_pkey ON public.directory_pending USING btree (pending_id)",
+ "index dismissal_samples_pkey": "CREATE UNIQUE INDEX dismissal_samples_pkey ON public.dismissal_samples USING btree (finding_id)",
  "index entity_facts_pkey": "CREATE UNIQUE INDEX entity_facts_pkey ON public.entity_facts USING btree (id)",
  "index entity_links_pkey": "CREATE UNIQUE INDEX entity_links_pkey ON public.entity_links USING btree (id)",
  "index episodic_coverage_entries_pkey": "CREATE UNIQUE INDEX episodic_coverage_entries_pkey ON public.episodic_coverage_entries USING btree (id)",
@@ -6871,6 +6916,7 @@
  "index idx_detection_rules_origin_rule_id": "CREATE INDEX idx_detection_rules_origin_rule_id ON public.detection_rules USING btree (origin_rule_id)",
  "index idx_detection_rules_techniques": "CREATE INDEX idx_detection_rules_techniques ON public.detection_rules USING gin (techniques)",
  "index idx_directory_group_members_principal": "CREATE INDEX idx_directory_group_members_principal ON public.directory_group_members USING btree (principal_id)",
+ "index idx_dismissal_samples_drawn_at": "CREATE INDEX idx_dismissal_samples_drawn_at ON public.dismissal_samples USING btree (drawn_at)",
  "index idx_entity_facts_case": "CREATE INDEX idx_entity_facts_case ON public.entity_facts USING btree (case_id) WHERE (case_id IS NOT NULL)",
  "index idx_entity_facts_expires": "CREATE INDEX idx_entity_facts_expires ON public.entity_facts USING btree (expires_at)",
  "index idx_entity_facts_fetched": "CREATE INDEX idx_entity_facts_fetched ON public.entity_facts USING btree (fetched_at)",
@@ -8522,6 +8568,28 @@
   "sequence": null
  },
  "relation directory_pending": {
+  "acl": [
+   "app:DELETE",
+   "app:INSERT",
+   "app:SELECT",
+   "app:UPDATE",
+   "owner:DELETE",
+   "owner:INSERT",
+   "owner:REFERENCES",
+   "owner:SELECT",
+   "owner:TRIGGER",
+   "owner:TRUNCATE",
+   "owner:UPDATE"
+  ],
+  "kind": "r",
+  "owner": "owner",
+  "row_security": [
+   false,
+   false
+  ],
+  "sequence": null
+ },
+ "relation dismissal_samples": {
   "acl": [
    "app:DELETE",
    "app:INSERT",

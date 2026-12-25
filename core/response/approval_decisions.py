@@ -5,10 +5,12 @@ import logging
 from typing import Any, Dict, Optional, Tuple
 
 from core.response.approval_service import (  # noqa: F401 (ActionNotFound re-exported)
+    TIMED_OUT,
     ActionNotFound,
     ApprovalService,
     PendingAction,
     case_ids_for,
+    unanswered_start,
 )
 
 logger = logging.getLogger(__name__)
@@ -34,7 +36,11 @@ def record_decision(
             f"; it was set going at {again.get('unanswered_at') or again.get('set_going_at')}"
             + (f" by {again['unanswered_by']}" if again.get("unanswered_by") else "")
             + (
-                " and no answer was recorded"
+                (
+                    ", timed out, and no answer was recorded"
+                    if again.get("timed_out")
+                    else " and no answer was recorded"
+                )
                 if again.get("started")
                 else " and was never sent"
             )
@@ -76,11 +82,20 @@ def record_decision(
 def record_execution(action: PendingAction, by: Optional[str]) -> None:
     result = action.execution_result or {}
     state = result.get("state") or action.status
-    tool = result.get("tool") or "the vendor"
-    summary = f"{action.title}: {state} ({tool}"
+    # A call left running with no answer in time (#7169): its outcome is not known.
+    timed_out = (unanswered_start(result) or {}).get("why") == TIMED_OUT
+    if state == "running" and timed_out:
+        state = TIMED_OUT
+    tool = result.get("tool") or (action.parameters or {}).get("tool") or "the vendor"
+    summary = f"{action.title}: {state.replace('_', ' ')} ({tool}"
     summary += f", run by {by})" if by else ")"
     if state == "failed" and result.get("error"):
         summary += f": {str(result['error'])[:300]}"
+    if state == TIMED_OUT:
+        summary += (
+            ": no answer within the act timeout; Vigil cannot tell whether it"
+            " took effect"
+        )
     try:
         from core.storage.service import OPEN
         from core.workflows.run_bridge_router import _add_activity
