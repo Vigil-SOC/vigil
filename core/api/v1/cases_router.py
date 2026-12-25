@@ -774,6 +774,9 @@ def get_case(case_id: str, session: OptionalUnitOfWorkSession):
     if data_service.is_demo_mode():
         from core.findings.demo_reads import demo_jira, linked_findings, load_demo
 
+        # A demo case's closure is kept on the case itself (#7172).
+        if loaded.get("closure"):
+            case["closure"] = loaded["closure"]
         findings, cases = load_demo()
         sample = demo_jira(cases)
         if sample and sample[0] == case_id:
@@ -1726,13 +1729,40 @@ def answer_challenge(
     """
     from core.cases.case_workflow_service import CaseWorkflowService
 
-    if data_service.is_demo_mode():
-        raise HTTPException(status_code=409, detail="Demo cases carry no challenge.")
     if data.answer == "change" and data.closure_category is None:
         raise HTTPException(
             status_code=422,
             detail="Choose the conclusion that replaces the one that stands.",
         )
+    if data_service.is_demo_mode():
+        # Answered in memory (#7172); the database path below is unchanged.
+        from core.cases.agent_closure import closer_is_person
+        from core.platform.demo_data_service import DemoDataService
+
+        if not closer_is_person():
+            raise HTTPException(
+                status_code=403,
+                detail="Only a person signed in to the console answers a challenge.",
+            )
+        if not (data.reason or "").strip():
+            raise HTTPException(
+                status_code=422, detail="Say why: an answer needs a reason."
+            )
+        answered = DemoDataService().answer_challenge(
+            case_id,
+            raised_at=data.raised_at,
+            answer=data.answer,
+            reason=data.reason.strip(),
+            by=current_user.username,
+            category=data.closure_category.value if data.closure_category else None,
+            close=data.close,
+        )
+        if answered is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Nothing was changed: reload the case. It has no open challenge with that time, or the answer names the conclusion that stands.",
+            )
+        return {"success": True, "answer": answered}
     # An answer that closes takes cases.close, as every other close does.
     if data.answer == "keep" or data.close:
         case = session.get(Case, case_id)

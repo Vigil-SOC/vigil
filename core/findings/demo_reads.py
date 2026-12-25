@@ -777,5 +777,37 @@ def needs_you_items(cases: list[dict], case_id: Optional[str] = None) -> dict:
                 "closed_case": False,
             }
         )
+    # A closed case whose conclusion is in question from another case (#7172).
+    for case in cases:
+        challenge = (case.get("closure") or {}).get("challenge") or {}
+        current = case.get("case_id")
+        if (
+            not challenge.get("from_case")
+            or challenge.get("answered")
+            or challenge.get("ended")
+            or (wanted is not None and current != wanted)
+        ):
+            continue
+        was = str(challenge.get("stood_category") or "conclusion").replace("_", " ")
+        would = str(challenge.get("conclusion") or "").replace("_", " ")
+        items.append(
+            {
+                "kind": "open_case",
+                "group": "challenge",
+                "source_id": current,
+                "title": case.get("title") or current,
+                "case_title": case.get("title") or current,
+                "reason": f"In question: {case['closure'].get('closed_by')}'s {was}. "
+                f"An agent would conclude {would}, from {challenge['from_case']}",
+                "created_at": challenge.get("raised_at") or "",
+                "reversibility": "reversible",
+                "case_id": current,
+                "case_ids": [current],
+                "run_id": None,
+                "checkpoint_id": None,
+                "checkpoint_class": None,
+                "hypotheses": [],
+            }
+        )
     # A case counts once, whatever it holds.
     return {"count": len({c for i in items for c in i["case_ids"]}), "items": items}

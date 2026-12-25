@@ -4970,6 +4970,10 @@
             "title": "Hold Crown Jewels",
             "type": "boolean"
           },
+          "ot_roles": {
+            "title": "Ot Roles",
+            "type": "integer"
+          },
           "propose": {
             "title": "Propose",
             "type": "boolean"
@@ -5044,6 +5048,7 @@
           "four_eyes",
           "hold_crown_jewels",
           "crown_jewels",
+          "ot_roles",
           "confidence_precedent",
           "confidence_blind_spots",
           "confidence_run_quality",
@@ -5187,6 +5192,35 @@
         "title": "ChallengeAnswerView",
         "type": "object"
       },
+      "ChallengeEndedView": {
+        "description": "A challenge that ended without an answer (#7172).",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "ChallengeEndedView",
+        "type": "object"
+      },
       "ChallengeEvidenceView": {
         "description": "One piece of an agent's evidence for its challenge.",
         "properties": {
@@ -5253,6 +5287,16 @@
             ],
             "title": "Conclusion"
           },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeEndedView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "evidence": {
             "default": [],
             "items": {
@@ -5268,6 +5312,22 @@
             },
             "title": "Finding Ids",
             "type": "array"
+          },
+          "from_case": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Case"
+          },
+          "from_case_hidden": {
+            "default": false,
+            "title": "From Case Hidden",
+            "type": "boolean"
           },
           "raised_at": {
             "anyOf": [
@@ -8266,6 +8326,10 @@
             "title": "Hold Crown Jewels",
             "type": "boolean"
           },
+          "ot_roles": {
+            "title": "Ot Roles",
+            "type": "integer"
+          },
           "propose": {
             "title": "Propose",
             "type": "boolean"
@@ -8348,6 +8412,7 @@
           "four_eyes",
           "hold_crown_jewels",
           "crown_jewels",
+          "ot_roles",
           "confidence_precedent",
           "confidence_blind_spots",
           "confidence_run_quality",
@@ -8533,6 +8598,10 @@
             "title": "Not Started",
             "type": "array"
           },
+          "ot_roles": {
+            "title": "Ot Roles",
+            "type": "integer"
+          },
           "propose": {
             "title": "Propose",
             "type": "boolean"
@@ -8615,6 +8684,7 @@
           "four_eyes",
           "hold_crown_jewels",
           "crown_jewels",
+          "ot_roles",
           "confidence_precedent",
           "confidence_blind_spots",
           "confidence_run_quality",

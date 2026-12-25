@@ -16364,6 +16364,16 @@ export interface components {
             replaced?: string | null;
         };
         /**
+         * ChallengeEndedView
+         * @description A challenge that ended without an answer (#7172).
+         */
+        ChallengeEndedView: {
+            /** At */
+            at?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /**
          * ChallengeEvidenceView
          * @description One piece of an agent's evidence for its challenge.
          */
@@ -16391,6 +16401,7 @@ export interface components {
             answered?: components["schemas"]["ChallengeAnswerView"] | null;
             /** Conclusion */
             conclusion?: string | null;
+            ended?: components["schemas"]["ChallengeEndedView"] | null;
             /**
              * Evidence
              * @default []
@@ -16401,6 +16412,13 @@ export interface components {
              * @default []
              */
             finding_ids: string[];
+            /** From Case */
+            from_case?: string | null;
+            /**
+             * From Case Hidden
+             * @default false
+             */
+            from_case_hidden: boolean;
             /** Raised At */
             raised_at?: string | null;
             /**

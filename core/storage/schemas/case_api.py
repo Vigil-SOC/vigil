@@ -107,6 +107,15 @@ class ChallengeEvidenceView(BaseModel):
     at: Optional[str] = None
 
 
+class ChallengeEndedView(BaseModel):
+    """A challenge that ended without an answer (#7172)."""
+
+    # reopened: its conclusion, no person's, was reopened. attack_gone: the
+    # case that raised it concluded no attack.
+    reason: Optional[str] = None
+    at: Optional[str] = None
+
+
 class ChallengeView(BaseModel):
     """An agent's challenge to a person's conclusion (#7005), and any answer."""
 
@@ -118,6 +127,12 @@ class ChallengeView(BaseModel):
     finding_ids: List[str] = []
     runs: List[str] = []
     answered: Optional[ChallengeAnswerView] = None
+    # The case that raised it (#7170); null with from_case_hidden when the
+    # caller can't open it (#7172).
+    from_case: Optional[str] = None
+    from_case_hidden: bool = False
+    # How it ended without an answer (#7172).
+    ended: Optional[ChallengeEndedView] = None
 
 
 class CarriedChallenge(BaseModel):

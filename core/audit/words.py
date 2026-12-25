@@ -368,6 +368,14 @@ def _challenge(p: Mapping[str, Any]) -> str:
     """An agent's challenge to a person's conclusion (#7005); its evidence is beside the hash."""
     would = _word(str(p.get("conclusion") or "")) or "otherwise"
     raised_from = p.get("from_case")
+    if p.get("event") == "ended":
+        # Ended without an answer (#7172).
+        if p.get("reason") == "reopened":
+            return "Withdrew the question: the conclusion was reopened"
+        return (
+            f"Ended the question: {raised_from or 'the case that raised it'} "
+            "concluded no attack, so the attack it rested on no longer stands"
+        )
     if p.get("event") == "answered" and raised_from:
         # Answered by a correction from another case (#7170).
         return (

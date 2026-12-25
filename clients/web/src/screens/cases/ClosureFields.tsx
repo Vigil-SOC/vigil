@@ -281,6 +281,25 @@ function challengeAnswered(error: unknown): ChallengeAnswer | null {
   return response?.status === 409 && response.data?.answer ? response.data.answer : null
 }
 
+/** Which case raised a challenge (#7172): a link, or a placeholder when the reader can't open it. */
+function RaisedFrom({ challenge }: { challenge: ChallengeView }) {
+  if (challenge.from_case_hidden) return <p className="challenge-meta">Raised from a case you can’t open</p>
+  if (!challenge.from_case) return null
+  return (
+    <p className="challenge-meta">
+      Raised from{' '}
+      <Link className="mono text-accent-2 hover:underline" to={`/cases?case=${encodeURIComponent(challenge.from_case)}`}>{challenge.from_case}</Link>
+    </p>
+  )
+}
+
+/** How a challenge ended without an answer (#7172). */
+function endedLine(ended: NonNullable<ChallengeView['ended']>): string {
+  return ended.reason === 'reopened'
+    ? 'Withdrawn: the conclusion was reopened'
+    : 'Ended: the case that raised it concluded no attack, so the attack it rested on no longer stands'
+}
+
 const shortId = (id: string) => (id.length > 12 ? id.slice(0, 8) : id)
 
 /** The runs a close of the case would stop, from the read the close itself makes. */
@@ -374,10 +393,25 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
     }
   }
 
+  const question = Boolean(challenge.from_case || challenge.from_case_hidden)
+  const noun = question ? 'Question' : 'Challenge'
+  if (!answered && challenge.ended) {
+    return (
+      <section className="case-closed case-challenge" aria-label={`${noun} ended`}>
+        <span className="case-closed-line">{noun} ended · an agent would have concluded {would || 'otherwise'}</span>
+        <RaisedFrom challenge={challenge} />
+        <p className="challenge-answer">
+          {endedLine(challenge.ended)}{challenge.ended.at && <> · <UtcTime at={challenge.ended.at} utc /></>}
+        </p>
+      </section>
+    )
+  }
+
   if (answered) {
     return (
-      <section className="case-closed case-challenge" aria-label="Challenge answered">
-        <span className="case-closed-line">Challenge answered · an agent would have concluded {would}</span>
+      <section className="case-closed case-challenge" aria-label={`${noun} answered`}>
+        <span className="case-closed-line">{noun} answered · an agent would have concluded {would}</span>
+        <RaisedFrom challenge={challenge} />
         {first && <p className="challenge-meta">Someone answered first, so your answer was not recorded.</p>}
         <p className="challenge-answer">
           {answerLine(answered)}{answered.at && <> · <UtcTime at={answered.at} utc /></>}
@@ -392,9 +426,10 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
     : close ? (closed ? 'Change, leave closed' : 'Change and close') : (closed ? 'Change and reopen' : 'Change, keep working')
 
   return (
-    <section className="case-closed case-challenge" aria-label="Challenge">
-      <span className="case-closed-line">Challenge · to {was}, by {standingBy}</span>
+    <section className="case-closed case-challenge" aria-label={noun}>
+      <span className="case-closed-line">{noun} · to {was}, by {standingBy}</span>
       <p className="case-closed-verdict">An agent would conclude {would || 'otherwise'}</p>
+      <RaisedFrom challenge={challenge} />
       <ul className="challenge-evidence">
         {challenge.evidence.map((piece, i) => (
           <li key={`${piece.at}-${i}`}>
@@ -407,7 +442,7 @@ export function ChallengeCard({ caseId, challenge, standing, standingBy, closed,
                   Run <Link className="mono text-accent-2 hover:underline" to={`/workflows?run=${encodeURIComponent(piece.run_id)}`}>{shortId(piece.run_id)}</Link>
                 </>
               )}
-              {piece.at && <> · <UtcTime at={piece.at} utc /></>}
+              {piece.at && <>{(piece.finding_ids.length > 0 || piece.run_id) && ' · '}<UtcTime at={piece.at} utc /></>}
             </span>
           </li>
         ))}

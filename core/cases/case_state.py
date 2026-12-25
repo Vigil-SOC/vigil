@@ -27,6 +27,7 @@ from core.cases.combined_state import combined_state as _combined_state
 from core.storage.models import (
     LIVE_CASE_STATES,
     LIVE_INVESTIGATION_STATUSES,
+    Case,
     CaseClosureInfo,
     Investigation,
     Principal,
@@ -175,29 +176,80 @@ def answer_view(session, answered: Optional[Mapping]) -> Optional[dict]:
     }
 
 
+def _hidden_raiser(session, case_id: Optional[str]) -> bool:
+    """Whether the caller can't open the case that raised a challenge (#7172),
+    by the rule Needs you names it by."""
+    if not case_id or session is None:
+        return False
+    from core.auth.permissions import may_read_case
+
+    case = session.get(Case, case_id)
+    return case is None or not may_read_case(case)
+
+
 def challenge_view(session, challenge: Optional[Mapping]) -> Optional[dict]:
     """What the case page shows of a challenge: the agent's conclusion, its
-    evidence and runs, the conclusion it questions, and any answer."""
+    evidence and runs, the conclusion it questions, any answer, the case that
+    raised it, and how it ended without an answer. A raising case the caller
+    can't open is not named, and nor are its runs (#7172)."""
     if not isinstance(challenge, Mapping):
         return None
     stood = challenge.get("stood")
+    from_case = challenge.get("from_case")
+    pieces = [
+        one for one in challenge.get("evidence") or [] if isinstance(one, Mapping)
+    ]
+    answered = challenge.get("answered")
+    answered_from = answered.get("from_case") if isinstance(answered, Mapping) else None
+    hidden = {
+        c
+        for c in {from_case, answered_from, *(one.get("from_case") for one in pieces)}
+        if c and _hidden_raiser(session, c)
+    }
+    # What a hidden case's run wrote, cited and ran is that case's too.
+    shown = [one for one in pieces if one.get("from_case") not in hidden]
+    kept_runs = {one.get("run_id") for one in shown}
+    kept_ids = {i for one in shown for i in one.get("finding_ids") or []}
+    hidden_runs = {one.get("run_id") for one in pieces} - kept_runs
+    hidden_ids = {i for one in pieces for i in one.get("finding_ids") or []} - kept_ids
+    answer = answer_view(session, answered)
+    if answer and answered_from in hidden:
+        answer["reason"] = "Corrected from a case you can't open"
+    ended = challenge.get("ended")
     return {
         "conclusion": challenge.get("conclusion"),
         "raised_at": challenge.get("raised_at"),
         "stood_category": stood.get("category") if isinstance(stood, Mapping) else None,
         "evidence": [
-            {
-                "text": one.get("text") or "",
-                "finding_ids": list(one.get("finding_ids") or []),
-                "run_id": one.get("run_id"),
-                "at": one.get("at"),
-            }
-            for one in challenge.get("evidence") or []
-            if isinstance(one, Mapping)
+            (
+                {
+                    "text": one.get("text") or "",
+                    "finding_ids": list(one.get("finding_ids") or []),
+                    "run_id": one.get("run_id"),
+                    "at": one.get("at"),
+                }
+                if one.get("from_case") not in hidden
+                else {
+                    "text": "Evidence from a case you can't open",
+                    "finding_ids": [],
+                    "run_id": None,
+                    "at": one.get("at"),
+                }
+            )
+            for one in pieces
         ],
-        "finding_ids": list(challenge.get("finding_ids") or []),
-        "runs": list(challenge.get("runs") or []),
-        "answered": answer_view(session, challenge.get("answered")),
+        "finding_ids": [
+            i for i in challenge.get("finding_ids") or [] if i not in hidden_ids
+        ],
+        "runs": [r for r in challenge.get("runs") or [] if r not in hidden_runs],
+        "answered": answer,
+        "from_case": None if from_case in hidden else from_case,
+        "from_case_hidden": from_case in hidden,
+        "ended": (
+            {"reason": ended.get("reason"), "at": ended.get("at")}
+            if isinstance(ended, Mapping)
+            else None
+        ),
     }
 
 
