@@ -28,7 +28,6 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import array as pg_array
 from sqlalchemy.orm import Session, selectinload
 
-from core.ingestion.sample_alerts import practice_case_sql
 from core.shared_facts import RUN_STATUS_PROPS
 from core.storage.case_read_hook import read_clause as case_read_clause
 from core.storage.case_read_hook import reader_principal_id
@@ -861,6 +860,9 @@ class CaseRepository:
         counted_span: Optional[AlertSpan] = None,
         team_ids: Optional[Sequence[str]] = None,
         finding_ids: Optional[set[str]] = None,
+        # SQL true when the row's case is practice (``core.ingestion``, which
+        # storage may not import, builds it over ``cases.case_id``).
+        practice_sql: Optional[str] = None,
     ) -> Tuple[List[CaseQueueRow], int, int]:
         """One page of the queue, its total, and how many restricted cases the
         reader may not read were left out (``hidden_count``, never filtered).
@@ -941,7 +943,9 @@ class CaseRepository:
                 last_activity.label("last_activity"),
                 Case.reader_principal_ids,
                 Case.reader_team_ids,
-                literal_column(practice_case_sql("cases.case_id")).label("practice"),
+                (literal_column(practice_sql) if practice_sql else false()).label(
+                    "practice"
+                ),
             )
             .select_from(Case)
             .outerjoin(Team, Team.team_id == Case.team_id)
